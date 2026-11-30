@@ -41,9 +41,12 @@ describe("the sign-in page explains the sign-up gate", () => {
   });
 
   it("does not tell a newcomer that signing in creates their account", () => {
-    expect(sentence(NEW_HERE)).toBe(
-      "New here? Storydump is invite-only for now. Join the waitlist.",
-    );
-    expect(sentence(NEW_HERE).toLowerCase()).not.toContain("creates your account");
+    expect(NEW_HERE.line).toBe("New here? Storydump is invite-only for now.");
+    expect(NEW_HERE.line.toLowerCase()).not.toContain("creates your account");
+  });
+
+  it("follows the line with a Join the waitlist button to the home page's form", () => {
+    expect(NEW_HERE.button).toBe("Join the waitlist");
+    expect(WAITLIST_HREF).toBe("/#waitlist");
   });
 });

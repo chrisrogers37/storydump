@@ -116,7 +116,7 @@ describe("the home page's claims", () => {
   it("uses only placeholder handles and addresses", () => {
     // Every handle shown in copy, dotted or not; imports ("@/…") don't match.
     const handles = (all.match(/(?<![\w/])@[a-z][a-z0-9_.]*[a-z0-9]/gi) ?? []).filter(
-      (h) => !h.startsWith("@/") && !["@context", "@type"].includes(h)
+      (h) => !h.startsWith("@/") && !["@context", "@type", "@media"].includes(h)
     )
     // "@handle" is the doc comments' stand-in for the caption's account.
     for (const h of handles) expect(["@example.brand", "@example.com", "@handle"]).toContain(h)

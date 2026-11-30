@@ -23,11 +23,11 @@ export function Header() {
         </Link>
         <div className="flex items-center gap-2 sm:gap-4">
           {/*
-            Only Demo is hidden at a breakpoint here, deliberately. The items
-            are tight enough that all four fit at 390px, with no collision
-            between the wordmark and Blog and no wrapping of "Sign in" (#1090),
-            rather than hiding Blog on a phone. A fifth item overflows even a
-            390px phone, so Demo waits for sm.
+            Demo waits for sm: a fifth item overflows even a 390px phone. The
+            other four fit from 360px, with no collision between the wordmark
+            and Blog and no wrapping of "Sign in" (#1090). At 320px they need
+            338px, so below 360px Blog is left out, and the footer carries it
+            on every page.
           */}
           <TrackedLink
             href="/demo"
@@ -36,7 +36,7 @@ export function Header() {
           >
             Demo
           </TrackedLink>
-          <Link href="/blog" className={navLinkClass}>
+          <Link href="/blog" className={`hidden min-[360px]:inline ${navLinkClass}`}>
             Blog
           </Link>
           <TrackedLink
