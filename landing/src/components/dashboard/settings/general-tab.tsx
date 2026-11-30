@@ -155,11 +155,11 @@ export const TOGGLES: ToggleRow[] = [
   },
   {
     key: "enable_instagram_api",
-    label: "Instagram API",
+    label: "Post to Instagram for me",
     // Approvals act only while this is on (`ApprovalsCard`), and the
     // positions and flags people set are kept while it is off.
     description:
-      "Use Instagram API for direct posting. While it is off every story asks; turning it back on resumes the approvals you set.",
+      "Storydump posts each approved story for you, through Instagram’s official API. While it is off every story asks; turning it back on resumes the approvals you set.",
     // Renamed once at the read seam (`dashboard-payloads.ts`); the port's name
     // is what goes on the wire.
     settingsKey: "api_publishing_enabled",

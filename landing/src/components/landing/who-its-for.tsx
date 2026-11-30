@@ -18,7 +18,7 @@ const audiences: { art: ArtKind; name: string; text: string; useCase?: UseCaseSl
   {
     art: "mug",
     name: "Freelancers",
-    text: "A few accounts, each with its own schedule and rotation.",
+    text: "A workspace per client, each with its own schedule.",
   },
   {
     art: "bottle",

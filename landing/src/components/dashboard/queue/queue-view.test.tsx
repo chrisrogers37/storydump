@@ -254,7 +254,7 @@ describe("QueueView: a planned story (#1413)", () => {
 describe("QueueView: the by-line of a story a rule approved (#1477)", () => {
   it("says which rule approved it, beside its badge", () => {
     const tree = view({ intents: [intent({ state: "approved", approval_rule: "auto" })] });
-    expect(badges(tree)).toEqual(["approved", "Approved by YOLO"]);
+    expect(badges(tree)).toEqual(["approved", "Approved by Approve everything"]);
   });
 
   it("keeps saying so after the approval, while the story publishes", () => {

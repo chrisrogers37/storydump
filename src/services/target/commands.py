@@ -109,8 +109,8 @@ ROLE_FLOOR: dict[str, str] = {
     "sync_now": "member",
     "settings_change": "admin",
     # A folder's approval position: admin, like every
-    # position — the workspace's own rides `settings_change`. YOLO on a
-    # folder posts its stories without a tap.
+    # position — the workspace's own rides `settings_change`. Approve
+    # everything on a folder posts its stories without a tap.
     "set_source_approval": "admin",
     # Starts EQUAL to the workspace floor, and the equality is the point rather
     # than an oversight. What a separate kind buys is that the floors CAN

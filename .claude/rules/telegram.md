@@ -199,14 +199,14 @@ settles.
 
 A story a rule approved at serve keeps its card, which is sent settled.
 `rerender_prompt` renders the card as usual and puts the outcome line naming
-the mechanism ("✅ Approved by YOLO · …") in the payload's `outcome_text`, the
+the mechanism ("✅ Approved by Approve everything · …") in the payload's `outcome_text`, the
 outbox's own record of the line a card carries. Its keyboard is the sender's,
 as every card's is (above): ⚙️ Configure alone, or none for a removed item. The
 transport sends that line under the card's text or caption, as an edit does,
 and the sender records the card `superseded`. The card's own text stays its
 header, so a later line replaces the first instead of stacking. The
 settled-card sweep spares the pending card for `prompts.SETTLED_CARD_GRACE`.
-The rule's label ("YOLO", "Auto-approve", "Returning items") names a line only
+The rule's label ("Approve everything", "Auto-approve", "Returning items") names a line only
 where no person moved the story, and only on the approved, waiting, posting and
 posted lines, a dry run's included. A waiting card whose rule a block stopped
 says so in one line under its slot (`prompt_rendering.block_note`).

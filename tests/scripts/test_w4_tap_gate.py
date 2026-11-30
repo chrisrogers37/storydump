@@ -1066,7 +1066,7 @@ class TestTheConfigureMenuOnTheLedger:
                 (world["ws"],),
             )
         assert r.outcome == "executed"
-        assert r.answer_text.endswith("(once Instagram API posting is on)")
+        assert r.answer_text.endswith("(once Post to Instagram for me is on)")
 
     def test_another_workspaces_story_is_not_found_and_spends_nothing(self, world):
         before = self._spent(world)

@@ -4,7 +4,7 @@ export const faqs = [
   {
     question: "What is Storydump?",
     answer:
-      "Storydump is an Instagram Story scheduling tool that automatically rotates your content library. Connect your Google Drive, set a posting schedule, and approve each story in the dashboard or in Telegram before it goes live.",
+      "Storydump is an Instagram Story scheduling tool that automatically rotates your content library. Connect your Google Drive, set a posting schedule, and approve each story in the dashboard or in Telegram, or let a rule you set approve it.",
   },
   {
     question: "Do I need Telegram?",
@@ -24,7 +24,7 @@ export const faqs = [
   {
     question: "Can I manage multiple Instagram accounts?",
     answer:
-      "Yes. Add each one in the dashboard under Settings › Accounts with Connect Instagram. Each account maintains its own posting schedule and content rotation.",
+      "Yes. Add each one in the dashboard under Settings › Accounts with Connect Instagram. The accounts in a workspace share its schedule and posting mix, so use a workspace per client, each with its own schedule.",
   },
   {
     question: "What happens if I skip or reject a story?",

@@ -804,9 +804,18 @@ class TestARendersAgainForAResend:
     @pytest.mark.parametrize(
         "state, line",
         [
-            ("approved", "✅ Approved by YOLO · 2026-09-12 09:01 America/New_York"),
-            ("publishing", "🚀 Posting… by YOLO · 2026-09-12 09:01 America/New_York"),
-            ("posted", "✅ Posted by YOLO · 2026-09-12 09:01 America/New_York"),
+            (
+                "approved",
+                "✅ Approved by Approve everything · 2026-09-12 09:01 America/New_York",
+            ),
+            (
+                "publishing",
+                "🚀 Posting… by Approve everything · 2026-09-12 09:01 America/New_York",
+            ),
+            (
+                "posted",
+                "✅ Posted by Approve everything · 2026-09-12 09:01 America/New_York",
+            ),
         ],
     )
     async def test_a_story_a_rule_approved_is_sent_settled(self, state, line):
@@ -865,7 +874,7 @@ class TestARendersAgainForAResend:
         [
             (
                 {"position": "auto", "api_publishing_enabled": False},
-                "🔒 YOLO is set, but this workspace posts by hand.",
+                "🔒 Approve everything is set, but this workspace posts by hand.",
             ),
             (
                 {"auto_approve": True, "has_login": False},
@@ -937,20 +946,24 @@ class TestARendersAgainForAResend:
 
 class TestTheLineNamesTheMechanism:
     """A line a rule caused names the rule where a person's name
-    would stand ("✅ Posted by YOLO"), a dry run included. A failed, review,
-    expired or cancelled line never names it, and a person's lines are
-    unchanged."""
+    would stand ("✅ Posted by Approve everything"), a dry run included. A
+    failed, review, expired or cancelled line never names it, and a person's
+    lines are unchanged."""
 
     AT = datetime(2026, 9, 9, 18, 14, tzinfo=timezone.utc)
 
     @pytest.mark.parametrize(
         "state, rule, line",
         [
-            ("approved", "auto", "✅ Approved by YOLO"),
+            ("approved", "auto", "✅ Approved by Approve everything"),
             ("publishing", "item", "🚀 Posting… by Auto-approve"),
-            ("publishing_ambiguous", "auto", "🚀 Posting… (confirming) by YOLO"),
+            (
+                "publishing_ambiguous",
+                "auto",
+                "🚀 Posting… (confirming) by Approve everything",
+            ),
             ("posted", "returning", "✅ Posted by Returning items"),
-            ("dry_run", "auto", "🧪 Dry run — not published by YOLO"),
+            ("dry_run", "auto", "🧪 Dry run — not published by Approve everything"),
         ],
     )
     def test_the_rule_names_the_lines_it_caused_when_no_person_moved_the_story(
@@ -976,7 +989,7 @@ class TestTheLineNamesTheMechanism:
             tz="UTC",
             published_via="dry_run",
             rule="auto",
-        ) == ("🧪 Dry run — not published by YOLO · 2026-09-09 18:14 UTC")
+        ) == ("🧪 Dry run — not published by Approve everything · 2026-09-09 18:14 UTC")
 
     @pytest.mark.parametrize(
         "state",
@@ -984,8 +997,8 @@ class TestTheLineNamesTheMechanism:
     )
     def test_a_line_the_rule_did_not_cause_never_names_it(self, state):
         line = prompts.outcome_line(state, by="Dana", at=self.AT, tz="UTC", rule="auto")
-        assert "YOLO" not in line and " by Dana · " in line
-        assert "YOLO" not in prompts.outcome_line(
+        assert "Approve everything" not in line and " by Dana · " in line
+        assert "Approve everything" not in prompts.outcome_line(
             state, by=None, at=self.AT, tz="UTC", rule="auto"
         )
 
@@ -1009,7 +1022,7 @@ class TestTheLineNamesTheMechanism:
             prompts.waiting_line(
                 now + timedelta(hours=2), tz=tz, now=now, day_spent=True, rule="auto"
             )
-            == "✅ Approved by YOLO · posts tomorrow"
+            == "✅ Approved by Approve everything · posts tomorrow"
         )
 
 
@@ -1218,9 +1231,17 @@ class TestTheSettledLineSaysWhyAStoryWasRefused:
     @pytest.mark.parametrize(
         "state, rule, line",
         [
-            ("approved", "auto", "✅ Approved by YOLO · 2026-09-12 13:02 UTC"),
+            (
+                "approved",
+                "auto",
+                "✅ Approved by Approve everything · 2026-09-12 13:02 UTC",
+            ),
             ("approved", None, "✅ Approved · 2026-09-12 13:02 UTC"),
-            ("posted", "auto", "✅ Posted by YOLO · 2026-09-12 13:02 UTC"),
+            (
+                "posted",
+                "auto",
+                "✅ Posted by Approve everything · 2026-09-12 13:02 UTC",
+            ),
         ],
     )
     async def test_a_story_that_is_not_in_review_keeps_its_line(

@@ -264,11 +264,14 @@ class TestACardSentSettled:
         payload = {
             "v": 2,
             "text": "📸 f.jpg (image)",
-            "outcome_text": "✅ Approved by YOLO",
+            "outcome_text": "✅ Approved by Approve everything",
         }
         await t.for_chat("7")(dict(ROW, payload=payload))
         assert sent == [
-            {"chat_id": "7", "text": "📸 f.jpg (image)\n✅ Approved by YOLO"}
+            {
+                "chat_id": "7",
+                "text": "📸 f.jpg (image)\n✅ Approved by Approve everything",
+            }
         ]
 
     async def test_a_media_cards_create_puts_its_line_under_its_text(self):
@@ -276,14 +279,17 @@ class TestACardSentSettled:
         t = TelegramTransport(TOKEN, client=_client(_bot(calls)), media_fetch=_fetch_ok)
         row = dict(
             MEDIA_ROW,
-            payload={**MEDIA_ROW["payload"], "outcome_text": "✅ Posted by YOLO"},
+            payload={
+                **MEDIA_ROW["payload"],
+                "outcome_text": "✅ Posted by Approve everything",
+            },
         )
         assert await t.for_chat("7")(row) == "555"
         ((method, body),) = calls
         assert method == "sendMessage"
         assert json.loads(body)["text"] == (
             "📸 sunset.jpg (image)\nSlot: 2026-08-21 14:30 America/New_York\n"
-            "✅ Posted by YOLO"
+            "✅ Posted by Approve everything"
         )
 
     async def test_the_media_edit_puts_the_line_under_the_caption(self):
@@ -293,14 +299,17 @@ class TestACardSentSettled:
         t = TelegramTransport(TOKEN, client=_client(_bot(calls)), media_fetch=_fetch_ok)
         row = dict(
             EDIT_ROW,
-            payload={**EDIT_ROW["payload"], "outcome_text": "✅ Posted by YOLO"},
+            payload={
+                **EDIT_ROW["payload"],
+                "outcome_text": "✅ Posted by Approve everything",
+            },
         )
         assert await t.for_chat("7")(row) == "555"
         ((method, body),) = calls
         assert method == "editMessageMedia"
         assert json.loads(_multipart_field(body, "media"))["caption"] == (
             "📸 @example.brand\nSlot: 2026-08-21 14:30 America/New_York\n"
-            "✅ Posted by YOLO"
+            "✅ Posted by Approve everything"
         )
 
 
@@ -681,7 +690,9 @@ class TestMediaCards:
         [
             pytest.param(None, "editMessageReplyMarkup", id="the keyboard alone"),
             pytest.param(
-                "✅ Posted by YOLO", "editMessageText", id="the line and the keyboard"
+                "✅ Posted by Approve everything",
+                "editMessageText",
+                id="the line and the keyboard",
             ),
         ],
     )

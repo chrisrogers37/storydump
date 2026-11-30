@@ -10,9 +10,9 @@ the story a test minted).
 - **What approves, and how.** A story a rule approves ends `approved`, stamped
   with the rule, with exactly the `publish_pipeline` job a tap mints, an audit
   row naming the system, and its cards left `pending` for the sender to send
-  settled. YOLO for a cadence and a planned story; the item's flag; the
-  folder's position over the workspace's; Returning on an earlier API post; a
-  dry run with no login.
+  settled. Approve everything for a cadence and a planned story; the item's
+  flag; the folder's position over the workspace's; Returning on an earlier
+  API post; a dry run with no login.
 - **What waits.** Each block in the decision's step 1, Returning on any
   earlier post but an API one, and a fault inside the decision: each leaves
   the story `awaiting_approval` with no rule and no job, and a fault leaves
@@ -321,7 +321,7 @@ class TestWhatApproves:
         _waits(world, control)
 
     def test_a_disconnected_auto_folder_still_approves_but_cannot_fetch(self, world):
-        """Disconnect preserves the folder's effective YOLO.
+        """Disconnect preserves the folder's effective Approve everything.
 
         Exercise the live credential door and the worker's real media-fetch
         wiring, with HTTP trapped locally. The full publish ladder is not
@@ -479,9 +479,9 @@ class TestWhatWaits:
         ],
     )
     def test_a_block_leaves_a_yolo_story_to_a_person(self, world, block):
-        """Each differs from the YOLO story above in that one fact alone. For
-        a block of the story's own, a story beside it without the block is
-        approved, so the block is what stops it."""
+        """Each differs from the Approve everything story above in that one
+        fact alone. For a block of the story's own, a story beside it without
+        the block is approved, so the block is what stops it."""
         w = _positioned(world, "blocked", **block.get("workspace", {}))
         story = _story(world, w, **block.get("story", {}))
         _serve(world)
@@ -514,7 +514,7 @@ class TestWhatWaits:
         _waits(world, story)
         sent, _, _ = _send(world, w)
         (row,) = sent
-        note = "🔒 YOLO is on, but Instagram isn't connected for"
+        note = "🔒 Approve everything is on, but Instagram isn't connected for"
         assert f"{note} @h_{story['tag']}." in row["payload"]["text"], row["payload"]
         control = _story(world, w)
         _serve(world)
@@ -643,8 +643,8 @@ def _sweep_settled(world):
 
 
 def _line(world, w, story, word):
-    """The outcome line naming YOLO, stamped as the card stamps it: the
-    newest audit row that moved the story, in the workspace's zone."""
+    """The outcome line naming Approve everything, stamped as the card stamps
+    it: the newest audit row that moved the story, in the workspace's zone."""
     ((at, tz),) = _exec(
         world,
         "SELECT e.created_at, w.tz FROM audit_events e"
@@ -684,7 +684,8 @@ def _age_ambiguous(world, story):
 
 
 def _yolo_approved(world, name):
-    """A YOLO workspace and one story the serve approved, its card pending."""
+    """A workspace on Approve everything and one story the serve approved,
+    its card pending."""
     w = _positioned(world, name)
     story = _story(world, w)
     _serve(world)
@@ -788,13 +789,13 @@ class TestTheCardOfAStoryARuleApproved:
     ):
         """Approved when the sender rendered it, posted by the time the send
         came back: one after-send edit, whose header is the card without its
-        "Approved by YOLO" line, so the posted line replaces it."""
+        "Approved by Approve everything" line, so the posted line replaces it."""
         w, story = _yolo_approved(world, "card-moved")
         sent, ref, _ = _send(world, w, during=lambda: _post(world, story))
         (row,) = sent
         card = row["payload"]
         approved = _line_at_render(card)
-        assert approved.startswith("✅ Approved by YOLO · "), card
+        assert approved.startswith("✅ Approved by Approve everything · "), card
         ((state, stored_ref, _),) = _cards(world, story)
         assert (state, stored_ref) == ("superseded", ref)
         ((edit_state, _, edit),) = _cards(world, story, "prompt_supersede")
@@ -816,7 +817,7 @@ class TestTheCardOfAStoryARuleApproved:
                 s,
                 workspace_id=w["ws"],
                 intent_id=story["intent"],
-                outcome_text="✅ Posted by YOLO · later",
+                outcome_text="✅ Posted by Approve everything · later",
             ),
             tenant=w["ws"],
         )
@@ -825,8 +826,10 @@ class TestTheCardOfAStoryARuleApproved:
         assert "outcome_text" not in arm, "the edit that arms the card"
         assert edit["supersedes_ref"] == ref
         assert edit["header"] == card["caption"], edit["header"]
-        assert "Posted by YOLO" not in edit["header"], "the line is not stacked"
-        assert edit["outcome_text"] == "✅ Posted by YOLO · later"
+        assert "Posted by Approve everything" not in edit["header"], (
+            "the line is not stacked"
+        )
+        assert edit["outcome_text"] == "✅ Posted by Approve everything · later"
 
 
 class TestTheSenderRendersEveryKeyboard:
@@ -863,7 +866,7 @@ class TestTheSenderRendersEveryKeyboard:
         w, story = _yolo_approved(world, "kb-posted")
         _send_card_and_arm(world, w)
         _post(world, story)
-        self._restated(world, w, story, "✅ Posted by YOLO · later")
+        self._restated(world, w, story, "✅ Posted by Approve everything · later")
         sent, _, _ = _send(world, w)
         (row,) = sent
         assert row["payload"]["reply_markup"] == {
@@ -921,7 +924,7 @@ class TestTheSenderRendersEveryKeyboard:
                 " (SELECT media_item_id FROM post_intents WHERE id = %s)",
                 (story["intent"],),
             )
-        self._restated(world, w, story, "✅ Approved by YOLO · later")
+        self._restated(world, w, story, "✅ Approved by Approve everything · later")
         sent, _, _ = _send(world, w)
         (row,) = sent
         assert row["kind"] == "prompt_supersede"

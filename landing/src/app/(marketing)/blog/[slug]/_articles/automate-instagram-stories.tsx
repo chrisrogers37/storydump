@@ -81,7 +81,7 @@ export function AutomateInstagramStories() {
         workspace, one tap puts it on your Story for you:{" "}
         <strong>Post now</strong> on the card, or <strong>Approve</strong> in
         the Queue. The first tap settles it, and the card says who tapped.
-        Nothing posts without a tap.
+        Nothing posts until you say so.
       </p>
 
       <h2>Step 3: Connect the Instagram API</h2>
@@ -129,7 +129,7 @@ export function AutomateInstagramStories() {
         Storydump checks Drive about every six hours, and{" "}
         <strong>Sync Now</strong> in the dashboard checks right away. Want a
         particular Story at a particular time? Pick it in the Media library
-        and choose the time; it still waits for a tap. The Queue lists what
+        and choose the time; it still waits for approval. The Queue lists what
         is coming in slot order, and the Calendar shows what has posted and
         what is planned.
       </p>

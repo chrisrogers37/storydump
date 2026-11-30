@@ -1,7 +1,7 @@
 /**
  * Settings › General › Approvals (#1477): the workspace's position,
- * each folder's row, YOLO asking once, and the card held, with its reason,
- * while nothing would read a position.
+ * each folder's row, Approve everything asking once, and the card locked,
+ * with its reason, while nothing would read a position.
  *
  * Without a DOM, as `queue-list.test.tsx` does it: the card and its rows are
  * called as functions and their returned trees read, with Next's `useRouter`
@@ -236,7 +236,7 @@ describe("the Approvals card renders the three positions and the folders", () =>
       "Ask every time" + "Every story waits for a person.",
       "Returning items" +
         "An item that has posted through the API before goes out on its own; a new one waits.",
-      "YOLO" + "Every story is approved automatically.",
+      "Approve everything" + "Every story is approved automatically.",
     ]);
   });
 
@@ -252,7 +252,7 @@ describe("the Approvals card renders the three positions and the folders", () =>
         "Returning items",
         "An item that has posted through the API before goes out on its own; a new one waits.",
       ],
-      ["YOLO", "Every story is approved automatically."],
+      ["Approve everything", "Every story is approved automatically."],
     ]);
   });
 
@@ -296,7 +296,7 @@ describe("the Approvals card renders the three positions and the folders", () =>
 });
 
 describe("the card is held, with the reason, while API posting is off", () => {
-  const REASON = "Approvals act only while Instagram API posting is on.";
+  const REASON = "Approvals act only while Post to Instagram for me is on.";
 
   it("holds every control and says why, at the controls", () => {
     for (const apiPublishing of [false, null]) {
@@ -390,18 +390,18 @@ describe("the workspace's position is chosen with the radios and sent with Save"
     expect(said("manual")).toBe(false);
   });
 
-  it("tells the rows the workspace is on YOLO while YOLO is being saved, so Workspace default asks", () => {
+  it("tells the rows the workspace is on Approve everything while Approve everything is being saved, so Workspace default asks", () => {
     hoisted.optimistic.push("auto");
     expect(rows(card({ position: "manual" })).map((r) => r.props.workspaceOnYolo)).toEqual([true, true]);
   });
 
-  it("still tells the rows the workspace is on YOLO while a save away from it is in flight", () => {
-    // The save may be refused, which would leave a folder on Workspace default on YOLO, unasked.
+  it("still tells the rows the workspace is on Approve everything while a save away from it is in flight", () => {
+    // The save may be refused, which would leave a folder on Workspace default on Approve everything, unasked.
     hoisted.optimistic.push("manual");
     expect(rows(card({ position: "auto" })).map((r) => r.props.workspaceOnYolo)).toEqual([true, true]);
   });
 
-  it("tells the rows the workspace is not on YOLO when it is neither read nor being saved so", () => {
+  it("tells the rows the workspace is not on Approve everything when it is neither read nor being saved so", () => {
     hoisted.optimistic.push("returning");
     expect(rows(card({ position: "manual" })).map((r) => r.props.workspaceOnYolo)).toEqual([false, false]);
   });
@@ -429,16 +429,16 @@ describe("the workspace's position is chosen with the radios and sent with Save"
   });
 });
 
-describe("YOLO asks once", () => {
+describe("Approve everything asks once", () => {
   const WORKSPACE_SENTENCE =
     "Every story will post without a tap. Folders set to Ask every time still ask, and so do items with a link to add.";
   const confirmSpy = vi.fn();
   const keepSpy = vi.fn();
   const ASKING: Asking = {
     question: {
-      title: "Turn on YOLO?",
+      title: "Turn on Approve everything?",
       body: WORKSPACE_SENTENCE,
-      confirm: "Turn on YOLO",
+      confirm: "Turn on Approve everything",
     },
     opener: "approval-position-save",
     confirm: confirmSpy,
@@ -451,16 +451,16 @@ describe("YOLO asks once", () => {
     keepSpy.mockClear();
   });
 
-  it("asks instead of sending when YOLO is saved", () => {
+  it("asks instead of sending when Approve everything is saved", () => {
     button(card({}, { chosen: "auto" }), "Save")!.onClick!();
     const asked = lastAsked();
     expect(asked.open).toBe(true);
-    expect(asked.question).toEqual({ title: "Turn on YOLO?", body: WORKSPACE_SENTENCE, confirm: "Turn on YOLO" });
+    expect(asked.question).toEqual({ title: "Turn on Approve everything?", body: WORKSPACE_SENTENCE, confirm: "Turn on Approve everything" });
     expect(asked.opener).toBe("approval-position-save");
     expect(hoisted.transitions).toEqual([]);
   });
 
-  it("sends the workspace's YOLO once it is confirmed", async () => {
+  it("sends the workspace's Approve everything once it is confirmed", async () => {
     button(card({}, { chosen: "auto" }), "Save")!.onClick!();
     lastAsked().confirm();
     await settled();
@@ -468,7 +468,7 @@ describe("YOLO asks once", () => {
     expect(sent(0)).toEqual({ settings: { approval_mode: "auto" }, submission_id: SUBMISSION });
   });
 
-  it("puts the radios back on the workspace's position when the workspace's YOLO is kept", () => {
+  it("puts the radios back on the workspace's position when the workspace's Approve everything is kept", () => {
     button(card({ position: "manual" }, { chosen: "auto" }), "Save")!.onClick!();
     lastAsked().keep!();
     expect(cardSetter("chosen")).toHaveBeenLastCalledWith("manual");
@@ -478,17 +478,17 @@ describe("YOLO asks once", () => {
   it("shows the question asked, and answers yes once", () => {
     const tree = card({}, { asking: ASKING });
     expect(dialog(tree).props.open).toBe(true);
-    expect(titleOf(tree)).toBe("Turn on YOLO?");
+    expect(titleOf(tree)).toBe("Turn on Approve everything?");
     expect(bodyOf(tree)).toBe(WORKSPACE_SENTENCE);
 
-    button(tree, "Turn on YOLO")!.onClick!();
+    button(tree, "Turn on Approve everything")!.onClick!();
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     expect(cardSetter("asking")).toHaveBeenLastCalledWith({ ...ASKING, open: false });
   });
 
   it("sends once, however often its answer is clicked", () => {
     // Answered, and fading: a second click does nothing.
-    button(card({}, { asking: { ...ASKING, open: false } }), "Turn on YOLO")!.onClick!();
+    button(card({}, { asking: { ...ASKING, open: false } }), "Turn on Approve everything")!.onClick!();
     expect(confirmSpy).not.toHaveBeenCalled();
   });
 
@@ -572,7 +572,7 @@ describe("a folder's row", () => {
       "returning",
       "auto",
     ]);
-    expect(options.map(text)).toEqual(["Workspace default", "Ask every time", "Returning items", "YOLO"]);
+    expect(options.map(text)).toEqual(["Workspace default", "Ask every time", "Returning items", "Approve everything"]);
     expect(trigger(tips).props.id).toBe(`approval-folder-${TIPS}`);
     const label = [...walk(tips)].find(
       (el) => (el.props as { htmlFor?: string }).htmlFor === `approval-folder-${TIPS}`,
@@ -591,7 +591,7 @@ describe("a folder's row", () => {
   });
 
   it("sends Workspace default as null, shows it at once, then re-reads inside the same transition", async () => {
-    // Tips holds its own Ask every time; the workspace is not on YOLO.
+    // Tips has its own Ask every time; the workspace is not on Approve everything.
     select(row({ source: TIPS_ROW }))!.props.onValueChange("default");
     const [{ refreshedInside }] = await settled();
 
@@ -623,13 +623,13 @@ describe("a folder's row", () => {
     expect(sent(0)).toEqual({ source_id: EVENTS, approval_mode: "returning", submission_id: SUBMISSION });
   });
 
-  it("asks for a folder's own YOLO, naming it, then sends that folder's position once it is confirmed", async () => {
+  it("asks for a folder's own Approve everything, naming it, then sends that folder's position once it is confirmed", async () => {
     select(row())!.props.onValueChange("auto");
     expect(hoisted.transitions).toEqual([]);
     expect(askedOf().question).toEqual({
-      title: "Turn on YOLO for Events?",
+      title: "Turn on Approve everything for Events?",
       body: "Every story from Events will post without a tap. Items with a link to add still ask.",
-      confirm: "Turn on YOLO",
+      confirm: "Turn on Approve everything",
     });
     expect(askedOf().opener).toBe(`approval-folder-${EVENTS}`);
 
@@ -638,12 +638,12 @@ describe("a folder's row", () => {
     expect(sent(0)).toEqual({ source_id: EVENTS, approval_mode: "auto", submission_id: SUBMISSION });
   });
 
-  it("asks before a folder follows a workspace that is on YOLO, which is YOLO by another route", async () => {
+  it("asks before a folder follows a workspace that is on Approve everything, which is Approve everything by another route", async () => {
     select(row({ source: TIPS_ROW, workspaceOnYolo: true }))!.props.onValueChange("default");
     expect(hoisted.transitions).toEqual([]);
     expect(askedOf().question).toEqual({
-      title: "Let Tips follow the workspace's YOLO?",
-      body: "The workspace is on YOLO, so every story from Tips will post without a tap. Items with a link to add still ask.",
+      title: "Let Tips follow Approve everything?",
+      body: "The workspace is on Approve everything, so every story from Tips will post without a tap. Items with a link to add still ask.",
       confirm: "Follow the workspace",
     });
 

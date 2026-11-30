@@ -56,7 +56,8 @@ import { Unavailable } from "./unavailable";
  * The workspace's position is chosen with the radios and sent with Save, as a
  * `settings_change` of `approval_mode`. Not on each radio: arrow keys move a
  * radio group's choice, so a radio that saved would save every position it
- * passed on the way, Returning items on the way to YOLO among them.
+ * passed on the way, Returning items on the way to Approve everything among
+ * them.
  *
  * Each folder is its own row (`FolderApprovalRow`), whose select sends at once
  * (`set_source_approval`, `null` for Workspace default): a select changes only
@@ -72,12 +73,13 @@ import { Unavailable } from "./unavailable";
  * have landed; a pick is never taken and then dropped unseen. Nothing
  * remounts, so the control just used keeps focus.
  *
- * YOLO ASKS ONCE, wherever it is chosen, because it is the choice that posts
- * without anyone looking: the workspace's YOLO, a folder's own, and a folder
- * set to Workspace default while the workspace is on YOLO. The card holds the
- * one question; Save and the rows ask it through `ask`. It opens from the
- * choice rather than from a trigger, so it returns focus to the control that
- * asked itself (`dialog-focus-contract.test.ts` names this file).
+ * APPROVE EVERYTHING ASKS ONCE, wherever it is chosen, because it is the
+ * choice that posts without anyone looking: the workspace's Approve
+ * everything, a folder's own, and a folder set to Workspace default while
+ * the workspace is on Approve everything. The card owns the one question;
+ * Save and the rows ask it through `ask`. It opens from the choice rather
+ * than from a trigger, so it returns focus to the control that asked itself
+ * (`dialog-focus-contract.test.ts` names this file).
  *
  * ── Held, with the reason said at the controls ──────────────────────────
  *
@@ -183,7 +185,7 @@ export function ApprovalsCard({
         opener: SAVE_ID,
         confirm: () => savePosition("auto"),
         // Kept: the radios go back to the position the workspace is on,
-        // rather than leave YOLO chosen and Save live.
+        // rather than leave Approve everything chosen and Save live.
         keep: () => setChosen(position),
       });
     } else savePosition(chosen);
@@ -287,9 +289,10 @@ export function ApprovalsCard({
                   key={source.id}
                   workspaceId={workspaceId}
                   source={source}
-                  // On YOLO as read or as a save in flight would leave it:
-                  // Workspace default posts without a tap either way, and a
-                  // refused save away from YOLO leaves the folder on it.
+                  // On Approve everything as read or as a save in flight would
+                  // leave it: Workspace default posts without a tap either
+                  // way, and a refused save away from Approve everything
+                  // leaves the folder on it.
                   workspaceOnYolo={position === "auto" || shownPosition === "auto"}
                   locked={locked}
                   describedBy={describedBy}
@@ -351,13 +354,13 @@ export function FolderApprovalRow({
 }: {
   workspaceId: string;
   source: SourceRow;
-  /** Whether the workspace is on YOLO, as read or as a save in flight would leave it. */
+  /** Whether the workspace is on Approve everything, as read or as a save in flight would leave it. */
   workspaceOnYolo: boolean;
   /** Held by the card: API posting off, or a member. */
   locked: boolean;
   /** The card's reason, while it is held. */
   describedBy?: string;
-  /** Asks the card's YOLO question before a pick that posts without a tap. */
+  /** Asks the card's Approve everything question before a pick that posts without a tap. */
   onAsk: (yolo: YoloAsk) => void;
 }) {
   const router = useRouter();
@@ -397,7 +400,7 @@ export function FolderApprovalRow({
   function choose(next: ApprovalPosition | null) {
     // Holds itself alone: a pick while its own command or re-read is in flight does nothing.
     if (locked || pending || next === shown) return;
-    // Workspace default is YOLO too while the workspace is on YOLO.
+    // Workspace default is Approve everything too while the workspace is on Approve everything.
     if (next === "auto" || (next === null && workspaceOnYolo)) {
       onAsk({
         question: yoloQuestion(name, next === null),

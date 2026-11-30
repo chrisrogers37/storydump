@@ -12,10 +12,11 @@
  * So every dialog and sheet in the tree opens through its own trigger. Two
  * dialogs are named below instead, each opening from state and returning
  * focus itself with `onCloseAutoFocus`: the Media Library's Schedule…, one
- * dialog for every row's button; the Approvals card's YOLO question, which a
- * choice opens (Save with YOLO chosen, or a folder's select picking YOLO, or
- * Workspace default while the workspace is on YOLO), so focus goes back to
- * that control; and the Accounts tab's past-posts choice, which opens only
+ * dialog for every row's button; the Approvals card's Approve everything
+ * question, which a choice opens (Save with Approve everything chosen, or a
+ * folder's select picking Approve everything, or Workspace default while the
+ * workspace is on Approve everything), so focus goes back to that control;
+ * and the Accounts tab's past-posts choice, which opens only
  * once the connect preview has answered (#1644).
  *
  * WHAT THIS CANNOT SEE. It matches text, and this suite has no DOM, so nothing

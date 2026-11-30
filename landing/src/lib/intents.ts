@@ -80,10 +80,10 @@ export type Intent = {
    */
   approval_mode: "manual" | "auto";
   /**
-   * The rule that approved the story (approval rules): `auto` (YOLO), `item` (the
-   * item's Auto-approve) or `returning`. NULL when a person approved it, or
-   * while nothing has. Stamped by the approving update and never changed, so
-   * a story keeps it through publishing and review.
+   * The rule that approved the story (approval rules): `auto` (Approve
+   * everything), `item` (the item's Auto-approve) or `returning`. NULL when a
+   * person approved it, or while nothing has. Stamped by the approving update
+   * and never changed, so a story keeps it through publishing and review.
    */
   approval_rule: ApprovalRule | null;
   published_via: string | null;
@@ -399,8 +399,8 @@ export function refusalCopy(reason: unknown): string {
 
 /**
  * The by-line of a story a rule approved, named as the Telegram card names it
- * ("Approved by YOLO"), from the one label map. A person's approval adds
- * nothing here: the row already reads approved.
+ * ("Approved by Approve everything"), from the one label map. A person's
+ * approval adds nothing here: the row already reads approved.
  */
 export function approvedBy(intent: Pick<Intent, "approval_rule">): string | null {
   return intent.approval_rule ? `Approved by ${ruleLabel(intent.approval_rule)}` : null;

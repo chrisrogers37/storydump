@@ -84,6 +84,8 @@ describe("the home page's claims", () => {
     "auto-approve",
     "Auto Post",
     "hands-off",
+    "nothing posts without a tap",
+    "each with its own schedule and rotation",
   ])("never says %s", (phrase) => {
     expect(all.toLowerCase()).not.toContain(phrase.toLowerCase())
   })

@@ -6,8 +6,8 @@
  * spelling of the positions (`APPROVAL_POSITIONS`, approval rules' two CHECKs), the
  * rules (`APPROVAL_RULES`, `ck_intent_approval_rule`) and the rules' names
  * (`RULE_LABELS`: the Telegram card's, the Queue's and the CLI's "Approved by
- * YOLO"). Nothing here can import a Python constant, so `wire-contract.test.ts`
- * reads each back from that source and compares.
+ * Approve everything"). Nothing here can import a Python constant, so
+ * `wire-contract.test.ts` reads each back from that source and compares.
  *
  * NO IMPORTS. The Queue's rows draw `approvedBy` (`intents.ts`) and the sample
  * workspace draws the same rows, so this module reaches no door.
@@ -25,7 +25,7 @@ export type ApprovalRule = (typeof APPROVAL_RULES)[number];
 
 /** How each rule is named where a person's name would stand. */
 export const RULE_LABELS: Record<ApprovalRule, string> = {
-  auto: "YOLO",
+  auto: "Approve everything",
   item: "Auto-approve",
   returning: "Returning items",
 };
@@ -81,7 +81,7 @@ export function folderPositionOf(raw: unknown): ApprovalPosition | null | undefi
 }
 
 /** Why the Approvals card's controls are held: nothing reads a position while posting is by hand. */
-const API_OFF_REASON = "Approvals act only while Instagram API posting is on.";
+const API_OFF_REASON = "Approvals act only while Post to Instagram for me is on.";
 
 /** Why they are held for a member: positions are an admin's. */
 const ADMIN_ONLY_REASON = "Only an admin can change approvals.";
@@ -102,30 +102,30 @@ export function approvalsHeldBy(apiPublishing: boolean | null, editable: boolean
 export type YoloQuestion = { title: string; body: string; confirm: string };
 
 /**
- * What a choice that puts stories on YOLO asks, once, before it is sent: the
- * workspace's YOLO, one folder's own YOLO, or a folder
- * set to Workspace default while the workspace is on YOLO, which is YOLO by
- * another route.
+ * What a choice that puts stories on Approve everything asks, once, before
+ * it is sent: the workspace's Approve everything, one folder's own Approve
+ * everything, or a folder set to Workspace default while the workspace is on
+ * Approve everything, which is Approve everything by another route.
  */
 export function yoloQuestion(folderName: string | null, viaWorkspace = false): YoloQuestion {
   if (folderName === null) {
     return {
-      title: "Turn on YOLO?",
+      title: "Turn on Approve everything?",
       body: `Every story will post without a tap. Folders set to ${POSITION_LABELS.manual} still ask, and so do items with a link to add.`,
-      confirm: "Turn on YOLO",
+      confirm: "Turn on Approve everything",
     };
   }
   if (viaWorkspace) {
     return {
-      title: `Let ${folderName} follow the workspace's YOLO?`,
-      body: `The workspace is on YOLO, so every story from ${folderName} will post without a tap. Items with a link to add still ask.`,
+      title: `Let ${folderName} follow Approve everything?`,
+      body: `The workspace is on Approve everything, so every story from ${folderName} will post without a tap. Items with a link to add still ask.`,
       confirm: "Follow the workspace",
     };
   }
   return {
-    title: `Turn on YOLO for ${folderName}?`,
+    title: `Turn on Approve everything for ${folderName}?`,
     body: `Every story from ${folderName} will post without a tap. Items with a link to add still ask.`,
-    confirm: "Turn on YOLO",
+    confirm: "Turn on Approve everything",
   };
 }
 
@@ -146,7 +146,7 @@ export function autoApproveHint(
 ): string {
   return [
     `Each story of this item is approved automatically, even in a folder set to ${POSITION_LABELS.manual}.`,
-    ...(apiPublishing === false ? ["It takes effect once Instagram API posting is on."] : []),
+    ...(apiPublishing === false ? ["It takes effect once Post to Instagram for me is on."] : []),
     ...(item.link_url ? ["This item has a link to add, and items with a link to add still ask."] : []),
   ].join(" ");
 }

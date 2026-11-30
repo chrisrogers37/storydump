@@ -44,7 +44,7 @@ class TestTheOrder:
 
     def test_the_flag_wins_over_a_folder_set_to_manual(self):
         # The position is already resolved: a folder's own `manual` over a
-        # YOLO workspace reaches decide as `manual`.
+        # workspace on Approve everything reaches decide as `manual`.
         assert decide(NOTHING._replace(flagged=True)) == Decision("item")
 
     def test_auto_is_yolo(self):
