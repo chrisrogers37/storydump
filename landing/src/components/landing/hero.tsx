@@ -4,7 +4,7 @@ import { TapDemo } from "@/components/landing/tap-demo"
 export function Hero() {
   return (
     <section aria-labelledby="hero-heading" className="py-14 md:py-20">
-      <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 md:grid-cols-[1.1fr_1fr] md:gap-10 lg:[@media(height<832px)]:items-start">
+      <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 md:grid-cols-[1.1fr_1fr] md:gap-10 lg:[@media(height<832px)]:grid-cols-[1.2fr_1fr] lg:[@media(height<832px)]:items-start">
         <div>
           <p className="flex items-center gap-2 kicker text-ink">
             <span aria-hidden="true" className="size-2 rounded-full bg-tap" />
@@ -18,7 +18,7 @@ export function Hero() {
             Stories, <br />
             on tap<span aria-hidden="true" className="text-tap">.</span>
           </h1>
-          <p className="mt-7 max-w-xl text-lg leading-relaxed text-ink/80">
+          <p className="mt-7 max-w-xl text-lg leading-relaxed text-ink/80 lg:[@media(height<832px)]:max-w-none">
             Storydump picks today’s Story from your content library, gets it
             ready and brings it to your team right on time. Tap{" "}
             <strong className="font-semibold text-ink">Post now</strong> and
