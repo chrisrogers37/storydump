@@ -350,9 +350,10 @@ def test_an_automatic_approval_counts_as_the_first_approval(world):
     transaction on the stream login, which sees its own uncommitted rows
     through the door, and rolled back, so the module's estate is untouched.
 
-    A new person owns a YOLO workspace with an account, its login and a
-    folder, and one story due now. Seeded, they reach stages 1-4 and not 5;
-    served, stage 5 too, and the approval it counted is the system's."""
+    A new person owns a workspace on Approve everything with an account, its
+    login and a folder, and one story due now. Seeded, they reach stages 1-4
+    and not 5; served, stage 5 too, and the approval it counted is the
+    system's."""
 
     async def run():
         async with ingress_engine(world["stream"]) as engine:

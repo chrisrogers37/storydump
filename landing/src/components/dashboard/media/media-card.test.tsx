@@ -349,7 +349,7 @@ describe("Auto-approve: the badge follows the flag", () => {
 });
 
 describe("Auto-approve: the tooltip says when it acts", () => {
-  const OFF = "It takes effect once Instagram API posting is on.";
+  const OFF = "It takes effect once Post to Instagram for me is on.";
   const LINKED = "This item has a link to add, and items with a link to add still ask.";
   const title = (row: MediaRow, apiPublishing: boolean | null) =>
     toggle(card(row, apiPublishing)).props.title;

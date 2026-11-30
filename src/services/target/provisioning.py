@@ -871,9 +871,10 @@ async def pause_media_source(session, *, workspace_id: str, source_id: str) -> b
 
     The folder's approval position goes with the removal: picking it
     again follows the workspace, as any new folder does, so a folder that was
-    on YOLO never comes back on YOLO without someone choosing it again, and
-    the clearing is audited as `set_source_approval`'s changes are. A
-    disconnect's pause keeps it: that folder was never removed."""
+    on Approve everything never comes back on Approve everything without
+    someone choosing it again, and the clearing is audited as
+    `set_source_approval`'s changes are. A disconnect's pause keeps it: that
+    folder was never removed."""
     row = (
         await session.execute(
             text(

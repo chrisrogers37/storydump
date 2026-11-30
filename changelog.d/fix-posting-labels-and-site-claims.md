@@ -1,0 +1,4 @@
+### Changed
+
+- **The posting switch is named Post to Instagram for me, and YOLO is named Approve everything (#20).** Settings › General's switch that lets Storydump post each approved story says so, as do the Approvals card's note on when approvals act, the Auto-approve hint, the answer to Telegram's Auto-approve toggle, and the CLI's refusal, hint and help. The position that approves every story is Approve everything in Settings and its questions, and the Queue's badge, the Telegram card's lines and notes and the CLI name the rule that way.
+- **The site says nothing posts until you say so, and to use a workspace per client (#20).** The home page, two blog posts and the team-approvals page say a story waits for someone on the team or for a rule they set, and the Schedule dialog no longer says nothing posts until someone approves it. The Freelancers card, the evergreen page and the FAQ say each workspace has its own schedule, which its accounts share.

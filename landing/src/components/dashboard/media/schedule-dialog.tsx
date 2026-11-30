@@ -442,8 +442,7 @@ export function ScheduleDialog({
             {phase.kind === "done" ? "Scheduled" : `Schedule ${item?.file_name ?? "this story"}`}
           </DialogTitle>
           <DialogDescription>
-            At the time you pick, it is sent for approval like any other story. Nothing posts
-            until someone approves it.
+            At the time you pick, it is sent for approval like any other story.
           </DialogDescription>
         </DialogHeader>
         {body()}

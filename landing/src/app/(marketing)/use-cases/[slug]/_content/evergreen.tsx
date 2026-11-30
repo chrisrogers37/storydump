@@ -85,8 +85,8 @@ export const evergreen: UseCaseContent = {
       <Section title="Who keeps a deep library">
         <p>
           <UseCaseLink slug="instagram-stories-for-online-stores">Online shops</UseCaseLink>
-          , niche and community pages, creators, and freelancers with a few
-          accounts, each with its own schedule and rotation.
+          , niche and community pages, creators, and freelancers with a
+          workspace per client, each with its own schedule.
         </p>
       </Section>
     </>

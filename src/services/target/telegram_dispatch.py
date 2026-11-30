@@ -307,7 +307,7 @@ _NO_KEYBOARD: dict = {"inline_keyboard": []}
 
 #: What still holds a flagged item back, by `auto_approval.decide`'s block.
 _HELD_BACK = {
-    "api_off": " (once Instagram API posting is on)",
+    "api_off": " (once Post to Instagram for me is on)",
     "no_login": " (once Instagram is connected for this account)",
     "link": " (items with a link to add still ask)",
 }

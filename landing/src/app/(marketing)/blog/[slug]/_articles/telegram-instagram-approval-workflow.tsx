@@ -80,7 +80,7 @@ export function TelegramInstagramApproval() {
           happened, who tapped and when, so nobody posts it twice.
         </li>
       </ol>
-      <p>Nothing posts without a tap.</p>
+      <p>Nothing posts until you say so.</p>
 
       <h2>Setting it up</h2>
       <p>

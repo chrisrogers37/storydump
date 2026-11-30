@@ -318,7 +318,7 @@ describe("the wire spellings are the vocabulary's", () => {
     expect([...APPROVAL_POSITIONS]).toEqual(tuple("APPROVAL_POSITIONS"));
   });
   it("the rules that approve a story, and the name each goes by", () => {
-    // The Queue's "Approved by YOLO" is the card's and the CLI's: a drift
+    // The Queue's "Approved by Approve everything" is the card's and the CLI's: a drift
     // would name one approval two ways.
     expect([...APPROVAL_RULES]).toEqual(tuple("APPROVAL_RULES"));
     expect(RULE_LABELS).toEqual(mapping("RULE_LABELS"));

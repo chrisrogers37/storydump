@@ -546,7 +546,7 @@ def test_story_human_has_sections(tmp_path):
 @pytest.mark.parametrize(
     "rule, shown",
     [
-        ("auto", "YOLO"),
+        ("auto", "Approve everything"),
         ("item", "Auto-approve"),
         ("returning", "Returning items"),
         (None, "person"),
@@ -662,7 +662,11 @@ def test_story_null_rule_needs_user_approval_transition(tmp_path, audit):
 
 @pytest.mark.parametrize(
     "rule, shown",
-    [("auto", "YOLO"), ("item", "Auto-approve"), ("returning", "Returning items")],
+    [
+        ("auto", "Approve everything"),
+        ("item", "Auto-approve"),
+        ("returning", "Returning items"),
+    ],
 )
 def test_story_automatic_approval_without_audit(tmp_path, rule, shown):
     story = story_row(WS_A, approval_rule=rule)

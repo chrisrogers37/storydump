@@ -155,9 +155,10 @@ class TestSetSourceApproval:
         assert _position_of(world, theirs["src"]) is None
 
     def test_a_removed_folder_loses_its_position_and_takes_no_new_one(self, world):
-        """A folder on YOLO, removed and picked again
-        months later, would come back on YOLO with nobody asked. Its position
-        goes with the removal, and a stale page cannot set one on it."""
+        """A folder on Approve everything, removed and picked again
+        months later, would come back on Approve everything with nobody asked.
+        Its position goes with the removal, and a stale page cannot set one on
+        it."""
         w = _workspace(world, "src-removed")
         run(world, w, "set_source_approval", source_id=w["src"], approval_mode="auto")
 

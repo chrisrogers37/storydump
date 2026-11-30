@@ -16,8 +16,8 @@ const promises: { icon: typeof HardDrive; title: string; text: string; href?: st
   },
   {
     icon: MousePointerClick,
-    title: "Nothing posts without a tap",
-    text: "Every Story waits for someone on your team.",
+    title: "Nothing posts until you say so",
+    text: "Each Story waits for your team, or for a rule you set.",
   },
   {
     icon: ScrollText,

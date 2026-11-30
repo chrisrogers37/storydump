@@ -62,10 +62,10 @@ export const teamApprovals: UseCaseContent = {
         </p>
       </Section>
 
-      <Section title="Nothing posts without a tap">
+      <Section title="Nothing posts until you say so">
         <p>
-          Every Story waits for someone on your team, and every tap is on the
-          record: who did what, and when.
+          Every Story waits for someone on your team, or for a rule you set.
+          Every tap is on the record: who did what, and when.
         </p>
       </Section>
 

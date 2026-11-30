@@ -696,7 +696,7 @@ describe("a folder's own approval position — set_source_approval (#1477)", () 
     ).toBe(true);
   });
 
-  it("keys on the submission, so YOLO, then the default, then YOLO again are three acts", () => {
+  it("keys on the submission, so Approve everything, then the default, then Approve everything again are three acts", () => {
     const first = parseCommand("set_source_approval", { submission_id: UUID, source_id: UUID2, approval_mode: "auto" });
     const third = parseCommand("set_source_approval", { submission_id: UUID2, source_id: UUID2, approval_mode: "auto" });
     if (!first.ok || !third.ok) throw new Error("expected both ok");

@@ -1566,10 +1566,10 @@ async def set_item_auto_approve(session, command: Command) -> CommandResult:
 
 async def set_source_approval(session, command: Command) -> CommandResult:
     """A folder's own approval position: `manual` (ask every
-    time), `returning`, `auto` (YOLO), or None for the workspace's. The serve
-    step reads the folder's position over the workspace's
-    (`auto_approval.decide`), from the next serve on; it decides no card
-    already waiting.
+    time), `returning`, `auto` (Approve everything), or None for the
+    workspace's. The serve step reads the folder's position over the
+    workspace's (`auto_approval.decide`), from the next serve on; it decides
+    no card already waiting.
 
     The value is checked here, by name, and `ck_source_approval_mode` (approval rules)
     bounds it again. One UPDATE of the workspace's own CONNECTED source, with

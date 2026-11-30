@@ -173,7 +173,11 @@ class TestARepeatTapNamesTheMechanism:
 
     @pytest.mark.parametrize(
         "by, rule, named",
-        [(None, "auto", "YOLO"), ("Sam", "auto", "Sam"), ("Sam", None, "Sam")],
+        [
+            (None, "auto", "Approve everything"),
+            ("Sam", "auto", "Sam"),
+            ("Sam", None, "Sam"),
+        ],
     )
     async def test_the_answer_names_the_rule_only_when_no_person_moved_it(
         self, world, by, rule, named

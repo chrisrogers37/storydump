@@ -56,7 +56,8 @@ import { cn } from "@/lib/utils";
  * permanent, as Reject is, so its button is not red.
  *
  * A story a rule approved (#1477) says which, beside its badge: "Approved by
- * YOLO". It adds no lever; the item's Auto-approve is set in the library.
+ * Approve everything". It adds no lever; the item's Auto-approve is set in
+ * the library.
  *
  * A repeating story (#485) says how it repeats. Edit series… is Reschedule…
  * with its rule; Stop repeating asks first; and its Cancel asks which it

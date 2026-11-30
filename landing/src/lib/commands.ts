@@ -473,8 +473,9 @@ export const COMMAND_SPECS: Record<string, CommandSpec> = {
    * forwarded explicitly, as `set_item_link`'s clear is: a missing key is a
    * mistake, never Workspace default.
    *
-   * Keyed per submission: YOLO, then Workspace default, then YOLO again are
-   * three acts, and a folder key would replay the first as the third.
+   * Keyed per submission: Approve everything, then Workspace default, then
+   * Approve everything again are three acts, and a folder key would replay
+   * the first as the third.
    */
   set_source_approval: submissionCommand((raw) => {
     if (!isUuid(raw.source_id)) {

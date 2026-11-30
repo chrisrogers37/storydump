@@ -307,7 +307,7 @@ approve = _story_verb(
     "approve",
     """Approve a story: it posts through the Instagram API at its slot.
 
-    Refused with `manual_mode` where Instagram API posting is off for the
+    Refused with `manual_mode` where Post to Instagram for me is off for the
     workspace, and `not_connected` where no Instagram account is connected.
 
     \b

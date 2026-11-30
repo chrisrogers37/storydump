@@ -292,7 +292,7 @@ describe("the by-line of a story a rule approved (#1477)", () => {
   it("names each rule as the card does, from the one label map", () => {
     // Literal, on purpose: rebuilding the phrase from RULE_LABELS would agree
     // with a drift in it. `wire-contract.test.ts` pins the map to the API's.
-    expect(approvedBy({ approval_rule: "auto" })).toBe("Approved by YOLO");
+    expect(approvedBy({ approval_rule: "auto" })).toBe("Approved by Approve everything");
     expect(approvedBy({ approval_rule: "item" })).toBe("Approved by Auto-approve");
     expect(approvedBy({ approval_rule: "returning" })).toBe("Approved by Returning items");
   });

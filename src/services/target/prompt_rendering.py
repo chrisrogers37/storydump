@@ -138,7 +138,7 @@ def outcome_word(state: str, published_via: Optional[str] = None) -> str:
 SETTLED_CARD_STATES = ("approved", "publishing", "publishing_ambiguous", "posted")
 
 #: The lines that name the rule that approved a story where no person's name
-#: stands ("✅ Posted by YOLO"): the settled states' lines, and
+#: stands ("✅ Posted by Approve everything"): the settled states' lines, and
 #: `dry_run`, the pipeline's word for a posted dry run. A failed, review,
 #: expired or cancelled line never names it — a rule caused none of those.
 RULE_LINE_STATES = (*SETTLED_CARD_STATES, "dry_run")

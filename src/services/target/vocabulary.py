@@ -122,19 +122,19 @@ INTENT_ORIGINS: tuple[str, ...] = ("cadence", "planned")
 
 #: An approval position (``ck_ws_approval_mode`` and ``ck_source_approval_mode``):
 #: ``manual`` asks every time, ``returning`` approves an item that has posted
-#: through the API before, and ``auto`` (YOLO) approves every story. A folder's
-#: own position is one of these, or NULL for the workspace's.
+#: through the API before, and ``auto`` (Approve everything) approves every
+#: story. A folder's own position is one of these, or NULL for the workspace's.
 APPROVAL_POSITIONS: tuple[str, ...] = ("manual", "returning", "auto")
 
 #: The rule that approved a story (``ck_intent_approval_rule``); NULL when a
-#: person did. ``auto`` is YOLO, ``item`` the item's flag, ``returning`` an item
-#: posted through the API before.
+#: person did. ``auto`` is Approve everything, ``item`` the item's flag,
+#: ``returning`` an item posted through the API before.
 APPROVAL_RULES: tuple[str, ...] = ("auto", "item", "returning")
 
-#: How each rule is named where a person's name would stand ("Approved by YOLO"):
-#: the one spelling for the card, the Queue and the CLI.
+#: How each rule is named where a person's name would stand ("Approved by
+#: Approve everything"): the one spelling for the card, the Queue and the CLI.
 RULE_LABELS: Mapping[str, str] = {
-    "auto": "YOLO",
+    "auto": "Approve everything",
     "item": "Auto-approve",
     "returning": "Returning items",
 }
@@ -561,7 +561,7 @@ REASON_SENTENCES: Mapping[str, str] = {
     "illegal_transition": "the story is not in a state this command applies to",
     "not_found": "no such story in this workspace",
     "manual_mode": (
-        "Instagram API posting is off for this workspace — turn it on in"
+        "Post to Instagram for me is off for this workspace: turn it on in"
         " Settings, or approve on the web"
     ),
     "cancelling": "the story is being cancelled",

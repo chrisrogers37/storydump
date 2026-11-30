@@ -649,7 +649,10 @@ class TestTheConfigureMenu:
         "facts, tail",
         [
             ({}, "posts without a tap"),
-            ({"api_publishing_enabled": False}, "(once Instagram API posting is on)"),
+            (
+                {"api_publishing_enabled": False},
+                "(once Post to Instagram for me is on)",
+            ),
             (
                 {"has_login": False},
                 "(once Instagram is connected for this account)",
@@ -659,7 +662,7 @@ class TestTheConfigureMenu:
             # The first block the serve step names, as a waiting card's note.
             (
                 {"api_publishing_enabled": False, "has_link": True},
-                "(once Instagram API posting is on)",
+                "(once Post to Instagram for me is on)",
             ),
             # This story's pending cancel is no next serve's business, and
             # hides none of the next serve's blocks.
@@ -1336,10 +1339,13 @@ def test_a_repeat_tap_hears_the_cards_own_line():
         {
             "state": "posted",
             "settled_by": None,
-            "outcome_text": "✅ Posted by YOLO · 2026-10-12 14:01 UTC",
+            "outcome_text": "✅ Posted by Approve everything · 2026-10-12 14:01 UTC",
         },
     )
-    assert _answered_text(r) == "Already: ✅ Posted by YOLO · 2026-10-12 14:01 UTC"
+    assert (
+        _answered_text(r)
+        == "Already: ✅ Posted by Approve everything · 2026-10-12 14:01 UTC"
+    )
 
 
 class TestATapIsCheap:

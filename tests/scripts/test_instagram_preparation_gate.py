@@ -1899,9 +1899,9 @@ async def test_posted_rule_past_posts_card_sends_text_outcome_without_selected_f
         assert (
             "media" not in card and "caption" not in card and "reply_markup" not in card
         )
-        assert ("Dry run" if via == "dry_run" else "Posted by YOLO") in card[
-            "outcome_text"
-        ]
+        assert (
+            "Dry run" if via == "dry_run" else "Posted by Approve everything"
+        ) in card["outcome_text"]
     sent = []
 
     async def no_fetch(media):

@@ -807,7 +807,9 @@ class TestTheLinesNameTheRule:
         meta = StubMetaAdapter(ready_after_polls=1)
         outcome = _run(run_publish_pipeline(job, **_deps(pipe_db, meta, FakeTransit())))
         assert outcome == POSTED
-        assert _card_line(pipe_db, intent).startswith("✅ Posted by YOLO · ")
+        assert _card_line(pipe_db, intent).startswith(
+            "✅ Posted by Approve everything · "
+        )
 
     def test_a_dry_runs_line_names_the_rule(self, pipe_db):
         from src.services.target.publish_pipeline import POSTED_DRY_RUN
