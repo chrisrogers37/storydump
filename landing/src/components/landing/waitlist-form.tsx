@@ -1,10 +1,11 @@
 "use client"
 
-import { useRef, useState, useSyncExternalStore } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import { trackEvent } from "@/lib/analytics"
+import { joinPress } from "@/lib/email-typo"
 import { waitlistRefusal } from "@/lib/waitlist-refusal"
 import { type UtmKey, utmFrom } from "@/lib/utm"
 
@@ -73,19 +74,36 @@ export function WaitlistForm({
   const [message, setMessage] = useState("")
   // "Waitlist Start" counts each form once per page view, on its first focus.
   const started = useRef(false)
+  // A likely typo in the domain, shown on the first Join: the address it was
+  // shown for, and the address it suggests.
+  const [suggestion, setSuggestion] = useState<{ for: string; address: string } | null>(null)
+  // The address this page signed up, kept in its memory only: the browser
+  // stores no more than that it signed up.
+  const [signedUpAs, setSignedUpAs] = useState<string | null>(null)
+  const input = useRef<HTMLInputElement>(null)
+  // Set by Wrong address?: the form comes back with the address selected.
+  const selectOnReturn = useRef(false)
   const registered = useSyncExternalStore(
     subscribeToStorage,
     readRegistered,
     () => false
   )
   // A browser that signed up before shows "already on the list" until this
-  // visit submits something of its own.
-  const seenBefore = status === "idle" && registered
+  // visit submits something of its own. After a signup on this page, Wrong
+  // address? brings the form back.
+  const seenBefore = status === "idle" && registered && signedUpAs === null
   const shownStatus: FormStatus = seenBefore ? "duplicate" : status
   const shownMessage = seenBefore ? "You're already on the list!" : message
   // Header links and the blog's call to action point at #waitlist: the hero's
   // form. The closing section's form takes its own id so the page has one.
   const anchorId = variant === "hero" ? "waitlist" : "waitlist-footer"
+
+  useEffect(() => {
+    if (!selectOnReturn.current || !input.current) return
+    selectOnReturn.current = false
+    input.current.focus()
+    input.current.select()
+  }, [status])
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -97,6 +115,14 @@ export function WaitlistForm({
       return
     }
 
+    // The first Join on an address with a likely typo shows the suggestion
+    // and sends nothing; Join again on the same address sends it as typed.
+    const press = joinPress(email, suggestion?.for ?? null)
+    if (!press.send) {
+      setSuggestion({ for: email, address: press.suggestion })
+      return
+    }
+    setSuggestion(null)
     setStatus("submitting")
     const utm = getUtmParams()
 
@@ -112,6 +138,7 @@ export function WaitlistForm({
       if (data.status === "success") {
         setStatus("success")
         setMessage(data.message)
+        setSignedUpAs(email)
         trackEvent("Waitlist Signup", { variant, ...utm })
         markRegistered()
       } else {
@@ -146,6 +173,21 @@ export function WaitlistForm({
           We’re inviting people in small batches as spots open, and we’ll
           email you when yours is ready.
         </p>
+        {shownStatus === "success" && signedUpAs && (
+          <p className="mt-3 text-sm text-ink/80">
+            Signed up as <span className="break-words font-medium text-ink">{signedUpAs}</span>.{" "}
+            <button
+              type="button"
+              onClick={() => {
+                selectOnReturn.current = true
+                setStatus("idle")
+              }}
+              className="font-medium text-ink underline underline-offset-4"
+            >
+              Wrong address?
+            </button>
+          </p>
+        )}
       </div>
     )
   }
@@ -161,6 +203,7 @@ export function WaitlistForm({
           Email address
         </label>
         <Input
+          ref={input}
           id={`waitlist-email-${variant}`}
           type="email"
           placeholder="you@example.com"
@@ -172,6 +215,7 @@ export function WaitlistForm({
           }}
           onChange={(e) => {
             setEmail(e.target.value)
+            setSuggestion(null)
             if (status === "error" || status === "busy") setStatus("idle")
           }}
           disabled={status === "submitting"}
@@ -180,7 +224,9 @@ export function WaitlistForm({
           aria-describedby={
             status === "error" || status === "busy"
               ? `waitlist-error-${variant}`
-              : undefined
+              : suggestion
+                ? `waitlist-suggestion-${variant}`
+                : undefined
           }
           required
         />
@@ -205,6 +251,30 @@ export function WaitlistForm({
           role="alert"
         >
           {message}
+        </p>
+      )}
+      {suggestion && (
+        <p
+          id={`waitlist-suggestion-${variant}`}
+          className={cn(
+            "mt-2 text-sm text-balance text-ink/80",
+            variant === "footer" && "inline-block rounded-lg bg-white px-3 py-1.5"
+          )}
+          role="alert"
+        >
+          Did you mean{" "}
+          <button
+            type="button"
+            onClick={() => {
+              setEmail(suggestion.address)
+              setSuggestion(null)
+              input.current?.focus()
+            }}
+            className="break-words font-medium text-ink underline underline-offset-4"
+          >
+            {suggestion.address}
+          </button>
+          ?
         </p>
       )}
     </form>

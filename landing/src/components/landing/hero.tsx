@@ -4,7 +4,7 @@ import { TapDemo } from "@/components/landing/tap-demo"
 export function Hero() {
   return (
     <section aria-labelledby="hero-heading" className="py-14 md:py-20">
-      <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 md:grid-cols-[1.1fr_1fr] md:gap-10">
+      <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 md:grid-cols-[1.1fr_1fr] md:gap-10 lg:[@media(height<832px)]:items-start">
         <div>
           <p className="flex items-center gap-2 kicker text-ink">
             <span aria-hidden="true" className="size-2 rounded-full bg-tap" />
@@ -12,7 +12,7 @@ export function Hero() {
           </p>
           <h1
             id="hero-heading"
-            className="mt-5 font-display text-6xl font-extrabold leading-[0.9] tracking-[-0.04em] text-ink sm:text-7xl lg:text-[7.25rem] xl:text-[7.75rem]"
+            className="mt-5 font-display text-6xl font-extrabold leading-[0.9] tracking-[-0.04em] text-ink sm:text-7xl lg:text-[7.25rem] xl:text-[7.75rem] lg:[@media(height<832px)]:text-[6.5rem]"
           >
             Instagram <br />
             Stories, <br />

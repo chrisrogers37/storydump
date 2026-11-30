@@ -74,9 +74,8 @@ export function signoutNotice(code: string | null | undefined): string | null {
   return pick(SIGNOUT_NOTICES, code);
 }
 
-/** The line under the card. */
-export const NEW_HERE: Linked = {
-  lead: `New here? ${siteConfig.name} is invite-only for now. `,
-  link: "Join the waitlist",
-  tail: ".",
+/** The line under the card, and the button to the waitlist under it. */
+export const NEW_HERE = {
+  line: `New here? ${siteConfig.name} is invite-only for now.`,
+  button: "Join the waitlist",
 };

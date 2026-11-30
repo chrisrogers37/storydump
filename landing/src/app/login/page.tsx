@@ -8,6 +8,7 @@ import { Wordmark } from "@/design/brand";
 import { Screen } from "@/design/screen";
 import { PageHeader } from "@/design/page-header";
 import { Card } from "@/components/ui/card";
+import { buttonVariants } from "@/components/ui/button";
 import { NEW_HERE, WAITLIST_HREF } from "./content";
 import { LoginNotice } from "./login-notice";
 
@@ -65,16 +66,12 @@ export default function LoginPage() {
         <GoogleLoginButton />
       </Card>
 
-      <p className="text-center text-xs text-muted-foreground">
-        {NEW_HERE.lead}
-        <Link
-          href={WAITLIST_HREF}
-          className="underline underline-offset-4 transition-colors hover:text-foreground"
-        >
-          {NEW_HERE.link}
+      <div className="flex flex-col items-center gap-3">
+        <p className="text-center text-xs text-muted-foreground">{NEW_HERE.line}</p>
+        <Link href={WAITLIST_HREF} className={buttonVariants({ variant: "outline", size: "xl" })}>
+          {NEW_HERE.button}
         </Link>
-        {NEW_HERE.tail}
-      </p>
+      </div>
     </Screen>
   );
 }
