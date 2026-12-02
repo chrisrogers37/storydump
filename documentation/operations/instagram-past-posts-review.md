@@ -220,7 +220,10 @@ works that has not been walked on a real account.
 
 **Register the deauthorize and data-deletion callback URLs**
 ([`meta-callback-endpoints.md`](meta-callback-endpoints.md)), and note which Meta app
-they are registered under.
+they are registered under. Before relying on automated deauthorization, use a
+consented test account on the registered app to verify that the same-token
+`/me.id` equals the signed callback's `user_id`. Record only the app type and
+the equality result. A local test cannot establish what the provider sends.
 
 ## 5. The key ring
 

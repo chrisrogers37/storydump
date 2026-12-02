@@ -69,6 +69,8 @@ from src.config.defaults import DEFAULT_SKIP_TTL_DAYS
 from src.config.settings import settings
 from src.services.target import (
     _dbapi,
+    credential_removal,
+    oauth_states,
     past_posts_lifecycle,
     audit,
     google_drive_oauth,
@@ -1875,11 +1877,11 @@ async def disconnect_account(session, command: Command) -> CommandResult:
     revoked = (
         await session.execute(
             text(
-                "UPDATE oauth_credentials SET state = 'revoked'"
+                "UPDATE oauth_credentials AS c SET state = 'revoked'"
                 " WHERE "
                 + google_drive_oauth.WORKSPACE_GRANT_WHERE
                 + "   AND state <> 'revoked'"
-                " RETURNING id"
+                f" RETURNING id, {oauth_states.CIPHERTEXT_DIGEST_SQL}"
             ),
             {"ws": command.workspace_id, "provider": google_drive_oauth.PROVIDER},
         )
@@ -1901,14 +1903,11 @@ async def disconnect_account(session, command: Command) -> CommandResult:
     # spend a provider call to learn that. `unless_pending` covers the racing
     # case.
     if revoked is not None:
-        await jobs.enqueue(
+        await credential_removal.enqueue_google_revoke(
             session,
-            kind="revoke_workspace_credentials",
             workspace_id=command.workspace_id,
-            lane="bulk",
-            serialization_key=f"revoke:{revoked[0]}",
-            payload={"v": 1, "credential_id": str(revoked[0])},
-            unless_pending=True,
+            credential_id=str(revoked[0]),
+            digest=revoked[1],
         )
     return CommandResult(
         "executed",

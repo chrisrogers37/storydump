@@ -250,8 +250,8 @@ def test_the_invitations_addressed_to_the_removed_person_are_revoked_too(world):
     address, tg = "Removed.Admin@example.com", 424242
     execute(
         world["owner_dsn"],
-        "UPDATE users SET primary_email = %s WHERE id = %s",
-        (address, world["admin"]),
+        "UPDATE users SET primary_email = %s, email_verified_for = %s, email_verified_until = 'infinity' WHERE id = %s",
+        (address, address, world["admin"]),
     )
     execute(
         world["owner_dsn"],

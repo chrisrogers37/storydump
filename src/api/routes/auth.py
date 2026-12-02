@@ -11,7 +11,7 @@ for an arbitrary user — the reason this lives here and not on the front end.
 
 `POST /auth/google/claim` is the same start for a waitlist admission's claim
 link (signup admission functions): the site's claim page form-posts the link's token,
-and the token waits in the `sd_claim` cookie for the callback, so it is never
+and the token waits in the `__Host-sd_claim` cookie for the callback, so it is never
 in a URL the API receives. At the callback, a new account the sign-up gate
 refuses spends the claim, in one savepoint with the user it creates; any other
 sign-in does not ask it, and every answer deletes the cookie. An account
@@ -63,11 +63,10 @@ sign-in-shaped by default and needs to know which leg it renders for.
 `POST /api/v1/workspaces/{ws}/accounts/{id}/connect`: the same
 shape as the Drive leg on the path the Meta app has registered, so the app
 needs no console change. The admin check runs again at the callback,
-inside the write transaction. Where the past-posts source is live it also applies the
-history choice the state recorded and lands on Settings with the applied
-result's id (`connect_choice`), and records the verified Meta
-identity the exchange proved (`identity_mappings`): an exchange that
-proved none refuses the whole landing as ``history_setup_failed``.
+inside the write transaction. Every connection records the verified Meta identity
+of the exchange (`identity_mappings`). Missing identity proof refuses the whole
+landing as ``exchange_failed``. A live past-posts source also applies the history
+choice and returns the applied result's id (`connect_choice`).
 """
 
 from __future__ import annotations
@@ -84,10 +83,10 @@ from starlette.requests import ClientDisconnect
 from src.api import google_client, instagram_client
 from src.api import principal as principal_mod
 from src.api.principal import (
+    bounded_body,
     clear_session_cookie,
     preauth_guard,
     presented_token,
-    require_deliverable_session,
     require_engine,
     require_same_origin,
     set_session_cookie,
@@ -104,9 +103,9 @@ from src.services.target import (
     identity_mappings,
     ig_login_oauth,
     media_sync,
-    meta_callbacks,
     provisioning,
     sessions,
+    signin_mailbox,
     signup_admissions,
     tenant_resolution,
 )
@@ -123,24 +122,26 @@ from src.services.target.oauth_states import (
     new_state,
 )
 from src.services.target.unit_of_work import unit_of_work
+from src.services.target.webhook_ingress import verify_secret_token
 from src.utils.datetime_utils import utcnow
 from src.utils.logger import logger
 
 router = APIRouter(tags=["auth"])
 
 #: The CSRF double-submit cookie for the anonymous sign-in state.
-#: Scoped to the sign-in path so it rides along to the callback and nowhere
-#: else; Lax is what lets a top-level navigation back from Google carry it.
-NONCE_COOKIE = "sd_oauth_nonce"
-NONCE_COOKIE_PATH = "/auth/google"
+#: Lax lets a top-level navigation back from Google carry it. The relay
+#: forwards this host-only cookie exclusively to the sign-in callback.
+NONCE_COOKIE = "__Host-sd_oauth_nonce"
 
 #: A claim link's token on its way to the sign-in callback (signup admission functions),
 #: set by `POST /auth/google/claim` with the nonce's path and lifetime.
 #: A cookie and never a query string, so the token rests in no access log the
 #: API writes.
-CLAIM_COOKIE = "sd_claim"
+CLAIM_COOKIE = "__Host-sd_claim"
 #: The claim start's form, bounded before anything else: one field is the
 #: claim, and a token is at most 256 characters.
+MAILBOX_COOKIE = "__Host-sd_mailbox"
+INVITE_MARKER_COOKIE = "__Host-storydump_invite"
 CLAIM_MAX_FIELDS = 4
 CLAIM_MAX_PART_BYTES = 1024
 
@@ -194,6 +195,17 @@ def _landing(path: str = "/welcome") -> str:
     return f"{origin}{path}" if origin else "/"
 
 
+async def _signin_guard(conn, request: Request) -> None:
+    """Attribute a relayed visitor only after authenticating the sending site."""
+    client = None
+    secret = (settings.AUTH_RELAY_SECRET or "").strip()
+    if secret and verify_secret_token(
+        request.headers.get("x-auth-relay-secret"), secret
+    ):
+        client = principal_mod.address_key(request.headers.get("x-auth-visitor-ip"))
+    await preauth_guard(conn, request, detail=SIGNIN_LIMITED, client=client)
+
+
 async def _consume_callback(
     request: Request,
     *,
@@ -234,7 +246,7 @@ async def _consume_callback(
         logger.info("%s: the callback carried no state or no code", label)
         return _fail("missing_params", flow=flow)
     async with engine.begin() as conn:
-        await preauth_guard(conn, request, detail=SIGNIN_LIMITED)
+        await _signin_guard(conn, request)
         try:
             row = await consume_state(
                 conn,
@@ -260,34 +272,35 @@ async def _consume_callback(
     return row
 
 
-def _set_signin_cookie(response: Response, name: str, value: str) -> None:
-    """A cookie the sign-in callback reads, the nonce or a claim's token: on
-    the sign-in path for the state's lifetime, HttpOnly, Secure as the session
-    cookie is, and Lax."""
+def _set_signin_cookie(
+    response: Response, name: str, value: str, *, max_age: int = STATE_TTL_SECONDS
+) -> None:
+    """A host-prefixed sign-in credential with the one-shot state's lifetime."""
     response.set_cookie(
         name,
         value,
-        max_age=STATE_TTL_SECONDS,
+        max_age=max_age,
         httponly=True,
-        secure=settings.SESSION_COOKIE_SECURE,
+        secure=True,
         samesite="lax",
-        path=NONCE_COOKIE_PATH,
+        path="/",
     )
 
 
-def _clear_claim_cookie(response: Response) -> None:
-    """Delete the claim's cookie on the name and path it was set with, which
-    is what the browser matches; the other attributes repeat the set's."""
+def _clear_signin_cookie(response: Response, name: str) -> None:
+    """Expire a sign-in credential with the same host-only attributes."""
     response.delete_cookie(
-        CLAIM_COOKIE,
-        path=NONCE_COOKIE_PATH,
-        secure=settings.SESSION_COOKIE_SECURE,
+        name,
+        path="/",
+        secure=True,
         httponly=True,
         samesite="lax",
     )
 
 
-async def _start_signin(request: Request, *, status_code: int) -> Response:
+async def _start_signin(
+    request: Request, *, status_code: int, verify: str | None
+) -> Response:
     """The start both sign-in routes share: the pre-auth debit and an
     anonymous `signin` state in one transaction, then the redirect to Google
     with the state, sent as *status_code*, carrying the CSRF cookie the
@@ -295,11 +308,12 @@ async def _start_signin(request: Request, *, status_code: int) -> Response:
     client_id, _, redirect_uri = google_client.configured(
         google_client.SIGNIN_CALLBACK_PATH
     )
-    require_deliverable_session()
     engine = require_engine(request)
     cookie_nonce = new_state()
+    if verify == "mailbox":
+        cookie_nonce = "verify-" + cookie_nonce
     async with engine.begin() as conn:
-        await preauth_guard(conn, request, detail=SIGNIN_LIMITED)
+        await _signin_guard(conn, request)
         state = await issue_state(
             conn,
             purpose="signin",
@@ -313,16 +327,19 @@ async def _start_signin(request: Request, *, status_code: int) -> Response:
         status_code=status_code,
     )
     _set_signin_cookie(response, NONCE_COOKIE, cookie_nonce)
+    _clear_signin_cookie(response, MAILBOX_COOKIE)
     return response
 
 
 @router.get("/google")
-async def google_signin(request: Request) -> Response:
-    return await _start_signin(request, status_code=302)
+async def google_signin(request: Request, verify: str | None = None) -> Response:
+    response = await _start_signin(request, status_code=302, verify=verify)
+    _clear_signin_cookie(response, CLAIM_COOKIE)
+    return response
 
 
 @router.post("/google/claim")
-async def google_claim(request: Request) -> Response:
+async def google_claim(request: Request, verify: str | None = None) -> Response:
     """Sign in through a claim link (signup admission functions). The site's claim
     page form-posts the link's token as ``claim``. A token of no claim's shape
     lands on `/login?error=claim_refused`; any other starts the sign-in as
@@ -344,7 +361,7 @@ async def google_claim(request: Request) -> Response:
         return _refuse("/login", "error", "claim_refused")
     if not signup_admissions.wellformed(claim):
         return _refuse("/login", "error", "claim_refused")
-    response = await _start_signin(request, status_code=303)
+    response = await _start_signin(request, status_code=303, verify=verify)
     _set_signin_cookie(response, CLAIM_COOKIE, claim)
     return response
 
@@ -359,7 +376,8 @@ async def google_callback(
     response = await _signin_callback(request, state=state, code=code, error=error)
     # A claim rides one callback, whatever it answers, so a refused claim
     # never rides a later sign-in.
-    _clear_claim_cookie(response)
+    _clear_signin_cookie(response, CLAIM_COOKIE)
+    _clear_signin_cookie(response, NONCE_COOKIE)
     return response
 
 
@@ -404,36 +422,144 @@ async def _signin_callback(
         )
     except StorydumpError as exc:
         # The message names the refusal; the token itself is never logged.
-        logger.warning("google sign-in: exchange refused: %s", exc)
+        logger.warning("google sign-in: exchange refused (%s)", type(exc).__name__)
         return _fail("exchange_failed")
 
     claim = request.cookies.get(CLAIM_COOKIE)
-    engine = require_engine(request)
-    # A refusal below returns inside this transaction, which commits what it
-    # holds: a claim is spent only in `_signed_in_user`'s savepoint, beside
-    # the user it creates.
-    async with engine.begin() as conn:
-        try:
-            user_id = await _signed_in_user(conn, who, claim=claim)
-        except identity.SignupNotAdmitted:
-            logger.info("google sign-in: a new account was not admitted")
-            # Sign-up is gated (`fn_signup_admitted`): /login says so and points at the waitlist.
-            return _refuse("/login", "error", "not_admitted")
-        except identity.IdentityCollision:
-            return _fail("identity_collision")
-        if user_id is None:
-            logger.info("google sign-in: a new account's claim was refused")
-            return _refuse("/login", "error", "claim_refused")
-        value = await sessions.issue(conn, user_id=user_id)
+    if not signup_admissions.wellformed(claim):
+        claim = None
+    if not who.email or who.email_authoritative:
+        async with require_engine(request).begin() as conn:
+            return await _finish_signin(conn, who, claim=claim)
 
-    response = RedirectResponse(_landing(), status_code=302)
-    set_session_cookie(response, value)
-    response.delete_cookie(NONCE_COOKIE, path=NONCE_COOKIE_PATH)
+    # Existing subjects retain their accounts and memberships even when they
+    # cannot receive email. Only continuing an invitation or explicitly
+    # asking to verify requires proof on these sign-ins.
+    verify = request.cookies.get(NONCE_COOKIE, "").startswith("verify-") or bool(
+        request.cookies.get(INVITE_MARKER_COOKIE)
+    )
+    sender = getattr(request.app.state, "email", None)
+    engine = require_engine(request)
+    async with engine.begin() as conn:
+        user_id = await _subject_only_user(conn, who, claim, allow_signup=not verify)
+        if user_id is not None and (
+            not verify
+            or await identity.has_email_proof(conn, user_id=user_id, email=who.email)
+        ):
+            return await _signin_session(conn, user_id)
+        challenge = (
+            None
+            if sender is None
+            else await signin_mailbox.prepare(conn, state=state, who=who, claim=claim)
+        )
+    if challenge is not None:
+        try:
+            await sender.send(
+                to=who.email,
+                subject="Your Storydump sign-in code",
+                body=f"Enter {challenge.code} in the browser where you started signing in. "
+                "The code expires in 10 minutes. If you did not start this sign-in, ignore this email.",
+            )
+        except Exception:
+            # A provider error can contain the recipient or message body.
+            logger.warning("google sign-in: mailbox verification email delivery failed")
+        else:
+            response = RedirectResponse(_landing("/login/mailbox"), status_code=302)
+            _set_signin_cookie(
+                response,
+                MAILBOX_COOKIE,
+                challenge.cookie,
+                max_age=signin_mailbox.TTL_SECONDS,
+            )
+            return response
+    if verify and (user_id is not None or claim or settings.TARGET_SIGNUP_OPEN):
+        # Delivery failed. Recheck the subject or independent signup right and
+        # give the person their session while the invitation remains pending.
+        async with engine.begin() as conn:
+            user_id = await _subject_only_user(conn, who, claim, allow_signup=True)
+            if user_id is not None:
+                return await _signin_session(
+                    conn, user_id, path="/login/mailbox?error=unavailable"
+                )
+    return _fail("mailbox_unavailable")
+
+
+async def _subject_only_user(conn, who, claim, *, allow_signup: bool) -> str | None:
+    """A third-party address can revoke old proof but grants no signup rights here."""
+    fields = dict(
+        sub=who.sub, email=None, observed_email=who.email, display_name=who.display_name
+    )
+    try:
+        return await identity.upsert_google_identity(
+            conn, **fields, signup_open=allow_signup and settings.TARGET_SIGNUP_OPEN
+        )
+    except identity.SignupNotAdmitted:
+        if not allow_signup or not claim:
+            return None
+    # The lookup above holds the subject lock until this transaction ends.
+    async with conn.begin_nested():
+        if await signup_admissions.claim(conn, token=claim):
+            return await identity.upsert_google_identity(
+                conn, **fields, signup_open=True
+            )
+    return None
+
+
+@router.post("/google/mailbox")
+async def google_mailbox(request: Request) -> Response:
+    require_same_origin(request)
+    # The relay sends a single form field. Bound the wire body too: multipart's
+    # field limits do not apply to application/x-www-form-urlencoded.
+    body = await bounded_body(request, 64)
+    if (
+        body is None
+        or len(body) != 13
+        or not body.startswith(b"code=")
+        or not body[5:].isdigit()
+    ):
+        return _refuse("/login/mailbox", "error", "code")
+    async with require_engine(request).begin() as conn:
+        await _signin_guard(conn, request)
+        proved = await signin_mailbox.consume(
+            conn,
+            cookie=request.cookies.get(MAILBOX_COOKIE, ""),
+            code=body[5:].decode("ascii"),
+        )
+        if proved is None:
+            return _refuse("/login/mailbox", "error", "code")
+        who, claim = proved
+        response = await _finish_signin(conn, who, claim=claim, mailbox_proven=True)
+    _clear_signin_cookie(response, MAILBOX_COOKIE)
     return response
 
 
+async def _signin_session(conn, user_id: str, *, path: str = "/welcome") -> Response:
+    value = await sessions.issue(conn, user_id=user_id)
+    response = RedirectResponse(_landing(path), status_code=302)
+    set_session_cookie(response, value)
+    return response
+
+
+async def _finish_signin(conn, who, *, claim, mailbox_proven: bool = False) -> Response:
+    try:
+        user_id = await _signed_in_user(
+            conn, who, claim=claim, mailbox_proven=mailbox_proven
+        )
+    except identity.SignupNotAdmitted:
+        return _refuse("/login", "error", "not_admitted")
+    except identity.IdentityCollision:
+        return _fail("identity_collision")
+    if user_id is None:
+        return _refuse("/login", "error", "claim_refused")
+    return await _signin_session(conn, user_id)
+
+
 async def _signed_in_user(
-    conn, who: google_oidc.GoogleIdentity, *, claim: Optional[str]
+    conn,
+    who: google_oidc.GoogleIdentity,
+    *,
+    claim: Optional[str],
+    mailbox_proven: bool = False,
 ) -> Optional[str]:
     """The user *who* signs in as (`identity.upsert_google_identity`), or None
     when the claim link *claim* is refused: used, replaced, unknown, or its
@@ -444,6 +570,9 @@ async def _signed_in_user(
     is asked instead. The claim and the user are one savepoint. An
     `IdentityCollision` while creating the user rolls the claim back with it
     and propagates, so a claim is never spent without its user."""
+    if who.email and not (who.email_authoritative or mailbox_proven):
+        raise identity.SignupNotAdmitted("mailbox proof required")
+    proof = {"mailbox_proven": True} if mailbox_proven else {}
     try:
         return await identity.upsert_google_identity(
             conn,
@@ -451,6 +580,7 @@ async def _signed_in_user(
             email=who.email,
             display_name=who.display_name,
             signup_open=settings.TARGET_SIGNUP_OPEN,
+            **proof,
         )
     except identity.SignupNotAdmitted:
         if not claim or not who.email:
@@ -464,6 +594,7 @@ async def _signed_in_user(
             email=who.email,
             display_name=who.display_name,
             signup_open=True,
+            **proof,
         )
 
 
@@ -488,7 +619,7 @@ async def signout(request: Request, everywhere: bool = False) -> Response:
     revoked = 0
     if value is not None:
         require_same_origin(request)
-        digest = sessions.token_hash(value)
+        digest = sessions.session_hash(value)
         async with engine.begin() as conn:
             if everywhere:
                 revoked = await sessions.revoke_all_for_user(conn, token_hash=digest)
@@ -686,13 +817,14 @@ async def instagram_login_callback(
                 str(row["user_id"]),
                 minimum_role=commands.connect_floor(row["purpose"]),
             )
-            # where the past-posts source is live the recorded history
-            # choice lands with the destination, under the source prefix taken
-            # first. Without a capability no statement is issued here and the
-            # landing below makes no past-posts write.
+            # Take the lock shared with deauthorization on every connection.
+            # A live history source also lands the recorded history choice.
             past_posts = (
                 await connect_choice.live_revision(
-                    session, workspace_id=workspace_id, capability=capability
+                    session,
+                    workspace_id=workspace_id,
+                    capability=capability,
+                    connecting=True,
                 )
                 is not None
             )
@@ -721,26 +853,23 @@ async def instagram_login_callback(
                 token=grant.access_token,
                 expires_at=grant.expires_at,
             )
+            # Publish-only connections need the same revocation evidence.
+            # A history generation, when present, shares this authorization.
+            authorization = PastPostsAuthorization(
+                str(uuid.uuid4()),
+                app_id,
+                grant.ig_user_id,
+                utcnow(),
+            )
+            await identity_mappings.record_oauth_exchange(
+                session,
+                workspace_id=workspace_id,
+                ig_account_id=account_id,
+                credential_id=credential_id,
+                authorization=authorization,
+                app_scoped_id=grant.app_scoped_id,
+            )
             if past_posts:
-                # The exchange that just succeeded is ONE authorization: the
-                # past-posts generation and the verified identity mapping
-                # are bound to this id and this callback time.
-                # No mapping is recorded where the past-posts source is not live.
-                authorization = PastPostsAuthorization(
-                    str(uuid.uuid4()),
-                    app_id,
-                    grant.ig_user_id,
-                    utcnow(),
-                )
-                await identity_mappings.record_oauth_exchange(
-                    session,
-                    workspace_id=workspace_id,
-                    ig_account_id=account_id,
-                    credential_id=credential_id,
-                    authorization=authorization,
-                    app_identity=meta_callbacks.app_identity("INSTAGRAM_APP_SECRET"),
-                    app_scoped_id=grant.app_scoped_id,
-                )
                 result_id = await connect_choice.land_choice(
                     session,
                     workspace_id=workspace_id,
@@ -762,6 +891,9 @@ async def instagram_login_callback(
     except PastPostsRefused as exc:
         # The unit of work rolled back whole: no destination, credential,
         # source or result from this callback landed.
+        if exc.reason == "past_posts_identity_unverified":
+            logger.warning("instagram connect: grant identity unverified")
+            return _fail("exchange_failed", flow=INSTAGRAM_FLOW)
         logger.warning("instagram connect: history setup refused: %s", exc.reason)
         return _fail("history_setup_failed", flow=INSTAGRAM_FLOW)
 
@@ -803,6 +935,6 @@ async def _presenting_session(request: Request) -> Optional[sessions.Session]:
         return None
     try:
         async with require_engine(request).begin() as conn:
-            return await sessions.resolve(conn, token_hash=sessions.token_hash(value))
+            return await sessions.resolve(conn, token_hash=sessions.session_hash(value))
     except TenantResolutionError:
         return None

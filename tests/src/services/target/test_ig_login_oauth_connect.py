@@ -101,10 +101,8 @@ class TestExchangeCode:
             "access_token": "IGQVJ-short",
         }
         assert calls[2]["url"] == ig.PROFILE_URL
-        assert calls[2]["params"] == {
-            "fields": "id,user_id,username",
-            "access_token": "IGQVJ-long",
-        }
+        assert calls[2]["params"] == {"fields": "id,user_id,username"}
+        assert calls[2]["headers"]["Authorization"] == f"Bearer {LONG['access_token']}"
         assert grant.access_token == "IGQVJ-long"
         assert grant.ig_user_id == "17841400000000001"
         assert grant.username == "example.brand"
@@ -266,10 +264,8 @@ class TestReadIdentity:
         identity = await _identity()
         assert len(calls) == 1
         assert (calls[0]["method"], calls[0]["url"]) == ("GET", ig.PROFILE_URL)
-        assert calls[0]["params"] == {
-            "fields": "id,user_id,username",
-            "access_token": "IGQVJ-long",
-        }
+        assert calls[0]["params"] == {"fields": "id,user_id,username"}
+        assert calls[0]["headers"]["Authorization"] == f"Bearer {LONG['access_token']}"
         assert calls[0]["policy"] is not None
         assert identity == ig.IgIdentity(
             app_scoped_id="9", user_id="17841400000000001", username="example.brand"

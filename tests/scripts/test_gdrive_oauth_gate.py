@@ -42,7 +42,7 @@ from tests.scripts.conftest import (
     seed_workspace_chain,
 )
 from tests.src.api import conftest as api_conftest
-from tests.src.api.conftest import API, FRONT, api_client, cookie_value, sign_in
+from tests.src.api.conftest import FRONT, api_client, cookie_value, sign_in
 from tests.src.services.target.conftest import drive_grant
 
 google_configured = api_conftest.google_configured
@@ -516,7 +516,7 @@ class TestTheRoutePairAsSvcIngress:
                 q = parse_qs(urlsplit(url).query)
                 assert q["scope"] == [drive.SCOPE]
                 assert q["access_type"] == ["offline"] and q["prompt"] == ["consent"]
-                assert q["redirect_uri"] == [f"{API}/auth/google-drive/callback"]
+                assert q["redirect_uri"] == [f"{FRONT}/auth/google-drive/callback"]
                 state = q["state"][0]
                 *pinned, stored = fetch_one(
                     world["stream"],

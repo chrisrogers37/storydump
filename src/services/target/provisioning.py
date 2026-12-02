@@ -91,7 +91,14 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from src.exceptions import StorydumpError
-from src.services.target import audit, oauth_states, prompts, readers, vocabulary
+from src.services.target import (
+    audit,
+    credential_removal,
+    oauth_states,
+    prompts,
+    readers,
+    vocabulary,
+)
 from src.services.target.intent_ledger import NOT_TERMINAL
 from src.services.target._dbapi import constraint_violated
 
@@ -810,9 +817,10 @@ async def disable_destination(
         )
     revoked = await executor.execute(
         text(
-            "UPDATE oauth_credentials SET state = 'revoked'"
+            "UPDATE oauth_credentials AS c SET state = 'revoked'"
             " WHERE workspace_id = :ws AND ig_account_id = :acct"
             "   AND provider = :provider AND state <> 'revoked'"
+            f" RETURNING id, {oauth_states.CIPHERTEXT_DIGEST_SQL}"
         ),
         {
             "acct": str(ig_account_id),
@@ -820,6 +828,14 @@ async def disable_destination(
             "provider": IG_LOGIN_PROVIDER,
         },
     )
+    grant = revoked.first()
+    if grant is not None:
+        await credential_removal.record_meta_withdrawal(
+            executor,
+            workspace_id=str(workspace_id),
+            credential_id=str(grant[0]),
+            digest=grant[1],
+        )
     # Flagged, never terminalized here: every `→ cancelled` edge's
     # actor is the worker, and the user never writes a terminal state (the
     # rule `cancel` follows). The pipeline honours the flag at admission; the
@@ -853,7 +869,8 @@ async def disable_destination(
         executor, provider=IG_LOGIN_PROVIDER, reconnect_target=ig_account_id
     )
     return {
-        "credential_revoked": bool(revoked.rowcount),
+        "credential_revoked": grant is not None,
+        "manual_meta_withdrawal_required": grant is not None,
         "intents_flagged": flagged.rowcount,
         "states_retired": retired,
     }

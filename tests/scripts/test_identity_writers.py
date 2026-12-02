@@ -465,14 +465,14 @@ class TestTheSessionWriter:
     def _resolve(self, world, value):
         return user_plane(
             world,
-            lambda c: sessions.resolve(c, token_hash=sessions.token_hash(value)),
+            lambda c: sessions.resolve(c, token_hash=sessions.session_hash(value)),
         )
 
     def test_mint_stores_only_the_hash_and_authenticates(self, world):
         user_id = self._user(world, "mint")
         value = self._issue(world, user_id)
-        digest = hashlib.sha256(value.encode()).hexdigest()
-        assert sessions.token_hash(value) == digest
+        digest = sessions.session_hash(value)
+        assert digest != hashlib.sha256(value.encode()).hexdigest()
 
         stored, owner_id, last_seen, roughly_ttl = owner(
             world,
@@ -488,6 +488,29 @@ class TestTheSessionWriter:
         live = self._resolve(world, value)
         assert live.user_id == user_id
 
+    def test_a_live_legacy_row_no_longer_authenticates(self, world):
+        user_id = self._user(world, "legacy")
+        value = self._issue(world, user_id)
+        owner(
+            world,
+            "UPDATE session_tokens SET token_hash = %s WHERE user_id = %s RETURNING id",
+            (hashlib.sha256(value.encode()).hexdigest(), user_id),
+        )
+        from src.api.principal import COOKIE
+        from tests.src.api.conftest import api_client
+
+        async def present():
+            async with api_client(world["ingress"]) as (client, _):
+                for headers in (
+                    {"Authorization": f"Bearer {value}"},
+                    {"Cookie": f"{COOKIE}={value}"},
+                    {"Cookie": f"sd_session={value}"},
+                ):
+                    response = await client.get("/api/v1/me", headers=headers)
+                    assert response.status_code == 401
+
+        asyncio.run(present())
+
     def test_an_unknown_token_is_invalid_not_empty(self, world):
         """An unknown token RAISES on the live lane."""
         with pytest.raises(TenantResolutionError) as err:
@@ -500,7 +523,7 @@ class TestTheSessionWriter:
         it."""
         user_id = self._user(world, "revoke")
         value = self._issue(world, user_id)
-        h = sessions.token_hash(value)
+        h = sessions.session_hash(value)
 
         assert user_plane(world, lambda c: sessions.revoke(c, token_hash=h)) is True
         first_kill = owner(
@@ -513,7 +536,7 @@ class TestTheSessionWriter:
             user_plane(
                 world,
                 lambda c: sessions.revoke(
-                    c, token_hash=sessions.token_hash("stale-cookie")
+                    c, token_hash=sessions.session_hash("stale-cookie")
                 ),
             )
             is False
@@ -536,7 +559,7 @@ class TestTheSessionWriter:
     ):
         user_id = self._user(world, "expired")
         value = self._issue(world, user_id)
-        h = sessions.token_hash(value)
+        h = sessions.session_hash(value)
         with txn(world["stream"]) as c, c.cursor() as cur:
             cur.execute(
                 "UPDATE session_tokens SET expires_at = now() - interval '1 hour'"
@@ -576,7 +599,7 @@ class TestTheSessionWriter:
         )
         user_id = self._user(world, "slide")
         value = self._issue(world, user_id)
-        h = sessions.token_hash(value)
+        h = sessions.session_hash(value)
 
         with txn(world["stream"]) as c, c.cursor() as cur:
             cur.execute(
@@ -644,7 +667,7 @@ class TestTheSessionWriter:
         does not slide it back to life."""
         user_id = self._user(world, "aged")
         value = self._issue(world, user_id)
-        h = sessions.token_hash(value)
+        h = sessions.session_hash(value)
         self._backdate(
             world,
             h,
@@ -673,7 +696,7 @@ class TestTheSessionWriter:
         cap instead — one day out, not thirty."""
         user_id = self._user(world, "capped")
         value = self._issue(world, user_id)
-        h = sessions.token_hash(value)
+        h = sessions.session_hash(value)
         self._backdate(
             world, h, age=f"{settings.SESSION_MAX_AGE_SECONDS - 86400} seconds"
         )
@@ -707,7 +730,7 @@ class TestTheSessionWriter:
         )
         owner(world, link, (f"link-{me}", me))
         owner(world, link, (f"link-{other}", other))
-        hp = sessions.token_hash(phone)
+        hp = sessions.session_hash(phone)
         assert user_plane(world, lambda c: sessions.revoke(c, token_hash=hp)) is True
         phone_kill = owner(
             world, "SELECT revoked_at FROM session_tokens WHERE token_hash = %s", (hp,)
@@ -716,7 +739,7 @@ class TestTheSessionWriter:
         revoked = user_plane(
             world,
             lambda c: sessions.revoke_all_for_user(
-                c, token_hash=sessions.token_hash(here)
+                c, token_hash=sessions.session_hash(here)
             ),
         )
         assert revoked == 2, "here and the laptop; the phone was already out"
@@ -743,7 +766,7 @@ class TestTheSessionWriter:
             user_plane(
                 world,
                 lambda c: sessions.revoke_all_for_user(
-                    c, token_hash=sessions.token_hash(here)
+                    c, token_hash=sessions.session_hash(here)
                 ),
             )
             == 0
@@ -789,7 +812,7 @@ class TestTheSessionWriter:
             owner(
                 world,
                 "SELECT count(*) FROM session_tokens WHERE token_hash = %s",
-                (sessions.token_hash(clean),),
+                (sessions.session_hash(clean),),
             )[0]
             == 1
         )
@@ -976,7 +999,7 @@ class TestTheThreeWritersCompose:
         # `test_tenant_resolution.py` through the real API.
         live = user_plane(
             world,
-            lambda c: sessions.resolve(c, token_hash=sessions.token_hash(value)),
+            lambda c: sessions.resolve(c, token_hash=sessions.session_hash(value)),
         )
         assert live.user_id == user_id
 

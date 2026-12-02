@@ -1,3 +1,4 @@
+import { expiredCookie, privateHeaders } from "@/lib/browser-auth";
 import { NextRequest, NextResponse } from "next/server";
 import {
   SESSION_COOKIE,
@@ -17,32 +18,6 @@ function signOutNotice(
   // securing a lost phone must not be told it worked when it did not.
   if (!result.ok) return everywhere ? "incomplete" : "unconfirmed";
   return everywhere && result.data.revoked === 0 ? "stale" : null;
-}
-
-/**
- * Expire the session cookie on every Domain the API may have set it with.
- *
- * The API sets `sd_session` with `Domain=SESSION_COOKIE_DOMAIN` so the front
- * end can read it, and a cookie is only replaced by one with the same Domain:
- * a host-only `cookies.delete` leaves the production cookie in place, so a
- * signed-out browser keeps sending a token that is revoked (or, when the
- * revocation fails, one that is not). The variable must cover this host
- * (`principal.py`'s deliverability check), so it is this host or one of its
- * parents; expiring each of them needs no copy of the setting here. A parent
- * the browser treats as a public suffix is ignored by the browser.
- */
-function expireSessionCookie(response: NextResponse, url: URL) {
-  const host = url.hostname;
-  if (!host.includes(".") || /^[\d.]+$/.test(host)) return; // localhost, an IP
-  const secure = url.protocol === "https:" ? "; Secure" : "";
-  const labels = host.split(".");
-  for (let i = 0; i < labels.length - 1; i++) {
-    response.headers.append(
-      "Set-Cookie",
-      `${SESSION_COOKIE}=; Domain=${labels.slice(i).join(".")}; Path=/; Max-Age=0;` +
-        ` Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax${secure}`,
-    );
-  }
 }
 
 /**
@@ -99,10 +74,9 @@ async function signOut(request: NextRequest) {
     new URL(notice ? `/login?signout=${notice}` : "/login", request.url),
     303,
   );
-  response.cookies.delete(SESSION_COOKIE);
+  response.cookies.set(SESSION_COOKIE, "", expiredCookie);
   response.cookies.delete(WORKSPACE_COOKIE);
-  // After the `cookies` calls: they rewrite every Set-Cookie header.
-  expireSessionCookie(response, request.nextUrl);
+  for (const [name, value] of Object.entries(privateHeaders)) response.headers.set(name, value);
   return response;
 }
 

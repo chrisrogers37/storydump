@@ -249,20 +249,10 @@ class Settings(BaseSettings):
     FACEBOOK_APP_SECRET: Optional[str] = None
     INSTAGRAM_APP_ID: Optional[str] = None  # Instagram Login OAuth
     INSTAGRAM_APP_SECRET: Optional[str] = None  # Instagram Login OAuth
-    OAUTH_REDIRECT_BASE_URL: Optional[str] = None  # e.g., "https://api.storydump.app"
-
-    # The web front end. The target API hosts sign-in and the session
-    # cookie; the front end is a separate origin that calls it. WEB_APP_URL is
-    # the ONE browser origin CORS admits (never "*") and where a finished
-    # sign-in lands. Absent = no browser origin is admitted and sign-in lands
-    # on the API's own root, which is the fail-closed reading.
+    # Browser OAuth callbacks, CORS and post-sign-in redirects share this origin.
     WEB_APP_URL: Optional[str] = None
-    # Session cookie scope. None = host-only (the API host, unreadable by the
-    # front end's server side); the shared registrable domain (e.g.
-    # "storydump.app") lets a same-site front end's SSR read it. Secure is on
-    # by default and only a local http dev setup should turn it off.
-    SESSION_COOKIE_DOMAIN: Optional[str] = None
-    SESSION_COOKIE_SECURE: bool = True
+    # Shared by the API and the web relay to attribute the pre-auth rate limit.
+    AUTH_RELAY_SECRET: Optional[str] = None
     # A web session's ABSOLUTE lifetime, counted from sign-in
     # (`session_tokens.created_at`). Use slides `expires_at` 30 days out, and
     # without a cap a session used once a month would never end; past this
@@ -354,12 +344,9 @@ class Settings(BaseSettings):
     # token of any role passes only if its person is listed here.
     OPS_USER_IDS: str = ""
 
-    # The secret the landing site's server sends with each waitlist signup
-    # (`POST /public/waitlist`), the same value as the site's
-    # WAITLIST_SITE_SECRET on Vercel. Set, the API refuses a call without it
-    # and limits each visitor the site names on their own counter; unset — the
-    # default — it keys the limit on the site's address, shared by everyone.
-    # Set it on the site first: until then the site sends nothing to match.
+    # Shared by the landing site and API. Production refuses waitlist intake
+    # without it. Local callers without a secret share their peer's limit.
+    # The aggregate accepted-signup limit applies in either configuration.
     WAITLIST_SITE_SECRET: Optional[str] = None
 
     @property

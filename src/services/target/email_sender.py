@@ -274,7 +274,7 @@ def _admission(params: Mapping[str, Any]) -> tuple[str, str]:
         "Your spot on Storydump is ready.\n\n"
         f"Claim it here:\n{claim_url}\n\n"
         "Continue with any Google account. The one you choose becomes your"
-        " Storydump sign-in. The link works once, and signing in with Google"
+        " Storydump sign-in. The link works once within seven days, and signing in with Google"
         f" as {address} works without it.\n\n"
         "If you weren't expecting this, you can ignore this message — "
         "nothing happens unless you sign in.\n",
@@ -425,9 +425,10 @@ async def debit_budget(
 ) -> Optional[str]:
     """Spend one email from the day's budget, or name the ceiling that refused.
 
-    The provider-wide ceiling always (`email_global`, key ``''``); first, when
-    *person_key* is given, that person's own day under the same scope, at
-    *person_limit*. Returns None when spent, else ``person_limit`` or
+    The provider-wide ceiling always applies (`email_global`, key ``''``).
+    When *person_key* is given, its allowance is checked first. Invitations
+    key this by person, and mailbox verification uses a shared key for its
+    portion of the provider quota. Returns None when spent, else ``person_limit`` or
     ``daily_limit`` (`vocabulary.EMAIL_BUDGET_REASONS`).
 
     No undo: a refused hit spends nothing (`rate_counters.increment`), and the

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import threading
 import time
 import uuid
@@ -42,12 +43,16 @@ import pytest
 
 from src.api.principal import COOKIE
 from src.api.routes import auth
+from src.config.settings import settings
 from src.services.target import (
     email_sender,
     google_oidc,
     identity,
     invitations,
+    oauth_states,
+    rate_counters,
     sessions,
+    signin_mailbox,
     signup_admissions,
     workspaces,
 )
@@ -281,8 +286,9 @@ def _existing_user(world, email):
     return _as_owner(
         world,
         (
-            "INSERT INTO users (primary_email) VALUES (%s) RETURNING id",
-            (email,),
+            "INSERT INTO users (primary_email, email_verified_for, email_verified_until)"
+            " VALUES (%s, %s, 'infinity') RETURNING id",
+            (email, email),
         ),
     )
 
@@ -604,13 +610,24 @@ class TestTheSignInUpsert:
         assert _sign_in(world, "sub-invitee", "live@example.com") == user
 
 
-async def _google_sign_in(client, monkeypatch, *, sub, email, claim=None):
+async def _google_sign_in(
+    client,
+    monkeypatch,
+    *,
+    sub,
+    email,
+    claim=None,
+    hosted_domain="example.com",
+    verify=False,
+    invite_marker=False,
+):
     """The real sign-in route pair on *client*, Google stubbed; the callback's
     response, which carries the session cookie when sign-in admitted them.
     With *claim*, the start is the claim page's form post of that token, and
     the callback carries both cookies that post set."""
     if claim is None:
-        start = await client.get("/auth/google", follow_redirects=False)
+        path = "/auth/google?verify=mailbox" if verify else "/auth/google"
+        start = await client.get(path, follow_redirects=False)
         sent = (auth.NONCE_COOKIE,)
     else:
         start = await client.post(
@@ -621,8 +638,13 @@ async def _google_sign_in(client, monkeypatch, *, sub, email, claim=None):
     state = parse_qs(urlsplit(start.headers["location"]).query)["state"][0]
     cookies = "; ".join(f"{name}={cookie_value(start, name)}" for name in sent)
 
+    if invite_marker:
+        cookies += f"; {auth.INVITE_MARKER_COOKIE}=1"
+
     async def exchange_code(client_, **kw):
-        return unsigned_id_token(state, sub=sub, email=email, name=sub)
+        return unsigned_id_token(
+            state, sub=sub, email=email, name=sub, hd=hosted_domain
+        )
 
     monkeypatch.setattr(google_oidc, "exchange_code", exchange_code)
     return await client.get(
@@ -777,7 +799,7 @@ def _session_user(world, response):
     return _one(
         world["owner"],
         "SELECT user_id::text FROM session_tokens WHERE token_hash = %s",
-        (sessions.token_hash(cookie_value(response, COOKIE)),),
+        (sessions.session_hash(cookie_value(response, COOKIE)),),
     )
 
 
@@ -1169,27 +1191,11 @@ def _now(conn):
         return cur.fetchone()[0]
 
 
-class TestTheOverlapLeft:
-    """Two sign-ins of one admission at once, as `svc_ingress`, each statement
-    the one its service issues: the direct sign-up's gate read
-    (`fn_signup_admitted`) then its user INSERT, and the claim
-    (`fn_signup_claim`) then the claimant's user INSERT. Ordered by barriers,
-    never by sleeps: `_blocks_another` watches for the wait. Its answer is
-    asserted only once the holder has committed and the waiter is joined, so
-    a barrier that fails closes no connection a waiter is still using.
+class TestConcurrentAdmission:
+    """A direct signup and a link claim serialize on the same admission.
+    The first transaction to hold the row wins in either ordering."""
 
-    The trigger narrows the overlap and does not close it, and these pin both
-    halves. When the claim commits first, a direct sign-up whose gate read
-    passed before that commit still creates its account: its stamp waits on
-    the claimed row, then finds it used and changes nothing, so one admission
-    has opened two accounts. That is the accepted limit: closing it
-    needs the two sign-ins serialised. When the direct sign-up inserts first,
-    the claim waits on the stamped row and is refused. Either way, no link is
-    left open."""
-
-    def test_a_claim_committing_first_and_a_direct_sign_up_both_open_an_account(
-        self, world
-    ):
+    def test_a_claim_committing_first_refuses_the_direct_signup(self, world):
         address = "overlap-claim-first@example.com"
         claimant = "overlap-claimant@example.com"
         token = _linked(world, address)
@@ -1205,18 +1211,17 @@ class TestTheOverlapLeft:
                 cur.execute(
                     "INSERT INTO users (primary_email) VALUES (%s)", (claimant,)
                 )
-            direct_now = _now(direct)
-            with direct.cursor() as cur:
-                cur.execute("SELECT fn_signup_admitted(%s)", (address,))
-                assert cur.fetchone()[0] is True, "the claim has not committed yet"
 
             def create():
                 try:
                     with direct.cursor() as cur:
-                        cur.execute(
-                            "INSERT INTO users (primary_email) VALUES (%s)", (address,)
-                        )
-                    outcome["created"] = True
+                        cur.execute("SELECT fn_signup_admitted(%s)", (address,))
+                        outcome["admitted"] = cur.fetchone()[0]
+                        if outcome["admitted"]:
+                            cur.execute(
+                                "INSERT INTO users (primary_email) VALUES (%s)",
+                                (address,),
+                            )
                 except psycopg2.Error as exc:
                     outcome["error"] = exc
 
@@ -1225,9 +1230,9 @@ class TestTheOverlapLeft:
             waited = _blocks_another(claim)
             claim.commit()
             worker.join(timeout=30)
-            assert waited, "the direct sign-up's stamp waited on the row the claim held"
+            assert waited, "the direct sign-up gate waited on the row the claim held"
             assert not worker.is_alive()
-            assert outcome == {"created": True}, outcome
+            assert outcome == {"admitted": False}, outcome
             direct.commit()
         finally:
             # The holder first: a waiter is released, then joined, before the
@@ -1237,9 +1242,8 @@ class TestTheOverlapLeft:
                 worker.join(timeout=30)
             direct.close()
         assert _users_with(world, claimant) == 1
-        assert _users_with(world, address) == 1, "the accepted limit: two accounts"
+        assert _users_with(world, address) == 0
         row = _admission(world, address)
-        assert claim_now < direct_now
         assert row["claimed_at"] == claim_now, "the claim's stamp; the trigger's no-op"
         assert row["claim_token_hash"] is None
 
@@ -1698,3 +1702,547 @@ class TestTheInviteeJourney:
         assert joined.status_code == 200, joined.text
         assert joined.json()["workspace_id"] == str(world["ws"])
         assert after.json()["invitations"] == []
+
+
+async def _submit_code(client, challenge, code):
+    return await client.post(
+        "/auth/google/mailbox",
+        data={"code": code},
+        headers={"Cookie": f"{auth.MAILBOX_COOKIE}={challenge}", "Origin": FRONT},
+        follow_redirects=False,
+    )
+
+
+def _delivery(response, sender, recipient):
+    assert response.headers["location"] == f"{FRONT}/login/mailbox"
+    assert COOKIE + "=" not in response.headers["set-cookie"]
+    mail = sender.sent[-1]
+    assert mail["to"] == recipient
+    code = re.search(r"\b(\d{8})\b", mail["body"]).group(1)
+    assert code not in str(response.headers) and recipient not in str(response.headers)
+    assert mail["token"] is None
+    return cookie_value(response, auth.MAILBOX_COOKIE), code
+
+
+@pytest.mark.usefixtures("signin_budget", "google_configured")
+class TestSigninMailbox:
+    @pytest.mark.parametrize(
+        "admission", ["direct", "invitation", "claim", "open", "none"]
+    )
+    async def test_birth_requires_both_mailbox_and_admission(
+        self, world, monkeypatch, admission
+    ):
+        email = f"mailbox-{admission}@example.test"
+        claim = None
+        if admission in ("direct", "claim"):
+            token = sessions.new_token()
+            admitted_address = (
+                email if admission == "direct" else "mailbox-transfer@example.test"
+            )
+            execute(
+                world["owner"],
+                "INSERT INTO signup_admissions (email, claim_token_hash, emailed_at)"
+                " VALUES (%s, %s, now())",
+                (admitted_address, sessions.token_hash(token)),
+            )
+            if admission == "claim":
+                claim = token
+        if admission == "invitation":
+            invitation, invite_token = _invitation(world, email)
+            execute(
+                world["owner"],
+                "UPDATE workspace_invitations SET role = 'admin' WHERE id = %s",
+                (invitation,),
+            )
+        monkeypatch.setattr(settings, "TARGET_SIGNUP_OPEN", admission == "open")
+        sender = RecordingSender()
+        async with api_client(world["ingress"], email=sender) as (client, _):
+            response = await _google_sign_in(
+                client,
+                monkeypatch,
+                sub=email,
+                email=email,
+                claim=claim,
+                hosted_domain=None,
+                invite_marker=admission in ("invitation", "claim"),
+                verify=admission in ("open", "claim"),
+            )
+            cookie, code = _delivery(response, sender, email)
+            assert _users_with(world, email) == 0
+            if admission == "claim":
+                assert not _used(world, "mailbox-transfer@example.test")
+            done = await _submit_code(client, cookie, code)
+            expected = (
+                "/login?error=not_admitted" if admission == "none" else "/welcome"
+            )
+            assert done.headers["location"] == FRONT + expected
+            assert _users_with(world, email) == int(admission != "none")
+            if admission == "claim":
+                assert _used(world, "mailbox-transfer@example.test")
+            if admission == "direct":
+                assert _used(world, email)
+            if admission == "invitation":
+                user = _one(
+                    world["owner"],
+                    "SELECT id FROM users WHERE primary_email = %s",
+                    (email,),
+                )
+                accepted = await in_user_plane(
+                    world["ingress"],
+                    lambda conn: invitations.accept(
+                        conn,
+                        token=invite_token,
+                        user_id=str(user),
+                        channel="web",
+                    ),
+                )
+                assert accepted["role"] == "admin" and accepted["matched"]
+            replay = await _submit_code(client, cookie, code)
+            assert replay.headers["location"] == FRONT + "/login/mailbox?error=code"
+            assert COOKIE + "=" not in replay.headers.get("set-cookie", "")
+
+    async def test_legacy_subject_can_sign_in_and_prove_an_invitation_address(
+        self, world, monkeypatch
+    ):
+        email = "mailbox-legacy@example.test"
+        sub = "mailbox-legacy"
+        user = await in_user_plane(
+            world["ingress"],
+            lambda conn: identity.upsert_google_identity(
+                conn,
+                sub=sub,
+                email=email,
+                display_name=None,
+                signup_open=True,
+            ),
+        )
+        execute(
+            world["owner"],
+            "UPDATE users SET email_verified_until = NULL, email_verified_for = NULL WHERE id = %s",
+            (user,),
+        )
+        invitation_id, token = _invitation(world, email)
+        sender = RecordingSender()
+        async with api_client(world["ingress"], email=sender) as (client, _):
+            done = await _google_sign_in(
+                client, monkeypatch, sub=sub, email=email, hosted_domain=None
+            )
+            assert done.headers["location"] == FRONT + "/welcome" and not sender.sent
+            assert not await in_user_plane(
+                world["ingress"],
+                lambda c: invitations.list_for_invitee(c, user_id=user),
+            )
+            with pytest.raises(
+                invitations.InvitationRefused, match="identity_mismatch"
+            ):
+                await in_user_plane(
+                    world["ingress"],
+                    lambda c: invitations.accept(
+                        c, token=token, user_id=user, channel="web"
+                    ),
+                )
+            pending = await _google_sign_in(
+                client,
+                monkeypatch,
+                sub=sub,
+                email=email,
+                hosted_domain=None,
+                verify=True,
+            )
+            cookie, code = _delivery(pending, sender, email)
+            restored = await _submit_code(client, cookie, code)
+            assert restored.headers["location"] == FRONT + "/welcome"
+            items = await in_user_plane(
+                world["ingress"],
+                lambda c: invitations.list_for_invitee(c, user_id=user),
+            )
+            assert _ids(items) == [invitation_id]
+            execute(
+                world["owner"],
+                "UPDATE users SET email_verified_until = now() WHERE id = %s",
+                (user,),
+            )
+            assert not await in_user_plane(
+                world["ingress"],
+                lambda c: invitations.list_for_invitee(c, user_id=user),
+            )
+
+    @pytest.mark.parametrize("delivery", ["disabled", "failure"])
+    async def test_delivery_failures_establish_no_mailbox(
+        self, world, monkeypatch, delivery
+    ):
+        sender = (
+            None
+            if delivery == "disabled"
+            else RecordingSender(raises=RuntimeError("fake failure"))
+        )
+        email = f"mailbox-delivery-{delivery}@example.test"
+        execute(
+            world["owner"],
+            "INSERT INTO signup_admissions (email) VALUES (%s)",
+            (email,),
+        )
+        async with api_client(world["ingress"], email=sender) as (client, _):
+            response = await _google_sign_in(
+                client, monkeypatch, sub=email, email=email, hosted_domain=None
+            )
+            assert (
+                response.headers["location"]
+                == FRONT + "/auth/error?reason=mailbox_unavailable"
+            )
+            assert COOKIE + "=" not in response.headers.get("set-cookie", "")
+            assert auth.MAILBOX_COOKIE + "=" not in response.headers.get(
+                "set-cookie", ""
+            )
+            assert _users_with(world, email) == 0
+
+    async def test_rotation_attempts_expiry_and_mail_budget(self, world, monkeypatch):
+        sender = RecordingSender()
+        sub = "mailbox-rotation"
+        draws = iter([10000001, 10000002, 10000003])
+        monkeypatch.setattr(signin_mailbox.secrets, "randbelow", lambda _: next(draws))
+
+        async with api_client(world["ingress"], email=sender) as (client, _):
+
+            async def start(address):
+                return await _google_sign_in(
+                    client,
+                    monkeypatch,
+                    sub=sub,
+                    email=address,
+                    hosted_domain=None,
+                    verify=True,
+                )
+
+            email1, email2 = "mailbox-first@example.test", "mailbox-second@example.test"
+            old, old_code = _delivery(await start(email1), sender, email1)
+            current, code = _delivery(await start(email2), sender, email2)
+            failed = FRONT + "/login/mailbox?error=code"
+            assert (await _submit_code(client, old, old_code)).headers[
+                "location"
+            ] == failed
+            for _ in range(signin_mailbox.MAX_TRIES):
+                assert (await _submit_code(client, current, old_code)).headers[
+                    "location"
+                ] == failed
+            assert (await _submit_code(client, current, code)).headers[
+                "location"
+            ] == failed
+            last, last_code = _delivery(await start(email2), sender, email2)
+            execute(
+                world["owner"],
+                "UPDATE oauth_states SET expires_at = now() WHERE mailbox_subject_hash = %s",
+                (sessions.token_hash(sub),),
+            )
+            assert (await _submit_code(client, last, last_code)).headers[
+                "location"
+            ] == failed
+            assert (await start(email2)).headers[
+                "location"
+            ] == FRONT + "/auth/error?reason=mailbox_unavailable"
+            assert len(sender.sent) == signin_mailbox.DAILY_SENDS
+            assert _users_with(world, email1) == _users_with(world, email2) == 0
+
+    @pytest.mark.parametrize(
+        "grant,explicit,provider_fails",
+        [
+            ("open", False, False),
+            ("claim", False, False),
+            ("claim", True, False),
+            ("open", True, True),
+        ],
+    )
+    async def test_independent_signup_keeps_unproven_address_out_of_the_ledger(
+        self,
+        world,
+        monkeypatch,
+        grant,
+        explicit,
+        provider_fails,
+    ):
+        tag = f"{grant}-{int(explicit)}-{int(provider_fails)}"
+        sub, email = f"independent-{tag}", f"independent-{tag}@example.test"
+        claim_address, claim = f"grant-{tag}@example.test", sessions.new_token()
+        execute(
+            world["owner"],
+            "INSERT INTO signup_admissions (email) VALUES (%s)",
+            (email,),
+        )
+        execute(
+            world["owner"],
+            "INSERT INTO signup_admissions (email, claim_token_hash, emailed_at)"
+            " VALUES (%s, %s, now())",
+            (claim_address, sessions.token_hash(claim)),
+        )
+        _invitation(world, email)
+        monkeypatch.setattr(settings, "TARGET_SIGNUP_OPEN", grant == "open")
+        sender = (
+            RecordingSender(raises=RuntimeError("synthetic send failure"))
+            if provider_fails
+            else None
+        )
+        async with api_client(world["ingress"], email=sender) as (client, _):
+            done = await _google_sign_in(
+                client,
+                monkeypatch,
+                sub=sub,
+                email=email,
+                hosted_domain=None,
+                claim=claim,
+                invite_marker=explicit,
+            )
+            assert done.headers["location"] == FRONT + (
+                "/login/mailbox?error=unavailable" if explicit else "/welcome"
+            )
+            token = cookie_value(done, COOKIE)
+            me = await client.get(
+                "/api/v1/me", headers={"Authorization": "Bearer " + token}
+            )
+            assert me.status_code == 200
+            user = me.json()["user"]
+            assert user["primary_email"] is None and user["email_needs_verification"]
+            assert not await in_user_plane(
+                world["ingress"],
+                lambda c: invitations.list_for_invitee(c, user_id=user["id"]),
+            )
+            assert _users_with(world, email) == 0
+            assert not _used(world, email)
+            assert _used(world, claim_address) == (grant == "claim")
+            if sender is not None:
+                assert len(sender.sent) == 1
+
+    async def test_mailbox_code_is_bound_to_its_own_subject_at_the_same_address(
+        self, world, monkeypatch
+    ):
+        email = "mailbox-two-subjects@example.test"
+        execute(
+            world["owner"],
+            "INSERT INTO signup_admissions (email) VALUES (%s)",
+            (email,),
+        )
+        draws = iter([20000001, 20000002, 20000003])
+        monkeypatch.setattr(signin_mailbox.secrets, "randbelow", lambda _: next(draws))
+        sender = RecordingSender()
+        async with api_client(world["ingress"], email=sender) as (client, _):
+
+            async def start(sub):
+                return await _google_sign_in(
+                    client, monkeypatch, sub=sub, email=email, hosted_domain=None
+                )
+
+            first, one = _delivery(await start("mailbox-one"), sender, email)
+            second, two = _delivery(await start("mailbox-two"), sender, email)
+            assert (await _submit_code(client, first, two)).headers[
+                "location"
+            ] == FRONT + "/login/mailbox?error=code"
+            assert (await _submit_code(client, second, one)).headers[
+                "location"
+            ] == FRONT + "/login/mailbox?error=code"
+            _delivery(await start("mailbox-three"), sender, email)
+            assert (await start("mailbox-four")).headers[
+                "location"
+            ] == FRONT + "/auth/error?reason=mailbox_unavailable"
+            assert (await _submit_code(client, second, two)).headers[
+                "location"
+            ] == FRONT + "/welcome"
+            assert (await _submit_code(client, first, one)).headers[
+                "location"
+            ] == FRONT + "/login?error=not_admitted"
+            assert _users_with(world, email) == 1
+
+    @pytest.mark.parametrize("join", [True, False])
+    @pytest.mark.parametrize("delivery", ["disabled", "failed", "capped"])
+    async def test_existing_subject_keeps_session_and_pending_invitation_on_mail_failure(
+        self,
+        world,
+        monkeypatch,
+        join,
+        delivery,
+    ):
+        sub = f"existing-verify-{int(join)}-{delivery}"
+        email = sub + "@example.test"
+        user = await in_user_plane(
+            world["ingress"],
+            lambda c: identity.upsert_google_identity(
+                c,
+                sub=sub,
+                email=None,
+                display_name=None,
+                signup_open=True,
+            ),
+        )
+        inv, _ = _invitation(world, email)
+        sender = (
+            None
+            if delivery == "disabled"
+            else RecordingSender(
+                raises=RuntimeError("fake send failure")
+                if delivery == "failed"
+                else None
+            )
+        )
+        if delivery == "capped":
+
+            async def capped(*args, **kwargs):
+                return "daily_limit"
+
+            monkeypatch.setattr(email_sender, "debit_budget", capped)
+        async with api_client(world["ingress"], email=sender) as (client, _):
+            done = await _google_sign_in(
+                client,
+                monkeypatch,
+                sub=sub,
+                email=email,
+                hosted_domain=None,
+                verify=not join,
+                invite_marker=join,
+            )
+            assert (
+                done.headers["location"] == FRONT + "/login/mailbox?error=unavailable"
+            )
+            token = cookie_value(done, COOKIE)
+            me = await client.get(
+                "/api/v1/me", headers={"Authorization": "Bearer " + token}
+            )
+            assert me.status_code == 200
+            assert me.json()["user"]["id"] == user
+            assert me.json()["user"]["email_needs_verification"]
+            assert not me.json()["user"]["primary_email"]
+            assert not await in_user_plane(
+                world["ingress"],
+                lambda c: invitations.list_for_invitee(c, user_id=user),
+            )
+            assert (
+                _one(
+                    world["owner"],
+                    "SELECT state FROM workspace_invitations WHERE id=%s",
+                    (inv,),
+                )
+                == "pending"
+            )
+            if delivery == "capped":
+                assert not sender.sent
+
+    async def test_challenge_budget_reserves_capacity_for_other_transactional_email(
+        self, world, monkeypatch
+    ):
+        from src.utils.datetime_utils import utcnow
+
+        window = rate_counters.window_start(
+            utcnow(), email_sender.BUDGET_WINDOW_SECONDS
+        )
+        group = "mailbox-budget-regression"
+        monkeypatch.setattr(signin_mailbox, "CHALLENGE_BUDGET_KEY", group)
+        assert 0 < signin_mailbox.DAILY_CHALLENGES < email_sender.BUDGET_LIMIT
+        execute(
+            world["owner"],
+            "INSERT INTO rate_counters (scope,key,window_start,count) VALUES (%s,%s,%s,%s)",
+            (
+                email_sender.BUDGET_SCOPE,
+                group,
+                window,
+                signin_mailbox.DAILY_CHALLENGES - 1,
+            ),
+        )
+
+        def global_count():
+            return _one(
+                world["owner"],
+                "SELECT coalesce(sum(count),0) FROM rate_counters WHERE scope=%s AND key=%s AND window_start=%s",
+                (email_sender.BUDGET_SCOPE, email_sender.BUDGET_KEY, window),
+            )
+
+        before = global_count()
+        sender = RecordingSender()
+        async with api_client(world["ingress"], email=sender) as (client, _):
+            for i in range(2):
+                email = f"mailbox-reserved-{i}@example.test"
+                answer = await _google_sign_in(
+                    client, monkeypatch, sub=email, email=email, hosted_domain=None
+                )
+                if i == 0:
+                    _delivery(answer, sender, email)
+                else:
+                    assert (
+                        answer.headers["location"]
+                        == FRONT + "/auth/error?reason=mailbox_unavailable"
+                    )
+                assert global_count() == before + 1
+        assert len(sender.sent) == 1
+        assert await in_user_plane(world["ingress"], email_sender.debit_budget) is None
+        assert global_count() == before + 2
+
+    @pytest.mark.parametrize("sweeper", ["python", "door"])
+    async def test_signin_survives_cleanup_during_exchange_and_while_awaiting_its_code(
+        self, world, sweeper
+    ):
+        nonce = sessions.new_token()
+
+        async def start(c):
+            state = await oauth_states.issue_state(
+                c, purpose="signin", provider="google", cookie_nonce=nonce
+            )
+            await oauth_states.consume_state(
+                c,
+                state=state,
+                expected_provider="google",
+                expected_purpose="signin",
+                cookie_nonce=nonce,
+            )
+            return state
+
+        state = await in_user_plane(world["ingress"], start)
+
+        async def reap():
+            if sweeper == "door":
+                execute(
+                    world["worker"],
+                    "SELECT fn_auth_plane_sweep(interval '0', interval '1 day', interval '1 day', 500)",
+                )
+            else:
+                async with (
+                    ingress_engine(world["owner"]) as engine,
+                    engine.begin() as c,
+                ):
+                    await oauth_states.reap_expired_states(c)
+
+        def exists():
+            return (
+                _one(
+                    world["owner"],
+                    "SELECT count(*) FROM oauth_states WHERE state=%s",
+                    (state,),
+                )
+                == 1
+            )
+
+        await reap()
+        assert exists()
+        who = google_oidc.GoogleIdentity(
+            "cleanup-" + sweeper, f"cleanup-{sweeper}@example.test", None, False
+        )
+        challenge = await in_user_plane(
+            world["ingress"],
+            lambda c: signin_mailbox.prepare(c, state=state, who=who, claim=None),
+        )
+        assert challenge is not None
+        await reap()
+        assert exists()
+        assert await in_user_plane(
+            world["ingress"],
+            lambda c: signin_mailbox.consume(
+                c, cookie=challenge.cookie, code=challenge.code
+            ),
+        ) == (who, None)
+        assert _one(
+            world["owner"],
+            "SELECT mailbox_code_hash IS NULL AND mailbox_attempts IS NULL AND mailbox_subject_hash IS NULL FROM oauth_states WHERE state=%s",
+            (state,),
+        )
+        execute(
+            world["owner"],
+            "UPDATE oauth_states SET expires_at=now()-interval '1 second' WHERE state=%s",
+            (state,),
+        )
+        await reap()
+        assert not exists()

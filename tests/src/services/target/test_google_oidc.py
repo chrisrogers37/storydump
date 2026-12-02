@@ -77,6 +77,28 @@ class TestVerifyIdToken:
         assert who.email == "person@example.com"
         assert who.display_name == "Person"
 
+    @pytest.mark.parametrize(
+        "email,hd,verified,authority",
+        [
+            ("Person@Gmail.com", None, True, True),
+            ("person@other.test", "example.com", True, True),
+            ("person@other.test", None, True, False),
+            ("person@other.test", "", True, False),
+            ("person@other.test", True, True, False),
+            ("person@gmail.com.other.test", None, True, False),
+            ("person@gmail.com", None, False, False),
+            ("person@other.test", "other.test", False, False),
+        ],
+    )
+    def test_mailbox_authority(self, email, hd, verified, authority):
+        who = oidc.verify_id_token(
+            _claims(email=email, hd=hd, email_verified=verified),
+            client_id=CLIENT_ID,
+            nonce=oidc.nonce_for(STATE),
+        )
+        assert who.email_authoritative is authority
+        assert who.email == (email.lower() if verified else None)
+
     def test_both_issuer_spellings_are_google(self):
         for iss in ("https://accounts.google.com", "accounts.google.com"):
             oidc.verify_id_token(

@@ -15,7 +15,6 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TARGET_API_URL } from "@/lib/target-api";
 import { CLAIM_COPY, CLAIM_TOKEN, INVALID_COPY } from "./content";
 import ClaimPage from "./page";
 
@@ -35,7 +34,7 @@ describe("a claim link", () => {
     const html = await render(TOKEN);
     const forms = html.match(/<form[^>]*>/g) ?? [];
     expect(forms).toHaveLength(1);
-    expect(forms[0]).toContain(`action="${TARGET_API_URL}/auth/google/claim"`);
+    expect(forms[0]).toContain(`action="/auth/google/claim"`);
     expect(forms[0]).toContain(`method="post"`);
     expect(html).toContain(`<input type="hidden" name="claim" value="${TOKEN}"/>`);
     expect(html).toMatch(/<button type="submit"[^>]*>.*Continue with Google<\/button>/);

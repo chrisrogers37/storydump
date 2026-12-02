@@ -49,9 +49,8 @@ Three reasons it must not delete inline, in increasing order of weight:
    Meta id will ever equal). The only proof of which account an app-scoped id belongs
    to is the OAuth exchange itself, which reads `/me` with the new token and says both.
    `meta_identity_mappings` (`meta_identity_mappings`) records that proof, bound to the credential and the
-   authorization it was verified for, where the past-posts source is live and, for older
-   credentials, once reconciliation backfills it. Anywhere else the subject cannot be
-   tied to anything.
+   authorization it was verified for. Every new Instagram connection records it. Older
+   credentials can acquire a mapping through a verified reconciliation read.
 2. **The blast radius is not the requester's to spend.** An Instagram account
    lives inside a workspace that may hold other members' content. Somebody
    disconnecting an integration has no authority to erase it.
@@ -162,32 +161,48 @@ The subject is matched through verified identity mappings: the (app identity, su
 a same-token OAuth exchange proved, never `provider_account_ref`
 (`fn_meta_subject_mappings`, `meta_identity_mappings`). Each mapped workspace runs in its own transaction
 under its tenant and the `system` actor, and each account's current authorization is
-classified the way a deletion classifies it. Only an in-scope current authorization is
-revoked:
+classified against the signed issuance time. A grant verified before the request by
+at least five minutes is in scope. A grant authorized at least five minutes after it
+is newer. Missing or implausibly future issuance, a tie, and evidence inside the
+clock-skew window leave the grant in place for review. A reconciled mapping's
+verification time can prove it already existed when the request was issued.
 
-- a past-posts source whose current generation it is is fenced (the generation superseded, the
-  credential revoked, the epoch bumped once);
-- any other account's credential is revoked directly.
+An in-scope current authorization revokes the local credential. Its history
+generation is fenced if present. This also works for publish-only connections.
+A legacy Facebook signature or a match on the account's reference alone supplies
+no verified Instagram grant ownership. Meta receives the same 200 response.
 
-A newer or ambiguous authorization is left alone. Nothing is deleted.
+The API logs `meta deauthorize: reconciliation required` for unmatched subjects,
+ambiguous order, and unmapped reference matches. The warning carries counts and an
+opaque, signing-app-specific reference. Compare that reference privately against
+an app-scoped subject established independently by a same-token identity read.
+The signing key used for the callback is required for this comparison. Account
+reference equality alone never establishes a tenant. An operator must keep the
+case open while either the app, subject, or order is unresolved.
 
-**For an account no mapping names, the account-reference lookup applies.** No mapping
-is recorded while the past-posts source is not live, so an account connected then has none, and
-the legacy Facebook app identity is never mapped. The account-reference lookup
-(`resolve_ig_accounts`, then `revoke_for_accounts`) runs for every request, and skips
-only the (workspace, account) pairs a mapping names for the subject, whatever the
-mapped path decided about them (revoked, held, or left alone as newer). A subject
-mapped in one workspace therefore does not cost another workspace's unmapped account
-its revocation, and nothing is revoked twice. The route answers 200 even when nothing
-matched: Meta retries non-2xx and there is nothing to retry.
+## Removing a destination or offboarding a workspace
 
-## Cascade scope — what is and is not touched
+Removing a destination disables its local grant. Workspace offboarding does the
+same after in-flight work drains. Each locally disabled Instagram grant records
+`manual_withdrawal_required` in the workspace audit. The removal command also
+returns `manual_meta_withdrawal_required` when it disables a grant. Storydump
+does not have a verified per-workspace Meta withdrawal API.
 
-**Deauthorize** updates `oauth_credentials.state` to `revoked`, scoped on the
-`(ig_account_id, workspace_id)` **pair** (the fallback path) or on a mapped
-authorization's own credential. It never touches the account row, its media, its
-posting history, its workspace, or any other member's content. It fences a past-posts source's
-current generation and deletes nothing.
+If the account owner wants to withdraw the app permission at Meta, first check
+whether the account is still needed in another workspace. Removing Storydump from
+the Instagram account's app permissions can cut off every workspace using that
+app and account. Keep the remote withdrawal open until the account owner confirms
+their decision and its outcome.
+
+A Drive disconnect queues a Google revocation bound to the encrypted grant it
+disabled. A reconnect replaces that grant. A queued job without a grant digest
+records `revoke_failed` with reason `unbound_legacy_grant`. A job whose original grant changed records
+`grant_changed`. Both records name the job and provider for reconciliation.
+
+## Cascade scope
+
+Deauthorization touches the mapped credential and its history generation. The
+account, its posting history, and its workspace stay in place.
 
 **Data deletion without the key ring** writes nothing. It logs the request and returns
 the receipt.
@@ -207,8 +222,8 @@ Telegram chat, such as approval cards, cannot be withdrawn by Storydump), and
 Instagram accounts the person authorized. A remote erasure is never counted as done.
 
 **The routes issue no SQL at all, and `meta_callbacks` issues no SQL `DELETE`.** AST
-tests (`tests/src/api/test_meta_callbacks.py`) pin both, and that the module's one
-credential statement is an `UPDATE`. The rows that are deleted are deleted in the
+tests (`tests/src/api/test_meta_callbacks.py`) pin both and keep account-reference
+hints read-only. The rows that are deleted are deleted in the
 worker, by the redaction door (past-posts lifecycle cleanup) and the catalog's redaction.
 
 ## What a completed deletion leaves
@@ -239,7 +254,7 @@ DEFINER doors, owned by `svc_maintenance` and given only the EXECUTE grants they
 answer instead:
 
 - **`fn_meta_accounts_for_ref`**, for `svc_ingress`: the account-reference lookup
-  `meta_callbacks.resolve_ig_accounts` calls. It is the deauthorize fallback.
+  `meta_callbacks.resolve_ig_accounts` calls. Deauthorize uses these results only to count unresolved hints.
 - **`meta_identity_mappings`'s `fn_meta_subject_mappings`**, for `svc_ingress`: the verified mappings of an
   (app identity, subject), across workspaces.
 - **`fn_meta_deletion_receive` and `fn_meta_deletion_status`**, for
@@ -249,11 +264,6 @@ answer instead:
 
 The four receipt tables grant the runtime roles nothing: only these doors reach them.
 Revocation runs per workspace with an explicit tenant and actor.
-
-The account-reference lookup compares an app-scoped person subject with a stored
-account reference, so a zero from it is not proof that no grant exists. That is why deauthorize
-prefers a verified mapping and falls back to it only for the accounts none names.
-Signature verification alone never authorizes deleting unrelated workspace data.
 
 ## The app secret is not one setting
 

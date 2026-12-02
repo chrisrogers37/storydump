@@ -28,7 +28,7 @@ import psycopg2
 import pytest
 
 from src.services.target import ig_login_oauth as oauth
-from src.services.target import oauth_states
+from src.services.target import oauth_states, past_posts_lifecycle
 from src.services.target.ig_login_oauth import CredentialUndecryptable
 from src.services.target.oauth_states import OAuthStateRefused
 from tests.scripts.conftest import (
@@ -123,13 +123,18 @@ def _call(oauth_db, fn):
     return _run(go())
 
 
-def _load(oauth_db, cid):
-    """The bare read: no capture, so an unreadable payload takes the bare flip
-    these tests are about (`past_posts_lifecycle` owns the captured one)."""
-    return _call(
-        oauth_db,
-        lambda c: oauth.load_credential(c, credential_id=cid, captured=None),
+async def _capture(conn, oauth_db, cid):
+    return await past_posts_lifecycle.capture_credential(
+        conn, workspace_id=str(oauth_db["ws"]), credential_id=cid
     )
+
+
+def _load(oauth_db, cid):
+    async def read(conn):
+        captured = await _capture(conn, oauth_db, cid)
+        return await oauth.load_credential(conn, credential_id=cid, captured=captured)
+
+    return _call(oauth_db, read)
 
 
 def _second_workspace(oauth_db):
@@ -547,7 +552,13 @@ class TestTheCredentialUnderTheRing:
             ),
         )
         _call(
-            oauth_db, lambda c: oauth.swap_credential(c, credential_id=cid, token="new")
+            oauth_db,
+            lambda c: oauth.store_credential(
+                c,
+                workspace_id=oauth_db["ws"],
+                ig_account_id=oauth_db["iga"],
+                token="new",
+            ),
         )
         rows = _exec(
             oauth_db,
@@ -628,12 +639,14 @@ class TestTheDeadTokenSymptomGate_TheOAuthHalf:
             _load(oauth_db, cid)
         _call(
             oauth_db,
-            lambda c: oauth.swap_credential(c, credential_id=cid, token="fresh"),
+            lambda c: oauth.store_credential(
+                c, workspace_id=oauth_db["ws"], ig_account_id=acct, token="fresh"
+            ),
         )
         _exec(
             oauth_db,
             "UPDATE ig_accounts SET state = 'active' WHERE id = %s",
-            (str(oauth_db["iga"]),),
+            (str(acct),),
         )
         assert _load(oauth_db, cid) == "fresh"
         assert (
@@ -760,7 +773,7 @@ class TestARemovedDestinationStaysRemoved:
     """`disable_account` revokes the credential and disables the row;
     a refresh job minted before the removal must not undo either."""
 
-    def test_a_swap_leaves_a_revoked_credential_revoked(self, oauth_db):
+    def test_a_late_refresh_leaves_a_revoked_credential_revoked(self, oauth_db):
         acct = _new_account(oauth_db)
         cid = _call(
             oauth_db,
@@ -768,24 +781,34 @@ class TestARemovedDestinationStaysRemoved:
                 c, workspace_id=oauth_db["ws"], ig_account_id=acct, token="old"
             ),
         )
+        captured = _call(oauth_db, lambda conn: _capture(conn, oauth_db, cid))
         _exec(
             oauth_db,
             "UPDATE oauth_credentials SET state = 'revoked' WHERE id = %s",
             (cid,),
         )
-        with pytest.raises(oauth_states.OAuthStateRefused):
-            _call(
-                oauth_db,
-                lambda c: oauth.swap_credential(c, credential_id=cid, token="new"),
-            )
+        assert not _call(
+            oauth_db,
+            lambda c: oauth.store_refreshed_credential(
+                c,
+                workspace_id=str(oauth_db["ws"]),
+                credential_id=cid,
+                expected_digest=captured.digest,
+                token="new",
+                expires_at=None,
+            ),
+        )
         rows = _exec(
             oauth_db,
-            "SELECT state FROM oauth_credentials WHERE id = %s",
+            "SELECT state, encrypted_payload FROM oauth_credentials WHERE id = %s",
             (cid,),
             fetch=True,
         )
-        assert rows == [("revoked",)]
-        assert _load(oauth_db, cid) == "old"
+        state, payload = rows[0]
+        assert state == "revoked"
+        assert oauth_states.ring().decrypt(payload) == "old"
+        with pytest.raises(OAuthStateRefused):
+            _load(oauth_db, cid)
 
     def test_mark_dead_leaves_a_disabled_account_disabled(self, oauth_db):
         acct = _new_account(oauth_db)
@@ -795,6 +818,7 @@ class TestARemovedDestinationStaysRemoved:
                 c, workspace_id=oauth_db["ws"], ig_account_id=acct, token="tok"
             ),
         )
+        captured = _call(oauth_db, lambda conn: _capture(conn, oauth_db, cid))
         _exec(
             oauth_db,
             "UPDATE oauth_credentials SET state = 'revoked' WHERE id = %s",
@@ -803,7 +827,15 @@ class TestARemovedDestinationStaysRemoved:
         _exec(
             oauth_db, "UPDATE ig_accounts SET state = 'disabled' WHERE id = %s", (acct,)
         )
-        _call(oauth_db, lambda c: oauth.mark_dead(c, credential_id=cid))
+        assert not _call(
+            oauth_db,
+            lambda c: oauth.mark_dead(
+                c,
+                workspace_id=str(oauth_db["ws"]),
+                credential_id=cid,
+                expected_digest=captured.digest,
+            ),
+        )
         rows = _exec(
             oauth_db,
             "SELECT c.state, a.state FROM oauth_credentials c"

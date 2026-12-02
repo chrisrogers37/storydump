@@ -927,6 +927,32 @@ class TestTheConnectTrioIsThinAndTenantBound:
             "the row is KEPT — the FK cascade would erase audit"
         )
 
+    async def test_a_second_disconnect_after_a_reconnect_gets_its_own_bound_job(
+        self, world_db, sync_conn
+    ):
+        chain = seed_workspace_chain(sync_conn, "gdrive-reconnect-with-pending-removal")
+        _credential(sync_conn, chain["ws"])
+        await _command(world_db, "disconnect_account", chain)
+        with sync_conn.cursor() as cur:
+            cur.execute("SET app.actor_kind='migration'")
+            cur.execute(
+                "UPDATE oauth_credentials SET state='active', encrypted_payload='other-grant'"
+                " WHERE workspace_id=%s AND provider='gdrive'",
+                (chain["ws"],),
+            )
+        sync_conn.commit()
+        await _command(world_db, "disconnect_account", chain)
+        with sync_conn.cursor() as cur:
+            cur.execute(
+                "SELECT payload FROM jobs WHERE workspace_id=%s AND kind='revoke_workspace_credentials'",
+                (chain["ws"],),
+            )
+            payloads = [row[0] for row in cur.fetchall()]
+        assert len(payloads) == 2
+        assert len({p["credential_id"] for p in payloads}) == 1
+        assert len({p["digest"] for p in payloads}) == 2
+        assert all(p["v"] == 2 for p in payloads)
+
     @pytest.mark.asyncio
     async def test_a_disconnected_source_is_silent_to_the_alerting_beat(
         self, world_db, sync_conn

@@ -99,6 +99,9 @@ from sqlalchemy import text
 
 from src.exceptions.base import StorydumpError
 from src.services.target import (
+    credential_removal,
+    oauth_states,
+    vocabulary,
     past_posts_lifecycle,
     past_posts_transit_cleanup,
     audit,
@@ -270,31 +273,34 @@ async def fence_past_posts(factory, workspace_id: str) -> int:
 
 
 async def revoke_credentials(session, workspace_id: str) -> int:
-    """Leg 2 — every credential goes `revoked` here, and the best-effort
-    provider call rides its own job (`revoke_workspace_credentials`). A
-    revocation that still fails is recorded and abandoned, because the row
-    dies with the workspace and the provider token expires on its own.
+    """Revoke each remaining local grant. Record manual Instagram withdrawal
+    here, or queue a Google revocation for the exact grant that was disabled.
     """
     revoked = (
         await session.execute(
             text(
-                "UPDATE oauth_credentials SET state = 'revoked'"
+                "UPDATE oauth_credentials AS c SET state = 'revoked'"
                 " WHERE workspace_id = :ws AND state <> 'revoked'"
-                " RETURNING id::text"
+                f" RETURNING id::text, provider, {oauth_states.CIPHERTEXT_DIGEST_SQL}"
             ),
             {"ws": workspace_id},
         )
     ).all()
-    for (credential_id,) in revoked:
-        await jobs.enqueue(
-            session,
-            kind="revoke_workspace_credentials",
-            workspace_id=workspace_id,
-            lane=LANE,
-            serialization_key=f"revoke:{credential_id}",
-            payload={"v": 1, "credential_id": credential_id},
-            unless_pending=True,
-        )
+    for credential_id, provider, digest in revoked:
+        if provider == vocabulary.PROVIDER_IG_LOGIN:
+            await credential_removal.record_meta_withdrawal(
+                session,
+                workspace_id=workspace_id,
+                credential_id=credential_id,
+                digest=digest,
+            )
+        elif provider == vocabulary.PROVIDER_GDRIVE:
+            await credential_removal.enqueue_google_revoke(
+                session,
+                workspace_id=workspace_id,
+                credential_id=credential_id,
+                digest=digest,
+            )
     return len(revoked)
 
 

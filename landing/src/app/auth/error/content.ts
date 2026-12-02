@@ -33,7 +33,7 @@ export type SharedReason =
   | "exchange_failed";
 
 /** Sign-in only: no Drive grant can collide an identity. */
-export type SigninReason = SharedReason | "identity_collision";
+export type SigninReason = SharedReason | "identity_collision" | "mailbox_unavailable";
 
 /** Drive only: `google_drive_oauth.REDIRECT_REASON` maps
  *  `no_refresh_token` and `scope_not_granted` onto it. */
@@ -88,6 +88,12 @@ export const SIGNIN: Record<SigninReason | "generic", Content> = {
     body: "Google accepted you but the last step did not complete. This one is on us — try again in a moment.",
     href: "/login",
     primary: "Try again",
+  },
+  mailbox_unavailable: {
+    heading: "We couldn’t send your verification code.",
+    body: "Try again later using the invitation or sign-up link you started with.",
+    href: "/login",
+    primary: "Back to sign-in",
   },
   identity_collision: {
     // Says WHY, not just what. The reason is a real property of the account

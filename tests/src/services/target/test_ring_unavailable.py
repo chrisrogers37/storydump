@@ -73,13 +73,21 @@ class _Conn:
             row = ("active",)
         elif sql.startswith("SELECT encrypted_payload, workspace_id::text FROM"):
             row = (self._payload, "ws-1")
-        elif sql.startswith("SELECT encrypted_payload FROM oauth_credentials"):
-            row = (self._payload,)
+        elif sql.startswith("SELECT c.provider, c.state,"):
+            row = ("gdrive", "revoked", "digest", self._payload)
         else:
             row = None
-        # A mapped read (the refresh's capture, `readers.row`) finds nothing.
+        captured = None
+        if sql.startswith("SELECT c.ig_account_id::text"):
+            captured = {
+                "account": "account",
+                "source": None,
+                "generation": None,
+                "authorization": None,
+                "digest": "digest",
+            }
         return SimpleNamespace(
-            first=lambda: row, mappings=lambda: SimpleNamespace(first=lambda: None)
+            first=lambda: row, mappings=lambda: SimpleNamespace(first=lambda: captured)
         )
 
     async def commit(self):
@@ -125,7 +133,7 @@ def _job():
     return {
         "id": "job-1",
         "workspace_id": "ws-1",
-        "payload": {"credential_id": "cred-1"},
+        "payload": {"v": 2, "credential_id": "cred-1", "digest": "digest"},
     }
 
 
@@ -245,21 +253,16 @@ class TestTheRefreshLegFlipsNothing:
         assert called == []
         assert conn.writes() == [] and conn.commits == 0
 
-    async def test_control_a_corrupt_row_under_a_working_ring_still_fails_closed(
+    async def test_missing_capture_under_a_working_ring_refuses_the_read(
         self, ring_env
     ):
-        """The fake answers faithfully: the flip kept for a corrupt row is
-        still made, and committed."""
         ring_env(key=_working_key())
         conn = _Conn()
-        with pytest.raises(ig_login_oauth.CredentialUndecryptable):
+        with pytest.raises(oauth_states.OAuthStateRefused):
             await ig_login_oauth.load_credential(
                 conn, credential_id="cred-1", captured=None
             )
-        assert conn.writes()[0].startswith(
-            "UPDATE oauth_credentials SET state = 'expired'"
-        )
-        assert conn.commits == 1
+        assert conn.statements == [] and conn.commits == 0
 
 
 class TestThePublishReadIsNotADeadToken:
@@ -430,7 +433,7 @@ class TestTheRevokeIsNotAbandoned:
             await credential_lifecycle.revoke_workspace_credentials(
                 SimpleNamespace(engine=object()), object(), _job()
             )
-        assert audits == [] and conn.statements == []
+        assert audits == [] and not conn.writes()
 
     async def test_control_a_corrupt_row_under_a_working_ring_is_audited(
         self, ring_env, monkeypatch
@@ -441,7 +444,7 @@ class TestTheRevokeIsNotAbandoned:
         )
         audits = []
 
-        async def audit(factory, workspace_id, credential_id, reason):
+        async def audit(factory, job, provider, reason):
             audits.append(reason)
 
         monkeypatch.setattr(credential_lifecycle, "_audit_revoke_failed", audit)

@@ -73,7 +73,18 @@ class OAuthState(TargetBase):
     past_posts_expected_mix_revision = Column(BigInteger, nullable=True)
     past_posts_preview_version = Column(Integer, nullable=True)
 
+    # A spent Google sign-in may continue with a one-time mailbox challenge.
+    mailbox_subject_hash = Column(Text, nullable=True)
+    mailbox_code_hash = Column(Text, nullable=True)
+    mailbox_attempts = Column(Integer, nullable=True)
+
     __table_args__ = (
+        Index(
+            "uq_oauth_mailbox_subject",
+            "mailbox_subject_hash",
+            unique=True,
+            postgresql_where=text("mailbox_subject_hash IS NOT NULL"),
+        ),
         CheckConstraint(
             "provider IN ('ig_login','gdrive','google','telegram')",
             name="ck_oauth_state_provider",

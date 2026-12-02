@@ -247,8 +247,9 @@ DECLARE n int := 0; c int;
 BEGIN
   DELETE FROM oauth_states WHERE state IN (
     SELECT state FROM oauth_states
-     WHERE (consumed_at IS NOT NULL AND consumed_at < now() - p_state_slack)
-        OR expires_at < now() - p_state_slack
+     WHERE ((consumed_at IS NOT NULL AND consumed_at < now() - p_state_slack)
+        OR expires_at < now() - p_state_slack)
+       AND ((provider, purpose) <> ('google', 'signin') OR expires_at <= now())
      LIMIT p_batch);
   GET DIAGNOSTICS c = ROW_COUNT; n := n + c;
   DELETE FROM session_tokens WHERE id IN (
@@ -937,8 +938,10 @@ $$;
 -- by svc_membership with EXECUTE granted to svc_ingress.
 CREATE FUNCTION fn_signup_admitted(p_email text)
 RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
-  SELECT EXISTS (SELECT 1 FROM signup_admissions a WHERE a.email = lower(p_email) AND a.claimed_at IS NULL)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT EXISTS (SELECT 1 FROM signup_admissions a
+                  WHERE a.email = lower(p_email) AND a.claimed_at IS NULL
+                    FOR UPDATE)
       OR EXISTS (SELECT 1 FROM workspace_invitations i
                    JOIN workspaces w ON w.id = i.workspace_id AND w.state = 'active'
                    JOIN workspace_members m ON m.workspace_id = i.workspace_id
@@ -1389,6 +1392,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public, pg_
   WITH claimed AS (
     UPDATE signup_admissions a SET claimed_at = now(), claim_token_hash = NULL
      WHERE a.claim_token_hash = p_token_hash AND a.claimed_at IS NULL
+       AND a.emailed_at > now() - interval '7 days'
        AND NOT EXISTS (SELECT 1 FROM users u WHERE lower(u.primary_email) = a.email)
     RETURNING a.email
   )

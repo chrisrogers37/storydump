@@ -125,7 +125,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Strict-Transport-Security"] = (
             "max-age=63072000; includeSubDomains"
         )
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        if loggable_path(request.scope).startswith("/auth/"):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Referrer-Policy"] = "no-referrer"
+        else:
+            response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -964,6 +968,7 @@ def create_app(
     # The waitlist route's per-process slots and full-limit notices
     # (`routes/public.py`), and the admin's message for each signup it
     # accepts, sent with the same bot.
+    app.state.waitlist_requires_site_secret = is_production(env)
     app.state.waitlist_slots = WaitlistSlots()
     app.state.waitlist_full = full_notices()
     from src.channels import telegram_waitlist_ping as waitlist_ping

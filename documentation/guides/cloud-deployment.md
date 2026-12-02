@@ -170,8 +170,8 @@ commands.
 1. **Connect the GitHub repo** in the Railway dashboard
 2. **Create the two services** from the same repo, named `worker` and
    `storydump`, and set each required dashboard Start Command from the table above
-3. **Generate a domain** for the `storydump` service — OAuth callbacks and
-   Telegram's webhook need it. Production's is `https://api.storydump.app`
+3. **Generate a domain** for the `storydump` service — the web relay and the provider
+   webhooks need it. Production's is `https://api.storydump.app`
 4. **Configure the variables** (Section 3). `DATABASE_URL` must be on both
    services before the first deploy: the pre-deploy step reads it
 
@@ -214,23 +214,21 @@ reads. Variables are per service on Railway.
 | `TARGET_TELEGRAM_BOT_USERNAME` | That bot's @username, without the @. A token whose bot is not this one parks the channel too | `storydump_app_bot` |
 | `ENCRYPTION_KEY` | Fernet key for the stored OAuth credentials (`ENCRYPTION_KEYS`, newest first, for rotation) — the SAME key on both services. Neither boots without a valid one: the deploy fails its health check and the previous deploy keeps serving | Generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The one Google OAuth client: sign-in and the Drive grant on the API, the hourly Drive token refresh on the worker — the worker warns at boot without both | `xxx.apps.googleusercontent.com`, `GOCSPX-...` |
-| `WEB_APP_URL` | The web front end's origin: the one origin CORS admits, where a finished sign-in or OAuth leg lands, and the origin of the links the worker sends | `https://app.example.com` |
+| `WEB_APP_URL` | Canonical browser origin for OAuth callbacks, CORS, post-sign-in redirects and links the worker sends | `https://app.example.com` |
 
 ### The API (`storydump`)
 
 | Variable | Description | Example |
 |---|---|---|
 | `TARGET_TELEGRAM_WEBHOOK_SECRET_TOKEN` | The secret the API expects Telegram to echo on every delivery. Unset, the ingress refuses every delivery | a long random string |
-| `OAUTH_REDIRECT_BASE_URL` | The API's public origin — the base of every OAuth redirect URI | `https://api.storydump.app` |
 | `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET` | The Meta app, for Instagram Login ([`instagram-login-setup.md`](instagram-login-setup.md)) | |
 | `FACEBOOK_APP_SECRET` | Optional. The second secret Meta's signed policy callbacks are verified against (`app_secrets` in `src/services/target/meta_callbacks.py`); set it only if those callbacks are registered under another Meta app | |
-| `SESSION_COOKIE_DOMAIN` | The registrable domain the API and the front end share, so the front end's server side can read the session cookie | `example.com` |
-| `SESSION_COOKIE_SECURE` | Optional, default `true`: the session cookie is HTTPS-only. Only a plain-http laptop setup turns it off | `true` |
+| `AUTH_RELAY_SECRET` | Shared only with the web server. A matching secret lets the API apply its sign-in rate limit to the visitor address supplied by Vercel. Without one, relayed requests share the API peer’s limit. | a dedicated random secret |
 | `SESSION_MAX_AGE_SECONDS` | Optional, default `2592000` (30 days): a web session's absolute lifetime from sign-in; use slides it, but never past this | `2592000` |
-| `RESEND_API_KEY`, `EMAIL_FROM` | Optional; the invitation email (Resend). With both set, an invitation is emailed after it commits and its response says `sent`; without both it says `not_configured`, and the inviter sends the link. Before setting them, verify the sending domain in Resend (the SPF and DKIM records it issues, plus a DMARC record at `p=none` to start) and use a key limited to sending. Unset either to turn it off | `re_…`, `Storydump <invites@storydump.app>` |
+| `RESEND_API_KEY`, `EMAIL_FROM` | Required on the API for sign-in flows that must verify a third-party mailbox. The API sends a short-lived code to the Google account's address. These settings also enable invitation delivery after commit. Inviting someone without email delivery returns `not_configured` and a shareable invitation link. The recipient still needs independent mailbox proof for address-based access. Before setting them, verify the sending domain in Resend (the SPF and DKIM records it issues, plus a DMARC record at `p=none` to start) and use a key limited to sending. Removing either setting disables email delivery from the API | `re_…`, `Storydump <invites@storydump.app>` |
 | `TARGET_SIGNUP_OPEN` | Optional, default `false`: a new Google account signs up only when its email is admitted (`signup_admissions`) or invited (`fn_signup_admitted`). `true` lets any account sign up — a local stack's setting, never production's | `false` |
 | `OPS_USER_IDS` | Set after the first sign-in (Quick Start step 11); the user ids (comma-separated, the `user` line of `storydump whoami`) that may read the API's operating details at `GET /api/v1/ops/health` — usage counts, the database login, the pool, the webhook, the queue — and `GET /api/v1/ops/posture`, and so run `storydump health` and `storydump posture`. Unset, nobody can, and `storydump health` cannot exit 0: the webhook reads `not_checked`. Public `/health` says only ok, the version and the commit. Each person it names who has linked Telegram, while their account is active, also gets a direct message from the bot for every waitlist signup the API accepts (a repeat address too): "New waitlist signup!", the address and the time. It is sent after the answer, one at a time (at most 20 waiting; past that a ping is dropped and logged), and retried on a 429; best effort, so one still waiting when the API's process stops is lost. A refusal (`bot was blocked by the user`, say) is logged on a line starting `waitlist ping:`, and so is a signup when none of those people has linked Telegram. Since the message carries the address, adding someone here also shares the waitlist with them. The message also carries ✅ Admit, so a person named here can admit an address from it, and that emails the address a link to sign up. The same people can list the waitlist and admit any address, on it or not, from the CLI: `storydump waitlist` and `storydump admit <email>` (`GET /api/v1/ops/waitlist`, `POST /api/v1/admissions`), and on the site's owner page, `/ops/waitlist`, which the dashboard header links as Owner for them alone, and the ping as Open waitlist ↗ when `WEB_APP_URL` is https. To anyone else, `/ops` is the site's 404 | a user id (a UUID) |
-| `WAITLIST_SITE_SECRET` | Optional; the same value as the landing site's `WAITLIST_SITE_SECRET` on Vercel. Set, `POST /public/waitlist` refuses a call without it and limits each visitor the site names on their own; unset, every visitor shares one limit. Set it on the site first, then here | `openssl rand -hex 32` |
+| `WAITLIST_SITE_SECRET` | Required for production waitlist intake. Configure the matching value on Vercel before deploying the API. A missing API value closes intake with HTTP 503. Accepted signups always share an aggregate limit. | `openssl rand -hex 32` |
 | `TRUSTED_PROXY_HOSTS` | Optional; the proxies whose `X-Forwarded-For` the API believes (private ranges and `100.64.0.0/10`, the range Railway's edge connects from, by default). **Never `*`** — it lets a caller choose its own IP and defeats every IP-keyed control. Leave it unset on Railway: a value without `100.64.0.0/10` makes every visitor one address to the rate limits. Never set uvicorn's `FORWARDED_ALLOW_IPS` either: its own proxy layer runs first and, at `*`, takes the caller's leftmost entry | `10.0.0.0/8,…` |
 | `EDGE_HOP_HOSTS` | Optional, default `152.233.47.0/24`: the hop Railway appends after the visitor in `X-Forwarded-For`. When the header ends in one, the API removes that one entry and reads the visitor before it; never more than one, never the only entry, and never a trusted peer. A hop outside the list is kept, so its visitors share that hop's limits. **Never `*`** | `152.233.47.0/24` |
 | `TARGET_TELEGRAM_WEBHOOK_URL` | Optional; the URL the API registers with Telegram. **The default is production's** `https://api.storydump.app/webhooks/telegram` (`src/services/target/vocabulary.py`), so a staging or preview API that registers a webhook — by hand with `storydump webhook register`, or by autoregistering — must set its own, and needs its own bot: one bot holds one webhook | `https://staging.example.com/webhooks/telegram` |
@@ -249,7 +247,7 @@ reads. Variables are per service on Railway.
 | `TARGET_WORKER_INTERACTIVE_CONCURRENCY`, `TARGET_WORKER_BULK_CONCURRENCY`, `TARGET_WORKER_MEDIA_CONCURRENCY` | Optional, defaults 2, 2 and 1: claim-and-run tasks per lane; the worker refuses a sum the pool cannot fit (`src/worker.py`) | `2`, `2`, `1` |
 | `META_GRAPH_VERSION` | Optional; overrides the Graph API version the publish adapter and the Instagram past-posts adapter call (`instagram_graph.graph_version`) | `v21.0` |
 | `OPS_USER_IDS` | The worker's ops notice: each person it names who has linked Telegram, while their account is active, gets a direct message from the bot when Instagram refuses a story file that passed storydump's checks, at most once a day per Instagram answer, with Instagram's words and what storydump read of the file. Set it to the API's value. Unset, the worker logs `ops notice: off` at startup and each refusal on a `publish_pipeline` line instead | a user id (a UUID) |
-| `RESEND_API_KEY`, `EMAIL_FROM` | The worker's `send_email` jobs, which serve the activation nudge and admissions from the waitlist. An admission's email carries a claim link the worker draws as it sends. Set them on the worker, the same values the API has, once the claim link works at sign-in; the nudge keeps its own switch, `TARGET_ACTIVATION_NUDGE_ENABLED`. Invitations need them on the API | |
+| `RESEND_API_KEY`, `EMAIL_FROM` | The worker's `send_email` jobs, which serve the activation nudge and admissions from the waitlist. An admission's link lasts seven days from successful delivery to the mail provider. Existing links use their recorded send time. An owner can use **Send again** for an unused admission. Set them on the worker, the same values the API has, once the claim link works at sign-in; the nudge keeps its own switch, `TARGET_ACTIVATION_NUDGE_ENABLED`. Invitations need them on the API | |
 | `WORKER_LOG_LEVEL` | Optional; the API's is `LOG_LEVEL` | `INFO` |
 
 `TARGET_TELEGRAM_API_BASE` (a test double for `api.telegram.org`) is the load
@@ -265,11 +263,36 @@ the token does not re-point production's webhook.
 There is no `DB_*` alternative for a deployed service. The `DB_*` components
 serve the test harness and `make` only.
 
-Two variables must agree on the API's public origin: `OAUTH_REDIRECT_BASE_URL`
-(the base of every OAuth redirect URI registered with Google and Meta) and the
-webhook URL the API registers with Telegram (`TARGET_TELEGRAM_WEBHOOK_URL`, or
-its production default). An environment that is not production sets both, or
-it registers production's URLs.
+### Browser session cutover
+
+1. Register all three exact web-origin callbacks before deploying the relay.
+   Google requires `/auth/google/callback` and `/auth/google-drive/callback`.
+   Meta requires `/auth/instagram-login/callback`. Use the canonical HTTPS
+   origin that serves the login page. Keep Telegram and Meta's signed policy
+   webhooks on the API origin. Configure web ingress logging and log exports
+   to omit OAuth callback query strings and credential-bearing request headers.
+2. Set `WEB_APP_URL` on the API and worker to that web origin. Set
+   `TARGET_API_URL` on the web server to the API origin. Set the same
+   dedicated `AUTH_RELAY_SECRET` on the API and Vercel server. Remove the
+   old `OAUTH_REDIRECT_BASE_URL`, `SESSION_COOKIE_DOMAIN` and
+   `SESSION_COOKIE_SECURE` settings when retiring the old deployment.
+3. Coordinate the web and API switch in a sign-in maintenance window and
+   drain the old API instances. Each browser must sign in again. The API
+   hashes session credentials in a new namespace on both the cookie and
+   bearer paths. The web relay delivers host-only, Secure, HttpOnly cookies
+   with the `__Host-` prefix. Existing invitation and admission link digests
+   retain their format. A browser midway through an OAuth flow should restart it.
+4. With a designated test user and a mailbox the release owner controls, verify
+   delivery and redemption of a third-party sign-in code on the intended
+   deployment. Also verify all three OAuth callbacks, session resolution and
+   logout before removing the old API-host OAuth registrations. For
+   local testing use an isolated API and a loopback web origin. Cookies stay
+   Secure on loopback. Use local HTTPS for a browser that requires it.
+5. For recovery, keep the new session namespace and host-only relay in any
+   rollback build. An older API can recognize still-live legacy hashes again.
+   Before routing to such a build the owner must disable sign-in, revoke
+   every outstanding browser session, and coordinate compatible web, API
+   and provider settings. Prefer a forward fix to restoring shared cookies.
 
 ### Not variables
 
@@ -341,18 +364,18 @@ group** — and its approval cards go there.
 ## 5. Instagram OAuth Setup
 
 An Instagram account is connected on the web (Settings › Accounts → **Connect
-Instagram**) through Instagram Login; the callback runs on the API. The full
+Instagram**) through Instagram Login; the web callback relays to the API. The full
 walkthrough — the Meta app, the redirect URI, the variables, the failure
 reasons — is [`instagram-login-setup.md`](instagram-login-setup.md). In short:
 
 1. Create an app at [developers.facebook.com](https://developers.facebook.com)
 2. Add the **Instagram** product and use **API setup with Instagram business login**
-3. Add the OAuth redirect URI `https://<your API host>/auth/instagram-login/callback`
-   (production: `https://api.storydump.app/auth/instagram-login/callback`)
+3. Add the OAuth redirect URI `https://<your web host>/auth/instagram-login/callback`
+   (production: `https://storydump.app/auth/instagram-login/callback`)
 4. The scopes the flow requests are `instagram_business_basic` and
    `instagram_business_content_publish`
    (`src/services/target/ig_login_oauth.py`)
-5. Set `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET` and `OAUTH_REDIRECT_BASE_URL`
+5. Set `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET` and `WEB_APP_URL`
    on the API
 
 ### App Review
@@ -374,18 +397,18 @@ One Google OAuth client serves two legs (`src/api/google_client.py`): **sign-in*
 1. Create a project at [console.cloud.google.com](https://console.cloud.google.com)
 2. Enable the **Google Drive API**
 3. Create an **OAuth 2.0 Client ID** (Web application type)
-4. Add **both** authorized redirect URIs, on the API's host:
-   - `https://<your API host>/auth/google/callback`
-   - `https://<your API host>/auth/google-drive/callback`
+4. Add **both** authorized redirect URIs, on the web host:
+   - `https://<your web host>/auth/google/callback`
+   - `https://<your web host>/auth/google-drive/callback`
 5. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on the **API and the
-   worker**, and `OAUTH_REDIRECT_BASE_URL` on the API. The worker refreshes the
+   worker**, and `WEB_APP_URL` on the API. The worker refreshes the
    hourly Drive access token from the stored refresh token and warns at
    boot without the pair (`src/worker.py`)
 
 ### How It Works
 
-1. A person signs in on the web with Google (`GET /auth/google`); the API sets
-   the session cookie
+1. A person signs in on the web with Google (`GET /auth/google`); the web relay sets
+   the session cookie from the API response
 2. An admin opens Settings › Integrations and connects Google Drive — one grant
    per workspace (`POST /api/v1/workspaces/{ws}/drive/connect`,
    `src/api/routes/v1.py`)
@@ -498,7 +521,7 @@ rate- or quota-limited.
 - [ ] The Meta app secret, the Google client secret and the Cloudinary API secret are kept secret
 - [ ] `.env` file is NOT committed (verified in `.gitignore`)
 - [ ] SSL/TLS for all connections (Neon requires it, all APIs use HTTPS)
-- [ ] `OAUTH_REDIRECT_BASE_URL` is the API's HTTPS origin, and `WEB_APP_URL` the front end's
+- [ ] `WEB_APP_URL` is the canonical web HTTPS origin
 - [ ] Variables are listed by name only (Section 3)
 
 ---
@@ -519,7 +542,7 @@ rate- or quota-limited.
 | Taps on a card do nothing | `storydump webhook status`: the registration must include `callback_query`, and the door must accept the secret. |
 | A deploy fails its health check, and its log shows `FATAL: the credential key ring cannot load` (worker) or `Refusing to start` (API) — e.g. `ENCRYPTION_KEY not configured` | `ENCRYPTION_KEY` is unset on that service or not a Fernet key, or `ENCRYPTION_KEYS` (which overrides it) holds a bad entry; the message names which. Set the key the other service holds — a NEW key cannot read the stored credentials. Only on a first install, generate one: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
 | An OAuth leg answers `503 … oauth not configured: set …` | Set the variables the message names on the API (`src/api/oauth_client.py`). |
-| OAuth callback fails with Meta's or Google's "redirect_uri" error | `OAUTH_REDIRECT_BASE_URL` must be the API's public origin, and the exact callback URI must be registered with the provider. |
+| OAuth callback fails with Meta's or Google's "redirect_uri" error | `WEB_APP_URL` must be the web's public origin, and the exact callback URI must be registered with the provider. |
 | An old Telegram button opens the web's sign-in page | That is the retired Mini App's URL answering as designed (`src/api/routes/retired.py`). |
 | Service restarts frequently | Check memory limits in Railway. Review logs for OOM or crash loops; the worker exits 1 when a supervised task dies. |
 | Instagram API rate limited | Meta caps API publishing per account over a rolling 24 h window; the limit is Meta's and no variable overrides it. The worker's advisory pre-check (`TARGET_USAGE_PRECHECK_ENABLED`, default off) reads the account's live quota (`GET /{ig-user}/content_publishing_limit`), and `storydump story <id>` shows what Meta answered for a refused publish. |
@@ -530,7 +553,7 @@ rate- or quota-limited.
 
 1. [ ] Create the Neon database; on a fresh one build from code, then run `runner adopt` and `runner apply`
 2. [ ] Create the Railway project with two services (`worker` + `storydump`, the API)
-3. [ ] Generate the API's domain; set `OAUTH_REDIRECT_BASE_URL` and `WEB_APP_URL`
+3. [ ] Set the web origin and the API origin for the web relay
 4. [ ] Set the variables of Section 3, `DATABASE_URL` on both services first
 5. [ ] Create the Telegram bot via BotFather; enable groups, disable privacy mode
 6. [ ] Configure the Meta app (the Instagram Login redirect URI)

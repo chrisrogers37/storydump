@@ -75,7 +75,7 @@ export default async function WelcomePage() {
         description="Storydump posts your Instagram Stories on a schedule, from a media library you control. Start by naming a workspace — one brand, one account, one schedule."
       />
 
-      <InvitationsForYou mine={invitations} email={session.email ?? null} />
+      <InvitationsForYou mine={invitations} email={session.email ?? null} needsVerification={session.emailNeedsVerification} />
 
       {workspaces.ok ? (
         <>

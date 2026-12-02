@@ -515,7 +515,7 @@ export default function PrivacyPolicy() {
               <tbody>
                 <tr className="border-b">
                   <td className="py-2 pr-4">
-                    <Code>sd_session</Code>
+                    <Code>__Host-sd_session</Code>
                   </td>
                   <td className="py-2 pr-4">HttpOnly cookie</td>
                   <td className="py-2 pr-4">
@@ -536,7 +536,7 @@ export default function PrivacyPolicy() {
                 </tr>
                 <tr className="border-b">
                   <td className="py-2 pr-4">
-                    <Code>sd_oauth_nonce</Code>
+                    <Code>__Host-sd_oauth_nonce</Code>
                   </td>
                   <td className="py-2 pr-4">HttpOnly cookie</td>
                   <td className="py-2 pr-4">
@@ -547,7 +547,7 @@ export default function PrivacyPolicy() {
                 </tr>
                 <tr className="border-b">
                   <td className="py-2 pr-4">
-                    <Code>sd_claim</Code>
+                    <Code>__Host-sd_claim</Code>
                   </td>
                   <td className="py-2 pr-4">HttpOnly cookie</td>
                   <td className="py-2 pr-4">
@@ -558,7 +558,17 @@ export default function PrivacyPolicy() {
                 </tr>
                 <tr className="border-b">
                   <td className="py-2 pr-4">
-                    <Code>storydump_invite</Code>
+                    <Code>__Host-sd_mailbox</Code>
+                  </td>
+                  <td className="py-2 pr-4">HttpOnly cookie</td>
+                  <td className="py-2 pr-4">
+                    Binds an emailed verification code to the browser that requested it
+                  </td>
+                  <td className="py-2">10 minutes</td>
+                </tr>
+                <tr className="border-b">
+                  <td className="py-2 pr-4">
+                    <Code>__Host-storydump_invite</Code>
                   </td>
                   <td className="py-2 pr-4">HttpOnly cookie</td>
                   <td className="py-2 pr-4">

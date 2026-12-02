@@ -75,7 +75,9 @@ INVITE_TTL_SECONDS = 7 * 24 * 3600
 #: The caller's verified address, read in the statement that asks a door: the
 #: accept door, and the invitee's two (invitee invitation functions). `users` is user-plane, so the
 #: API's login reads it and the doors' owner never needs to.
-_THEIR_ADDRESS = "(SELECT primary_email FROM users WHERE id = :u)"
+_THEIR_ADDRESS = (
+    f"(SELECT primary_email FROM users WHERE id = :u AND {identity.EMAIL_VERIFIED_SQL})"
+)
 
 
 class InvitationRefused(RefusalError):
@@ -138,8 +140,7 @@ async def revoke_on_removal(executor, *, workspace_id: str, user_id: str) -> int
             "UPDATE workspace_invitations SET state = 'revoked'"
             " WHERE workspace_id = :ws AND state = 'pending'"
             "   AND (invited_by_user_id = :u"
-            "        OR lower(email) = (SELECT lower(primary_email) FROM users"
-            "                            WHERE id = :u)"
+            f"        OR lower(email) = lower({_THEIR_ADDRESS})"
             "        OR invited_tg_user_id::text IN"
             "           (SELECT external_id FROM user_identities"
             "             WHERE user_id = :u AND provider = 'telegram'))"

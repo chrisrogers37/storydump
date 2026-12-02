@@ -17,6 +17,7 @@ from typing import Optional
 
 from sqlalchemy import text
 
+from src.services.target.oauth_states import CIPHERTEXT_DIGEST_SQL
 from src.services.target import readers, source_membership, source_state
 from src.services.target import ig_login_oauth as oauth
 from src.services.target.instagram_catalog import lock_past_posts
@@ -81,13 +82,6 @@ class CredentialCapture:
     digest: str
 
 
-#: The database's own digest of a credential's stored ciphertext, taken over the
-#: stored text so that no copy of the hashing lives in Python. A capture carries
-#: it, and `past_posts_reconciliation` re-checks it under the credential's row lock.
-#: It names the credential row `c`.
-CIPHERTEXT_DIGEST_SQL = "encode(sha256(convert_to(c.encrypted_payload, 'UTF8')), 'hex')"
-
-
 async def capture_credential(
     executor, *, workspace_id: str, credential_id: str
 ) -> Optional[CredentialCapture]:
@@ -127,20 +121,16 @@ async def credential_rejected(
     credential_id: str,
     captured: Optional[CredentialCapture],
 ) -> str:
-    """A definitive refresh rejection, bound to what was captured with the token.
+    """Expire the active grant captured before the provider call.
 
-    Takes the account's prefix, and its past-posts source's credential and generation
-    rows, before `mark_dead`'s credential and account writes. When the capture
-    no longer matches, the account was reauthorized after the token was read
-    (its mapping, its generation or its stored token changed): the rejection is
-    about a token nothing holds now, so nothing flips (`stale`). Otherwise
-    `mark_dead` runs unchanged. A past-posts source's state change is written by the
-    epoch writer around it, so in-flight captures go stale (`rejected`).
+    Lock the account's source prefix first, then its past-posts source and
+    generation if present. Under those locks, compare the current mapping and
+    generation with the capture. The credential UPDATE also checks the active
+    ciphertext, even after waiting for a concurrent refresh. Only a successful
+    expiration flags the account and advances an affected source's epoch.
     """
-    if captured is None:
-        # No `ig_login` row to order: nothing past-posts-bearing can change.
-        await oauth.mark_dead(executor, credential_id=credential_id)
-        return "rejected"
+    if captured is None or captured.credential_id != str(credential_id):
+        return "stale"
     ws = str(workspace_id)
     await source_state.lock_workspace_sources(
         executor, workspace_id=ws, ig_account_ids=[captured.ig_account_id]
@@ -167,7 +157,14 @@ async def credential_rejected(
             executor, workspace_id=ws, source_id=sid
         )
     )
-    await oauth.mark_dead(executor, credential_id=captured.credential_id)
+    expired = await oauth.mark_dead(
+        executor,
+        workspace_id=ws,
+        credential_id=captured.credential_id,
+        expected_digest=captured.digest,
+    )
+    if not expired:
+        return "stale"
     if sid is not None:
         await source_state.apply_past_posts_transition(
             executor,
@@ -196,33 +193,22 @@ class SubjectRevocation:
     mapped: frozenset[tuple[str, str]] = frozenset()
 
 
-#: Each workspace's current authorizations for the subject, classified the way
-#: `fn_meta_deletion_receive` classifies a deletion (Meta deletion receipt functions) against the order
-#: evidence: in scope when the authorization certainly predates the request,
-#: excluded when it certainly follows it, held otherwise. With no evidence, an
-#: account's only authorization for the subject is in scope; where it has more
-#: than one (a reauthorization), every one is held, the older too, because
-#: nothing says which the request reached and a boundary never expands to a
-#: newer grant for want of evidence. The receive door holds the same ones, and
-#: also an account an earlier receipt already scoped, which a deauthorize has
-#: no receipts to see. Order evidence from beyond the skew is no evidence,
-#: measured by the database's clock.
+#: A current mapping proves identity, but cannot date an undated request:
+#: the same row may have carried earlier, unmapped grants. A verified_at on
+#: a reconciled mapping only proves the grant already existed by that time.
 _CURRENT_AUTHORIZATIONS = (
     "WITH e AS (SELECT CASE WHEN CAST(:issued AS timestamptz)"
     " <= now() + make_interval(secs => CAST(:skew AS int))"
     " THEN CAST(:issued AS timestamptz) END AS issued,"
     " make_interval(secs => CAST(:skew AS int)) AS skew)"
     " SELECT m.ig_account_id::text AS account, m.credential_id::text AS credential,"
-    " m.authorization_id::text AS authorization,"
-    " CASE WHEN e.issued IS NULL THEN"
-    " CASE WHEN (SELECT count(*) FROM meta_identity_mappings o"
-    " WHERE o.workspace_id = m.workspace_id AND o.ig_account_id = m.ig_account_id"
-    " AND o.app_identity = m.app_identity AND o.subject_ref = m.subject_ref) = 1"
-    " THEN 'in_scope' ELSE 'held' END"
+    " m.authorization_id::text AS authorization, c.state AS credential_state,"
+    " CASE WHEN e.issued IS NULL THEN 'held'"
     " WHEN COALESCE(m.authorized_at, m.verified_at) <= e.issued - e.skew THEN 'in_scope'"
     " WHEN m.authorized_at >= e.issued + e.skew THEN 'excluded'"
     " ELSE 'held' END AS disposition"
-    " FROM meta_identity_mappings m CROSS JOIN e"
+    " FROM meta_identity_mappings m JOIN oauth_credentials c"
+    " ON c.workspace_id = m.workspace_id AND c.id = m.credential_id CROSS JOIN e"
     " WHERE m.workspace_id = :ws AND m.app_identity = :app AND m.subject_ref = :subject"
     " AND m.is_current ORDER BY m.ig_account_id"
 )
@@ -241,8 +227,7 @@ async def revoke_subject_authorizations(
     is fenced (`revocation`: superseded, credential revoked, epoch bumped once);
     any other account's credential is revoked directly. A newer or ambiguous
     authorization is left alone. Nothing is deleted. The result names every
-    account a mapping accounts for (`SubjectRevocation.mapped`), so the caller's
-    fallback can leave those to this decision.
+    account a mapping accounts for (`SubjectRevocation.mapped`), so the caller can count unresolved reference hints.
     """
     issued = order_evidence(issued_at)
     async with engine.begin() as conn:
@@ -275,7 +260,7 @@ async def revoke_subject_authorizations(
                     excluded += 1
                 else:
                     await _revoke_current(session, ws, current)
-                    revoked += 1
+                    revoked += int(current["credential_state"] != "revoked")
     return SubjectRevocation(
         len(workspaces),
         revoked,
@@ -367,6 +352,7 @@ async def offboard_fence(
                 workspace_id=ws,
                 source_id=past_posts["source_id"],
                 generation_ids=frozenset(past_posts["generations"]),
+                manual_withdrawal=True,
                 reason="revocation",
             )
         )

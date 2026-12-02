@@ -10,7 +10,7 @@ rolls back that caller-owned OAuth work.
 
 Activation gates what opens a past-posts source, never what closes one. Connecting a
 source and turning it On need the injected capability; fencing a generation,
-retiring or removing a source, turning it Off and expiring its credential do
+retiring or removing a source and turning it Off do
 not, so a rollback (past-posts rows present, capability gone) can still stop and
 clear what it started. The closing helpers still accept a `capability` argument,
 so a caller need not branch on it, but they ignore it.
@@ -23,6 +23,7 @@ from typing import Awaitable, Callable
 
 from sqlalchemy import text
 
+from src.services.target import credential_removal, oauth_states
 from src.services.target import readers, source_state
 from src.services.target.instagram_catalog import lock_past_posts
 from src.services.target.instagram_sources import (
@@ -414,6 +415,7 @@ async def fence_generations(
     generation_ids: frozenset[str],
     reason: str,
     capability=None,
+    manual_withdrawal: bool = False,
 ) -> FenceResult:
     """Freeze only the verified immutable scope, never a later G2 by credential ID.
 
@@ -455,12 +457,22 @@ async def fence_generations(
             and current is not None
             and str(current["id"]) in scope
         ):
-            await executor.execute(
+            revoked = await executor.execute(
                 text(
-                    "UPDATE oauth_credentials SET state='revoked' WHERE workspace_id=:ws AND id=:credential AND provider='ig_login' AND state <> 'revoked'"
+                    "UPDATE oauth_credentials AS c SET state='revoked' WHERE workspace_id=:ws"
+                    " AND id=:credential AND provider='ig_login' AND state <> 'revoked'"
+                    f" RETURNING {oauth_states.CIPHERTEXT_DIGEST_SQL}"
                 ),
                 {"ws": ws, "credential": str(current["credential_id"])},
             )
+            digest = revoked.scalar_one_or_none()
+            if digest is not None and manual_withdrawal:
+                await credential_removal.record_meta_withdrawal(
+                    executor,
+                    workspace_id=ws,
+                    credential_id=str(current["credential_id"]),
+                    digest=digest,
+                )
         epoch = await source_state.apply_past_posts_transition(
             executor, workspace_id=ws, source_id=sid, before=before, reason=reason
         )
@@ -497,38 +509,3 @@ async def mark_generations_deleted(
                 {"ws": ws, "sid": sid, "gid": gid},
             )
         return FenceResult(sid, int(locked[0]["source_use_epoch"]), tuple(changed))
-
-
-async def expire_past_posts_credential(
-    executor, *, workspace_id: str, source_id: str, generation_id: str, capability=None
-) -> FenceResult:
-    """Availability-only expiry, bound to the generation observed by refresh.
-
-    Expiry closes reads, so it needs no capability.
-    """
-    ws, sid = str(workspace_id), str(source_id)
-    async with source_state.source_savepoint(executor):
-        locked = await lock_past_posts(executor, workspace_id=ws, source_id=sid)
-        if locked is None:
-            raise PastPostsRefused("past_posts_source_unavailable")
-        before = await source_state.past_posts_state(
-            executor, workspace_id=ws, source_id=sid
-        )
-        current = _current_authorization(locked)
-        if current is None or str(current["id"]) != str(generation_id):
-            raise PastPostsRefused("past_posts_stale_capture")
-        await executor.execute(
-            text(
-                "UPDATE oauth_credentials SET state='expired' WHERE workspace_id=:ws AND "
-                "id=:credential AND provider='ig_login' AND state='active'"
-            ),
-            {"ws": ws, "credential": str(current["credential_id"])},
-        )
-        epoch = await source_state.apply_past_posts_transition(
-            executor,
-            workspace_id=ws,
-            source_id=sid,
-            before=before,
-            reason="credential_expired",
-        )
-        return FenceResult(sid, epoch)

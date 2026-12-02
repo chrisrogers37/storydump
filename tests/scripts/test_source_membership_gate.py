@@ -11,6 +11,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import text
 
+from src.services.target import past_posts_lifecycle
 from tests.scripts import test_instagram_observations_gate as obs
 from tests.scripts import test_instagram_sources_gate as foundation
 from tests.scripts import test_source_read_admission_gate as admission
@@ -393,31 +394,36 @@ async def test_frozen_old_generation_fence_does_not_revoke_independent_current_g
         assert not result.changed_generation_ids
 
 
+async def capture_grant(engine, chain):
+    async with uow(engine, chain) as conn:
+        return await past_posts_lifecycle.capture_credential(
+            conn, workspace_id=str(chain["ws"]), credential_id=str(chain["credential"])
+        )
+
+
+async def reject_grant(engine, chain, captured):
+    async with uow(engine, chain) as conn:
+        return await past_posts_lifecycle.credential_rejected(
+            conn,
+            workspace_id=str(chain["ws"]),
+            credential_id=str(chain["credential"]),
+            captured=captured,
+        )
+
+
 async def test_expiry_changes_availability_without_membership_or_mix_reset(
     past_posts_engine, origin
 ):
-    from src.services.target.source_membership import expire_past_posts_credential
-
     await mix_fixture(past_posts_engine, origin)
     src = await ensure(past_posts_engine, origin, authorization())
     before = await snapshot(past_posts_engine, origin)
-    async with uow(past_posts_engine, origin) as conn:
-        first = await expire_past_posts_credential(
-            conn,
-            workspace_id=str(origin["ws"]),
-            source_id=src["source_id"],
-            generation_id=src["generation_id"],
-            capability=capability(),
-        )
-    async with uow(past_posts_engine, origin) as conn:
-        second = await expire_past_posts_credential(
-            conn,
-            workspace_id=str(origin["ws"]),
-            source_id=src["source_id"],
-            generation_id=src["generation_id"],
-            capability=capability(),
-        )
-        assert second.source_use_epoch == first.source_use_epoch
+    captured = await capture_grant(past_posts_engine, origin)
+    assert await reject_grant(past_posts_engine, origin, captured) == "rejected"
+    assert await reject_grant(past_posts_engine, origin, captured) == "stale"
+    assert (
+        await epoch_of(past_posts_engine, origin, src["source_id"])
+        == src["source_use_epoch"] + 1
+    )
     assert await snapshot(past_posts_engine, origin) == before
 
 
@@ -622,10 +628,7 @@ async def test_turning_a_source_on_arms_its_read_and_turning_it_off_leaves_the_c
 async def test_reauthorizing_an_on_source_arms_a_read_for_its_new_generation(
     past_posts_engine, origin, dead_credential
 ):
-    from src.services.target.source_membership import (
-        PastPostsChoice,
-        expire_past_posts_credential,
-    )
+    from src.services.target.source_membership import PastPostsChoice
 
     drives = await mix_fixture(past_posts_engine, origin)
     await one_drive_carries_the_mix(past_posts_engine, origin, drives)
@@ -646,18 +649,13 @@ async def test_reauthorizing_an_on_source_arms_a_read_for_its_new_generation(
     old = await generation()
     await stamp(past_posts_engine, origin, source)
     if dead_credential:
-        async with uow(past_posts_engine, origin) as conn:
-            await expire_past_posts_credential(
-                conn,
-                workspace_id=str(origin["ws"]),
-                source_id=source,
-                generation_id=old,
-                capability=capability(),
-            )
+        captured = await capture_grant(past_posts_engine, origin)
+        assert await reject_grant(past_posts_engine, origin, captured) == "rejected"
         # The credential's death arms nothing; the reconnect lands a live one.
         assert await clock_fields(past_posts_engine, origin, source) == UNTOUCHED
         async with uow(past_posts_engine, origin) as conn:
             await conn.execute(text("UPDATE oauth_credentials SET state='active'"))
+            await conn.execute(text("UPDATE ig_accounts SET state='active'"))
     again = await connect(past_posts_engine, origin)
     assert (again.outcome, again.history_enabled) == ("reconnected_preserved", True)
     assert await generation() != old
@@ -1174,17 +1172,14 @@ async def test_current_authorization_association_is_past_posts_and_source_tenant
 async def test_expiry_owns_current_credential_after_deletion_and_refuses_stale_grant(
     past_posts_engine, origin, later_grant
 ):
-    from src.services.target.instagram_sources import PastPostsRefused
-    from src.services.target.source_membership import (
-        expire_past_posts_credential,
-        fence_generations,
-    )
+    from src.services.target.source_membership import fence_generations
 
     await mix_fixture(past_posts_engine, origin)
-    old = await ensure(past_posts_engine, origin, authorization())
-    current = (
-        await ensure(past_posts_engine, origin, authorization()) if later_grant else old
-    )
+    current = await ensure(past_posts_engine, origin, authorization())
+    old_capture = await capture_grant(past_posts_engine, origin)
+    if later_grant:
+        current = await ensure(past_posts_engine, origin, authorization())
+    current_capture = await capture_grant(past_posts_engine, origin)
     saved = await snapshot(past_posts_engine, origin)
     async with uow(past_posts_engine, origin) as conn:
         deleted = await fence_generations(
@@ -1195,32 +1190,22 @@ async def test_expiry_owns_current_credential_after_deletion_and_refuses_stale_g
             reason="deletion",
             capability=capability(),
         )
-    async with uow(past_posts_engine, origin) as conn:
-        params = dict(
-            workspace_id=str(origin["ws"]),
-            source_id=current["source_id"],
-            capability=capability(),
+    if later_grant:
+        assert await reject_grant(past_posts_engine, origin, old_capture) == "stale"
+        assert (
+            await fact(past_posts_engine, origin, "SELECT state FROM oauth_credentials")
+            == "active"
         )
-        if later_grant:
-            with pytest.raises(PastPostsRefused, match="past_posts_stale_capture"):
-                await expire_past_posts_credential(
-                    conn, generation_id=old["generation_id"], **params
-                )
-            assert (await row(conn, "SELECT state FROM oauth_credentials"))[
-                "state"
-            ] == "active"
-        expired = await expire_past_posts_credential(
-            conn, generation_id=current["generation_id"], **params
-        )
-        assert (await row(conn, "SELECT state FROM oauth_credentials"))[
-            "state"
-        ] == "expired"
-        assert expired.source_use_epoch == deleted.source_use_epoch + 1
-    async with uow(past_posts_engine, origin) as conn:
-        repeat = await expire_past_posts_credential(
-            conn, generation_id=current["generation_id"], **params
-        )
-        assert repeat.source_use_epoch == expired.source_use_epoch
+    assert await reject_grant(past_posts_engine, origin, current_capture) == "rejected"
+    assert (
+        await fact(past_posts_engine, origin, "SELECT state FROM oauth_credentials")
+        == "expired"
+    )
+    assert await reject_grant(past_posts_engine, origin, current_capture) == "stale"
+    assert (
+        await epoch_of(past_posts_engine, origin, current["source_id"])
+        == deleted.source_use_epoch + 1
+    )
     assert await snapshot(past_posts_engine, origin) == saved
 
 
@@ -1364,17 +1349,13 @@ async def test_a_rollback_still_removes_a_past_posts_account(past_posts_engine, 
 
 
 async def test_a_rollback_still_expires_a_credential(past_posts_engine, origin):
-    from src.services.target.source_membership import expire_past_posts_credential
-
     source = await ensure(past_posts_engine, origin, authorization())
-    async with uow(past_posts_engine, origin) as conn:
-        expired = await expire_past_posts_credential(
-            conn,
-            workspace_id=str(origin["ws"]),
-            source_id=source["source_id"],
-            generation_id=source["generation_id"],
-        )
-    assert expired.source_use_epoch == source["source_use_epoch"] + 1
+    captured = await capture_grant(past_posts_engine, origin)
+    assert await reject_grant(past_posts_engine, origin, captured) == "rejected"
+    assert (
+        await epoch_of(past_posts_engine, origin, source["source_id"])
+        == source["source_use_epoch"] + 1
+    )
     state = await fact(past_posts_engine, origin, "SELECT state FROM oauth_credentials")
     assert state == "expired"
 

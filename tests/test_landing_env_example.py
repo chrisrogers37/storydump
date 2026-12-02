@@ -18,7 +18,7 @@ LANDING = ROOT / "landing"
 EXAMPLE = LANDING / ".env.local.example"
 
 #: Set by the platform (Next.js, Vercel), never by a person: not an example line.
-PLATFORM = {"NODE_ENV"}
+PLATFORM = {"NODE_ENV", "VERCEL"}
 
 _READ = re.compile(r"process\.env\.([A-Z][A-Z0-9_]*)")
 _LINE = re.compile(r"^([A-Z][A-Z0-9_]*)=", re.MULTILINE)

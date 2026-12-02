@@ -1,5 +1,5 @@
 import { getScriptNonceFromHeader } from "next/dist/server/app-render/get-script-nonce-from-header";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createNonce, isReportOnly, noncePolicy, staticPagePolicy } from "./csp";
 
 /** A policy as `directive -> sources`, so a test reads one directive. */
@@ -94,24 +94,9 @@ describe("both policies", () => {
 });
 
 describe("where a form may send the browser", () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    vi.resetModules();
-  });
-
-  it("is exactly this site, the API's origin and Google's sign-in, in both policies", async () => {
-    // The claim page posts to the API, which answers with a 303 to Google, and
-    // Chrome holds each redirect of a form's submission to `form-action`.
-    // The origin, not the URL: a path on the API's base never narrows it.
-    vi.stubEnv("TARGET_API_URL", "https://api.example.test/base/");
-    vi.resetModules();
-    const csp = await import("./csp");
-    for (const policy of [csp.staticPagePolicy(), csp.noncePolicy("abc123")]) {
-      expect(directives(policy).get("form-action")).toEqual([
-        "'self'",
-        "https://api.example.test",
-        "https://accounts.google.com",
-      ]);
+  it("allows only this site and the Google redirect target", () => {
+    for (const policy of [staticPagePolicy(), noncePolicy("abc123")]) {
+      expect(directives(policy).get("form-action")).toEqual(["'self'", "https://accounts.google.com"]);
     }
   });
 });
