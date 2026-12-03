@@ -137,6 +137,8 @@ export async function relayBrowserAuth(request: NextRequest, path: Route): Promi
     }
     let body: URLSearchParams | undefined;
     if (isForm) {
+      // Stricter than the route handler's cross-site guard: a request that
+      // shows no provenance at all is refused before its form is read.
       if (request.headers.get("origin") !== request.nextUrl.origin
         && request.headers.get("sec-fetch-site") !== "same-origin") {
         return new Response(null, { status: 403, headers: privateHeaders });
@@ -144,7 +146,7 @@ export async function relayBrowserAuth(request: NextRequest, path: Route): Promi
       const field = path === "/auth/google/claim" ? "claim" : "code";
       const form = await formBody(request, field);
       if (!form) return redirect(field === "claim" ? "/login?error=claim_refused" : "/login/mailbox?error=code");
-      // The route handler checked browser provenance before reading the form.
+      // Provenance is established above, so the API is told this origin.
       headers.set("Origin", request.nextUrl.origin);
       body = form;
     }

@@ -183,7 +183,7 @@ class SubjectRevocation:
 
     `mapped` is every (workspace id, account id) pair some mapping names for the
     subject, whatever became of it: the pairs the mapped path decided, which the
-    account-reference lookup by `provider_account_ref` must not decide again.
+    count of unmapped account-reference hints leaves out.
     """
 
     workspaces: int

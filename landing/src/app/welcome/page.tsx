@@ -63,7 +63,8 @@ export default async function WelcomePage() {
 
   // Invited, but signed in from the front door rather than the link: say an
   // invitation is waiting before offering a workspace of their own (invitee invitation functions).
-  const invitations = await listMyInvitations();
+  // Without a current mailbox proof the panel shows only the verify link.
+  const invitations = session.emailNeedsVerification ? null : await listMyInvitations();
 
   const name = session.displayName?.trim();
 

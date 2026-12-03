@@ -302,7 +302,9 @@ class TestCallback:
             seen["exchange"] = (code, redirect_uri, client_id)
             return unsigned_id_token(state)
 
-        async def upsert(conn, *, sub, email, display_name, signup_open):
+        async def upsert(
+            conn, *, sub, email, display_name, signup_open, mailbox_proven=False
+        ):
             seen["upsert"] = (sub, email, display_name)
             seen["signup_open"] = signup_open
             return "user-uuid"
@@ -567,7 +569,9 @@ class TestTheClaimAtTheCallback:
 
         engine.session = _Session()
 
-        async def upsert(conn, *, sub, email, display_name, signup_open):
+        async def upsert(
+            conn, *, sub, email, display_name, signup_open, mailbox_proven=False
+        ):
             log.append(("upsert", email, signup_open))
             kind = seams["upsert"]
             if kind == "admitted" or (kind == "new" and signup_open):

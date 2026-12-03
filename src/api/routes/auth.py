@@ -138,10 +138,14 @@ NONCE_COOKIE = "__Host-sd_oauth_nonce"
 #: A cookie and never a query string, so the token rests in no access log the
 #: API writes.
 CLAIM_COOKIE = "__Host-sd_claim"
+#: The pending mailbox-code challenge, held by the browser that started
+#: signing in.
+MAILBOX_COOKIE = "__Host-sd_mailbox"
+#: The front end's note that this browser is on its way to an invitation.
+INVITE_MARKER_COOKIE = "__Host-storydump_invite"
+
 #: The claim start's form, bounded before anything else: one field is the
 #: claim, and a token is at most 256 characters.
-MAILBOX_COOKIE = "__Host-sd_mailbox"
-INVITE_MARKER_COOKIE = "__Host-storydump_invite"
 CLAIM_MAX_FIELDS = 4
 CLAIM_MAX_PART_BYTES = 1024
 
@@ -486,23 +490,42 @@ async def _signin_callback(
 
 async def _subject_only_user(conn, who, claim, *, allow_signup: bool) -> str | None:
     """A third-party address can revoke old proof but grants no signup rights here."""
-    fields = dict(
-        sub=who.sub, email=None, observed_email=who.email, display_name=who.display_name
-    )
     try:
-        return await identity.upsert_google_identity(
-            conn, **fields, signup_open=allow_signup and settings.TARGET_SIGNUP_OPEN
+        return await _upsert_or_claim(
+            conn,
+            claim=claim if allow_signup else None,
+            signup_open=allow_signup and settings.TARGET_SIGNUP_OPEN,
+            sub=who.sub,
+            email=None,
+            observed_email=who.email,
+            display_name=who.display_name,
         )
     except identity.SignupNotAdmitted:
-        if not allow_signup or not claim:
-            return None
-    # The lookup above holds the subject lock until this transaction ends.
+        return None
+
+
+async def _upsert_or_claim(
+    conn, *, claim: Optional[str], signup_open: bool, **fields
+) -> Optional[str]:
+    """`identity.upsert_google_identity` with *fields*; when the sign-up gate
+    refuses and there is a *claim*, the claim is asked instead. None when the
+    claim is refused; without a claim the gate's refusal propagates.
+
+    The claim and the user are one savepoint. An `IdentityCollision` while
+    creating the user rolls the claim back with it and propagates, so a claim
+    is never spent without its user."""
+    try:
+        return await identity.upsert_google_identity(
+            conn, signup_open=signup_open, **fields
+        )
+    except identity.SignupNotAdmitted:
+        if not claim:
+            raise
+    # The refused upsert holds the subject lock until this transaction ends.
     async with conn.begin_nested():
-        if await signup_admissions.claim(conn, token=claim):
-            return await identity.upsert_google_identity(
-                conn, **fields, signup_open=True
-            )
-    return None
+        if not await signup_admissions.claim(conn, token=claim):
+            return None
+        return await identity.upsert_google_identity(conn, signup_open=True, **fields)
 
 
 @router.post("/google/mailbox")
@@ -567,35 +590,18 @@ async def _signed_in_user(
 
     The upsert's refusals propagate, but for one: when the sign-up gate
     refuses a new account that carries a claim and a verified email, the claim
-    is asked instead. The claim and the user are one savepoint. An
-    `IdentityCollision` while creating the user rolls the claim back with it
-    and propagates, so a claim is never spent without its user."""
+    is asked instead (`_upsert_or_claim`)."""
     if who.email and not (who.email_authoritative or mailbox_proven):
         raise identity.SignupNotAdmitted("mailbox proof required")
-    proof = {"mailbox_proven": True} if mailbox_proven else {}
-    try:
-        return await identity.upsert_google_identity(
-            conn,
-            sub=who.sub,
-            email=who.email,
-            display_name=who.display_name,
-            signup_open=settings.TARGET_SIGNUP_OPEN,
-            **proof,
-        )
-    except identity.SignupNotAdmitted:
-        if not claim or not who.email:
-            raise
-    async with conn.begin_nested():
-        if not await signup_admissions.claim(conn, token=claim):
-            return None
-        return await identity.upsert_google_identity(
-            conn,
-            sub=who.sub,
-            email=who.email,
-            display_name=who.display_name,
-            signup_open=True,
-            **proof,
-        )
+    return await _upsert_or_claim(
+        conn,
+        claim=claim if who.email else None,
+        signup_open=settings.TARGET_SIGNUP_OPEN,
+        sub=who.sub,
+        email=who.email,
+        display_name=who.display_name,
+        mailbox_proven=mailbox_proven,
+    )
 
 
 @router.post("/signout")

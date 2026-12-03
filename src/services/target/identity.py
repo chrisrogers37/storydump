@@ -267,7 +267,6 @@ async def _refresh_primary_email(
             user_id,
             _EMAIL_HELD,
         )
-        return
 
 
 async def has_email_proof(executor, *, user_id: str, email: str) -> bool:
