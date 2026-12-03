@@ -35,7 +35,13 @@ function redirect(location: string, status = 303): Response {
   return new Response(null, { status, headers: { ...privateHeaders, Location: location } });
 }
 
-function unavailable(path: Route): Response {
+type RelayFailure = "api_url" | "relay_configuration" | "visitor_address" | "upstream_status"
+  | "redirect" | "required_cookie" | "transport";
+
+function unavailable(path: Route, reason: RelayFailure, status?: number): Response {
+  // These fields come from the route contract and HTTP status. URL parameters,
+  // redirect targets, cookies and exception messages can all contain secrets.
+  console.warn("Browser auth relay unavailable", { path, reason, status });
   const flow = path === "/auth/google-drive/callback" ? "&flow=drive"
     : path === "/auth/instagram-login/callback" ? "&flow=instagram" : "";
   return redirect(`/auth/error?reason=unavailable${flow}`);
@@ -71,6 +77,7 @@ async function formBody(request: NextRequest, field: string): Promise<URLSearchP
 /** A relative web destination or the one Google sign-in endpoint. The API generates both. */
 function browserLocation(header: string | null, path: Route, origin: string): string | null {
   if (!header) return null;
+  if (!URL.canParse(header, origin)) return null;
   const dest = new URL(header, origin);
   if (dest.username || dest.password || dest.hash) return null;
   if (dest.origin === origin
@@ -107,7 +114,7 @@ export async function relayBrowserAuth(request: NextRequest, path: Route): Promi
     return new Response(null, { status: 405, headers: { ...privateHeaders, Allow: method } });
   }
   const target = targetApiUrl(path);
-  if (!target) return unavailable(path);
+  if (!target) return unavailable(path, "api_url");
   const headers = new Headers();
   const pairs = [];
   for (const name of contract.read) {
@@ -117,12 +124,15 @@ export async function relayBrowserAuth(request: NextRequest, path: Route): Promi
   }
   if (pairs.length) headers.set("Cookie", pairs.join("; "));
   const secret = process.env.AUTH_RELAY_SECRET?.trim();
-  if (secret && process.env.VERCEL === "1") {
-    // Vercel supplies x-real-ip. Self-hosted ingress retains the API peer's limit.
+  // Vercel overwrites x-real-ip. A self-hosted proxy must do the same before opting in.
+  const customProxy = process.env.AUTH_RELAY_TRUST_REAL_IP === "1";
+  if (customProxy || process.env.VERCEL === "1") {
     const address = request.headers.get("x-real-ip");
-    if (address) {
+    if (secret && address) {
       headers.set("X-Auth-Relay-Secret", secret);
       headers.set("X-Auth-Visitor-IP", address);
+    } else if (customProxy || process.env.VERCEL_ENV === "production") {
+      return unavailable(path, secret ? "visitor_address" : "relay_configuration");
     }
   }
   try {
@@ -154,8 +164,9 @@ export async function relayBrowserAuth(request: NextRequest, path: Route): Promi
       method, headers, body,
       ...targetFetchPolicy, signal: AbortSignal.timeout(30_000),
     });
+    if (![302, 303].includes(upstream.status)) return unavailable(path, "upstream_status", upstream.status);
     const location = browserLocation(upstream.headers.get("location"), path, request.nextUrl.origin);
-    if (!location || ![302, 303].includes(upstream.status)) return unavailable(path);
+    if (!location) return unavailable(path, "redirect", upstream.status);
     const response = redirect(location, upstream.status);
     const delivered = new Set<string>();
     for (const line of upstream.headers.getSetCookie()) {
@@ -167,12 +178,12 @@ export async function relayBrowserAuth(request: NextRequest, path: Route): Promi
     }
     if (location.startsWith("https://accounts.google.com/") && (
       !delivered.has(NONCE) || (path === "/auth/google/claim" && !delivered.has(CLAIM))
-    )) return unavailable(path);
+    )) return unavailable(path, "required_cookie", upstream.status);
     if ((location === "/welcome" || location === "/login/mailbox?error=unavailable")
-      && !delivered.has(SESSION_COOKIE)) return unavailable(path);
-    if (location === "/login/mailbox" && !delivered.has(MAILBOX)) return unavailable(path);
+      && !delivered.has(SESSION_COOKIE)) return unavailable(path, "required_cookie", upstream.status);
+    if (location === "/login/mailbox" && !delivered.has(MAILBOX)) return unavailable(path, "required_cookie", upstream.status);
     return response;
   } catch {
-    return unavailable(path);
+    return unavailable(path, "transport");
   }
 }

@@ -166,8 +166,10 @@ async def upsert_google_identity(
             )
         return user_id
 
-    if not signup_open:
-        await _refuse_unless_admitted(executor, email=claim)
+    if not signup_open and not await email_admitted(executor, email=claim):
+        raise SignupNotAdmitted(
+            "a new account needs an admitted or invited email while sign-up is gated"
+        )
     if claim is not None:
         await _refuse_if_email_held(executor, email=claim)
     inserted = await executor.execute(
@@ -195,19 +197,14 @@ async def upsert_google_identity(
     return user_id
 
 
-async def _refuse_unless_admitted(executor, *, email: Optional[str]) -> None:
-    """The sign-up gate (`fn_signup_admitted`): the door answers for the owner's admissions and
-    every workspace's invitations, which this login cannot read itself. Asked
-    before the collision check, so a refused address learns nothing about
-    which accounts exist."""
-    if email is not None:
-        admitted = (
+async def email_admitted(executor, *, email: Optional[str]) -> bool:
+    """The database decides whether this address has an admission or a live invitation."""
+    if email is None:
+        return False
+    return bool(
+        (
             await executor.execute(text("SELECT fn_signup_admitted(:e)"), {"e": email})
         ).scalar()
-        if admitted:
-            return
-    raise SignupNotAdmitted(
-        "a new account needs an admitted or invited email while sign-up is gated"
     )
 
 

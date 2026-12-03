@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const origin = "https://app.example.test";
 // Use the actual API cookie names on the HTTP peer. A spelling drift on either tier breaks the handoff.
@@ -55,12 +55,18 @@ function post(path: string, body: string, from = origin) {
 
 beforeAll(async () => {
   await new Promise<void>(resolve => api.listen(0, "127.0.0.1", resolve));
-  vi.stubEnv("TARGET_API_URL", `http://127.0.0.1:${(api.address() as AddressInfo).port}`);
   vi.resetModules();
 });
-beforeEach(() => { incoming.length = 0; });
-afterAll(async () => {
+beforeEach(() => {
+  incoming.length = 0;
+  vi.stubEnv("TARGET_API_URL", `http://127.0.0.1:${(api.address() as AddressInfo).port}`);
+});
+afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  vi.resetModules();
+});
+afterAll(async () => {
   api.closeAllConnections();
   await new Promise<void>(resolve => api.close(() => resolve()));
 });
@@ -129,6 +135,80 @@ describe("browser auth route handlers over HTTP", () => {
       expect(incoming.at(-1)?.headers.cookie).toBe(`${session}=session`);
       expect(response.headers.get("location")).toBe("/dashboard/settings?connected=ok");
       expect(response.headers.getSetCookie()).toEqual([]);
+    }
+  });
+
+  it("keeps form referrers to the origin and accepts same-origin forms without Fetch Metadata", async () => {
+    const config = (await import("../../next.config")).default;
+    const rules = await config.headers!();
+    for (const page of ["/claim/:path*", "/login/mailbox"]) {
+      const rule = rules.find(r => r.source === page);
+      expect(rule?.headers).toContainEqual({ key: "Referrer-Policy", value: "strict-origin" });
+      expect(rule?.headers).toContainEqual({ key: "Cache-Control", value: "private, no-store" });
+    }
+    const { POST: claimStart } = await import("../app/auth/google/claim/route");
+    const { POST: verify } = await import("../app/auth/google/mailbox/route");
+    upstream(google, [setCookie(nonce, "new"), setCookie(claim, "claim")], 303);
+    expect((await claimStart(post("/auth/google/claim", "claim=hello"))).status).toBe(303);
+    upstream(origin + "/welcome", [setCookie(session, "new")]);
+    expect((await verify(post("/auth/google/mailbox", "code=12345678"))).headers.get("location")).toBe("/welcome");
+    expect((await verify(post("/auth/google/mailbox", "code=12345678", "null"))).status).toBe(403);
+    expect(incoming).toHaveLength(2);
+  });
+
+  it.each(["vercel", "custom proxy"])("requires trusted visitor attribution in production on %s", async host => {
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubEnv("TARGET_API_URL", "https://api.example.test");
+    vi.resetModules();
+    const { GET } = await import("../app/auth/google/route");
+    const path = "/auth/google";
+    if (host === "vercel") {
+      vi.stubEnv("VERCEL", "1");
+      vi.stubEnv("VERCEL_ENV", "production");
+    } else {
+      vi.stubEnv("AUTH_RELAY_TRUST_REAL_IP", "1");
+    }
+    vi.stubEnv("AUTH_RELAY_SECRET", undefined);
+    await GET(get(path));
+    expect(log.mock.lastCall).toEqual(["Browser auth relay unavailable", { path, reason: "relay_configuration", status: undefined }]);
+    vi.stubEnv("AUTH_RELAY_SECRET", "local-fixture");
+    await GET(get(path));
+    expect(log.mock.lastCall).toEqual(["Browser auth relay unavailable", { path, reason: "visitor_address", status: undefined }]);
+    expect(incoming).toHaveLength(0);
+    // Hosted upstreams require HTTPS. Use a mock for transport in this test.
+    const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const req = get(path);
+      req.headers.set("x-real-ip", "192.0.2.10");
+      await GET(req);
+      const headers = new Headers(fetch.mock.calls[0][1].headers);
+      expect(headers.get("x-auth-visitor-ip")).toBe("192.0.2.10");
+      expect(headers.get("x-auth-relay-secret")).toBe(process.env.AUTH_RELAY_SECRET);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("logs only the fixed route, category and status for upstream failures", async () => {
+    const path = "/auth/google/callback";
+    const { GET } = await import("../app/auth/google/callback/route");
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (const [status, location, reason] of [
+        [429, origin + "/welcome", "upstream_status"],
+        [302, "https://untrusted.example.test/?state=private", "redirect"],
+        [302, origin + "/welcome", "required_cookie"],
+      ] as const) {
+        upstream(location, [], status);
+        await GET(get(path + "?code=private&state=private"));
+        expect(log.mock.lastCall).toEqual(["Browser auth relay unavailable", { path, reason, status }]);
+      }
+      respond = res => res.destroy();
+      await GET(get(path));
+      expect(log.mock.lastCall).toEqual(["Browser auth relay unavailable", { path, reason: "transport", status: undefined }]);
+    } finally {
+      log.mockRestore();
     }
   });
 

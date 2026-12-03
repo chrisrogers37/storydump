@@ -247,10 +247,7 @@ async def join_waitlist(request: Request, background: BackgroundTasks):
     answer has gone."""
     if "origin" in request.headers or "sec-fetch-site" in request.headers:
         return _refusal(403, "the waitlist takes no browser requests", "browser")
-    if (
-        request.app.state.waitlist_requires_site_secret
-        and not settings.waitlist_site_secret
-    ):
+    if request.app.state.is_production and not settings.waitlist_site_secret:
         return _refusal(503, "waitlist intake is not configured", "not_configured")
     counted = _client(request)
     if counted is None:

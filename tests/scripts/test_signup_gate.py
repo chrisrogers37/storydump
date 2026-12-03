@@ -1767,16 +1767,23 @@ class TestSigninMailbox:
                 invite_marker=admission in ("invitation", "claim"),
                 verify=admission in ("open", "claim"),
             )
+            if admission == "none":
+                assert response.headers["location"] == FRONT + "/login/mailbox"
+                cookie = cookie_value(response, auth.MAILBOX_COOKIE)
+                assert cookie and sender.sent == []
+                refused = await _submit_code(client, cookie, "00000000")
+                assert (
+                    refused.headers["location"] == FRONT + "/login/mailbox?error=code"
+                )
+                assert _users_with(world, email) == 0
+                return
             cookie, code = _delivery(response, sender, email)
             assert _users_with(world, email) == 0
             if admission == "claim":
                 assert not _used(world, "mailbox-transfer@example.test")
             done = await _submit_code(client, cookie, code)
-            expected = (
-                "/login?error=not_admitted" if admission == "none" else "/welcome"
-            )
-            assert done.headers["location"] == FRONT + expected
-            assert _users_with(world, email) == int(admission != "none")
+            assert done.headers["location"] == FRONT + "/welcome"
+            assert _users_with(world, email) == 1
             if admission == "claim":
                 assert _used(world, "mailbox-transfer@example.test")
             if admission == "direct":
@@ -1915,6 +1922,12 @@ class TestSigninMailbox:
                 )
 
             email1, email2 = "mailbox-first@example.test", "mailbox-second@example.test"
+            for address in (email1, email2):
+                execute(
+                    world["owner"],
+                    "INSERT INTO signup_admissions (email) VALUES (%s)",
+                    (address,),
+                )
             old, old_code = _delivery(await start(email1), sender, email1)
             current, code = _delivery(await start(email2), sender, email2)
             failed = FRONT + "/login/mailbox?error=code"
@@ -2155,8 +2168,28 @@ class TestSigninMailbox:
         before = global_count()
         sender = RecordingSender()
         async with api_client(world["ingress"], email=sender) as (client, _):
+            # An ineligible sign-in gets the same prompt and spends none of
+            # the one remaining slot, including when presenting an invalid link.
+            unknown = "outside-admission@example.test"
+            answer = await _google_sign_in(
+                client,
+                monkeypatch,
+                sub=unknown,
+                email=unknown,
+                hosted_domain=None,
+                verify=True,
+                claim=sessions.new_token(),
+            )
+            assert answer.headers["location"] == FRONT + "/login/mailbox"
+            assert cookie_value(answer, auth.MAILBOX_COOKIE)
+            assert not sender.sent and global_count() == before
             for i in range(2):
                 email = f"mailbox-reserved-{i}@example.test"
+                execute(
+                    world["owner"],
+                    "INSERT INTO signup_admissions (email) VALUES (%s)",
+                    (email,),
+                )
                 answer = await _google_sign_in(
                     client, monkeypatch, sub=email, email=email, hosted_domain=None
                 )

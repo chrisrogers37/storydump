@@ -47,7 +47,9 @@ const nextConfig: NextConfig = {
         source,
         headers: [
           { key: "Cache-Control", value: "private, no-store" },
-          { key: "Referrer-Policy", value: "no-referrer" },
+          // These two pages submit forms. Send only the origin so browsers
+          // without Fetch Metadata can prove a same-origin POST without disclosing the URL.
+          { key: "Referrer-Policy", value: ["/claim/:path*", "/login/mailbox"].includes(source) ? "strict-origin" : "no-referrer" },
         ],
       })),
       // The static policy (`src/lib/csp.ts`), for every path but the pages

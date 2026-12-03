@@ -857,6 +857,10 @@ def create_app(
         # particular it never re-registers the production bot's webhook.
         _require_key_ring()
         _warn_about_ops_user_ids(settings.OPS_USER_IDS)
+        if app_.state.is_production and not (settings.AUTH_RELAY_SECRET or "").strip():
+            logger.warning(
+                "Production browser sign-in requires AUTH_RELAY_SECRET on the API and web relay"
+            )
         # The role sample and the webhook registration run as background
         # tasks so startup never waits on the database or on Telegram (see
         # `app.state.db_role` / `app.state.webhook` below); a task still
@@ -899,6 +903,7 @@ def create_app(
     app.state.source_mix_capability = mix_conversion.capability(
         env, "api", app.state.mix_conversion_evidence
     )
+    app.state.is_production = is_production(env)
     app.state.commit = release.short_commit(env)
     app.state.engine = engine if engine is not None else _engine_from_env(env)
     # The past-posts source, armed wherever the key ring loads (a deletion receipt is
@@ -968,7 +973,6 @@ def create_app(
     # The waitlist route's per-process slots and full-limit notices
     # (`routes/public.py`), and the admin's message for each signup it
     # accepts, sent with the same bot.
-    app.state.waitlist_requires_site_secret = is_production(env)
     app.state.waitlist_slots = WaitlistSlots()
     app.state.waitlist_full = full_notices()
     from src.channels import telegram_waitlist_ping as waitlist_ping

@@ -72,11 +72,10 @@ async function signOut(request: NextRequest) {
   // response and says "Couldn't sign out". A 303 is followed with a GET.
   const response = NextResponse.redirect(
     new URL(notice ? `/login?signout=${notice}` : "/login", request.url),
-    303,
+    { status: 303, headers: privateHeaders },
   );
   response.cookies.set(SESSION_COOKIE, "", expiredCookie);
   response.cookies.delete(WORKSPACE_COOKIE);
-  for (const [name, value] of Object.entries(privateHeaders)) response.headers.set(name, value);
   return response;
 }
 

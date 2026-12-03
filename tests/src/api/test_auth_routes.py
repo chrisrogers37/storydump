@@ -153,6 +153,35 @@ class TestSignin:
         )
         assert counter["keys"] == ["203.0.113.9"]
 
+    def test_production_relay_requires_authenticated_visitor_before_debit(
+        self, engine, configured, counter, state_store, monkeypatch
+    ):
+        from src.api.app import create_app
+
+        app = create_app(engine=engine, env={"RAILWAY_ENVIRONMENT_NAME": "production"})
+        client = TestClient(app)
+        monkeypatch.setattr(settings, "AUTH_RELAY_SECRET", None)
+        assert client.get("/auth/google", follow_redirects=False).status_code == 503
+        monkeypatch.setattr(settings, "AUTH_RELAY_SECRET", "synthetic-match")
+        assert client.get("/auth/google", follow_redirects=False).status_code == 403
+        headers = {"X-Auth-Relay-Secret": "synthetic-match"}
+        assert (
+            client.get(
+                "/auth/google", headers=headers, follow_redirects=False
+            ).status_code
+            == 503
+        )
+        assert counter["keys"] == [] and "state" not in state_store
+        for ip in ("192.0.2.10", "192.0.2.11"):
+            headers["X-Auth-Visitor-IP"] = ip
+            assert (
+                client.get(
+                    "/auth/google", headers=headers, follow_redirects=False
+                ).status_code
+                == 302
+            )
+        assert counter["keys"] == ["192.0.2.10", "192.0.2.11"]
+
     @pytest.mark.parametrize(
         "secret, ip, expected",
         [

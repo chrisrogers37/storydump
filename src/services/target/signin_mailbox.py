@@ -86,20 +86,7 @@ async def _reserve(
     ):
         return None
 
-    # No admission secret, address or usable code is written to the state.
-    cookie = oauth_states.ring().encrypt(
-        json.dumps(
-            [
-                "signin-mailbox",
-                state,
-                who.sub,
-                who.email,
-                (who.display_name or "")[:100],
-                claim,
-            ],
-            ensure_ascii=False,
-        )
-    )
+    cookie = continuation(state=state, who=who, claim=claim)
     code = f"{secrets.randbelow(100_000_000):08d}"
     await conn.execute(
         text(
@@ -124,6 +111,25 @@ async def _reserve(
         },
     )
     return Challenge(cookie, code) if reserved.rowcount == 1 else None
+
+
+def continuation(
+    *, state: str, who: google_oidc.GoogleIdentity, claim: str | None
+) -> str:
+    # No admission secret, address or usable code is written to the state.
+    return oauth_states.ring().encrypt(
+        json.dumps(
+            [
+                "signin-mailbox",
+                state,
+                who.sub,
+                who.email,
+                (who.display_name or "")[:100],
+                claim,
+            ],
+            ensure_ascii=False,
+        )
+    )
 
 
 async def consume(

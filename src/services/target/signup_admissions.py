@@ -227,10 +227,24 @@ async def claim(conn, *, token: object) -> bool:
     if not wellformed(token):
         logger.info("admission claim: refused, not a token")
         return False
-    claimed = (
-        await conn.execute(
-            text("SELECT fn_signup_claim(:h)"), {"h": sessions.token_hash(token)}
-        )
-    ).scalar_one()
+    claimed = await _claim_digest(conn, sessions.token_hash(token))
     logger.info("admission claim: %s", "spent" if claimed else "refused")
     return claimed
+
+
+async def claim_available(conn, *, token: str) -> bool:
+    """Check a transferable link for mail eligibility without spending it.
+
+    This rare preflight uses the same database decision as redemption. Roll back
+    the savepoint (and its row lock) before reserving mail or calling the provider.
+    """
+    async with conn.begin_nested() as probe:
+        available = await _claim_digest(conn, sessions.token_hash(token))
+        await probe.rollback()
+    return available
+
+
+async def _claim_digest(conn, digest: str) -> bool:
+    return (
+        await conn.execute(text("SELECT fn_signup_claim(:h)"), {"h": digest})
+    ).scalar_one()

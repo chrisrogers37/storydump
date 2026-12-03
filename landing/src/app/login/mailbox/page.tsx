@@ -1,3 +1,4 @@
+import { WAITLIST_HREF } from "../content";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -30,7 +31,7 @@ export default async function MailboxPage({
     <Screen>
       <PageHeader
         title="Check your email"
-        description="Enter the eight-digit code we sent to your Google account’s email address. The code expires in 10 minutes."
+        description="If your account is eligible, we’ll email an eight-digit code to your Google account’s address. The code expires in 10 minutes."
       />
       <Card className="p-6">
         <form action="/auth/google/mailbox" method="post" className="space-y-4">
@@ -55,7 +56,7 @@ export default async function MailboxPage({
       </Card>
       <p className="text-sm text-muted-foreground">
         If your code has expired, reopen your invitation or sign-up link. For a regular sign-in,{" "}
-        <a href="/auth/google?verify=mailbox" className="underline">request a new code</a>.
+        <a href="/auth/google?verify=mailbox" className="underline">request a new code</a>. If you’re waiting for access, <a href={WAITLIST_HREF} className="underline">join the waitlist</a>.
       </p>
     </Screen>
   );

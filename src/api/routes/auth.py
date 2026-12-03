@@ -76,7 +76,7 @@ from typing import Optional
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from starlette.requests import ClientDisconnect
 
@@ -203,10 +203,18 @@ async def _signin_guard(conn, request: Request) -> None:
     """Attribute a relayed visitor only after authenticating the sending site."""
     client = None
     secret = (settings.AUTH_RELAY_SECRET or "").strip()
-    if secret and verify_secret_token(
+    authenticated = bool(secret) and verify_secret_token(
         request.headers.get("x-auth-relay-secret"), secret
-    ):
+    )
+    if authenticated:
         client = principal_mod.address_key(request.headers.get("x-auth-visitor-ip"))
+    if request.app.state.is_production:
+        if not secret:
+            raise HTTPException(503, "sign-in relay is not configured")
+        if not authenticated:
+            raise HTTPException(403, "sign-in requires the configured relay")
+        if client is None:
+            raise HTTPException(503, "sign-in relay requires a visitor address")
     await preauth_guard(conn, request, detail=SIGNIN_LIMITED, client=client)
 
 
@@ -451,6 +459,17 @@ async def _signin_callback(
             or await identity.has_email_proof(conn, user_id=user_id, email=who.email)
         ):
             return await _signin_session(conn, user_id)
+        if sender is not None and not (
+            user_id is not None
+            or settings.TARGET_SIGNUP_OPEN
+            or await identity.email_admitted(conn, email=who.email)
+            or (claim and await signup_admissions.claim_available(conn, token=claim))
+        ):
+            # Match the normal browser response without creating a redeemable
+            # challenge or spending any mail capacity on an ineligible signup.
+            return _mailbox_prompt(
+                signin_mailbox.continuation(state=state, who=who, claim=claim)
+            )
         challenge = (
             None
             if sender is None
@@ -468,14 +487,7 @@ async def _signin_callback(
             # A provider error can contain the recipient or message body.
             logger.warning("google sign-in: mailbox verification email delivery failed")
         else:
-            response = RedirectResponse(_landing("/login/mailbox"), status_code=302)
-            _set_signin_cookie(
-                response,
-                MAILBOX_COOKIE,
-                challenge.cookie,
-                max_age=signin_mailbox.TTL_SECONDS,
-            )
-            return response
+            return _mailbox_prompt(challenge.cookie)
     if verify and (user_id is not None or claim or settings.TARGET_SIGNUP_OPEN):
         # Delivery failed. Recheck the subject or independent signup right and
         # give the person their session while the invitation remains pending.
@@ -486,6 +498,14 @@ async def _signin_callback(
                     conn, user_id, path="/login/mailbox?error=unavailable"
                 )
     return _fail("mailbox_unavailable")
+
+
+def _mailbox_prompt(cookie: str) -> Response:
+    response = RedirectResponse(_landing("/login/mailbox"), status_code=302)
+    _set_signin_cookie(
+        response, MAILBOX_COOKIE, cookie, max_age=signin_mailbox.TTL_SECONDS
+    )
+    return response
 
 
 async def _subject_only_user(conn, who, claim, *, allow_signup: bool) -> str | None:

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 async function configure(base: string) {
@@ -24,6 +25,7 @@ describe("API transport shared by SSR and browser auth", () => {
   ])("refuses an unsafe or malformed configured API before any call", async base => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
     const api = await configure(base);
     expect(await api.targetFetch("/me", "session")).toEqual({
       ok: false, status: 503, error: "target_router_unreachable",
@@ -35,6 +37,9 @@ describe("API transport shared by SSR and browser auth", () => {
     const relay = await api.relayBrowserAuth(browser, "/auth/google-drive/callback");
     expect(relay.headers.get("location")).toBe("/auth/error?reason=unavailable&flow=drive");
     expect(fetch).not.toHaveBeenCalled();
+    expect(log.mock.calls).toEqual([["Browser auth relay unavailable", {
+      path: "/auth/google-drive/callback", reason: "api_url", status: undefined,
+    }]]);
   });
 
   it("requires HTTPS on Vercel and preserves a configured path prefix", async () => {
