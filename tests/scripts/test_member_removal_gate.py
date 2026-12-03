@@ -250,7 +250,8 @@ def test_the_invitations_addressed_to_the_removed_person_are_revoked_too(world):
     address, tg = "Removed.Admin@example.com", 424242
     execute(
         world["owner_dsn"],
-        "UPDATE users SET primary_email = %s, email_verified_for = %s, email_verified_until = 'infinity' WHERE id = %s",
+        "UPDATE users SET primary_email = %s, email_verified_for = %s,"
+        " email_verified_until = now() - interval '1 minute' WHERE id = %s",
         (address, address, world["admin"]),
     )
     execute(
@@ -333,6 +334,15 @@ def test_the_invitations_addressed_to_the_removed_person_are_revoked_too(world):
             conn, token=token, user_id=world["admin"], channel="web"
         )
 
+    # Removal retires the old invitation even with expired proof. Accepting
+    # the new invitation still requires current proof for the same address.
+    with pytest.raises(invitations.InvitationRefused):
+        asyncio.run(_in_tenant(world["ingress"], world["ws"], world["owner"], accept))
+    execute(
+        world["owner_dsn"],
+        "UPDATE users SET email_verified_until = now() + interval '15 minutes' WHERE id = %s",
+        (world["admin"],),
+    )
     out = asyncio.run(_in_tenant(world["ingress"], world["ws"], world["owner"], accept))
     assert out["role"] == "member"
     assert _is_member(world, world["admin"])

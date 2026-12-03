@@ -140,7 +140,8 @@ async def revoke_on_removal(executor, *, workspace_id: str, user_id: str) -> int
             "UPDATE workspace_invitations SET state = 'revoked'"
             " WHERE workspace_id = :ws AND state = 'pending'"
             "   AND (invited_by_user_id = :u"
-            f"        OR lower(email) = lower({_THEIR_ADDRESS})"
+            # Removal cleans up the stored address even after its proof expires.
+            "        OR lower(email) = (SELECT lower(primary_email) FROM users WHERE id = :u)"
             "        OR invited_tg_user_id::text IN"
             "           (SELECT external_id FROM user_identities"
             "             WHERE user_id = :u AND provider = 'telegram'))"
