@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 from sqlalchemy import text
 
+from src.exceptions.base import StorydumpError
+
 from src.services.target import (
     email_sender,
     google_oidc,
@@ -31,6 +33,10 @@ DAILY_CHALLENGES = 30
 CHALLENGE_BUDGET_KEY = "mailbox-challenges"
 
 
+class ClaimMailLimitReached(StorydumpError):
+    """This transferable link has already funded its daily verification emails."""
+
+
 @dataclass(frozen=True, repr=False)
 class Challenge:
     cookie: str
@@ -38,11 +44,18 @@ class Challenge:
 
 
 async def prepare(
-    conn, *, state: str, who: google_oidc.GoogleIdentity, claim: str | None
+    conn,
+    *,
+    state: str,
+    who: google_oidc.GoogleIdentity,
+    claim: str | None,
+    limit_claim: bool = False,
 ) -> Challenge | None:
     """Commit this reservation before calling the email provider."""
     async with conn.begin_nested() as reservation:
-        challenge = await _reserve(conn, state=state, who=who, claim=claim)
+        challenge = await _reserve(
+            conn, state=state, who=who, claim=claim, limit_claim=limit_claim
+        )
         if challenge is None:
             # A refusal spends no capacity and keeps an earlier code valid.
             await reservation.rollback()
@@ -50,7 +63,12 @@ async def prepare(
 
 
 async def _reserve(
-    conn, *, state: str, who: google_oidc.GoogleIdentity, claim: str | None
+    conn,
+    *,
+    state: str,
+    who: google_oidc.GoogleIdentity,
+    claim: str | None,
+    limit_claim: bool,
 ) -> Challenge | None:
     if not who.email or who.email_authoritative:
         raise ValueError("mailbox challenge requires a third-party address")
@@ -58,6 +76,18 @@ async def _reserve(
     subject_hash = sessions.token_hash(who.sub)
     now = utcnow()
     window = rate_counters.window_start(now, email_sender.BUDGET_WINDOW_SECONDS)
+    if limit_claim and claim is not None:
+        if (
+            await rate_counters.increment(
+                conn,
+                scope=email_sender.BUDGET_SCOPE,
+                key="mailbox-claim:" + sessions.token_hash(claim),
+                window_start=window,
+                limit=DAILY_SENDS,
+            )
+            is None
+        ):
+            raise ClaimMailLimitReached()
     for key in (
         "mailbox-sub:" + subject_hash,
         "mailbox-to:" + sessions.token_hash(who.email),

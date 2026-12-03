@@ -183,6 +183,45 @@ class TestSignin:
         assert counter["keys"] == ["192.0.2.10", "192.0.2.11"]
 
     @pytest.mark.parametrize(
+        "path",
+        [
+            "/auth/google/callback",
+            "/auth/google-drive/callback",
+            "/auth/instagram-login/callback",
+            "/auth/google/mailbox",
+        ],
+    )
+    def test_production_rejects_mismatched_relay_before_callback_or_mailbox_work(
+        self, path, engine, configured, counter, state_store, monkeypatch
+    ):
+        from src.api.app import create_app
+
+        monkeypatch.setattr(settings, "AUTH_RELAY_SECRET", "configured-fixture")
+        monkeypatch.setattr(
+            auth.instagram_client, "configured", lambda: ("app", "fixture", FRONT)
+        )
+        client = TestClient(
+            create_app(engine=engine, env={"RAILWAY_ENVIRONMENT_NAME": "production"})
+        )
+        headers = {
+            "X-Auth-Relay-Secret": "different-fixture",
+            "X-Auth-Visitor-IP": "192.0.2.10",
+            "Origin": FRONT,
+        }
+        if path.endswith("/mailbox"):
+            response = client.post(
+                path, data={"code": "00000000"}, headers=headers, follow_redirects=False
+            )
+        else:
+            response = client.get(
+                path,
+                params={"state": "state", "code": "code"},
+                headers=headers,
+                follow_redirects=False,
+            )
+        assert response.status_code == 403 and counter["keys"] == []
+
+    @pytest.mark.parametrize(
         "secret, ip, expected",
         [
             ("synthetic-match", "2001:db8:1:2::1", "2001:db8:1:2::/64"),

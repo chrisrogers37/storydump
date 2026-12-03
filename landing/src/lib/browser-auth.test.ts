@@ -190,6 +190,21 @@ describe("browser auth route handlers over HTTP", () => {
     }
   });
 
+  it("lets a preview use its development API without asserting a visitor identity", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_ENV", "preview");
+    vi.stubEnv("AUTH_RELAY_SECRET", undefined);
+    vi.stubEnv("TARGET_API_URL", "https://api.example.test");
+    const { GET } = await import("../app/auth/google/route");
+    const upstream = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, {
+      status: 302, headers: { Location: "/login" },
+    }));
+    expect((await GET(get("/auth/google"))).headers.get("location")).toBe("/login");
+    const sent = new Headers(upstream.mock.calls[0][1]?.headers);
+    expect(sent.has("x-auth-relay-secret")).toBe(false);
+    expect(sent.has("x-auth-visitor-ip")).toBe(false);
+  });
+
   it("logs only the fixed route, category and status for upstream failures", async () => {
     const path = "/auth/google/callback";
     const { GET } = await import("../app/auth/google/callback/route");

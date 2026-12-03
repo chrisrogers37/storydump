@@ -2136,6 +2136,86 @@ class TestSigninMailbox:
             if delivery == "capped":
                 assert not sender.sent
 
+    async def test_one_transferable_admission_has_one_mail_allowance(
+        self, world, monkeypatch
+    ):
+        address = "transfer-budget@example.test"
+        claim = sessions.new_token()
+        execute(
+            world["owner"],
+            "INSERT INTO signup_admissions (email, claim_token_hash, emailed_at) VALUES (%s,%s,now())",
+            (address, sessions.token_hash(claim)),
+        )
+        sender = RecordingSender()
+
+        def shared_count():
+            return _one(
+                world["owner"],
+                "SELECT coalesce(sum(count),0) FROM rate_counters WHERE scope=%s AND key=%s",
+                (email_sender.BUDGET_SCOPE, email_sender.BUDGET_KEY),
+            )
+
+        before = shared_count()
+        async with api_client(world["ingress"], email=sender) as (client, _):
+            for i in range(signin_mailbox.DAILY_SENDS + 1):
+                email = f"transfer-recipient-{i}@example.test"
+                result = await _google_sign_in(
+                    client,
+                    monkeypatch,
+                    sub=email,
+                    email=email,
+                    claim=claim,
+                    hosted_domain=None,
+                    invite_marker=True,
+                )
+                assert result.headers["location"] == FRONT + "/login/mailbox"
+                assert not _used(world, address)
+                assert len(sender.sent) == min(i + 1, signin_mailbox.DAILY_SENDS)
+                assert shared_count() == before + len(sender.sent)
+                assert _users_with(world, email) == 0
+
+    @pytest.mark.parametrize("status", ["expired", "used", "address held"])
+    async def test_unavailable_claim_cannot_reserve_mail(
+        self, world, monkeypatch, status
+    ):
+        address = f"old-claim-{status.replace(' ', '-')}@example.test"
+        claim = sessions.new_token()
+        if status == "address held":
+            execute(
+                world["owner"],
+                "INSERT INTO users (primary_email) VALUES (%s)",
+                (address,),
+            )
+        execute(
+            world["owner"],
+            "INSERT INTO signup_admissions (email, claim_token_hash, emailed_at) VALUES (%s,%s,now())",
+            (address, sessions.token_hash(claim)),
+        )
+        if status == "expired":
+            execute(
+                world["owner"],
+                "UPDATE signup_admissions SET emailed_at = now() - interval '7 days' WHERE email=%s",
+                (address,),
+            )
+        elif status == "used":
+            assert await in_user_plane(
+                world["ingress"], lambda c: signup_admissions.claim(c, token=claim)
+            )
+        sender = RecordingSender()
+        async with api_client(world["ingress"], email=sender) as (client, _):
+            email = "new-subject@example.test"
+            response = await _google_sign_in(
+                client,
+                monkeypatch,
+                sub=email,
+                email=email,
+                claim=claim,
+                hosted_domain=None,
+                invite_marker=True,
+            )
+            assert response.headers["location"] == FRONT + "/login/mailbox"
+            assert cookie_value(response, auth.MAILBOX_COOKIE) and not sender.sent
+
     async def test_challenge_budget_reserves_capacity_for_other_transactional_email(
         self, world, monkeypatch
     ):

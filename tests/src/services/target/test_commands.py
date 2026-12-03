@@ -725,11 +725,8 @@ class TestRemoveMemberGoesThroughTheDoor:
         # invitation legitimacy checks: so do the pending invitations they sent or were sent.
         assert "UPDATE workspace_invitations SET state = 'revoked'" in invites_sql
         assert "invited_by_user_id = :u" in invites_sql
-        assert "SELECT primary_email FROM users WHERE id = :u" in invites_sql
-        assert (
-            "email_verified_for = primary_email AND email_verified_until > now()"
-            in invites_sql
-        )
+        # The PostgreSQL removal gate covers an expired proof and a fresh invitation.
+        assert "primary_email" in invites_sql
         assert "provider = 'telegram'" in invites_sql
         assert "workspace_id = :ws" in invites_sql
         assert "state = 'pending'" in invites_sql

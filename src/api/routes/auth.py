@@ -459,22 +459,30 @@ async def _signin_callback(
             or await identity.has_email_proof(conn, user_id=user_id, email=who.email)
         ):
             return await _signin_session(conn, user_id)
-        if sender is not None and not (
-            user_id is not None
-            or settings.TARGET_SIGNUP_OPEN
-            or await identity.email_admitted(conn, email=who.email)
-            or (claim and await signup_admissions.claim_available(conn, token=claim))
-        ):
-            # Match the normal browser response without creating a redeemable
-            # challenge or spending any mail capacity on an ineligible signup.
-            return _mailbox_prompt(
-                signin_mailbox.continuation(state=state, who=who, claim=claim)
+        challenge = None
+        if sender is not None:
+            needs_claim = not (
+                user_id is not None
+                or settings.TARGET_SIGNUP_OPEN
+                or await identity.email_admitted(conn, email=who.email)
             )
-        challenge = (
-            None
-            if sender is None
-            else await signin_mailbox.prepare(conn, state=state, who=who, claim=claim)
-        )
+            eligible = not needs_claim or (
+                claim is not None
+                and await signup_admissions.claim_available(conn, token=claim)
+            )
+            if eligible:
+                try:
+                    challenge = await signin_mailbox.prepare(
+                        conn, state=state, who=who, claim=claim, limit_claim=needs_claim
+                    )
+                except signin_mailbox.ClaimMailLimitReached:
+                    eligible = False
+            if not eligible:
+                # Ineligible and over-limit links return the same prompt. Neither
+                # spends the signup spot. Other mail failures retain the sign-in fallback.
+                return _mailbox_prompt(
+                    signin_mailbox.continuation(state=state, who=who, claim=claim)
+                )
     if challenge is not None:
         try:
             await sender.send(
