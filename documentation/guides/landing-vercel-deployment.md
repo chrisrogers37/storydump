@@ -15,6 +15,10 @@ Set these in **Vercel → Project Settings → Environment Variables**:
 | `NEXT_PUBLIC_TELEGRAM_BOT_NAME` | Client | The product bot's handle without `@`, for the site's `t.me` links (`landing/src/lib/telegram-bot.ts`); unset, the links are omitted rather than guessed |
 | `NEXT_PUBLIC_POSTHOG_KEY` | Client | The PostHog project's API key (`phc_…`, a public key by design); unset, the site sends no analytics (`landing/src/lib/posthog.ts`). The project needs **Cookieless server hash mode** on (Project settings › Web analytics), or PostHog drops every event; turn on **Discard client IP data** too, so no event stores an address |
 
+The API's `WEB_APP_URL` must match the browser's origin. Use a lowercase ASCII
+host and omit the default HTTPS port (443). Register the exact callback URLs
+under that origin with Google and Meta.
+
 Sign-in is Google, through the API (`landing/src/app/login/page.tsx`), and no variable
 signs a session here: nothing under `landing/src` reads `JWT_SECRET` or `NEXT_PUBLIC_SITE_URL`, and
 `landing/.env.local.example` names neither (`tests/test_landing_env_example.py` keeps the example

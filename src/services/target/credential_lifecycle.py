@@ -63,7 +63,6 @@ from src.services.target import (
     credential_removal,
     egress,
     google_drive_oauth,
-    google_oidc,
     meta_adapter,
     outbox,
     unit_of_work,
@@ -154,20 +153,11 @@ async def ig_refresh(
     raise RefreshTransient(resp.status_code)
 
 
-#: Google answers 200 for a revoked grant and 400 for one that was already
-#: invalid. The SECOND IS THE OUTCOME WE WANTED — a user who disconnects twice,
-#: or whose token Google already dropped, ends in exactly the state the revoke
-#: was for. Collapsing them into "failed" would event a false alarm on the
-#: commonest repeat path.
-_REVOKE_SETTLED = frozenset({200, 400})
-
-
 async def revoke_workspace_credentials(deps, session, job) -> str:
-    """Dispatch removal using the stored provider and the grant bound at removal.
+    """Reconcile already-queued removal jobs without provider calls.
 
-    An old job naming only a reusable credential id cannot establish which
-    grant the user removed. Hold it for reconciliation without reading a token.
-    A bound Google job retries provider failures with its original digest.
+    Google revocation applies across the user's grants to the project. The
+    stored ciphertext digest identifies the local grant for audit purposes.
     """
     payload = job.get("payload") or {}
     credential_id = str(payload["credential_id"])
@@ -178,7 +168,7 @@ async def revoke_workspace_credentials(deps, session, job) -> str:
             await s.execute(
                 text(
                     "SELECT c.provider, c.state, "
-                    f"{oauth_states.CIPHERTEXT_DIGEST_SQL} AS digest, c.encrypted_payload"
+                    f"{oauth_states.CIPHERTEXT_DIGEST_SQL} AS digest"
                     " FROM oauth_credentials c WHERE c.id = :cid AND c.workspace_id = :ws"
                 ),
                 {"cid": credential_id, "ws": workspace_id},
@@ -186,7 +176,7 @@ async def revoke_workspace_credentials(deps, session, job) -> str:
         ).first()
     if row is None:
         return "absent"
-    provider, state, digest, encrypted = row
+    provider, state, digest = row
     if payload.get("v") != 2 or not payload.get("digest"):
         await _audit_revoke_failed(factory, job, provider, "unbound_legacy_grant")
         logger.warning(
@@ -196,48 +186,19 @@ async def revoke_workspace_credentials(deps, session, job) -> str:
     if state != "revoked" or digest != payload["digest"]:
         await _audit_revoke_failed(factory, job, provider, "grant_changed")
         return "stale"
-    if provider == oauth.PROVIDER:
-        async with factory() as s:
-            await credential_removal.record_meta_withdrawal(
-                s, workspace_id=workspace_id, credential_id=credential_id, digest=digest
-            )
-            await s.commit()
-        return "manual_withdrawal_required"
-    if provider != google_drive_oauth.PROVIDER:
+    if provider not in (oauth.PROVIDER, google_drive_oauth.PROVIDER):
         await _audit_revoke_failed(factory, job, provider, "unknown_provider")
         return "unknown_provider"
-    keys = oauth_states.ring()
-    try:
-        refresh_token = google_drive_oauth.decode_payload(
-            keys.decrypt(encrypted)
-        ).refresh_token
-    except Exception:
-        # Deliberately not logging the exception: it can carry ciphertext.
-        await _audit_revoke_failed(factory, job, provider, "undecryptable")
-        logger.warning(
-            "revoke_workspace_credentials %s: credential %s undecryptable —"
-            " audited and abandoned, the Google grant may still be live",
-            job["id"],
-            credential_id,
+    async with factory() as s:
+        await credential_removal.record_manual_withdrawal(
+            s,
+            workspace_id=workspace_id,
+            credential_id=credential_id,
+            digest=digest,
+            provider=provider,
         )
-        return "undecryptable"
-
-    async with httpx.AsyncClient() as client:
-        status = await google_oidc.revoke_token(client, token=refresh_token)
-
-    if status in _REVOKE_SETTLED:
-        return "revoked" if status == 200 else "already_invalid"
-
-    raise RevokeRetryable(status)
-
-
-class RevokeRetryable(StorydumpError):
-    """Google answered something that might succeed later. Carries the status
-    only — never the token, never the body."""
-
-    def __init__(self, status_code: int):
-        self.status_code = status_code
-        super().__init__(f"google revoke answered {status_code}")
+        await s.commit()
+    return "manual_withdrawal_required"
 
 
 async def _audit_revoke_failed(factory, job, provider: str, reason: str) -> None:

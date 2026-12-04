@@ -1,12 +1,12 @@
 """The provider obligation recorded when a credential is disabled locally."""
 
-from src.services.target import audit, jobs, vocabulary
+from src.services.target import audit
 
 
-async def record_meta_withdrawal(
-    session, *, workspace_id: str, credential_id: str, digest: str
+async def record_manual_withdrawal(
+    session, *, workspace_id: str, credential_id: str, digest: str, provider: str
 ) -> None:
-    """Meta app withdrawal can affect the same account in another workspace."""
+    """Record that withdrawing the provider grant may affect other workspaces."""
     await audit.record(
         session,
         workspace_id=workspace_id,
@@ -16,23 +16,8 @@ async def record_meta_withdrawal(
         to_state="revoked",
         detail={
             "event": "manual_withdrawal_required",
-            "provider": vocabulary.PROVIDER_IG_LOGIN,
+            "provider": provider,
             "grant_digest": digest,
         },
         cid=credential_id,
-    )
-
-
-async def enqueue_google_revoke(
-    session, *, workspace_id: str, credential_id: str, digest: str
-):
-    """A second disconnect after a reconnect owns a different queued job."""
-    await jobs.enqueue(
-        session,
-        kind="revoke_workspace_credentials",
-        workspace_id=workspace_id,
-        lane="bulk",
-        serialization_key=f"revoke:{credential_id}:{digest}",
-        payload={"v": 2, "credential_id": credential_id, "digest": digest},
-        unless_pending=True,
     )

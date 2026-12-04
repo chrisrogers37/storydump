@@ -74,7 +74,7 @@ class _Conn:
         elif sql.startswith("SELECT encrypted_payload, workspace_id::text FROM"):
             row = (self._payload, "ws-1")
         elif sql.startswith("SELECT c.provider, c.state,"):
-            row = ("gdrive", "revoked", "digest", self._payload)
+            row = ("gdrive", "revoked", "digest")
         else:
             row = None
         captured = None
@@ -407,48 +407,28 @@ class TestTheDriveReadIsNotADeadGrant:
             )
 
 
-class TestTheRevokeIsNotAbandoned:
-    async def test_revoke_raises_it_reads_nothing_and_audits_nothing(
-        self, ring_env, monkeypatch
-    ):
-        """RETRYABLE, like a 5xx: the payload is fine and a restored key reads
-        it. Audited as undecryptable, the job would succeed and the revocation
-        be abandoned for good, with the grant still live at Google."""
-        ring_env()
-        conn = _Conn()
-        monkeypatch.setattr(unit_of_work, "poller_session_factory", _factory_over(conn))
-        audits = []
+async def test_a_queued_drive_withdrawal_needs_no_encryption_key(ring_env, monkeypatch):
+    ring_env()
+    conn = _Conn()
+    monkeypatch.setattr(unit_of_work, "poller_session_factory", _factory_over(conn))
+    records = []
 
-        async def audit(*args):  # pragma: no cover — must not be reached
-            audits.append(args)
+    async def record(session, **kwargs):
+        records.append(kwargs)
 
-        async def revoke_token(client, *, token):  # pragma: no cover
-            raise AssertionError("Google was called without a readable grant")
-
-        monkeypatch.setattr(credential_lifecycle, "_audit_revoke_failed", audit)
-        monkeypatch.setattr(
-            credential_lifecycle.google_oidc, "revoke_token", revoke_token
-        )
-        with pytest.raises(oauth_states.RingUnavailable):
-            await credential_lifecycle.revoke_workspace_credentials(
-                SimpleNamespace(engine=object()), object(), _job()
-            )
-        assert audits == [] and not conn.writes()
-
-    async def test_control_a_corrupt_row_under_a_working_ring_is_audited(
-        self, ring_env, monkeypatch
-    ):
-        ring_env(key=_working_key())
-        monkeypatch.setattr(
-            unit_of_work, "poller_session_factory", _factory_over(_Conn())
-        )
-        audits = []
-
-        async def audit(factory, job, provider, reason):
-            audits.append(reason)
-
-        monkeypatch.setattr(credential_lifecycle, "_audit_revoke_failed", audit)
-        outcome = await credential_lifecycle.revoke_workspace_credentials(
-            SimpleNamespace(engine=object()), object(), _job()
-        )
-        assert outcome == "undecryptable" and audits == ["undecryptable"]
+    monkeypatch.setattr(
+        credential_lifecycle.credential_removal, "record_manual_withdrawal", record
+    )
+    outcome = await credential_lifecycle.revoke_workspace_credentials(
+        SimpleNamespace(engine=object()), object(), _job()
+    )
+    assert outcome == "manual_withdrawal_required"
+    assert records == [
+        {
+            "workspace_id": "ws-1",
+            "credential_id": "cred-1",
+            "digest": "digest",
+            "provider": "gdrive",
+        }
+    ]
+    assert conn.commits == 1

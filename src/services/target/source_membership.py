@@ -23,7 +23,7 @@ from typing import Awaitable, Callable
 
 from sqlalchemy import text
 
-from src.services.target import credential_removal, oauth_states
+from src.services.target import credential_removal, oauth_states, vocabulary
 from src.services.target import readers, source_state
 from src.services.target.instagram_catalog import lock_past_posts
 from src.services.target.instagram_sources import (
@@ -467,11 +467,12 @@ async def fence_generations(
             )
             digest = revoked.scalar_one_or_none()
             if digest is not None and manual_withdrawal:
-                await credential_removal.record_meta_withdrawal(
+                await credential_removal.record_manual_withdrawal(
                     executor,
                     workspace_id=ws,
                     credential_id=str(current["credential_id"]),
                     digest=digest,
+                    provider=vocabulary.PROVIDER_IG_LOGIN,
                 )
         epoch = await source_state.apply_past_posts_transition(
             executor, workspace_id=ws, source_id=sid, before=before, reason=reason

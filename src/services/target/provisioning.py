@@ -830,11 +830,12 @@ async def disable_destination(
     )
     grant = revoked.first()
     if grant is not None:
-        await credential_removal.record_meta_withdrawal(
+        await credential_removal.record_manual_withdrawal(
             executor,
             workspace_id=str(workspace_id),
             credential_id=str(grant[0]),
             digest=grant[1],
+            provider=IG_LOGIN_PROVIDER,
         )
     # Flagged, never terminalized here: every `→ cancelled` edge's
     # actor is the worker, and the user never writes a terminal state (the

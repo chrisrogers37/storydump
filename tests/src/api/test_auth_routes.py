@@ -87,8 +87,12 @@ def state_store(monkeypatch):
         store["consumed"] = True
         return {"state": state, "purpose": "signin"}
 
+    async def retire_superseded(conn, *, who):
+        store["mailbox_subject"] = who.sub
+
     monkeypatch.setattr(auth, "issue_state", issue_state)
     monkeypatch.setattr(auth, "consume_state", consume_state)
+    monkeypatch.setattr(auth.signin_mailbox, "retire_superseded", retire_superseded)
     return store
 
 
@@ -401,6 +405,7 @@ class TestCallback:
         for attr in ("HttpOnly", "Secure", "SameSite=lax", "Path=/"):
             assert attr in cookie, attr
         assert state_store["consumed"] is True
+        assert state_store["mailbox_subject"] == seen["upsert"][0]
 
     def test_a_nonce_mismatch_in_the_token_is_refused(
         self, client, configured, counter, state_store, monkeypatch
@@ -566,19 +571,63 @@ class TestTheClaimStart:
         "data",
         [
             {f"f{i}": "x" for i in range(auth.CLAIM_MAX_FIELDS + 1)},
-            {"claim": "x" * (auth.CLAIM_MAX_PART_BYTES + 1)},
+            {"claim": "x" * (auth.CLAIM_MAX_VALUE_BYTES + 1)},
         ],
-        ids=["too many fields", "a part too large"],
+        ids=["too many fields", "a value too large"],
     )
     def test_the_form_is_bounded_before_anything_else(
         self, client, configured, counter, state_store, data
     ):
-        """An unauthenticated body is parsed before any gate, so the parse is
-        bounded: past the bound the answer is the parser's 400, with no state,
-        no debit and no cookie."""
+        """Malformed forms spend no state or rate-limit capacity."""
         resp = client.post("/auth/google/claim", data=data, follow_redirects=False)
         assert resp.status_code == 400
         assert resp.headers.get_list("set-cookie") == []
+        assert "state" not in state_store and counter["keys"] == []
+
+    @pytest.mark.parametrize("streamed", [False, True])
+    @pytest.mark.parametrize("over_limit", [False, True])
+    def test_claim_wire_limit_applies_before_decoding(
+        self, client, configured, counter, state_store, streamed, over_limit
+    ):
+        form = f"claim={CLAIM}&a=".encode() + b"%78" * 1024 + b"&b="
+        body = form.ljust(auth.CLAIM_MAX_BODY_BYTES + over_limit, b"x")
+        response = client.post(
+            "/auth/google/claim",
+            content=iter((body[:2048], body[2048:])) if streamed else body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            follow_redirects=False,
+        )
+        if over_limit:
+            assert response.status_code == 400
+            assert response.json() == {"detail": "claim form too large"}
+            assert response.headers.get_list("set-cookie") == []
+            assert "state" not in state_store and counter["keys"] == []
+        else:
+            assert response.status_code == 303
+            assert cookie_value(response, auth.CLAIM_COOKIE) == CLAIM
+            assert state_store["state"] and len(counter["keys"]) == 1
+
+    def test_production_rejects_claim_relay_before_reading_body(
+        self, engine, configured, counter, state_store, monkeypatch
+    ):
+        from src.api.app import create_app
+
+        monkeypatch.setattr(settings, "AUTH_RELAY_SECRET", "synthetic-match")
+
+        async def unexpected_body_read(*args):
+            pytest.fail("claim read the body before authenticating its relay")
+
+        monkeypatch.setattr(auth, "bounded_body", unexpected_body_read)
+        client = TestClient(
+            create_app(engine=engine, env={"RAILWAY_ENVIRONMENT_NAME": "production"})
+        )
+        response = client.post(
+            "/auth/google/claim",
+            data={"claim": CLAIM},
+            headers={"X-Auth-Relay-Secret": "synthetic-mismatch"},
+            follow_redirects=False,
+        )
+        assert response.status_code == 403
         assert "state" not in state_store and counter["keys"] == []
 
     def test_a_body_that_is_not_the_form_is_refused_the_same_way(
@@ -869,7 +918,20 @@ class TestSignout:
 
 class TestSessionDelivery:
     @pytest.mark.parametrize(
-        "origin", [None, "http://app.example.test", "https://app.example.test/path"]
+        "origin",
+        [
+            None,
+            "http://app.example.test",
+            "https://app.example.test/path",
+            "https://xn--a.example.test",
+            "https://app.example.test:443",
+            "https://App.Example.test",
+            "https://-app.example.test",
+            "https://app..example.test",
+            "https://app.example.test.",
+            "https://app%2eexample.test",
+            "https://127.1",
+        ],
     )
     def test_unusable_web_origin_refuses_before_start(
         self, client, configured, monkeypatch, origin
@@ -878,6 +940,25 @@ class TestSessionDelivery:
         resp = client.get("/auth/google", follow_redirects=False)
         assert resp.status_code == 503
         assert "WEB_APP_URL" in resp.json()["detail"]
+
+    @pytest.mark.parametrize(
+        "origin",
+        [
+            "https://app.example.test",
+            "https://app.example.test:8443",
+            "https://[::1]",
+            "https://xn--bcher-kva.example",
+        ],
+    )
+    def test_canonical_web_origin_matches_callback_redirect(
+        self, client, configured, monkeypatch, origin, counter, state_store
+    ):
+        monkeypatch.setattr(settings, "WEB_APP_URL", origin)
+        response = client.get("/auth/google", follow_redirects=False)
+        assert response.status_code == 302
+        assert parse_qs(urlsplit(response.headers["location"]).query)[
+            "redirect_uri"
+        ] == [f"{origin}/auth/google/callback"]
 
     def test_railway_production_requires_https_even_for_loopback(
         self, client, configured, monkeypatch

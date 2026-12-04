@@ -294,6 +294,14 @@ serve the test harness and `make` only.
    every outstanding browser session, and coordinate compatible web, API
    and provider settings. Prefer a forward fix to restoring shared cookies.
 
+Legacy email addresses remain reserved to their existing accounts while those
+accounts establish current proof. If a verified mailbox holder is blocked by
+an older reservation, the deployment owner should verify mailbox control and
+the historical account's Google subject before clearing the stale address and
+proof together through an owner-run repair. Keep both user records, identities
+and workspace memberships intact. Have the mailbox holder sign in again to
+establish proof on their own account.
+
 ### Not variables
 
 The media source (a connected Google Drive folder), the schedule, **Pause

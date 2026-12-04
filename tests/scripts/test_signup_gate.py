@@ -1727,6 +1727,67 @@ def _delivery(response, sender, recipient):
 @pytest.mark.usefixtures("signin_budget", "google_configured")
 class TestSigninMailbox:
     @pytest.mark.parametrize(
+        "hosted_domain,same_address",
+        [("example.com", False), (None, False), ("example.com", True)],
+    )
+    async def test_later_google_signin_retires_superseded_code(
+        self, world, monkeypatch, hosted_domain, same_address
+    ):
+        sub = "mailbox-changed-address"
+        previous = "mailbox-previous@example.test"
+        current = previous if same_address else "mailbox-current@example.test"
+        monkeypatch.setattr(settings, "TARGET_SIGNUP_OPEN", True)
+        sender = RecordingSender()
+        async with api_client(world["ingress"], email=sender) as (client, _):
+            await _google_sign_in(client, monkeypatch, sub=sub, email=previous)
+            pending = await _google_sign_in(
+                client,
+                monkeypatch,
+                sub=sub,
+                email=previous,
+                hosted_domain=None,
+                verify=True,
+            )
+            cookie, code = _delivery(pending, sender, previous)
+            later = await _google_sign_in(
+                client, monkeypatch, sub=sub, email=current, hosted_domain=hosted_domain
+            )
+            assert later.headers["location"] == FRONT + "/welcome"
+            expired = await _submit_code(client, cookie, code)
+            assert expired.headers["location"] == FRONT + "/login/mailbox?error=code"
+
+    async def test_same_address_reservation_refusal_keeps_pending_code(
+        self, world, monkeypatch
+    ):
+        sub = "mailbox-same-address"
+        email = "mailbox-same@example.test"
+        monkeypatch.setattr(settings, "TARGET_SIGNUP_OPEN", True)
+        monkeypatch.setattr(signin_mailbox, "DAILY_SENDS", 1)
+        sender = RecordingSender()
+        async with api_client(world["ingress"], email=sender) as (client, _):
+            await _google_sign_in(client, monkeypatch, sub=sub, email=email)
+
+            async def verify():
+                return await _google_sign_in(
+                    client,
+                    monkeypatch,
+                    sub=sub,
+                    email=email,
+                    hosted_domain=None,
+                    verify=True,
+                )
+
+            cookie, code = _delivery(await verify(), sender, email)
+            refused = await verify()
+            assert (
+                refused.headers["location"]
+                == FRONT + "/login/mailbox?error=unavailable"
+            )
+            assert len(sender.sent) == 1
+            redeemed = await _submit_code(client, cookie, code)
+            assert redeemed.headers["location"] == FRONT + "/welcome"
+
+    @pytest.mark.parametrize(
         "admission", ["direct", "invitation", "claim", "open", "none"]
     )
     async def test_birth_requires_both_mailbox_and_admission(
@@ -2349,7 +2410,8 @@ class TestSigninMailbox:
         ) == (who, None)
         assert _one(
             world["owner"],
-            "SELECT mailbox_code_hash IS NULL AND mailbox_attempts IS NULL AND mailbox_subject_hash IS NULL FROM oauth_states WHERE state=%s",
+            "SELECT mailbox_code_hash IS NULL AND mailbox_attempts IS NULL AND mailbox_subject_hash IS NULL"
+            " AND mailbox_address_hash IS NULL FROM oauth_states WHERE state=%s",
             (state,),
         )
         execute(

@@ -33,7 +33,7 @@ DELETE rode the loop's session, the loop's own `finalize_job` would then match
 zero rows, raise `JobFenced` **inside** the session context, and the context
 manager would roll the deletion back — an offboard that can never complete and
 retries forever. So the finalize leg owns its own transaction (the
-`publish_pipeline` / `revoke_workspace_credentials` precedent), commits, and the
+`publish_pipeline` precedent), commits, and the
 fence the loop logs afterwards is expected: it is the job observing its own
 erasure, not another owner winning. It is announced on the line above it for the
 same reason `send_email` announces its deferral — that warning is what an
@@ -273,9 +273,7 @@ async def fence_past_posts(factory, workspace_id: str) -> int:
 
 
 async def revoke_credentials(session, workspace_id: str) -> int:
-    """Revoke each remaining local grant. Record manual Instagram withdrawal
-    here, or queue a Google revocation for the exact grant that was disabled.
-    """
+    """Revoke each remaining local grant and record manual provider withdrawal."""
     revoked = (
         await session.execute(
             text(
@@ -287,19 +285,13 @@ async def revoke_credentials(session, workspace_id: str) -> int:
         )
     ).all()
     for credential_id, provider, digest in revoked:
-        if provider == vocabulary.PROVIDER_IG_LOGIN:
-            await credential_removal.record_meta_withdrawal(
+        if provider in (vocabulary.PROVIDER_IG_LOGIN, vocabulary.PROVIDER_GDRIVE):
+            await credential_removal.record_manual_withdrawal(
                 session,
                 workspace_id=workspace_id,
                 credential_id=credential_id,
                 digest=digest,
-            )
-        elif provider == vocabulary.PROVIDER_GDRIVE:
-            await credential_removal.enqueue_google_revoke(
-                session,
-                workspace_id=workspace_id,
-                credential_id=credential_id,
-                digest=digest,
+                provider=provider,
             )
     return len(revoked)
 

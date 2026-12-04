@@ -20,8 +20,8 @@ export const metadata = {
  *
  * The page asks the API nothing about the token, so opening it spends nothing
  * and reveals nothing: a mail scanner that fetches every link in an email
- * leaves the claim as it was. Only the form's POST followed by a completed
- * Google sign-in claims, and the API decides it, at the sign-in callback.
+ * leaves the claim as it was. The API redeems it when it creates the signed-in
+ * account. If this sign-in needs mailbox proof, redemption waits for the code.
  *
  * ── The token goes in a form, never a URL ──────────────────────────────────
  *

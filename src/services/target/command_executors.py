@@ -1867,12 +1867,9 @@ async def disconnect_account(session, command: Command) -> CommandResult:
     the sources, and the credential row is an audit trail nobody misses until
     they need it.
 
-    **The best-effort Google revoke is NOT performed here, and that is a
-    scope statement rather than an oversight.** A provider call inside a unit
-    of work violates this codebase's checkpoint discipline, and the remote
-    revoke is best-effort precisely because it may fail and must not
-    block the local state change. What must be atomic is the pair below; the
-    remote call rides a job outside this transaction.
+    Google withdrawal is handled by the account owner because it can affect
+    other workspaces using the same Google account. The withdrawal obligation
+    is recorded in the same transaction as the local disconnect.
     """
     revoked = (
         await session.execute(
@@ -1894,20 +1891,13 @@ async def disconnect_account(session, command: Command) -> CommandResult:
         ),
         {"ws": command.workspace_id, "provider": vocabulary.PROVIDER_GDRIVE},
     )
-    # The remote half, enqueued rather than called. Everything above
-    # is the atomic pair; this rides a separate transaction so a Google that
-    # is slow, angry or absent cannot roll back a disconnect the user has
-    # already been told succeeded — which is what "best-effort"
-    # requires. Only when a row actually flipped: a repeat disconnect updates
-    # nothing, and minting a second revoke for a grant already revoked would
-    # spend a provider call to learn that. `unless_pending` covers the racing
-    # case.
     if revoked is not None:
-        await credential_removal.enqueue_google_revoke(
+        await credential_removal.record_manual_withdrawal(
             session,
             workspace_id=command.workspace_id,
             credential_id=str(revoked[0]),
             digest=revoked[1],
+            provider=google_drive_oauth.PROVIDER,
         )
     return CommandResult(
         "executed",
@@ -1915,6 +1905,7 @@ async def disconnect_account(session, command: Command) -> CommandResult:
             "provider": google_drive_oauth.PROVIDER,
             "credential_revoked": revoked is not None,
             "sources_paused": int(paused.rowcount or 0),
+            "manual_google_withdrawal_required": revoked is not None,
         },
     )
 

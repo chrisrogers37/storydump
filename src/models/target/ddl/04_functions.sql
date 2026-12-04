@@ -1104,7 +1104,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
 $$;
 
 -- Who is owed the activation nudge: at most p_limit active people who signed
--- up at or after p_since, have an email and were never nudged, whose first
+-- up at or after p_since, have current mailbox proof and were never nudged, whose first
 -- missing stage is 3 (Instagram), 4 (a folder) or 5 (a first approval, only
 -- once a card was offered), and who have done nothing for p_stall, the first
 -- card counting as activity. Most recent stalls first. User ids and a stage
@@ -1118,7 +1118,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_te
     FROM fn_activation_stages(p_since) s
     JOIN users u ON u.id = s.o_user_id
    WHERE u.activation_nudge_at IS NULL
-     AND u.primary_email IS NOT NULL
+     AND u.email_verified_for = u.primary_email AND u.email_verified_until > now()
      AND s.o_first_missing IN (3, 4, 5)
      AND (s.o_first_missing < 5 OR s.o_first_card IS NOT NULL)
      AND GREATEST(s.o_last_active, s.o_first_card) < now() - p_stall

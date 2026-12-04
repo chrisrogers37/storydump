@@ -4,9 +4,8 @@ The out-of-band channel for a **web-born** workspace. Notifications route to
 the workspace's bindings (#1092): `push_bindings` selects `channel_bindings`
 rows, and a workspace that has never bound a Telegram group has none — so
 every notification we produce for it lands nowhere. Email is the other
-channel, and the address already exists — `users.primary_email` is filled
-from the **verified** Google claim at every sign-in, so we hold a deliverable
-address for every account that has ever signed in.
+channel. The activation nudge uses an account's address only while it has
+current mailbox proof.
 
 (`bindings.bind` writes that table, reached from the `/start` door's `bind-`
 lane (#1172): a binding is an explicit act a web-born workspace need never
@@ -109,6 +108,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.exceptions.base import RefusalError
 from src.services.target import (
+    activation_nudge,
     egress,
     jobs,
     rate_counters,
@@ -120,6 +120,8 @@ from src.services.target.unit_of_work import apply_gucs, transaction_discipline
 from src.utils.datetime_utils import utcnow
 
 logger = logging.getLogger(__name__)
+
+SKIPPED_STALE_RECIPIENT = "skipped_stale_recipient"
 
 #: The default provider. One host, declared here rather
 #: than in the shared allowlist — see the module docstring.
@@ -468,7 +470,8 @@ async def execute_send_email(
     engine,
     now=utcnow,
 ) -> Optional[str]:
-    """Drain one `send_email` job. Returns the provider ref, or None if deferred.
+    """Drain one `send_email` job. Returns the provider ref, None for a deferral,
+    or `SKIPPED_STALE_RECIPIENT` if a queued nudge no longer has a verified recipient.
 
     Takes **no session**. Every database touch here opens its own transaction
     off *engine* and commits it, because the provider call cannot
@@ -510,6 +513,17 @@ async def execute_send_email(
     subject, body = render(template, params)
 
     async with system_session(engine) as budget_session:
+        if (
+            template == activation_nudge.TEMPLATE
+            and not await activation_nudge.recipient_is_current(
+                budget_session, key=job.get("serialization_key"), address=to
+            )
+        ):
+            logger.info(
+                "send_email %s skipped: activation recipient changed or unverified",
+                job.get("id"),
+            )
+            return SKIPPED_STALE_RECIPIENT
         refused = await debit_budget(budget_session, now=now)
     if refused is not None:
         run_at = now() + timedelta(seconds=backoff_seconds(job.get("attempts")))

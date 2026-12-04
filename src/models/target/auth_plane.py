@@ -75,6 +75,7 @@ class OAuthState(TargetBase):
 
     # A spent Google sign-in may continue with a one-time mailbox challenge.
     mailbox_subject_hash = Column(Text, nullable=True)
+    mailbox_address_hash = Column(Text, nullable=True)
     mailbox_code_hash = Column(Text, nullable=True)
     mailbox_attempts = Column(Integer, nullable=True)
 

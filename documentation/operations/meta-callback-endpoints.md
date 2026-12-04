@@ -194,10 +194,17 @@ the Instagram account's app permissions can cut off every workspace using that
 app and account. Keep the remote withdrawal open until the account owner confirms
 their decision and its outcome.
 
-A Drive disconnect queues a Google revocation bound to the encrypted grant it
-disabled. A reconnect replaces that grant. A queued job without a grant digest
-records `revoke_failed` with reason `unbound_legacy_grant`. A job whose original grant changed records
-`grant_changed`. Both records name the job and provider for reconciliation.
+Disconnecting Drive or offboarding a workspace stops local Drive access and
+records `manual_withdrawal_required` with provider `gdrive`. A Drive disconnect
+also returns `manual_google_withdrawal_required` when it disables a grant.
+Google withdrawal can invalidate the same account's grants across the OAuth
+project, including other workspaces. The account owner can withdraw access in
+their Google Account after checking whether it is still needed elsewhere.
+
+Already-queued withdrawal jobs make no provider calls. A job whose digest
+still matches the locally revoked grant records the manual obligation. Jobs
+without a digest or with a changed grant record `revoke_failed` with reason
+`unbound_legacy_grant` or `grant_changed` for reconciliation.
 
 ## Cascade scope
 

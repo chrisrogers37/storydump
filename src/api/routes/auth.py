@@ -61,8 +61,7 @@ sign-in-shaped by default and needs to know which leg it renders for.
 
 `GET /auth/instagram-login/callback` is the other half of
 `POST /api/v1/workspaces/{ws}/accounts/{id}/connect`: the same
-shape as the Drive leg on the path the Meta app has registered, so the app
-needs no console change. The admin check runs again at the callback,
+shape as the Drive leg, using the web-origin callback registered in the Meta app. The admin check runs again at the callback,
 inside the write transaction. Every connection records the verified Meta identity
 of the exchange (`identity_mappings`). Missing identity proof refuses the whole
 landing as ``exchange_failed``. A live past-posts source also applies the history
@@ -73,12 +72,11 @@ from __future__ import annotations
 
 import uuid
 from typing import Optional
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
-from starlette.requests import ClientDisconnect
 
 from src.api import google_client, instagram_client
 from src.api import principal as principal_mod
@@ -144,10 +142,10 @@ MAILBOX_COOKIE = "__Host-sd_mailbox"
 #: The front end's note that this browser is on its way to an invitation.
 INVITE_MARKER_COOKIE = "__Host-storydump_invite"
 
-#: The claim start's form, bounded before anything else: one field is the
-#: claim, and a token is at most 256 characters.
+#: The browser relay submits a small URL-encoded form. Bound bytes before decoding.
+CLAIM_MAX_BODY_BYTES = 4096
 CLAIM_MAX_FIELDS = 4
-CLAIM_MAX_PART_BYTES = 1024
+CLAIM_MAX_VALUE_BYTES = 1024
 
 #: The pre-auth guard's 429 (`principal.preauth_guard`).
 SIGNIN_LIMITED = "too many sign-in attempts"
@@ -199,7 +197,7 @@ def _landing(path: str = "/welcome") -> str:
     return f"{origin}{path}" if origin else "/"
 
 
-async def _signin_guard(conn, request: Request) -> None:
+def _signin_visitor(request: Request) -> str | None:
     """Attribute a relayed visitor only after authenticating the sending site."""
     client = None
     secret = (settings.AUTH_RELAY_SECRET or "").strip()
@@ -215,7 +213,13 @@ async def _signin_guard(conn, request: Request) -> None:
             raise HTTPException(403, "sign-in requires the configured relay")
         if client is None:
             raise HTTPException(503, "sign-in relay requires a visitor address")
-    await preauth_guard(conn, request, detail=SIGNIN_LIMITED, client=client)
+    return client
+
+
+async def _signin_guard(conn, request: Request) -> None:
+    await preauth_guard(
+        conn, request, detail=SIGNIN_LIMITED, client=_signin_visitor(request)
+    )
 
 
 async def _consume_callback(
@@ -311,7 +315,7 @@ def _clear_signin_cookie(response: Response, name: str) -> None:
 
 
 async def _start_signin(
-    request: Request, *, status_code: int, verify: str | None
+    request: Request, *, status_code: int, verify: str | None, visitor: str | None
 ) -> Response:
     """The start both sign-in routes share: the pre-auth debit and an
     anonymous `signin` state in one transaction, then the redirect to Google
@@ -325,7 +329,7 @@ async def _start_signin(
     if verify == "mailbox":
         cookie_nonce = "verify-" + cookie_nonce
     async with engine.begin() as conn:
-        await _signin_guard(conn, request)
+        await preauth_guard(conn, request, detail=SIGNIN_LIMITED, client=visitor)
         state = await issue_state(
             conn,
             purpose="signin",
@@ -345,7 +349,9 @@ async def _start_signin(
 
 @router.get("/google")
 async def google_signin(request: Request, verify: str | None = None) -> Response:
-    response = await _start_signin(request, status_code=302, verify=verify)
+    response = await _start_signin(
+        request, status_code=302, verify=verify, visitor=_signin_visitor(request)
+    )
     _clear_signin_cookie(response, CLAIM_COOKIE)
     return response
 
@@ -358,22 +364,37 @@ async def google_claim(request: Request, verify: str | None = None) -> Response:
     `GET /auth/google` does, answered as a 303 (the form's POST becomes a GET
     to Google), and waits in :data:`CLAIM_COOKIE` for the callback.
 
-    It reads nothing about the claim and checks no origin: anyone may already
-    link to `GET /auth/google`, and the claim is decided once, at the
-    callback, in the transaction that creates the user. The route reads its
-    own body, as every route does, bounded to a few small fields before
-    anything else (a file is never a claim), and refuses a malformed one
-    unlogged, since any caller can repeat it."""
+    The claim is decided once at the callback, in the transaction that creates
+    the user. The production API authenticates the relay before reading the
+    bounded form. A malformed claim spends no state or rate-limit debit."""
+    visitor = _signin_visitor(request)
+    content_type = (
+        request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    )
+    if content_type == "multipart/form-data":
+        raise HTTPException(400, "claim requires a URL-encoded form")
+    if content_type != "application/x-www-form-urlencoded":
+        return _refuse("/login", "error", "claim_refused")
+    body = await bounded_body(request, CLAIM_MAX_BODY_BYTES)
+    if body is None:
+        raise HTTPException(400, "claim form too large")
     try:
-        async with request.form(
-            max_files=0, max_fields=CLAIM_MAX_FIELDS, max_part_size=CLAIM_MAX_PART_BYTES
-        ) as form:
-            claim = form.get("claim")
-    except ClientDisconnect:  # nobody is left to answer; no traceback for it
+        fields = parse_qsl(
+            body.decode("ascii"),
+            keep_blank_values=True,
+            max_num_fields=CLAIM_MAX_FIELDS,
+        )
+    except ValueError:
+        raise HTTPException(400, "malformed claim form") from None
+    claims = [value for name, value in fields if name == "claim"]
+    if any(len(value.encode("utf-8")) > CLAIM_MAX_VALUE_BYTES for _, value in fields):
+        raise HTTPException(400, "claim form value too large")
+    if len(claims) != 1 or not signup_admissions.wellformed(claims[0]):
         return _refuse("/login", "error", "claim_refused")
-    if not signup_admissions.wellformed(claim):
-        return _refuse("/login", "error", "claim_refused")
-    response = await _start_signin(request, status_code=303, verify=verify)
+    claim = claims[0]
+    response = await _start_signin(
+        request, status_code=303, verify=verify, visitor=visitor
+    )
     _set_signin_cookie(response, CLAIM_COOKIE, claim)
     return response
 
@@ -440,9 +461,6 @@ async def _signin_callback(
     claim = request.cookies.get(CLAIM_COOKIE)
     if not signup_admissions.wellformed(claim):
         claim = None
-    if not who.email or who.email_authoritative:
-        async with require_engine(request).begin() as conn:
-            return await _finish_signin(conn, who, claim=claim)
 
     # Existing subjects retain their accounts and memberships even when they
     # cannot receive email. Only continuing an invitation or explicitly
@@ -453,6 +471,9 @@ async def _signin_callback(
     sender = getattr(request.app.state, "email", None)
     engine = require_engine(request)
     async with engine.begin() as conn:
+        await signin_mailbox.retire_superseded(conn, who=who)
+        if not who.email or who.email_authoritative:
+            return await _finish_signin(conn, who, claim=claim)
         user_id = await _subject_only_user(conn, who, claim, allow_signup=not verify)
         if user_id is not None and (
             not verify
@@ -559,6 +580,7 @@ async def _upsert_or_claim(
 @router.post("/google/mailbox")
 async def google_mailbox(request: Request) -> Response:
     require_same_origin(request)
+    visitor = _signin_visitor(request)
     # The relay sends a single form field. Bound the wire body too: multipart's
     # field limits do not apply to application/x-www-form-urlencoded.
     body = await bounded_body(request, 64)
@@ -570,7 +592,7 @@ async def google_mailbox(request: Request) -> Response:
     ):
         return _refuse("/login/mailbox", "error", "code")
     async with require_engine(request).begin() as conn:
-        await _signin_guard(conn, request)
+        await preauth_guard(conn, request, detail=SIGNIN_LIMITED, client=visitor)
         proved = await signin_mailbox.consume(
             conn,
             cookie=request.cookies.get(MAILBOX_COOKIE, ""),

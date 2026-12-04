@@ -1,9 +1,10 @@
 """A mailbox challenge continues one consumed Google sign-in.
 
 The browser holds the encrypted continuation. The mailbox receives only a
-code. The consumed state stores a digest of the pair and the remaining tries.
-A fresh challenge retires the subject's previous challenge, including when its
-address changed. State cleanup may remove a Google sign-in after expiry.
+code. The consumed state stores a digest of the pair, an address digest and
+the remaining tries. A fresh challenge retires the subject's previous one.
+A later Google sign-in also retires it when independent proof of that mailbox
+no longer applies. State cleanup may remove a Google sign-in after expiry.
 """
 
 from __future__ import annotations
@@ -41,6 +42,25 @@ class ClaimMailLimitReached(StorydumpError):
 class Challenge:
     cookie: str
     code: str
+
+
+async def retire_superseded(conn, *, who: google_oidc.GoogleIdentity) -> None:
+    """Keep an outstanding code only while Google still reports its mailbox."""
+    await identity.lock_google_subject(conn, sub=who.sub)
+    address = who.email if not who.email_authoritative else None
+    await conn.execute(
+        text(
+            "UPDATE oauth_states SET mailbox_subject_hash = NULL, mailbox_address_hash = NULL,"
+            " mailbox_code_hash = NULL, mailbox_attempts = NULL"
+            " WHERE mailbox_subject_hash = :subject"
+            " AND (CAST(:address AS text) IS NULL OR mailbox_address_hash IS DISTINCT FROM :address)"
+        ),
+        {"subject": sessions.token_hash(who.sub), "address": _address_hash(address)},
+    )
+
+
+def _address_hash(address: str | None) -> str | None:
+    return sessions.token_hash(address) if address else None
 
 
 async def prepare(
@@ -120,14 +140,15 @@ async def _reserve(
     code = f"{secrets.randbelow(100_000_000):08d}"
     await conn.execute(
         text(
-            "UPDATE oauth_states SET mailbox_subject_hash = NULL, mailbox_code_hash = NULL,"
-            " mailbox_attempts = NULL WHERE mailbox_subject_hash = :subject"
+            "UPDATE oauth_states SET mailbox_subject_hash = NULL, mailbox_address_hash = NULL,"
+            " mailbox_code_hash = NULL, mailbox_attempts = NULL WHERE mailbox_subject_hash = :subject"
         ),
         {"subject": subject_hash},
     )
     reserved = await conn.execute(
         text(
-            "UPDATE oauth_states SET mailbox_subject_hash = :subject, mailbox_code_hash = :digest,"
+            "UPDATE oauth_states SET mailbox_subject_hash = :subject, mailbox_address_hash = :address,"
+            " mailbox_code_hash = :digest,"
             " mailbox_attempts = :tries, expires_at = now() + make_interval(secs => :ttl)"
             " WHERE state = :state AND provider = 'google' AND purpose = 'signin'"
             " AND consumed_at IS NOT NULL AND expires_at > now()"
@@ -135,6 +156,7 @@ async def _reserve(
         {
             "state": state,
             "subject": subject_hash,
+            "address": _address_hash(who.email),
             "digest": sessions.token_hash(cookie + code),
             "tries": MAX_TRIES,
             "ttl": TTL_SECONDS,
@@ -198,8 +220,8 @@ async def consume(
     if exhausted:
         await conn.execute(
             text(
-                "UPDATE oauth_states SET mailbox_subject_hash = NULL, mailbox_code_hash = NULL,"
-                " mailbox_attempts = NULL WHERE state = :state"
+                "UPDATE oauth_states SET mailbox_subject_hash = NULL, mailbox_address_hash = NULL,"
+                " mailbox_code_hash = NULL, mailbox_attempts = NULL WHERE state = :state"
             ),
             {"state": state},
         )
