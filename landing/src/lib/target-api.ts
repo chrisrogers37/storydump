@@ -19,9 +19,9 @@
  */
 
 import { isPlainCode, refusalFacts, type RefusalFacts } from "./refusal-facts";
-import { TARGET_API_URL } from "./target-api-url";
+import { targetApiUrl, targetFetchPolicy } from "./target-api-url";
 
-export { TARGET_API_URL };
+export { TARGET_API_URL } from "./target-api-url";
 
 /**
  * The API mounts THREE prefixes and they are not interchangeable.
@@ -134,12 +134,18 @@ async function send(
   headers: Headers,
   init?: RequestInit & { plane?: ApiPlane },
 ): Promise<Response | null> {
+  const url = targetApiUrl(path, PREFIX[init?.plane ?? "v1"]);
+  if (!url) return null;
+  // The transport derives Host from the pinned URL and takes credentials only from the session argument.
+  headers.delete("Host");
+  headers.delete("Cookie");
+  headers.delete("Authorization");
   if (sessionToken) headers.set("Authorization", `Bearer ${sessionToken}`);
   try {
-    return await fetch(`${TARGET_API_URL}${PREFIX[init?.plane ?? "v1"]}${path}`, {
+    return await fetch(url.href, {
       ...init,
       headers,
-      cache: "no-store",
+      ...targetFetchPolicy,
     });
   } catch {
     return null;

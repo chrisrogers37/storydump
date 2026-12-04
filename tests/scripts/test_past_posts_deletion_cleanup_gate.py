@@ -31,7 +31,7 @@ from src.services.target import (
     intent_ledger,
     media_sync,
     readers,
-    source_membership,
+    past_posts_lifecycle,
     source_state,
 )
 from src.services.target.google_drive_adapter import GoogleDriveAdapter
@@ -426,6 +426,23 @@ def zero_left(results):
 # --- the two G1/G2 sequences ------------------------------------------------
 
 
+async def test_a_verified_authorization_without_history_finishes_without_provider_work(
+    db, worker, origin
+):
+    who = receipts.subject()
+    authorization = str(uuid.uuid4())
+    receipts.map_identity(db, origin, who, authorization=authorization)
+    receipt = receive(db, who, issued=T0 + timedelta(hours=1))
+    assert receipts.frozen(db, receipt["id"]) == set()
+    transit = Transit(Provider())
+    await cycle(db, worker, transit, receipt["id"])
+    assert receipt_state(db, receipt) == ("completed", None, [("completed",)])
+    assert transit.lookups == transit.destroys == []
+    assert one(
+        db, "SELECT state FROM oauth_credentials WHERE id=%s", (origin["credential"],)
+    ) == ("active",)
+
+
 async def test_g1_import_g2_partial_then_reobserve_late_g1_then_g2_deletion(
     db, worker, origin
 ):
@@ -626,8 +643,15 @@ async def test_g1_deleted_before_g2_reobservation_restores_item_only_by_new_read
     # through the single epoch writer, and nothing comes back.
     ws, sid = str(origin["ws"]), g2["source_id"]
     async with obs.uow(worker, origin) as conn:
-        await source_membership.expire_past_posts_credential(
-            conn, workspace_id=ws, source_id=sid, generation_id=g2["generation_id"]
+        cid = str(origin["credential"])
+        captured = await past_posts_lifecycle.capture_credential(
+            conn, workspace_id=ws, credential_id=cid
+        )
+        assert (
+            await past_posts_lifecycle.credential_rejected(
+                conn, workspace_id=ws, credential_id=cid, captured=captured
+            )
+            == "rejected"
         )
     async with obs.uow(worker, origin) as conn:
         await lock_past_posts(conn, workspace_id=ws, source_id=sid)
@@ -637,6 +661,10 @@ async def test_g1_deleted_before_g2_reobservation_restores_item_only_by_new_read
         await conn.execute(
             text("UPDATE oauth_credentials SET state = 'active' WHERE id = :id"),
             {"id": str(origin["credential"])},
+        )
+        await conn.execute(
+            text("UPDATE ig_accounts SET state='active' WHERE id=:id"),
+            {"id": str(origin["iga"])},
         )
         renewed = await source_state.apply_past_posts_transition(
             conn,

@@ -49,8 +49,8 @@ class _Scripted:
         return _Result(self.answers.pop(0))
 
 
-def authorization():
-    return PastPostsAuthorization(AUTHORIZATION, "4242", "17841400000000001", AT)
+def authorization(app_id="4242"):
+    return PastPostsAuthorization(AUTHORIZATION, app_id, "17841400000000001", AT)
 
 
 async def land(executor, **over):
@@ -59,7 +59,6 @@ async def land(executor, **over):
         ig_account_id=ACCOUNT,
         credential_id=CREDENTIAL,
         authorization=authorization(),
-        app_identity="instagram:4242",
         app_scoped_id="990000000000007",
     )
     return await identity_mappings.record_oauth_exchange(executor, **{**args, **over})
@@ -152,6 +151,6 @@ class TestRecordOauthExchange:
     async def test_an_unconfigured_app_is_refused_before_any_statement(self):
         executor = _Scripted()
         with pytest.raises(PastPostsRefused) as refused:
-            await land(executor, app_identity="instagram:unconfigured")
+            await land(executor, authorization=authorization(""))
         assert refused.value.reason == "past_posts_identity_unverified"
         assert executor.statements == []

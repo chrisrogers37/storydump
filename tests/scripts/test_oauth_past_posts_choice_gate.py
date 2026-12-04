@@ -321,7 +321,7 @@ class Provider:
         self, client, *, code, redirect_uri, client_id, client_secret
     ):
         assert (client_id, client_secret) == (APP_ID, "sec")
-        assert redirect_uri == f"{API}/auth/instagram-login/callback"
+        assert redirect_uri == f"{FRONT}/auth/instagram-login/callback"
         self.codes.append(code)
         return self.grant
 
@@ -782,7 +782,7 @@ async def test_header_add_of_an_unknown_account_with_history_on_lands_on(scene):
     session = one(
         world,
         "SELECT id::text AS id FROM session_tokens WHERE token_hash = %s",
-        sessions.token_hash(token_of(scene.owner)),
+        sessions.session_hash(token_of(scene.owner)),
     )
     result = one(
         world,

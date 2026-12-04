@@ -43,10 +43,8 @@ def signed_request(secret: str, issued_at=_ABSENT) -> str:
 
 @pytest.fixture
 def legacy(monkeypatch):
-    """The account lookup and revocation, each behind a seam: every call it is
-    made with, and the one connection both calls share. The route runs them
-    for every request (a mapped account is skipped, not the lookup)."""
-    seen = {"resolved": [], "revoked": [], "conns": []}
+    """Read-only account-reference hints for counts-only reconciliation."""
+    seen = {"resolved": [], "conns": []}
     matched = [meta_callbacks.AccountRef("acct-1", "ws-1")]
 
     async def resolve(conn, subject):
@@ -54,13 +52,7 @@ def legacy(monkeypatch):
         seen["resolved"].append(subject)
         return matched
 
-    async def revoke(conn, accounts):
-        seen["conns"].append(conn)
-        seen["revoked"].append(accounts)
-        return len(accounts)
-
     monkeypatch.setattr(meta_callbacks, "resolve_ig_accounts", resolve)
-    monkeypatch.setattr(meta_callbacks, "revoke_for_accounts", revoke)
     seen["matched"] = matched
     return seen
 
@@ -225,7 +217,7 @@ def test_the_line_reports_each_count_and_no_identifier(
         " 1 left as ambiguous, 3 newer left alone"
     )
     assert legacy_line.startswith(
-        "meta deauthorize: 1 account(s) matched, 1 credential(s) revoked"
+        "meta deauthorize: reconciliation required, 1 unmapped reference match(es)"
     )
     assert all(SUBJECT not in line for line in (mapped_line, legacy_line))
 
@@ -246,138 +238,31 @@ def unmapped(monkeypatch):
     return seen
 
 
-class TestWhereNoMappingNamesTheSubjectTheAccountLookupRuns:
-    """No mapping is recorded while the past-posts source is not live, so an account
-    connected then has none: deauthorize runs the account lookup and the
-    revocation on the subject."""
-
-    def test_the_lookup_and_the_revocation_run_once_each_on_the_subject(
-        self, monkeypatch, app, engine, unmapped, legacy
-    ):
-        arm(monkeypatch, instagram="ig-secret", app_id="4242")
-        r = post(app, "ig-secret", issued_at=ISSUED)
-        assert (r.status_code, r.json()) == (200, {"status": "ok"})
-        assert unmapped == [("instagram:4242", SUBJECT, ISSUED)], "mappings come first"
-        assert legacy["resolved"] == [SUBJECT]
-        assert legacy["revoked"] == [legacy["matched"]]
-
-    def test_both_calls_share_one_transaction(
-        self, monkeypatch, app, engine, unmapped, legacy
-    ):
-        arm(monkeypatch, instagram="ig-secret", app_id="4242")
-        assert post(app, "ig-secret", issued_at=ISSUED).status_code == 200
-        first, second = legacy["conns"]
-        assert first is second is engine.session
-
-    def test_the_legacy_secret_takes_the_same_path(
-        self, monkeypatch, app, unmapped, legacy
-    ):
-        arm(monkeypatch, instagram="ig-secret", facebook="fb-secret", app_id="4242")
-        assert post(app, "fb-secret", issued_at=ISSUED).status_code == 200
-        assert unmapped == [("facebook:legacy", SUBJECT, ISSUED)]
-        assert legacy["resolved"] == [SUBJECT]
-
-    def test_a_subject_nothing_matches_is_still_the_completed_no_op(
-        self, monkeypatch, app, unmapped, legacy
-    ):
-        legacy["matched"].clear()
-        arm(monkeypatch, instagram="ig-secret", app_id="4242")
-        r = post(app, "ig-secret", issued_at=ISSUED)
-        assert (r.status_code, r.json()) == (200, {"status": "ok"})
-        assert legacy["revoked"] == [[]]
-
-    def test_the_line_keeps_its_not_established_wording(
-        self, monkeypatch, app, unmapped, legacy, deauthorize_lines
-    ):
-        arm(monkeypatch, instagram="ig-secret", app_id="4242")
-        assert post(app, "ig-secret", issued_at=ISSUED).status_code == 200
-        (line,) = deauthorize_lines()
-        assert line.startswith(
-            "meta deauthorize: 1 account(s) matched, 1 credential(s)"
-        )
-        assert "NOT established" in line and SUBJECT not in line
+@pytest.mark.parametrize("signer", ["ig-secret", "fb-secret"])
+def test_unmapped_requests_leave_a_private_reconciliation_reference(
+    monkeypatch, app, unmapped, legacy, deauthorize_lines, signer
+):
+    arm(monkeypatch, instagram="ig-secret", facebook="fb-secret", app_id="4242")
+    for _ in range(2):
+        response = post(app, signer, issued_at=ISSUED)
+        assert (response.status_code, response.json()) == (200, {"status": "ok"})
+    first, replay = deauthorize_lines()
+    assert first == replay
+    assert "reconciliation required, 1 unmapped reference match(es)" in first
+    assert SUBJECT not in first and signer not in first
+    assert len(first.rsplit(" ", 1)[1]) == 32
 
 
-class TestAnAccountAMappingNamesIsLeftToIt:
-    """The lookup by `provider_account_ref` runs for every request. It skips
-    exactly the (workspace, account) pairs a mapping names for the subject, so
-    an account no mapping names is still reached when another is mapped."""
-
-    @staticmethod
-    def mapped(monkeypatch, *pairs, **counts):
-        async def revoke(engine, *, app_identity, subject, issued_at=None):
-            return past_posts_lifecycle.SubjectRevocation(
-                workspaces=len({ws for ws, _ in pairs}),
-                revoked=counts.get("revoked", 0),
-                held=counts.get("held", 0),
-                excluded=counts.get("excluded", 0),
-                mapped=frozenset(pairs),
-            )
-
-        monkeypatch.setattr(
-            past_posts_lifecycle, "revoke_subject_authorizations", revoke
-        )
-
-    def test_the_lookup_runs_when_mappings_exist_and_revokes_what_none_names(
-        self, monkeypatch, app, legacy
-    ):
-        legacy["matched"].append(meta_callbacks.AccountRef("acct-2", "ws-2"))
-        self.mapped(monkeypatch, ("ws-1", "acct-1"), revoked=1)
-        arm(monkeypatch, instagram="ig-secret", app_id="4242")
-        r = post(app, "ig-secret", issued_at=ISSUED)
-        assert (r.status_code, r.json()) == (200, {"status": "ok"})
-        assert legacy["resolved"] == [SUBJECT]
-        assert legacy["revoked"] == [[meta_callbacks.AccountRef("acct-2", "ws-2")]], (
-            "the mapped pair is the mapped path's; the unmapped one is the lookup's"
-        )
-
-    @pytest.mark.parametrize(
-        "counts",
-        [
-            {"revoked": 1},
-            {"held": 1},
-            {"excluded": 1},
-        ],
-        ids=["revoked", "held", "newer"],
+def test_a_request_with_no_matching_account_still_records_the_unresolved_request(
+    monkeypatch, app, unmapped, legacy, deauthorize_lines
+):
+    arm(monkeypatch, instagram="ig-secret", app_id="4242")
+    legacy["matched"].clear()
+    assert post(app, "ig-secret").json() == {"status": "ok"}
+    assert (
+        "reconciliation required, 0 unmapped reference match(es)"
+        in deauthorize_lines()[0]
     )
-    def test_a_mapped_pair_is_skipped_whatever_the_mapped_path_decided(
-        self, monkeypatch, app, legacy, counts
-    ):
-        """A held or newer authorization was left alone on purpose: the lookup
-        would only overrule the ordering rule the mapped path applied."""
-        self.mapped(monkeypatch, ("ws-1", "acct-1"), **counts)
-        arm(monkeypatch, instagram="ig-secret", app_id="4242")
-        assert post(app, "ig-secret", issued_at=ISSUED).status_code == 200
-        assert legacy["resolved"] == [SUBJECT]
-        assert legacy["revoked"] == [[]]
-
-    def test_the_same_account_id_in_another_workspace_is_not_skipped(
-        self, monkeypatch, app, legacy
-    ):
-        """The pair is the key: an account named by a mapping in one workspace
-        says nothing about the same id elsewhere."""
-        self.mapped(monkeypatch, ("ws-9", "acct-1"), revoked=1)
-        arm(monkeypatch, instagram="ig-secret", app_id="4242")
-        assert post(app, "ig-secret", issued_at=ISSUED).status_code == 200
-        assert legacy["revoked"] == [legacy["matched"]]
-
-    def test_both_calls_still_share_one_transaction(
-        self, monkeypatch, app, engine, legacy
-    ):
-        self.mapped(monkeypatch, ("ws-1", "acct-1"), revoked=1)
-        arm(monkeypatch, instagram="ig-secret", app_id="4242")
-        assert post(app, "ig-secret", issued_at=ISSUED).status_code == 200
-        first, second = legacy["conns"]
-        assert first is second is engine.session
-
-    def test_the_answer_is_the_same_200_whatever_was_matched(
-        self, monkeypatch, app, legacy
-    ):
-        legacy["matched"].clear()
-        self.mapped(monkeypatch, ("ws-1", "acct-1"), held=1)
-        arm(monkeypatch, instagram="ig-secret", app_id="4242")
-        r = post(app, "ig-secret", issued_at=ISSUED)
-        assert (r.status_code, r.json()) == (200, {"status": "ok"})
 
 
 def test_a_request_no_secret_signed_runs_neither_path(
@@ -386,7 +271,7 @@ def test_a_request_no_secret_signed_runs_neither_path(
     arm(monkeypatch, instagram="ig-secret", app_id="4242")
     r = post(app, "another-secret", issued_at=ISSUED)
     assert (r.status_code, r.json()) == (400, {"detail": "invalid signed_request"})
-    assert unmapped == [] and legacy["resolved"] == [] and legacy["revoked"] == []
+    assert unmapped == [] and legacy["resolved"] == []
 
 
 class TestAppIdentity:

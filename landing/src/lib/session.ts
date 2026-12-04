@@ -14,10 +14,8 @@
  * 2. It can name a UUID user. `users.id` is a UUID; a numeric `userId`
  * cannot hold one.
  *
- * THE COOKIE NAME IS THE API'S. Sign-in is API-hosted and nothing here
- * writes the session, so this tier reads the cookie under the name the API
- * writes it; a name of its own would leave the gate blind to a real session
- * and bounce a completed sign-in to /login.
+ * The web relay delivers the API's session cookie on this host. SSR reads it
+ * here and presents the value to the API as a bearer.
  *
  * A stale token fails to resolve: `resolveSessionToken` turns a 401/403 into
  * null and the page redirects to /login, which fails closed. That does not
@@ -36,6 +34,8 @@
  * property revocation exists for.
  */
 
+import { SESSION_COOKIE } from "./browser-auth";
+export { INVITE_COOKIE, SESSION_COOKIE } from "./browser-auth";
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { targetFetch } from "./target-api";
@@ -46,6 +46,7 @@ export interface SessionUser {
   userId: string;
   displayName: string;
   email?: string;
+  emailNeedsVerification?: boolean;
   /**
    * The workspace the UI is currently pointed at, or null.
    *
@@ -78,21 +79,6 @@ export interface SessionUser {
 }
 
 /**
- * The session cookie. The API is its SSOT — `src/api/principal.py` (`COOKIE`).
- *
- * This tier READS it and never writes it: sign-in is API-hosted, so the value is
- * minted, set and revoked there. Two languages, so the name cannot be a shared
- * import — it is duplicated deliberately, and this comment is the pointer that
- * makes the duplication greppable from either side.
- *
- * The name being right is NECESSARY AND NOT SUFFICIENT. This tier can only read
- * the cookie when the API sets `SESSION_COOKIE_DOMAIN` to the shared registrable
- * domain; left at its default the cookie is host-only on the API's host and this
- * tier's server side cannot see it at all, under any name.
- */
-export const SESSION_COOKIE = "sd_session";
-
-/**
  * The selected workspace. A PREFERENCE, not a credential.
  *
  * It names a workspace; it does not grant anything. Every target call
@@ -121,21 +107,6 @@ export const WORKSPACE_COOKIE_OPTIONS = {
   maxAge: WORKSPACE_MAX_AGE_SECONDS,
 };
 
-/**
- * The invitation token, remembered just long enough to survive the round
- * trip to Google.
- *
- * A cookie rather than a `?next=` parameter: a `next` parameter is a
- * redirect target an attacker can set, and the fix for that is an allowlist
- * nobody maintains. A cookie holding only the token cannot name a
- * destination at all.
- *
- * Here rather than in `app/join/[token]/start/route.ts`: a route module is a
- * mounted endpoint, not a library, and the other two cookie names this tier
- * owns live here.
- */
-export const INVITE_COOKIE = "storydump_invite";
-
 /** 15 minutes. Long enough for a sign-in, short enough that a stale invite dies. */
 export const INVITE_MAX_AGE_SECONDS = 60 * 15;
 
@@ -144,6 +115,7 @@ type MeResponse = {
     id: string;
     display_name?: string;
     primary_email?: string;
+    email_needs_verification?: boolean;
     identities?: Array<{ provider: string; display_name?: string | null }>;
   } | null;
   /**
@@ -181,6 +153,7 @@ export async function resolveSessionToken(
       userId: user.id,
       displayName: user.display_name?.trim() || "",
       email: user.primary_email,
+      emailNeedsVerification: user.email_needs_verification === true,
       activeWorkspaceId: null,
       workspaces: result.data.workspaces,
       degraded: result.data.degraded ?? [],

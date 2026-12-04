@@ -131,7 +131,7 @@ the pre-deploy migration step, the `/health` check and the restart policy.
 
 ### Generate Domain
 
-- [ ] Generate a public domain for the `storydump` service (OAuth callbacks and
+- [ ] Generate a public domain for the `storydump` service (the web relay and
   Telegram's webhook need it)
 - [ ] Note the URL (e.g., `https://your-app.up.railway.app`; production's is
   `https://api.storydump.app`)
@@ -163,7 +163,7 @@ LOG_LEVEL=INFO
 
 # The API only
 TARGET_TELEGRAM_WEBHOOK_SECRET_TOKEN=<a long random string>
-OAUTH_REDIRECT_BASE_URL=https://your-app.up.railway.app
+AUTH_RELAY_SECRET=<same dedicated secret on API and web server>
 INSTAGRAM_APP_ID=...
 INSTAGRAM_APP_SECRET=...
 

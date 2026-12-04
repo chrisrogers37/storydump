@@ -16,7 +16,7 @@ one direct statement is the email's job, an INSERT into `jobs`:
 
 ## The claim link never rests
 
-The email carries a one-time link that any Google account can claim. The
+The email carries a one-time link that any Google account can claim within seven days. The
 worker draws the link's token as it sends (`email_sender.execute_send_email`),
 so a job's payload carries the address and the link's base, never a token.
 Only the token's SHA-256 is stored, and only after the provider accepted the
@@ -220,17 +220,31 @@ async def store_link(session, *, to: str, token: str) -> bool:
 
 async def claim(conn, *, token: object) -> bool:
     """Spend the claim link whose token is *token* (`fn_signup_claim`): true
-    once, and false for a used, replaced or unknown link, or one whose address
+    once within seven days, and false for a used, replaced or unknown link, or one whose address
     an account already holds. A token longer than 256 characters, or not
     URL-safe, is refused before any statement. Runs in the caller's
     transaction; the sign-in callback is its caller."""
     if not wellformed(token):
         logger.info("admission claim: refused, not a token")
         return False
-    claimed = (
-        await conn.execute(
-            text("SELECT fn_signup_claim(:h)"), {"h": sessions.token_hash(token)}
-        )
-    ).scalar_one()
+    claimed = await _claim_digest(conn, sessions.token_hash(token))
     logger.info("admission claim: %s", "spent" if claimed else "refused")
     return claimed
+
+
+async def claim_available(conn, *, token: str) -> bool:
+    """Check a transferable link for mail eligibility without spending it.
+
+    This rare preflight uses the same database decision as redemption. Roll back
+    the savepoint (and its row lock) before reserving mail or calling the provider.
+    """
+    async with conn.begin_nested() as probe:
+        available = await _claim_digest(conn, sessions.token_hash(token))
+        await probe.rollback()
+    return available
+
+
+async def _claim_digest(conn, digest: str) -> bool:
+    return (
+        await conn.execute(text("SELECT fn_signup_claim(:h)"), {"h": digest})
+    ).scalar_one()

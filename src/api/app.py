@@ -125,7 +125,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Strict-Transport-Security"] = (
             "max-age=63072000; includeSubDomains"
         )
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        if loggable_path(request.scope).startswith("/auth/"):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Referrer-Policy"] = "no-referrer"
+        else:
+            response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -853,6 +857,10 @@ def create_app(
         # particular it never re-registers the production bot's webhook.
         _require_key_ring()
         _warn_about_ops_user_ids(settings.OPS_USER_IDS)
+        if app_.state.is_production and not (settings.AUTH_RELAY_SECRET or "").strip():
+            logger.warning(
+                "Production browser sign-in requires AUTH_RELAY_SECRET on the API and web relay"
+            )
         # The role sample and the webhook registration run as background
         # tasks so startup never waits on the database or on Telegram (see
         # `app.state.db_role` / `app.state.webhook` below); a task still
@@ -895,6 +903,7 @@ def create_app(
     app.state.source_mix_capability = mix_conversion.capability(
         env, "api", app.state.mix_conversion_evidence
     )
+    app.state.is_production = is_production(env)
     app.state.commit = release.short_commit(env)
     app.state.engine = engine if engine is not None else _engine_from_env(env)
     # The past-posts source, armed wherever the key ring loads (a deletion receipt is

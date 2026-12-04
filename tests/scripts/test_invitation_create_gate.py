@@ -109,7 +109,9 @@ class _Round:
         async with self.engine.begin() as conn:
             if email is not None:
                 await conn.execute(
-                    text("UPDATE users SET primary_email = :e WHERE id = :u"),
+                    text(
+                        "UPDATE users SET primary_email = :e, email_verified_for = :e, email_verified_until = 'infinity' WHERE id = :u"
+                    ),
                     {"e": email, "u": user_id or self.world["invitee"]},
                 )
             return await invitations.accept(

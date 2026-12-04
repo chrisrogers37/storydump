@@ -31,8 +31,8 @@ import {
  * port refuses everyone else regardless.
  *
  * What "delete" does, in the order the executor runs it (`offboarding.py`):
- * live posting work drains, then Instagram and Google Drive access is REVOKED
- * at the providers, then the workspace sits invisible to the scheduler for a
+ * live posting work drains, then Storydump disables the local grants and
+ * queues Google withdrawal. The workspace stays out of the scheduler for a
  * 30-day grace window, then it is deleted with everything in it. Restoring
  * inside the window brings the workspace back but cannot un-revoke: accounts
  * whose access was revoked come back needing reconnection before posting
@@ -125,8 +125,10 @@ export function DangerZoneCard({
         </CardHeader>
         <CardContent className="space-y-4">
           <p id={statusId} className="text-sm text-muted-foreground">
-            Posting has stopped and connected Instagram and Google Drive access
-            has been revoked. Everything in the workspace is deleted when the
+            New posting has stopped. Once in-flight work finishes, the workspace
+            disconnects its accounts. To withdraw Instagram permission account-wide,
+            remove Storydump in Instagram after checking other workspaces that use
+            that account. Everything in the workspace is deleted when the
             grace period ends. You can restore it {restoreDeadlineCopy(restorableUntil)}.
             Restoring brings the workspace back; accounts whose access was revoked
             will need reconnecting before posting resumes.
@@ -154,8 +156,8 @@ export function DangerZoneCard({
       </CardHeader>
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">
-          Deleting stops posting, revokes the workspace&apos;s Instagram and Google
-          Drive access immediately, and removes the workspace with its accounts,
+          Deleting stops new posts, disconnects this workspace after in-flight work
+          finishes, and removes the workspace with its accounts,
           sources, media index and history after a 30-day grace period. During
           those 30 days you can restore it from here.
         </p>
@@ -180,8 +182,9 @@ export function DangerZoneCard({
               <DialogTitle>Delete {workspaceName}?</DialogTitle>
               <DialogDescription>
                 Type the workspace name exactly to confirm. Access to connected
-                accounts is revoked as soon as you confirm; the workspace itself
-                is deleted after the 30-day grace period unless you restore it.
+                accounts ends here once in-flight work finishes. Withdrawing
+                permission in Instagram also affects other workspaces using that
+                account. The workspace is deleted after 30 days unless you restore it.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-2">

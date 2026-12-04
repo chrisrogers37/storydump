@@ -36,7 +36,7 @@ Three independent refusals, because each catches what the others cannot:
 * **Address class** — every resolved address is checked, and a hostname
   resolving to several addresses is refused if ANY is private. Checking only
   the first is the DNS-rebinding shape.
-* **Cross-host redirects** — refused outright. Same-host redirects are
+* **Cross-origin redirects** — refused outright. Same-origin redirects are
   followed, and each hop is re-validated from scratch: a redirect is an
   attacker-controlled URL, so validating only the original target would make
   the allowlist decorative.
@@ -208,13 +208,13 @@ class EgressPolicy:
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES
     allowed_hosts: frozenset = field(default_factory=lambda: DEFAULT_ALLOWED_HOSTS)
     # An adapter may refuse every redirect when it consumes an ephemeral URL.
-    # Every other provider gets the floor's checked same-host redirects.
+    # Every other provider gets the floor's checked same-origin redirects.
     allow_redirects: bool = True
 
     # Guard switches — see the module docstring. Production leaves all True.
     enforce_host_allowlist: bool = True
     enforce_private_address_block: bool = True
-    enforce_cross_host_redirect_block: bool = True
+    require_https: bool = True
     enforce_byte_cap: bool = True
     enforce_budget: bool = True
     enforce_transaction_discipline: bool = True
@@ -318,7 +318,9 @@ def validate_target(
     parsed = httpx.URL(url)
     host = parsed.host
     if not host:
-        raise EgressRefused(f"no host in {url!r}")
+        raise EgressRefused("provider URL has no host")
+    if parsed.scheme != "https" and (policy.require_https or parsed.scheme != "http"):
+        raise EgressRefused("provider URL requires HTTPS")
 
     if policy.enforce_host_allowlist and host not in policy.allowed_hosts:
         raise EgressRefused(f"host {host!r} is not on the provider allowlist (#857)")
@@ -449,15 +451,12 @@ async def request(
                     # Headers arrive before the body; a redirect's body is
                     # never read.
                     location = response.headers.get("location", "")
-                    next_url = httpx.URL(url).join(location)
-                    if (
-                        policy.enforce_cross_host_redirect_block
-                        and next_url.host != httpx.URL(url).host
-                    ):
-                        raise EgressRefused(
-                            f"cross-host redirect {httpx.URL(url).host!r} -> "
-                            f"{next_url.host!r} refused (#857)"
-                        )
+                    origin = httpx.URL(url)
+                    next_url = origin.join(location)
+                    if next_url.host != origin.host:
+                        raise EgressRefused("cross-host redirect refused")
+                    if (next_url.scheme, next_url.port) != (origin.scheme, origin.port):
+                        raise EgressRefused("cross-origin redirect refused")
                     if not policy.allow_redirects:
                         raise EgressRefused("redirect refused by provider policy")
                     # Same-host hop: re-validate, never inherit approval —

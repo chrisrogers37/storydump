@@ -21,7 +21,7 @@ LATCH_CLAUSES = (
     "id = ANY(CAST(:ids AS uuid[]))",
     "activation_nudge_at IS NULL",
     "state = 'active'",
-    "primary_email IS NOT NULL",
+    "email_verified_for = primary_email AND email_verified_until > now()",
     "RETURNING id, primary_email",
 )
 

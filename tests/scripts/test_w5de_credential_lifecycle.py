@@ -359,7 +359,7 @@ class TestRefreshExecutorOnTheRealMachinery:
     ):
         from datetime import datetime, timezone
 
-        from src.services.target import ig_login_oauth as oauth
+        from src.services.target import ig_login_oauth as oauth, past_posts_lifecycle
 
         chain = seed_workspace_chain(sync_conn, "w5d-ok")
         cred_id = await _store_cred(world_db, chain)
@@ -387,8 +387,11 @@ class TestRefreshExecutorOnTheRealMachinery:
         try:
             maker = async_sessionmaker(engine, expire_on_commit=False)
             async with maker() as s:
+                captured = await past_posts_lifecycle.capture_credential(
+                    s, workspace_id=str(chain["ws"]), credential_id=cred_id
+                )
                 got = await oauth.load_credential(
-                    s, credential_id=cred_id, captured=None
+                    s, credential_id=cred_id, captured=captured
                 )
         finally:
             await engine.dispose()
@@ -519,22 +522,8 @@ class TestRefreshExecutorOnTheRealMachinery:
         )
 
 
-class TestTheRevokeDispositionIsDecidedByTheCaller:
-    """`revoke_workspace_credentials` decides its own revoke
-    disposition, and this class covers that decision directly: mutate the
-    retryable branch to swallow instead of raise and these go red.
-
-    `google_oidc.revoke_token` is tested to REPORT the status and interpret
-    nothing — its own test says "only the caller can say whether an answer is a
-    failure" — so the decision lives in the caller, and this class checks it
-    there. A disclaimer is not a delegation.
-
-    Follows the sibling disposition trio above (`ig_refresh`: success,
-    definitive rejection, transient retries, undecryptable) and asserts the
-    same observable — the JOB ROW state — rather than the exception type. A
-    swallow returns a value, the job succeeds, and `state == "ready"` fails;
-    an assertion on the raise alone would be satisfied by any raise at all.
-    """
+class TestQueuedWithdrawalReconciliation:
+    """Already-queued jobs settle locally and retain their audit evidence."""
 
     async def _store_gdrive_cred(self, world_db, chain) -> str:
         """A gdrive credential with a REAL Drive v1 envelope.
@@ -572,13 +561,20 @@ class TestTheRevokeDispositionIsDecidedByTheCaller:
         finally:
             await engine.dispose()
 
-    def _arm(self, sync_conn, chain, cred_id):
+    def _arm(self, sync_conn, chain, cred_id, *, legacy=False):
         """A revoke job for a credential a disconnect has already marked."""
         with sync_conn.cursor() as cur:
             cur.execute("SET app.actor_kind = 'migration'")
             cur.execute(
-                "UPDATE oauth_credentials SET state = 'revoked' WHERE id = %s",
+                "UPDATE oauth_credentials SET state = 'revoked' WHERE id = %s"
+                " RETURNING encode(sha256(convert_to(encrypted_payload, 'UTF8')), 'hex')",
                 (cred_id,),
+            )
+            digest = cur.fetchone()[0]
+            payload = (
+                {"v": 1, "credential_id": str(cred_id)}
+                if legacy
+                else {"v": 2, "credential_id": str(cred_id), "digest": digest}
             )
             cur.execute(
                 "INSERT INTO jobs (kind, workspace_id, lane, serialization_key,"
@@ -588,122 +584,88 @@ class TestTheRevokeDispositionIsDecidedByTheCaller:
                 (
                     chain["ws"],
                     f"cred:{cred_id}",
-                    json.dumps({"v": 1, "credential_id": str(cred_id)}),
+                    json.dumps(payload),
                 ),
             )
         sync_conn.commit()
 
-    @pytest.mark.parametrize("status", [429, 500, 503])
-    @pytest.mark.asyncio
-    async def test_an_unsettled_status_keeps_the_job_alive_on_the_ladder(
-        self, world_db, sync_conn, monkeypatch, status
+    @pytest.mark.parametrize("legacy", [True, False])
+    @pytest.mark.parametrize("provider", ["ig_login", "gdrive"])
+    async def test_queued_withdrawal_never_uses_the_google_door(
+        self, world_db, sync_conn, monkeypatch, legacy, provider
     ):
-        """THE MUTANT THIS EXISTS TO KILL. Swap the `raise RevokeRetryable`
-        for a return and this goes red: the job finalizes as `succeeded`, and
-        a grant Google never revoked is recorded as revoked."""
         from src.services.target import google_oidc
 
-        chain = seed_workspace_chain(sync_conn, f"w5d-revoke-{status}")
-        cred_id = await self._store_gdrive_cred(world_db, chain)
-        self._arm(sync_conn, chain, cred_id)
+        chain = seed_workspace_chain(sync_conn, "w5d-meta-removal")
+        store = _store_cred if provider == "ig_login" else self._store_gdrive_cred
+        cid = await store(world_db, chain)
+        self._arm(sync_conn, chain, cid, legacy=legacy)
 
-        called = []
+        async def forbidden(*args, **kwargs):
+            pytest.fail("Workspace withdrawal reached Google")
 
-        async def answered(client, *, token):
-            called.append(token)
-            return status
-
-        monkeypatch.setattr(google_oidc, "revoke_token", answered)
-        _wl, claimed = await _refresh_cycle(world_db, None)
-        assert claimed is True
-
-        assert called == ["1//revoke-me"], (
-            "Google must actually have been asked — without this the test"
-            " passes on any branch that returns before the provider call"
+        monkeypatch.setattr(google_oidc, "revoke_token", forbidden)
+        await _refresh_cycle(world_db, None)
+        assert (
+            _jobs_of_kind(sync_conn, "revoke_workspace_credentials")[0]["state"]
+            == "succeeded"
         )
-        job = _jobs_of_kind(sync_conn, "revoke_workspace_credentials")[0]
-        assert job["state"] == "ready", (
-            f"google answered {status} — the grant may still be live, so the"
-            " job must ride the ladder rather than finalize as done"
-        )
-
-    @pytest.mark.parametrize("status,why", [(200, "revoked"), (400, "already invalid")])
-    @pytest.mark.asyncio
-    async def test_a_settled_status_finalizes_the_job(
-        self, world_db, sync_conn, monkeypatch, status, why
-    ):
-        """The positive control, and it is what stops the test above passing
-        for the wrong reason: if every status left the job `ready`, the
-        retryable assertion would hold while the logic did nothing. 400 is
-        settled BECAUSE the grant is already invalid — the outcome a revoke
-        wanted."""
-        from src.services.target import google_oidc
-
-        chain = seed_workspace_chain(sync_conn, f"w5d-revoke-ok-{status}")
-        cred_id = await self._store_gdrive_cred(world_db, chain)
-        self._arm(sync_conn, chain, cred_id)
-
-        called = []
-
-        async def answered(client, *, token):
-            called.append(token)
-            return status
-
-        monkeypatch.setattr(google_oidc, "revoke_token", answered)
-        _wl, claimed = await _refresh_cycle(world_db, None)
-        assert claimed is True
-
-        assert called == ["1//revoke-me"], "the provider call must have happened"
-        job = _jobs_of_kind(sync_conn, "revoke_workspace_credentials")[0]
-        assert job["state"] == "succeeded", f"{status} is settled ({why})"
-
-    @pytest.mark.asyncio
-    async def test_the_revoke_failed_record_survives_the_workers_transaction(
-        self, world_db, sync_conn
-    ):
-        """This row is the ONLY trace of the disposition: the payload
-        cannot be decrypted, so the grant cannot be revoked, and the branch
-        deliberately lets the job SUCCEED. Abandoning without a record is the
-        swallowed failure this module's own docstring says it exists to stop.
-
-        The read happens through a SEPARATE connection after the worker's
-        transaction has ended, and that is the entire point. Inside that
-        transaction an assertion sees the row and passes even when a missing
-        commit rolls it back at session close.
-
-        An `ig_login` payload is the lever: the revoke path decodes with
-        `google_drive_oauth.decode_payload`, so this credential takes the
-        `undecryptable` branch and Google is never called.
-        """
-        chain = seed_workspace_chain(sync_conn, "w5d-revoke-audit")
-        cred_id = await _store_cred(world_db, chain)
-        self._arm(sync_conn, chain, cred_id)
-
-        _wl, claimed = await _refresh_cycle(world_db, None)
-        assert claimed is True
-
-        job = _jobs_of_kind(sync_conn, "revoke_workspace_credentials")[0]
-        assert job["state"] == "succeeded", (
-            "the undecryptable branch audits and abandons rather than"
-            " retrying -- if the job did not finalize, this test has stopped"
-            " exercising that branch and the assertion below means nothing"
-        )
-
         with sync_conn.cursor() as cur:
             cur.execute(
-                "SELECT count(*) FROM audit_events"
-                " WHERE workspace_id = %s"
-                "   AND detail->>'event' = 'revoke_failed'"
-                "   AND detail->>'reason' = 'undecryptable'",
-                (chain["ws"],),
+                "SELECT detail FROM audit_events WHERE entity_id=%s AND detail ? 'event'",
+                (cid,),
             )
-            found = cur.fetchone()[0]
-        assert found == 1, (
-            "the revoke_failed row did not survive the worker's transaction:"
-            " _audit_revoke_failed opens its own session and must commit it,"
-            " because the factory yields uncommitted and audit.record writes"
-            " in the caller's transaction"
+            records = [row[0] for row in cur.fetchall()]
+        if legacy:
+            (held,) = [row for row in records if row["event"] == "revoke_failed"]
+            assert (
+                held["provider"] == provider
+                and held["reason"] == "unbound_legacy_grant"
+            )
+        else:
+            (manual,) = [
+                row for row in records if row["event"] == "manual_withdrawal_required"
+            ]
+            assert manual["provider"] == provider and len(manual["grant_digest"]) == 64
+
+    @pytest.mark.parametrize("legacy", [False, True], ids=["bound", "legacy"])
+    @pytest.mark.parametrize("replacement_state", ["active", "revoked"])
+    async def test_a_queued_revoke_leaves_a_replacement_google_grant_alone(
+        self, world_db, sync_conn, monkeypatch, legacy, replacement_state
+    ):
+        from src.services.target import google_oidc
+
+        chain = seed_workspace_chain(sync_conn, "w5d-google-reconnect")
+        cid = await self._store_gdrive_cred(world_db, chain)
+        self._arm(sync_conn, chain, cid, legacy=legacy)
+        assert await self._store_gdrive_cred(world_db, chain) == cid
+        with sync_conn.cursor() as cur:
+            cur.execute("SET app.actor_kind='migration'")
+            cur.execute(
+                "UPDATE oauth_credentials SET state=%s WHERE id=%s",
+                (replacement_state, cid),
+            )
+        sync_conn.commit()
+        calls = []
+
+        async def revoke(client, *, token):
+            calls.append(token)
+            return 200
+
+        monkeypatch.setattr(google_oidc, "revoke_token", revoke)
+        await _refresh_cycle(world_db, None)
+        assert calls == []
+        assert (
+            _jobs_of_kind(sync_conn, "revoke_workspace_credentials")[0]["state"]
+            == "succeeded"
         )
+        assert _cred_row(sync_conn, cid)["state"] == replacement_state
+        with sync_conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM audit_events WHERE entity_id=%s AND detail->>'reason'=%s",
+                (cid, "unbound_legacy_grant" if legacy else "grant_changed"),
+            )
+            assert cur.fetchone()[0] == 1
 
 
 class TestReauthPromptStale:

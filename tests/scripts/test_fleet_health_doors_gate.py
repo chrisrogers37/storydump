@@ -187,14 +187,13 @@ async def _plain_counts(dsn: str) -> dict:
         await engine.dispose()
 
 
-async def _deauthorize(dsn: str, subject: str) -> tuple[int, int]:
-    """The deauthorize route's two calls, as one login, in one transaction."""
+async def _reference_hints(dsn: str, subject: str) -> int:
+    """Count account-reference hints under the callback login."""
     engine = create_async_engine(async_url(dsn))
     try:
         async with engine.begin() as c:
             accounts = await meta_callbacks.resolve_ig_accounts(c, subject)
-            revoked = await meta_callbacks.revoke_for_accounts(c, accounts)
-            return len(accounts), revoked
+            return len(accounts)
     finally:
         await engine.dispose()
 
@@ -331,15 +330,7 @@ def test_the_api_login_never_holds_a_foreign_workspace_id_but_the_worker_may(wor
         _run(named(world["ingress"]))
 
 
-def test_a_meta_deauthorize_revokes_the_credential_as_svc_ingress(world):
-    """The deauthorization lookup reads through a tenant-free function. A Meta
-    callback names no workspace: the account lookup goes through
-    `fn_meta_accounts_for_ref`, and the revoke claims each account's own
-    tenant before its UPDATE — so under `svc_ingress` the credential Meta
-    already invalidated is actually marked revoked, not silently kept."""
+def test_legacy_account_reference_hints_are_read_only_as_svc_ingress(world):
+    assert _run(_reference_hints(world["ingress"], "nobody-we-hold")) == 0
+    assert _run(_reference_hints(world["ingress"], "acct-fleet")) == 1
     assert _run(_credential_state(world["owner"], world["iga"])) == "active"
-    assert _run(_deauthorize(world["ingress"], "nobody-we-hold")) == (0, 0)
-    assert _run(_deauthorize(world["ingress"], "acct-fleet")) == (1, 1)
-    assert _run(_credential_state(world["owner"], world["iga"])) == "revoked"
-    # a second deauthorize is the completed no-op the route promises Meta
-    assert _run(_deauthorize(world["ingress"], "acct-fleet")) == (1, 0)

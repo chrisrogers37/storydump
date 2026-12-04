@@ -2,10 +2,9 @@
 
 The one writer of a human's identity row. Keyed on the provider's IMMUTABLE
 SUBJECT — `(provider, external_id)`, the Google OIDC `sub` — never on the email
-address: emails are mutable and recyclable, so identity keyed on email is an
-account-takeover primitive. The verified email claim is metadata, refreshed at
-every sign-in: `users.primary_email` follows it whenever it changes, so
-invitations and mail reach the address the person uses now. A claim colliding
+address. An authoritative Google claim or a completed mailbox challenge may
+set the primary address. A legacy address remains reserved until its subject
+proves a replacement. Invitations require proof for the stored address. A claim colliding
 with a DIFFERENT user's `primary_email` never merges accounts (merging two
 populated users is an operator action with an audit trail, and nothing here
 performs it): a new subject is refused, and a returning one signs in keeping
@@ -34,6 +33,12 @@ _EMAIL_HELD = "uq_users_primary_email"
 PROVIDER_GOOGLE = vocabulary.PROVIDER_GOOGLE
 PROVIDER_TELEGRAM = vocabulary.PROVIDER_TELEGRAM
 
+# The address is recorded with the expiry: a writer changing only primary_email
+# (including an earlier API version) cannot carry the old proof to a new address.
+EMAIL_VERIFIED_SQL = (
+    "email_verified_for = primary_email AND email_verified_until > now()"
+)
+
 
 class IdentityCollision(StorydumpError):
     """The verified email belongs to a different user. Refused, never merged."""
@@ -59,34 +64,7 @@ class IdentityAlreadyLinked(StorydumpError):
         self.reason = reason
 
 
-async def upsert_google_identity(
-    executor,
-    *,
-    sub: str,
-    email: Optional[str],
-    display_name: Optional[str],
-    signup_open: bool = False,
-) -> str:
-    """Find-or-create the user for a verified Google subject. Returns user_id.
-
-    Serialized per subject with a transaction-scoped advisory lock, so two
-    concurrent first sign-ins for the same `sub` cannot both insert (the
-    second would otherwise create an orphan `users` row and then lose on
-    `uq_identity_per_provider`). *email* is the VERIFIED claim or None —
-    `google_oidc.verify_id_token` already drops an unverified one, so this
-    function never sees a claim it must doubt.
-
-    A subject seen before signs in whatever *signup_open* says. A NEW one
-    creates its user only when `fn_signup_admitted` admits its email — an
-    owner admission or a live invitation addressed to it (`fn_signup_admitted`) from an active
-    workspace whose owner or admin still sent it (invitation legitimacy checks) — and is
-    refused with `SignupNotAdmitted` otherwise, a None email included.
-    *signup_open* (`TARGET_SIGNUP_OPEN`) skips that ask.
-    """
-    if not sub:
-        raise ValueError("sub is required")
-    claim = email or None
-
+async def lock_google_subject(executor, *, sub: str) -> None:
     # `hashtext` (32-bit), NOT `hashtextextended` (64-bit), and the asymmetry
     # with `provisioning.py` is deliberate rather than an oversight.
     #
@@ -109,6 +87,39 @@ async def upsert_google_identity(
         text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
         {"k": f"identity:{PROVIDER_GOOGLE}:{sub}"},
     )
+
+
+async def upsert_google_identity(
+    executor,
+    *,
+    sub: str,
+    email: Optional[str],
+    display_name: Optional[str],
+    signup_open: bool = False,
+    mailbox_proven: bool = False,
+    observed_email: Optional[str] = None,
+) -> str:
+    """Find-or-create the user for a verified Google subject. Returns user_id.
+
+    Serialized per subject with a transaction-scoped advisory lock, so two
+    concurrent first sign-ins for the same `sub` cannot both insert (the
+    second would otherwise create an orphan `users` row and then lose on
+    `uq_identity_per_provider`). *email* is an authoritative Google address
+    or one the person proved by email. *observed_email* is an unproven claim,
+    used only to invalidate earlier proof if the subject's address changed.
+
+    A subject seen before signs in whatever *signup_open* says. A NEW one
+    creates its user only when `fn_signup_admitted` admits its email — an
+    owner admission or a live invitation addressed to it (`fn_signup_admitted`) from an active
+    workspace whose owner or admin still sent it (invitation legitimacy checks) — and is
+    refused with `SignupNotAdmitted` otherwise, a None email included.
+    *signup_open* (`TARGET_SIGNUP_OPEN`) skips that ask.
+    """
+    if not sub:
+        raise ValueError("sub is required")
+    claim = email or None
+
+    await lock_google_subject(executor, sub=sub)
     row = (
         await executor.execute(
             text(
@@ -137,27 +148,44 @@ async def upsert_google_identity(
             ),
             {"dn": display_name, "p": PROVIDER_GOOGLE, "sub": sub},
         )
-        if claim is not None and claim != held:
-            await _refresh_primary_email(executor, user_id=user_id, email=claim)
+        if claim is not None:
+            await _refresh_primary_email(
+                executor, user_id=user_id, email=claim, mailbox_proven=mailbox_proven
+            )
+        elif held is not None:
+            # Losing Google authority also retires its earlier ongoing proof.
+            # A recent independent code still qualifies the same mailbox.
+            await executor.execute(
+                text(
+                    "UPDATE users SET email_verified_until = NULL, email_verified_for = NULL WHERE id = :u"
+                    " AND (primary_email IS DISTINCT FROM :seen"
+                    " OR email_verified_until = 'infinity'::timestamptz)"
+                    " AND email_verified_until IS NOT NULL"
+                ),
+                {"u": user_id, "seen": observed_email},
+            )
         return user_id
 
-    if not signup_open:
-        await _refuse_unless_admitted(executor, email=claim)
+    if not signup_open and not await email_admitted(executor, email=claim):
+        raise SignupNotAdmitted(
+            "a new account needs an admitted or invited email while sign-up is gated"
+        )
     if claim is not None:
         await _refuse_if_email_held(executor, email=claim)
-    try:
-        inserted = await executor.execute(
-            text("INSERT INTO users (primary_email) VALUES (:e) RETURNING id"),
-            {"e": claim},
-        )
-    except IntegrityError as exc:
-        # Another sign-in took the address after the check above: the same
-        # refusal, not a 500. The transaction is aborted and rolls back whole.
-        # `from None`: the driver's detail quotes the address.
-        if _dbapi.constraint_violated(exc, _EMAIL_HELD):
-            raise IdentityCollision(_COLLISION) from None
-        raise
-    user_id = str(inserted.scalar_one())
+    inserted = await executor.execute(
+        text(
+            "INSERT INTO users (primary_email, email_verified_for, email_verified_until)"
+            f" VALUES (:e, :e, {_PROOF_EXPIRY})"
+            " ON CONFLICT ON CONSTRAINT uq_users_primary_email DO NOTHING RETURNING id"
+        ),
+        {"e": claim, "mailbox": mailbox_proven},
+    )
+    # A concurrent first sign-in may have taken the address after our read.
+    # Leave the surrounding transaction usable, including its spent mailbox code.
+    inserted_id = inserted.scalar()
+    if inserted_id is None:
+        raise IdentityCollision(_COLLISION)
+    user_id = str(inserted_id)
     await executor.execute(
         text(
             "INSERT INTO user_identities"
@@ -169,19 +197,14 @@ async def upsert_google_identity(
     return user_id
 
 
-async def _refuse_unless_admitted(executor, *, email: Optional[str]) -> None:
-    """The sign-up gate (`fn_signup_admitted`): the door answers for the owner's admissions and
-    every workspace's invitations, which this login cannot read itself. Asked
-    before the collision check, so a refused address learns nothing about
-    which accounts exist."""
-    if email is not None:
-        admitted = (
+async def email_admitted(executor, *, email: Optional[str]) -> bool:
+    """The database decides whether this address has an admission or a live invitation."""
+    if email is None:
+        return False
+    return bool(
+        (
             await executor.execute(text("SELECT fn_signup_admitted(:e)"), {"e": email})
         ).scalar()
-        if admitted:
-            return
-    raise SignupNotAdmitted(
-        "a new account needs an admitted or invited email while sign-up is gated"
     )
 
 
@@ -200,23 +223,39 @@ async def _refuse_if_email_held(executor, *, email: str) -> None:
         raise IdentityCollision(_COLLISION)
 
 
-async def _refresh_primary_email(executor, *, user_id: str, email: str) -> None:
+# Invitations use independent mailbox proof only during this short window.
+_PROOF_EXPIRY = (
+    "CASE WHEN CAST(:e AS text) IS NULL THEN NULL WHEN :mailbox"
+    " THEN now() + interval '15 minutes' ELSE 'infinity'::timestamptz END"
+)
+
+
+async def _refresh_primary_email(
+    executor, *, user_id: str, email: str, mailbox_proven: bool
+) -> None:
     """Point a returning user's `primary_email` at their verified claim.
-    The caller asks only when the claim differs from what is stored,
-        so a clash on `uq_users_primary_email` means another user holds it: then
-        this user keeps the address they had and the clash is logged by user id,
-        never by address (the module docstring's rule). The constraint decides,
-        inside a savepoint, so a concurrent claim of the same address is a clash
-        too rather than a failed sign-in: the per-subject lock does not cover it."""
+    A different user's address remains reserved even on a concurrent write.
+    The subject can still sign in, but the older address it retains can no
+    longer be used to accept invitations."""
     try:
         async with executor.begin_nested():
             await executor.execute(
-                text("UPDATE users SET primary_email = :e WHERE id = :u"),
-                {"e": email, "u": user_id},
+                text(
+                    f"UPDATE users SET primary_email = :e, email_verified_for = :e, email_verified_until = {_PROOF_EXPIRY}"
+                    " WHERE id = :u AND (primary_email IS DISTINCT FROM :e OR email_verified_for IS DISTINCT FROM :e"
+                    f" OR email_verified_until IS DISTINCT FROM {_PROOF_EXPIRY})"
+                ),
+                {"e": email, "u": user_id, "mailbox": mailbox_proven},
             )
     except IntegrityError as exc:
         if not _dbapi.constraint_violated(exc, _EMAIL_HELD):
             raise
+        await executor.execute(
+            text(
+                "UPDATE users SET email_verified_until = NULL, email_verified_for = NULL WHERE id = :u"
+            ),
+            {"u": user_id},
+        )
         # A warning, not `logger.exception`: the driver's detail quotes the
         # key ("Key (primary_email)=(...)"), and an address never reaches a log.
         logger.warning(
@@ -225,8 +264,19 @@ async def _refresh_primary_email(executor, *, user_id: str, email: str) -> None:
             user_id,
             _EMAIL_HELD,
         )
-        return
-    logger.info("identity: user %s's primary email now follows the claim", user_id)
+
+
+async def has_email_proof(executor, *, user_id: str, email: str) -> bool:
+    return bool(
+        (
+            await executor.execute(
+                text(
+                    f"SELECT 1 FROM users WHERE id = :u AND primary_email = :e AND {EMAIL_VERIFIED_SQL}"
+                ),
+                {"u": user_id, "e": email},
+            )
+        ).scalar()
+    )
 
 
 async def user_for_identity(
@@ -374,7 +424,10 @@ async def get_user(executor, *, user_id: str) -> Optional[dict]:
     """The user row plus its identities — `/me`'s user half."""
     user = await readers.row(
         executor,
-        "SELECT id, primary_email, state, created_at FROM users WHERE id = :u",
+        "SELECT id, primary_email, state, created_at,"
+        f" NOT COALESCE(({EMAIL_VERIFIED_SQL}), false)"
+        " AND EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = users.id AND i.provider = 'google')"
+        " AS email_needs_verification FROM users WHERE id = :u",
         u=str(user_id),
     )
     if user is None:

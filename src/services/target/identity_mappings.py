@@ -9,7 +9,7 @@ OAuth exchange itself: the long-lived token it produced, read once at `/me`
 verified for. A row is evidence: it never changes, and only its `is_current`
 flag falls, when a newer authorization replaces it.
 
-The connect callback writes the row where the past-posts source is live, in the same unit
+The connect callback writes the row for every connection, in the same unit
 of work as the credential and under the source prefix it already holds. The
 bounded reconciliation of older credentials writes `reconciled_read` rows
 through the same writer. Reading is the callbacks' own: `fn_meta_subject_mappings`
@@ -26,7 +26,11 @@ from src.services.target.instagram_sources import (
     PastPostsAuthorization,
     PastPostsRefused,
 )
-from src.services.target.meta_callbacks import UNCONFIGURED_APP
+from src.services.target.meta_callbacks import (
+    RECEIPT_SUBJECT,
+    UNCONFIGURED_APP,
+    instagram_app_identity,
+)
 
 METHOD_OAUTH_EXCHANGE = "oauth_exchange"
 METHOD_RECONCILED_READ = "reconciled_read"
@@ -108,7 +112,6 @@ async def record_oauth_exchange(
     ig_account_id: str,
     credential_id: str,
     authorization: PastPostsAuthorization,
-    app_identity: str,
     app_scoped_id: Optional[str],
 ) -> None:
     """The connect callback's mapping, from the exchange that just succeeded.
@@ -122,9 +125,15 @@ async def record_oauth_exchange(
     Refuses `past_posts_identity_unverified` when there is nothing to map: the
     read carried no app-scoped id, or the deployment names no Instagram app.
     The caller is in the landing's unit of work, so the refusal rolls the whole
-    landing back (`history_setup_failed`).
+    landing back.
     """
-    if not app_scoped_id or app_identity == UNCONFIGURED_APP:
+    app_identity = instagram_app_identity(authorization.app_id)
+    if (
+        not app_scoped_id
+        or not RECEIPT_SUBJECT.fullmatch(app_scoped_id)
+        or not RECEIPT_SUBJECT.fullmatch(authorization.subject_id)
+        or app_identity == UNCONFIGURED_APP
+    ):
         raise PastPostsRefused("past_posts_identity_unverified")
     await record(
         executor,

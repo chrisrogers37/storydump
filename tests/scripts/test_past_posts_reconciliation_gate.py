@@ -100,13 +100,20 @@ class Meta:
         assert not in_transaction(), "a provider call inside a transaction"
         assert client is CLIENT
         params = kwargs["params"]
+        grant = kwargs["headers"]["Authorization"].removeprefix("Bearer ")
         self.calls.append(
-            {"method": method, "url": url, "params": params, "policy": policy}
+            {
+                "method": method,
+                "url": url,
+                "params": params,
+                "grant": grant,
+                "policy": policy,
+            }
         )
-        hook = self.hooks.get(params["access_token"])
+        hook = self.hooks.get(grant)
         if hook is not None:
             await hook()
-        answer = self.answers[params["access_token"]]
+        answer = self.answers[grant]
         if isinstance(answer, Exception):
             raise answer
         status, body = answer
@@ -344,7 +351,7 @@ async def test_an_existing_grant_gets_a_mapping_and_an_off_source_and_no_feed_is
         (
             "GET",
             PROFILE,
-            {"fields": "id,user_id,username", "access_token": token(0)},
+            {"fields": "id,user_id,username"},
         )
     ]
     assert meta.calls[0]["policy"].max_attempts == 1
@@ -528,9 +535,7 @@ async def test_an_identity_mismatch_or_an_unreadable_account_writes_nothing_and_
     assert len(generations(db, w.ws)) == 1
     assert mix(db, w.ws)[0] == 2
     # One request per account: the refused read was not asked again.
-    assert sorted(c["params"]["access_token"] for c in meta.calls) == sorted(
-        token(n) for n in range(5)
-    )
+    assert sorted(c["grant"] for c in meta.calls) == sorted(token(n) for n in range(5))
 
 
 CHANGES = [
@@ -766,7 +771,7 @@ async def test_a_turn_handles_five_accounts_and_the_job_continues_from_its_curso
     assert outcomes(caplog) == [(stranger["account"], "identity_mismatch")] + [
         (a["account"], "source_created_off") for a in first[1:]
     ]
-    assert sorted(c["params"]["access_token"] for c in meta.calls) == sorted(
+    assert sorted(c["grant"] for c in meta.calls) == sorted(
         token(a["n"]) for a in first
     )
     assert mix(db, w.ws)[0] == 1 + 4

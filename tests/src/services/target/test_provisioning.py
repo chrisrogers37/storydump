@@ -576,19 +576,27 @@ class TestDisableDestination:
     async def test_disables_revokes_flags_and_retires_in_that_order(self):
         from src.services.target.provisioning import disable_destination
 
-        ex = _ScriptedExecutor((1, {"id": "acct"}), (1, None), (2, None), (1, None))
+        ex = _ScriptedExecutor(
+            (1, {"id": "acct"}),
+            (1, ("cred", "grant-digest")),
+            (1, None),
+            (2, None),
+            (1, None),
+        )
         result = await disable_destination(ex, workspace_id="ws", ig_account_id="acct")
         assert result == {
             "credential_revoked": True,
+            "manual_meta_withdrawal_required": True,
             "intents_flagged": 2,
             "states_retired": 1,
         }
-        (disable, revoke, flag, retire) = ex.statements
+        (disable, revoke, manual, flag, retire) = ex.statements
+        assert "manual_withdrawal_required" in manual[1]["detail"]
         assert "UPDATE ig_accounts" in disable[0]
         assert "state = 'disabled'" in disable[0]
         assert "state IN ('active', 'reauth_required')" in disable[0]
         assert disable[1] == {"acct": "acct", "ws": "ws"}
-        assert "UPDATE oauth_credentials SET state = 'revoked'" in revoke[0]
+        assert "UPDATE oauth_credentials AS c SET state = 'revoked'" in revoke[0]
         assert revoke[1]["provider"] == "ig_login"
         assert "UPDATE post_intents SET cancel_requested = true" in flag[0]
         assert "NOT cancel_requested" in flag[0]
@@ -623,7 +631,13 @@ class TestDisableDestination:
             {"id": "p-served", "origin": "planned", "state": "awaiting_approval"},
             {"id": "c-waiting", "origin": "cadence", "state": "scheduled"},
         ]
-        ex = _ScriptedExecutor((1, {"id": "acct"}), (1, None), (3, flagged), (1, None))
+        ex = _ScriptedExecutor(
+            (1, {"id": "acct"}),
+            (1, ("cred", "grant-digest")),
+            (1, None),
+            (3, flagged),
+            (1, None),
+        )
         result = await disable_destination(ex, workspace_id="ws", ig_account_id="acct")
         assert result["intents_flagged"] == 3
         assert told == [("ws", ["p-waiting"])]
@@ -635,6 +649,7 @@ class TestDisableDestination:
         result = await disable_destination(ex, workspace_id="ws", ig_account_id="acct")
         assert result == {
             "credential_revoked": False,
+            "manual_meta_withdrawal_required": False,
             "intents_flagged": 0,
             "states_retired": 0,
         }

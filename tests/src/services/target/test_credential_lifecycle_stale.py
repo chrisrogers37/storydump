@@ -85,7 +85,7 @@ async def test_a_rejection_line_names_metas_fields_and_never_the_token(
         return "active"
 
     async def capture_credential(conn, *, workspace_id, credential_id):
-        return None
+        return SimpleNamespace(credential_id=credential_id, digest="digest")
 
     async def load_credential(conn, *, credential_id, captured):
         return "tok-SENTINEL"

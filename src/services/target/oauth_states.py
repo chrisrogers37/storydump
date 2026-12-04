@@ -70,6 +70,10 @@ STATE_TTL_SECONDS = 900
 PURPOSES = ("connect", "reconnect", "signin", "link", "bind")
 
 
+#: Identifies the exact stored grant, including reconnects that reuse its row.
+CIPHERTEXT_DIGEST_SQL = "encode(sha256(convert_to(c.encrypted_payload, 'UTF8')), 'hex')"
+
+
 class OAuthStateRefused(StorydumpError):
     """A state could not be issued or consumed, with the reason NAMED.
 
@@ -355,16 +359,16 @@ def _why_not_live(peeked: Optional[dict]) -> str:
 async def reap_expired_states(conn, *, limit: int = 500) -> int:
     """`reap_expired`'s `oauth_states` class (the staging rule).
 
-    Deletes rows that are past expiry OR already consumed — a consumed row has
-    served its whole purpose and is only evidence after that. Bounded, because
-    an unbounded delete on a table the ingress path writes to is a lock-hold
-    nobody scheduled.
+    A consumed Google sign-in may continue with a mailbox challenge after
+    the token exchange. Retain it through expiry, including that interval
+    before the challenge is reserved. Other purposes can be reaped on use.
     """
     result = await conn.execute(
         text(
             "DELETE FROM oauth_states WHERE state IN ("
             "  SELECT state FROM oauth_states"
-            "  WHERE expires_at <= now() OR consumed_at IS NOT NULL"
+            "  WHERE expires_at <= now() OR (consumed_at IS NOT NULL"
+            "    AND (provider, purpose) <> ('google', 'signin'))"
             "  ORDER BY created_at LIMIT :lim)"
         ),
         {"lim": limit},

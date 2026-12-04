@@ -515,7 +515,7 @@ export default function PrivacyPolicy() {
               <tbody>
                 <tr className="border-b">
                   <td className="py-2 pr-4">
-                    <Code>sd_session</Code>
+                    <Code>__Host-sd_session</Code>
                   </td>
                   <td className="py-2 pr-4">HttpOnly cookie</td>
                   <td className="py-2 pr-4">
@@ -536,7 +536,7 @@ export default function PrivacyPolicy() {
                 </tr>
                 <tr className="border-b">
                   <td className="py-2 pr-4">
-                    <Code>sd_oauth_nonce</Code>
+                    <Code>__Host-sd_oauth_nonce</Code>
                   </td>
                   <td className="py-2 pr-4">HttpOnly cookie</td>
                   <td className="py-2 pr-4">
@@ -547,7 +547,7 @@ export default function PrivacyPolicy() {
                 </tr>
                 <tr className="border-b">
                   <td className="py-2 pr-4">
-                    <Code>sd_claim</Code>
+                    <Code>__Host-sd_claim</Code>
                   </td>
                   <td className="py-2 pr-4">HttpOnly cookie</td>
                   <td className="py-2 pr-4">
@@ -558,7 +558,17 @@ export default function PrivacyPolicy() {
                 </tr>
                 <tr className="border-b">
                   <td className="py-2 pr-4">
-                    <Code>storydump_invite</Code>
+                    <Code>__Host-sd_mailbox</Code>
+                  </td>
+                  <td className="py-2 pr-4">HttpOnly cookie</td>
+                  <td className="py-2 pr-4">
+                    Binds an emailed verification code to the browser that requested it
+                  </td>
+                  <td className="py-2">10 minutes</td>
+                </tr>
+                <tr className="border-b">
+                  <td className="py-2 pr-4">
+                    <Code>__Host-storydump_invite</Code>
                   </td>
                   <td className="py-2 pr-4">HttpOnly cookie</td>
                   <td className="py-2 pr-4">
@@ -625,11 +635,11 @@ export default function PrivacyPolicy() {
             </li>
             <li>
               <Label>Access tokens</Label> — when you disconnect Google Drive or
-              remove an Instagram account, we stop using its token at once, and
-              for Drive we also ask Google to revoke our access. The encrypted
-              token stays in our database until the workspace is deleted. To
-              cut off access on Instagram&apos;s side too, remove Storydump
-              under Apps and websites in your Instagram settings.
+              remove an Instagram account, that workspace stops using its token
+              at once. We keep the token encrypted until a reconnect replaces
+              it or the workspace is deleted. To cut off access at Instagram,
+              remove Storydump under Apps and websites in your Instagram
+              settings.
             </li>
             <li>
               <Label>Your account</Label> — your sign-in details stay until you
@@ -763,12 +773,13 @@ export default function PrivacyPolicy() {
           <p className="mt-3">
             A workspace owner or admin can disconnect Google Drive at any time
             under Settings › Integrations in the dashboard. That stops our use
-            of your Drive at once, and we ask Google to revoke our access. To
-            confirm, or to revoke it yourself, visit{" "}
+            of your Drive in that workspace at once. To withdraw access at
+            Google, visit{" "}
             <ExternalLink href="https://myaccount.google.com/permissions">
               myaccount.google.com/permissions
             </ExternalLink>{" "}
-            and remove Storydump.
+            and remove Storydump. This can disconnect other workspaces using
+            the same Google account.
           </p>
         </section>
 

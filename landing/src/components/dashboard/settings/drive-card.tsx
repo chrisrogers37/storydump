@@ -155,17 +155,7 @@ export function DriveCard({
     setConfirmingId(source.id);
   }
 
-  /**
-   * Disconnect Google Drive — REVOKE AND PAUSE, never a delete.
-   *
-   * The executor revokes the workspace's one grant, KEEPS every row, and sets
-   * each folder `paused` rather than `error`: a disconnect is a decision, not
-   * a fault, and `error` is reserved for faults so the stranded-source alert
-   * stays meaningful. The copy says "asked Google to revoke", never
-   * "revoked": the local revocation is immediate and certain, while the
-   * Google-side call is a BEST-EFFORT background job so a provider outage
-   * cannot block the person's disconnect.
-   */
+  /** Disconnect this workspace's Drive grant and pause its folders. */
   async function disconnectDrive() {
     onError(null);
     onNotice(null);
@@ -178,7 +168,7 @@ export function DriveCard({
       return;
     }
     onNotice(
-      "Disconnected. Every folder is paused and access is revoked here — we have also asked Google to revoke it on their side. Your folders and everything already synced stay where they are.",
+      "Disconnected. This workspace has stopped using Google Drive and paused every folder. Already synced media stays available.",
     );
     router.refresh();
   }
@@ -389,8 +379,9 @@ export function DriveCard({
             Removing a folder stops syncing it and takes its media out of the
             library; its posting history stays, and the media comes back if you
             connect the folder again — or if another connected folder holds the
-            same files. Disconnecting Google Drive pauses every folder and
-            revokes access here, and asks Google to revoke it on their side.
+            same files. Disconnecting Google Drive pauses every folder and stops
+            access in this workspace. Removing Storydump in your Google Account
+            permissions can also disconnect other workspaces using that account.
           </p>
         </div>
       </CardContent>

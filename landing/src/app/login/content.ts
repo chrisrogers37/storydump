@@ -34,7 +34,7 @@ export const LOGIN_ERRORS = {
   },
   claim_refused: {
     lead:
-      "That link was already used, or a newer email replaced it. Already signed up? Sign in with the Google account you chose. Otherwise, use the link in your newest email, or ",
+      "That link expired after seven days, was used, or was replaced. Already signed up? Sign in with the Google account you chose. Otherwise, ask the owner to send a fresh link, or ",
     link: "join the waitlist",
     tail: ".",
   },

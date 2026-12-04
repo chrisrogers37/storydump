@@ -99,6 +99,11 @@ describe("the session gate", () => {
 });
 
 describe("the invitation cookie", () => {
+  it("lets a signed-in person continue with a pending invitation after a mail failure", () => {
+    const response = visit("/welcome?continue=account", { ...SIGNED_IN, [INVITE_COOKIE]: "pending" });
+    expect(response.headers.get("location")).toBe(`${BASE}/welcome`);
+    expect(response.headers.getSetCookie().some(cookie => cookie.startsWith(`${INVITE_COOKIE}=;`))).toBe(true);
+  });
   it("is spent on the bounce from /welcome to its link", () => {
     const response = visit("/welcome", { ...SIGNED_IN, [INVITE_COOKIE]: "tok/en" });
     expect(response.status).toBe(307);

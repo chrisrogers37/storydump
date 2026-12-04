@@ -60,9 +60,9 @@ from src.exceptions.base import StorydumpError
 from src.services.target import (
     past_posts_lifecycle,
     audit,
+    credential_removal,
     egress,
     google_drive_oauth,
-    google_oidc,
     meta_adapter,
     outbox,
     unit_of_work,
@@ -153,110 +153,55 @@ async def ig_refresh(
     raise RefreshTransient(resp.status_code)
 
 
-#: Google answers 200 for a revoked grant and 400 for one that was already
-#: invalid. The SECOND IS THE OUTCOME WE WANTED — a user who disconnects twice,
-#: or whose token Google already dropped, ends in exactly the state the revoke
-#: was for. Collapsing them into "failed" would event a false alarm on the
-#: commonest repeat path.
-_REVOKE_SETTLED = frozenset({200, 400})
-
-
 async def revoke_workspace_credentials(deps, session, job) -> str:
-    """Best-effort Google revoke for a disconnected Drive source.
+    """Reconcile already-queued removal jobs without provider calls.
 
-    `disconnect_account` marks the credential `revoked` locally and stops
-    using it; this job tells Google, so the refresh token does not stay valid
-    on Google's side — withdrawn from us, live for them — until the user
-    finds it in their own Google account.
-
-    **Best-effort has three parts and all three are structural here rather than
-    careful.** This runs as a JOB, outside the disconnect's unit of work, which
-    is what makes them true: it cannot roll back the local revoke or the source
-    going `paused` (a different transaction, already committed), it cannot block
-    the user's disconnect (a different request, already returned), and a failure
-    has somewhere to be recorded. The placement is not a preference —
-    `command_executors.disconnect_account` states that a provider call inside a
-    unit of work violates this codebase's checkpoint discipline.
-
-    **The failure is never silent**, which is the requirement that needed
-    deciding rather than implementing. Two dispositions:
-
-    - TERMINAL (the payload will not decrypt): retrying cannot make it readable,
-      so an `revoke_failed` audit row is written and the job SUCCEEDS: recorded
-      in audit and abandoned — abandoning without a record
-      is a swallowed failure.
-    - RETRYABLE (a floor refusal, a 5xx, a rate limit): RAISED, so the job's own
-      retry budget runs and a persistent inability lands as a dead job row.
-      Auditing here instead would report a failure on the first blip.
-
-    A key ring this process cannot build (`RingUnavailable`) is RETRYABLE: the
-    payload is fine and the fixed key reads it. So the ring is built first,
-    outside the decrypt's `try` — inside it, a missing key would be audited
-    `undecryptable` and the revocation abandoned with the grant still live.
-
-    It reads the token only to spend it, never logs it, and never returns it.
+    Google revocation applies across the user's grants to the project. The
+    stored ciphertext digest identifies the local grant for audit purposes.
     """
     payload = job.get("payload") or {}
     credential_id = str(payload["credential_id"])
     workspace_id = str(job["workspace_id"])
     factory = unit_of_work.poller_session_factory(deps.engine, workspace_id)
-    keys = oauth_states.ring()
-
-    # The source read — read and decrypt in its own transaction, committed before any
-    # provider talk. Same ordering as `refresh_credential` and for the same
-    # reason: a held transaction across a network call is a lock on a stranger.
     async with factory() as s:
         row = (
             await s.execute(
                 text(
-                    "SELECT encrypted_payload FROM oauth_credentials"
-                    " WHERE id = :cid AND workspace_id = :ws"
+                    "SELECT c.provider, c.state, "
+                    f"{oauth_states.CIPHERTEXT_DIGEST_SQL} AS digest"
+                    " FROM oauth_credentials c WHERE c.id = :cid AND c.workspace_id = :ws"
                 ),
                 {"cid": credential_id, "ws": workspace_id},
             )
         ).first()
     if row is None:
-        # The credential is gone — the grant it named cannot be revoked and
-        # nothing is owed. Not a failure.
-        logger.info("revoke_workspace_credentials %s: credential gone", job["id"])
         return "absent"
-
-    try:
-        refresh_token = google_drive_oauth.decode_payload(
-            keys.decrypt(row[0])
-        ).refresh_token
-    except Exception:
-        # Deliberately not logging the exception: it can carry ciphertext.
-        await _audit_revoke_failed(
-            factory, workspace_id, credential_id, "undecryptable"
-        )
+    provider, state, digest = row
+    if payload.get("v") != 2 or not payload.get("digest"):
+        await _audit_revoke_failed(factory, job, provider, "unbound_legacy_grant")
         logger.warning(
-            "revoke_workspace_credentials %s: credential %s undecryptable —"
-            " audited and abandoned, the Google grant may still be live",
-            job["id"],
-            credential_id,
+            "provider withdrawal requires reconciliation for legacy job %s", job["id"]
         )
-        return "undecryptable"
+        return "unbound_legacy_grant"
+    if state != "revoked" or digest != payload["digest"]:
+        await _audit_revoke_failed(factory, job, provider, "grant_changed")
+        return "stale"
+    if provider not in (oauth.PROVIDER, google_drive_oauth.PROVIDER):
+        await _audit_revoke_failed(factory, job, provider, "unknown_provider")
+        return "unknown_provider"
+    async with factory() as s:
+        await credential_removal.record_manual_withdrawal(
+            s,
+            workspace_id=workspace_id,
+            credential_id=credential_id,
+            digest=digest,
+            provider=provider,
+        )
+        await s.commit()
+    return "manual_withdrawal_required"
 
-    async with httpx.AsyncClient() as client:
-        status = await google_oidc.revoke_token(client, token=refresh_token)
 
-    if status in _REVOKE_SETTLED:
-        return "revoked" if status == 200 else "already_invalid"
-
-    raise RevokeRetryable(status)
-
-
-class RevokeRetryable(StorydumpError):
-    """Google answered something that might succeed later. Carries the status
-    only — never the token, never the body."""
-
-    def __init__(self, status_code: int):
-        self.status_code = status_code
-        super().__init__(f"google revoke answered {status_code}")
-
-
-async def _audit_revoke_failed(factory, workspace_id, credential_id, reason) -> None:
+async def _audit_revoke_failed(factory, job, provider: str, reason: str) -> None:
     """The `revoke_failed` record. Its own transaction,
     so the record survives whatever the caller does next.
 
@@ -270,13 +215,18 @@ async def _audit_revoke_failed(factory, workspace_id, credential_id, reason) -> 
     async with factory() as s:
         await audit.record(
             s,
-            workspace_id=workspace_id,
+            workspace_id=str(job["workspace_id"]),
             entity_kind="oauth_credential",
             entity_id_sql=":cid",
-            from_state="revoked",
-            to_state="revoked",
-            detail={"event": "revoke_failed", "reason": reason},
-            cid=credential_id,
+            from_state=None,
+            to_state=None,
+            detail={
+                "event": "revoke_failed",
+                "reason": reason,
+                "provider": provider,
+                "job_id": str(job["id"]),
+            },
+            cid=str(job["payload"]["credential_id"]),
         )
         await s.commit()
 
@@ -311,33 +261,32 @@ async def refresh_credential(deps, session, job) -> str:
                     state,
                 )
                 return "stale"
-            # Before the token, never after: a reauthorization that lands
-            # between the two reads then leaves the capture older than the
-            # token, and a rejection of it flips nothing.
+            # Loading the token checks the capture again in case another worker
+            # refreshed or replaced it between these reads.
             captured = await past_posts_lifecycle.capture_credential(
                 s, workspace_id=workspace_id, credential_id=credential_id
             )
+            if captured is None:
+                return "missing"
             token = await oauth.load_credential(
                 s, credential_id=credential_id, captured=captured
             )
     except oauth.CredentialUndecryptable:
-        # load_credential already flipped credential+account (under the
-        # account's source prefix, bound to `captured`) and committed;
-        # retrying cannot make the payload readable. The job is done.
+        # The read already handled the captured grant under the account's
+        # source prefix. Retrying cannot make this payload readable.
         logger.warning(
-            "refresh_credential %s: credential %s undecryptable — dead flips"
-            " already committed by load_credential",
+            "refresh_credential %s: captured credential %s was unreadable",
             job["id"],
             credential_id,
         )
         return "undecryptable"
     except oauth_states.OAuthStateRefused:
-        logger.warning(
-            "refresh_credential %s: credential %s has no row — nothing to refresh",
+        logger.info(
+            "refresh_credential %s: credential %s changed before the token was read",
             job["id"],
             credential_id,
         )
-        return "missing"
+        return "stale"
 
     # The provider call — the provider call, outside any transaction (floor-enforced).
     try:
@@ -356,8 +305,8 @@ async def refresh_credential(deps, session, job) -> str:
             await s.commit()
         if outcome == "stale":
             logger.info(
-                "refresh_credential %s: credential %s rejected (HTTP %s), but it"
-                " was reauthorized after the token was read — nothing flipped",
+                "refresh_credential %s: credential %s rejected (HTTP %s) after"
+                " the captured grant changed",
                 job["id"],
                 credential_id,
                 exc.status_code,
@@ -376,11 +325,16 @@ async def refresh_credential(deps, session, job) -> str:
     # The token checkpoint — swap in place (same row id, no zero-credential
     # window). The next tick's mint re-arms next_refresh_at.
     async with factory() as s:
-        await oauth.swap_credential(
-            s, credential_id=credential_id, token=new_token, expires_at=expires_at
+        swapped = await oauth.store_refreshed_credential(
+            s,
+            workspace_id=workspace_id,
+            credential_id=credential_id,
+            expected_digest=captured.digest,
+            token=new_token,
+            expires_at=expires_at,
         )
         await s.commit()
-    return "refreshed"
+    return "refreshed" if swapped else "stale"
 
 
 async def reauth_prompt(deps, session, job) -> str:

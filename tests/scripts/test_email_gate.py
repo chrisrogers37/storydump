@@ -20,9 +20,11 @@ from datetime import datetime, timezone
 import psycopg2
 import pytest
 
+from src.services.target import activation_nudge
 from src.services.target.email_sender import (
     BUDGET_LIMIT,
     BUDGET_WINDOW_SECONDS,
+    SKIPPED_STALE_RECIPIENT,
     execute_send_email,
 )
 from src.services.target.rate_counters import window_start
@@ -41,8 +43,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.slow]
 #: no credential (invitations send after their commit, not through the lane).
 PAYLOAD = {
     "v": 1,
-    "to": "owner@example.com",
-    "template": "activation_nudge",
+    "template": activation_nudge.TEMPLATE,
     "params": {"step": "instagram", "link": "https://app.example/dashboard"},
 }
 
@@ -106,23 +107,35 @@ def _seed_leased_job(email_db, *, attempts=0):
     `workspace_id` is NULL because `send_email` is a system kind — the
     classing rule, enforced by the `ck_jobs_system_kinds` biconditional.
     """
+    address = f"owner-{uuid.uuid4().hex}@example.com"
     token = str(uuid.uuid4())
-    rows = _owner(
+    [(job_id, lease_token, attempts, payload, key)] = _owner(
         email_db,
-        "INSERT INTO jobs (workspace_id, kind, lane, serialization_key, run_at,"
+        "WITH recipient AS ("
+        " INSERT INTO users (primary_email, email_verified_for, email_verified_until)"
+        " VALUES (%s, %s, 'infinity') RETURNING id"
+        ") INSERT INTO jobs (workspace_id, kind, lane, serialization_key, run_at,"
         "                  payload, max_attempts, attempts, state, locked_by,"
         "                  lease_token, locked_until)"
-        " VALUES (NULL, 'send_email', 'interactive', %s, now(), %s, 3,"
-        "         %s, 'leased', 'w', %s, now() + interval '60 seconds')"
-        " RETURNING id",
-        (f"email:{uuid.uuid4()}", json.dumps(PAYLOAD), attempts, token),
+        " SELECT NULL, 'send_email', 'bulk', %s || id::text, now(), %s::jsonb, 3,"
+        "        %s, 'leased', 'w', %s::uuid, now() + interval '60 seconds'"
+        " FROM recipient RETURNING id, lease_token::text, attempts, payload, serialization_key",
+        (
+            address,
+            address,
+            activation_nudge.KEY_PREFIX,
+            json.dumps({**PAYLOAD, "to": address}),
+            attempts,
+            token,
+        ),
         fetch=True,
     )
     return {
-        "id": rows[0][0],
-        "lease_token": token,
+        "id": job_id,
+        "lease_token": lease_token,
         "attempts": attempts,
-        "payload": PAYLOAD,
+        "payload": payload,
+        "serialization_key": key,
     }
 
 
@@ -207,8 +220,21 @@ class TestTheSendPath:
 
         assert ref == "prov-1"
         assert _counter(email_db) == 1
-        assert sender.sent[0]["to"] == "owner@example.com"
+        assert sender.sent[0]["to"] == job["payload"]["to"]
         assert "https://app.example/dashboard" in sender.sent[0]["body"]
+
+    def test_proof_expiring_after_queueing_skips_the_send_and_budget(self, email_db):
+        job = _seed_leased_job(email_db)
+        _owner(
+            email_db,
+            "UPDATE users SET email_verified_until = now() WHERE primary_email = %s",
+            (job["payload"]["to"],),
+        )
+        sender = _Sender()
+
+        assert _run(email_db, job, sender) == SKIPPED_STALE_RECIPIENT
+        assert sender.sent == []
+        assert _counter(email_db) is None
 
     def test_the_job_row_is_left_leased_for_the_loop_to_finalize(self, email_db):
         """The executor does not finalize. The loop does, in its own session —
@@ -257,9 +283,11 @@ class TestTheBudget:
         job = _seed_leased_job(email_db)
         _seed_budget(email_db, BUDGET_LIMIT)
 
-        _run(email_db, job, _Sender())
+        sender = _Sender()
+        assert _run(email_db, job, sender) is None
 
         assert _counter(email_db) == BUDGET_LIMIT
+        assert sender.sent == []
 
     def test_the_budget_is_one_bucket_for_the_deployment(self, email_db):
         """Key `''`, not per tenant: the ceiling protects a provider account,
@@ -268,7 +296,8 @@ class TestTheBudget:
         # and three `asyncio.run`s would prove it three times over at the cost
         # of three engines.
         jobs_ = [_seed_leased_job(email_db) for _ in range(3)]
-        _run_many(email_db, jobs_, _Sender())
+        sender = _Sender()
+        _run_many(email_db, jobs_, sender)
 
         rows = _owner(
             email_db,
@@ -276,6 +305,7 @@ class TestTheBudget:
             fetch=True,
         )
         assert rows == [("", 3)]
+        assert len(sender.sent) == 3
 
 
 # The `ck_jobs_system_kinds` biconditional is NOT re-proven here. `test_jobs_lease
