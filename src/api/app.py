@@ -21,6 +21,7 @@ What it mounts, and why each lives where it does:
   configured, the login, the pool, the webhook) are ``/api/v1/ops/health``,
   for `OPS_USER_IDS` alone. With ``/health/scheduling``,
   ``/health/posting`` and ``/health/delivery``, see `routes/health.py`.
+- ``/robots.txt`` — crawlers are asked to keep out, see `routes/robots.py`.
 
 The Mini App's URL, `/webapp/onboarding`, is answered with a redirect to the
 front end, because buttons already sent still navigate there (see
@@ -65,6 +66,7 @@ from src.api.routes.auth import router as auth_router
 from src.api.routes.health import VERSION, AnswerCache
 from src.api.routes.health import router as health_router
 from src.api.routes.retired import router as retired_router
+from src.api.routes.robots import router as robots_router
 from src.api.routes.v1 import IDEMPOTENCY_HEADER
 from src.api.routes.v1 import router as v1_router
 from src.api.routes.tokens import router as tokens_router
@@ -1081,6 +1083,8 @@ def create_app(
     # The Mini App's URL is baked into buttons real users still hold; it
     # redirects rather than 404s (`routes/retired.py`).
     app.include_router(retired_router)
+    # Crawlers are asked to keep out of this host (`routes/robots.py`).
+    app.include_router(robots_router)
     # Railway's probe and the two dependency-touching axes (`routes/health.py`).
     # Included LAST, so these routes sit last in the route table.
     app.include_router(health_router)
