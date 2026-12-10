@@ -235,6 +235,17 @@ class TestThePublicProbeSaysLittle:
             assert client.get(path).status_code == 200, path
 
 
+class TestTheApiHostKeepsCrawlersOut:
+    """`/robots.txt` asks every crawler to stay off every path of the API's
+    host: nothing it serves is a page for a search index."""
+
+    def test_it_disallows_every_path_as_plain_text(self):
+        resp = TestClient(create_app(env={})).get("/robots.txt")
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "text/plain; charset=utf-8"
+        assert resp.text == "User-agent: *\nDisallow: /\n"
+
+
 class TestTheVersionIsThePackages:
     """`/health.version` and the OpenAPI document both report the package.
 
