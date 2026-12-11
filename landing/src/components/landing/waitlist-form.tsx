@@ -74,9 +74,13 @@ export function WaitlistForm({
   const [message, setMessage] = useState("")
   // "Waitlist Start" counts each form once per page view, on its first focus.
   const started = useRef(false)
-  // A likely typo in the domain, shown on the first Join: the address it was
-  // shown for, and the address it suggests.
-  const [suggestion, setSuggestion] = useState<{ for: string; address: string } | null>(null)
+  // A likely typo in the domain, shown on the first Join: the address it
+  // suggests.
+  const [suggestion, setSuggestion] = useState<string | null>(null)
+  // The address that suggestion was shown for. Join on it sends it as typed,
+  // again after a send that failed or found the list busy, until the address
+  // is edited or a signup goes through.
+  const suggestedFor = useRef<string | null>(null)
   // The address this page signed up, kept in its memory only: the browser
   // stores no more than that it signed up.
   const [signedUpAs, setSignedUpAs] = useState<string | null>(null)
@@ -117,9 +121,10 @@ export function WaitlistForm({
 
     // The first Join on an address with a likely typo shows the suggestion
     // and sends nothing; Join again on the same address sends it as typed.
-    const press = joinPress(email, suggestion?.for ?? null)
+    const press = joinPress(email, suggestedFor.current)
+    suggestedFor.current = press.suggestedFor
     if (!press.send) {
-      setSuggestion({ for: email, address: press.suggestion })
+      setSuggestion(press.suggestion)
       return
     }
     setSuggestion(null)
@@ -136,6 +141,7 @@ export function WaitlistForm({
       const data = await res.json()
 
       if (data.status === "success") {
+        suggestedFor.current = null
         setStatus("success")
         setMessage(data.message)
         setSignedUpAs(email)
@@ -216,6 +222,7 @@ export function WaitlistForm({
           onChange={(e) => {
             setEmail(e.target.value)
             setSuggestion(null)
+            suggestedFor.current = null
             if (status === "error" || status === "busy") setStatus("idle")
           }}
           disabled={status === "submitting"}
@@ -266,13 +273,13 @@ export function WaitlistForm({
           <button
             type="button"
             onClick={() => {
-              setEmail(suggestion.address)
+              setEmail(suggestion)
               setSuggestion(null)
               input.current?.focus()
             }}
             className="break-words font-medium text-ink underline underline-offset-4"
           >
-            {suggestion.address}
+            {suggestion}
           </button>
           ?
         </p>
