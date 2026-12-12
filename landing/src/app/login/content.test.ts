@@ -26,7 +26,7 @@ describe("the sign-in page explains the sign-up gate", () => {
     const copy = loginError("claim_refused");
     expect(copy).toBe(LOGIN_ERRORS.claim_refused);
     expect(sentence(copy!)).toBe(
-      "That link was already used, or a newer email replaced it. Already signed up? Sign in with the Google account you chose. Otherwise, use the link in your newest email, or join the waitlist.",
+      "That link expired after seven days, was used, or was replaced. Already signed up? Sign in with the Google account you chose. Otherwise, ask the owner to send a fresh link, or join the waitlist.",
     );
     expect(copy!.link).toBe("join the waitlist");
   });

@@ -16,27 +16,12 @@ from src.services.target import past_posts_lifecycle, ig_login_oauth
 
 
 class TestARejectionWithNothingCaptured:
-    async def test_marks_the_credential_dead_and_takes_no_lock(self, monkeypatch):
-        """No `ig_login` row was captured, so there is no account to order and
-        no past-posts source to fence: `mark_dead` runs on the session and nothing is
-        locked."""
-        dead = []
-
-        async def mark_dead(conn, *, credential_id):
-            dead.append((conn, credential_id))
-
-        async def no_lock(*args, **kwargs):  # pragma: no cover — must not run
-            raise AssertionError("no account was captured, so nothing is locked")
-
-        monkeypatch.setattr(past_posts_lifecycle.oauth, "mark_dead", mark_dead)
-        monkeypatch.setattr(
-            past_posts_lifecycle.source_state, "lock_workspace_sources", no_lock
-        )
-        session = object()
-        outcome = await past_posts_lifecycle.credential_rejected(
-            session, workspace_id="ws", credential_id="cred", captured=None
-        )
-        assert (outcome, dead) == ("rejected", [(session, "cred")])
+    async def test_missing_or_mismatched_capture_changes_nothing(self):
+        for captured in (None, SimpleNamespace(credential_id="other")):
+            outcome = await past_posts_lifecycle.credential_rejected(
+                object(), workspace_id="ws", credential_id="cred", captured=captured
+            )
+            assert outcome == "stale"
 
 
 class _UnreadablePayload:
@@ -75,7 +60,10 @@ class TestAnUnreadablePayloadTakesTheRejectionDoor:
         self, door
     ):
         seen, _ = door
-        conn, captured = _UnreadablePayload(), object()
+        conn, captured = (
+            _UnreadablePayload(),
+            SimpleNamespace(credential_id="cred-1", digest="digest"),
+        )
         with pytest.raises(
             ig_login_oauth.CredentialUndecryptable, match="flipped expired"
         ):
@@ -85,14 +73,14 @@ class TestAnUnreadablePayloadTakesTheRejectionDoor:
         assert seen == [(conn, "ws-1", "cred-1", captured)]
         assert conn.commits == 1, "the flip is committed before the raise"
 
-    async def test_without_a_capture_the_wrapper_is_handed_none(self, door):
+    async def test_without_a_capture_the_read_is_refused(self, door):
         seen, _ = door
         conn = _UnreadablePayload()
-        with pytest.raises(ig_login_oauth.CredentialUndecryptable):
+        with pytest.raises(ig_login_oauth.OAuthStateRefused):
             await ig_login_oauth.load_credential(
                 conn, credential_id="cred-1", captured=None
             )
-        assert seen == [(conn, "ws-1", "cred-1", None)]
+        assert seen == [] and conn.commits == 0
 
     async def test_the_capture_is_required_so_no_bare_flip_is_silent(self, door):
         seen, _ = door
@@ -108,7 +96,9 @@ class TestAnUnreadablePayloadTakesTheRejectionDoor:
         conn = _UnreadablePayload()
         with pytest.raises(ig_login_oauth.CredentialUndecryptable) as caught:
             await ig_login_oauth.load_credential(
-                conn, credential_id="cred-1", captured=object()
+                conn,
+                credential_id="cred-1",
+                captured=SimpleNamespace(credential_id="cred-1", digest="digest"),
             )
         assert "nothing was flipped" in str(caught.value)
         assert "flipped expired" not in str(caught.value)

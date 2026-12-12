@@ -41,7 +41,7 @@ from typing import Any, Optional
 from urllib.parse import urlencode
 
 from src.exceptions.base import RefusalError
-from src.services.target import egress
+from src.services.target import egress, vocabulary
 from src.services.target.egress import EgressPolicy
 
 AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -69,12 +69,13 @@ class OidcRefused(RefusalError):
 @dataclass(frozen=True)
 class GoogleIdentity:
     """What a verified ID token says about the person. ``email`` is only
-    carried when Google marked it verified; an unverified claim is dropped
-    here rather than trusted downstream."""
+    carried when Google marked it verified. Google is authoritative for Gmail
+    and accounts with a hosted domain. Other addresses need mailbox proof."""
 
     sub: str
     email: Optional[str]
     display_name: Optional[str]
+    email_authoritative: bool
 
 
 def nonce_for(state: str) -> str:
@@ -284,15 +285,29 @@ def verify_id_token(
         raise OidcRefused("nonce")
 
     sub = payload.get("sub")
-    if not isinstance(sub, str) or not sub:
+    if not isinstance(sub, str) or not sub or len(sub) > 255 or not sub.isascii():
         raise OidcRefused("subject")
 
     verified = payload.get("email_verified")
     email = payload.get("email")
     email_ok = verified is True or verified == "true"
+    email = email.strip().lower() if email_ok and isinstance(email, str) else None
+    if email and (
+        email.count("@") != 1
+        or not all(email.split("@"))
+        or len(email.encode()) > vocabulary.MAX_EMAIL_LENGTH
+        or not email.isprintable()
+        or any(c.isspace() for c in email)
+    ):
+        email = None
+    hd = payload.get("hd")
+    authoritative = bool(
+        email and (email.endswith("@gmail.com") or (isinstance(hd, str) and hd.strip()))
+    )
     name = payload.get("name")
     return GoogleIdentity(
         sub=sub,
-        email=email.strip().lower() if (email_ok and isinstance(email, str)) else None,
+        email=email or None,
+        email_authoritative=authoritative,
         display_name=name if isinstance(name, str) and name.strip() else None,
     )

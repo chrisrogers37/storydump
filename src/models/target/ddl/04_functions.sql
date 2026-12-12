@@ -247,8 +247,9 @@ DECLARE n int := 0; c int;
 BEGIN
   DELETE FROM oauth_states WHERE state IN (
     SELECT state FROM oauth_states
-     WHERE (consumed_at IS NOT NULL AND consumed_at < now() - p_state_slack)
-        OR expires_at < now() - p_state_slack
+     WHERE ((consumed_at IS NOT NULL AND consumed_at < now() - p_state_slack)
+        OR expires_at < now() - p_state_slack)
+       AND ((provider, purpose) <> ('google', 'signin') OR expires_at <= now())
      LIMIT p_batch);
   GET DIAGNOSTICS c = ROW_COUNT; n := n + c;
   DELETE FROM session_tokens WHERE id IN (
@@ -937,8 +938,10 @@ $$;
 -- by svc_membership with EXECUTE granted to svc_ingress.
 CREATE FUNCTION fn_signup_admitted(p_email text)
 RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
-  SELECT EXISTS (SELECT 1 FROM signup_admissions a WHERE a.email = lower(p_email) AND a.claimed_at IS NULL)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT EXISTS (SELECT 1 FROM signup_admissions a
+                  WHERE a.email = lower(p_email) AND a.claimed_at IS NULL
+                    FOR UPDATE)
       OR EXISTS (SELECT 1 FROM workspace_invitations i
                    JOIN workspaces w ON w.id = i.workspace_id AND w.state = 'active'
                    JOIN workspace_members m ON m.workspace_id = i.workspace_id
@@ -1101,7 +1104,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
 $$;
 
 -- Who is owed the activation nudge: at most p_limit active people who signed
--- up at or after p_since, have an email and were never nudged, whose first
+-- up at or after p_since, have current mailbox proof and were never nudged, whose first
 -- missing stage is 3 (Instagram), 4 (a folder) or 5 (a first approval, only
 -- once a card was offered), and who have done nothing for p_stall, the first
 -- card counting as activity. Most recent stalls first. User ids and a stage
@@ -1115,7 +1118,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_te
     FROM fn_activation_stages(p_since) s
     JOIN users u ON u.id = s.o_user_id
    WHERE u.activation_nudge_at IS NULL
-     AND u.primary_email IS NOT NULL
+     AND u.email_verified_for = u.primary_email AND u.email_verified_until > now()
      AND s.o_first_missing IN (3, 4, 5)
      AND (s.o_first_missing < 5 OR s.o_first_card IS NOT NULL)
      AND GREATEST(s.o_last_active, s.o_first_card) < now() - p_stall
@@ -1389,6 +1392,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public, pg_
   WITH claimed AS (
     UPDATE signup_admissions a SET claimed_at = now(), claim_token_hash = NULL
      WHERE a.claim_token_hash = p_token_hash AND a.claimed_at IS NULL
+       AND a.emailed_at > now() - interval '7 days'
        AND NOT EXISTS (SELECT 1 FROM users u WHERE lower(u.primary_email) = a.email)
     RETURNING a.email
   )

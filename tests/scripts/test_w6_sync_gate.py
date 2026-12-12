@@ -927,6 +927,40 @@ class TestTheConnectTrioIsThinAndTenantBound:
             "the row is KEPT — the FK cascade would erase audit"
         )
 
+    async def test_a_second_disconnect_after_a_reconnect_records_its_own_withdrawal(
+        self, world_db, sync_conn
+    ):
+        chain = seed_workspace_chain(sync_conn, "gdrive-reconnect-with-pending-removal")
+        _credential(sync_conn, chain["ws"])
+        result = await _command(world_db, "disconnect_account", chain)
+        assert result.data["manual_google_withdrawal_required"] is True
+        with sync_conn.cursor() as cur:
+            cur.execute("SET app.actor_kind='migration'")
+            cur.execute(
+                "UPDATE oauth_credentials SET state='active', encrypted_payload='other-grant'"
+                " WHERE workspace_id=%s AND provider='gdrive'",
+                (chain["ws"],),
+            )
+        sync_conn.commit()
+        await _command(world_db, "disconnect_account", chain)
+        with sync_conn.cursor() as cur:
+            cur.execute(
+                "SELECT entity_id, detail->>'grant_digest' FROM audit_events"
+                " WHERE workspace_id=%s AND detail->>'event'='manual_withdrawal_required'"
+                " AND detail->>'provider'='gdrive'",
+                (chain["ws"],),
+            )
+            receipts = cur.fetchall()
+            cur.execute(
+                "SELECT count(*) FROM jobs WHERE workspace_id=%s"
+                " AND kind='revoke_workspace_credentials'",
+                (chain["ws"],),
+            )
+            assert cur.fetchone() == (0,)
+        assert len(receipts) == 2
+        assert len({cid for cid, _ in receipts}) == 1
+        assert len({digest for _, digest in receipts}) == 2
+
     @pytest.mark.asyncio
     async def test_a_disconnected_source_is_silent_to_the_alerting_beat(
         self, world_db, sync_conn

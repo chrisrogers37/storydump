@@ -774,6 +774,31 @@ class TestTheSiteSecret:
         assert resp.status_code == 202, resp.text
         assert acquired == [key]
 
+    def test_the_ceiling_applies_without_a_site_secret(self, world, monkeypatch):
+        monkeypatch.setattr(public.settings, "WAITLIST_SITE_SECRET", None)
+        monkeypatch.setattr(public, "WAITLIST_ACCEPTED_LIMIT", 1)
+        monkeypatch.setattr(public, "WAITLIST_ACCEPTED_KEY", "accepted-local-test")
+        first, full = _post(
+            world,
+            {"email": "first-local@example.com"},
+            {"email": "second-local@example.com"},
+        )
+        assert first.status_code == 202
+        assert (full.status_code, full.json()["reason"]) == (429, "full")
+        assert not _entry(world, "second-local@example.com")
+
+    def test_production_requires_secret_before_acquiring_a_slot(
+        self, world, monkeypatch, acquired
+    ):
+        monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "production")
+        monkeypatch.setattr(public.settings, "WAITLIST_SITE_SECRET", None)
+        (response,) = _post(world, {"email": "closed-intake@example.com"})
+        assert (response.status_code, response.json()["reason"]) == (
+            503,
+            "not_configured",
+        )
+        assert acquired == []
+
     def test_a_blank_secret_is_unset(self, world, monkeypatch):
         monkeypatch.setattr(public.settings, "WAITLIST_SITE_SECRET", " \n")
         (resp,) = _post(world, {"email": "blank-secret@example.com"})
@@ -1380,6 +1405,26 @@ class TestTheClaim:
         assert _claim(world, token) is False
         assert _admission(world, email) == held
         assert (held["claimed_at"] is not None) == (how == "created"), held
+
+    @pytest.mark.parametrize("inside", [False, True])
+    def test_seven_day_boundary(self, world, inside):
+        email = f"expiry-{int(inside)}@example.com"
+        token = _linked(world, email)
+        conn = psycopg2.connect(world["owner"])
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE signup_admissions SET emailed_at = now() - interval '7 days' + %s * interval '1 second' WHERE email = %s",
+                    (int(inside), email),
+                )
+                cur.execute("SELECT fn_signup_claim(%s)", (sessions.token_hash(token),))
+                assert cur.fetchone()[0] is inside
+        finally:
+            conn.close()
+        if not inside:
+            replacement = sessions.new_token()
+            assert _store(world, email, replacement)
+            assert _claim(world, replacement)
 
     def test_an_unknown_or_malformed_token_claims_nothing(self, world):
         assert _claim(world, sessions.new_token()) is False

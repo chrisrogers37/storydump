@@ -791,6 +791,8 @@ def transport_from_env(token: str, env, **kwargs) -> "TelegramTransport":
     # The fake is the ONLY host this transport may speak to: a transport
     # pointed at a loopback fake has no business with the real providers.
     policy = EgressPolicy(
-        allowed_hosts=frozenset({host}), enforce_private_address_block=False
+        allowed_hosts=frozenset({host}),
+        enforce_private_address_block=False,
+        require_https=False,
     )
     return TelegramTransport(token, api_base=base.rstrip("/"), policy=policy, **kwargs)

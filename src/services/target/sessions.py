@@ -90,8 +90,14 @@ def _max_age(max_age_seconds: int | None) -> int:
 
 
 def token_hash(value: str) -> str:
-    """The stored form. SHA256 hex over the opaque value."""
+    """The stable digest used by invitation and admission link tokens."""
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def session_hash(value: str) -> str:
+    """Bind every session lookup to the host-only cookie generation. Rows
+    minted with the legacy bare SHA256 cannot resolve, on either carrier."""
+    return hashlib.sha256(b"storydump.host-session.v1\0" + value.encode()).hexdigest()
 
 
 def new_token() -> str:
@@ -121,7 +127,7 @@ async def issue(executor, *, user_id: str) -> str:
             "INSERT INTO session_tokens (user_id, token_hash, expires_at)"
             " VALUES (:uid, :h, now() + make_interval(secs => :ttl))"
         ),
-        {"uid": str(user_id), "h": token_hash(value), "ttl": SESSION_TTL_SECONDS},
+        {"uid": str(user_id), "h": session_hash(value), "ttl": SESSION_TTL_SECONDS},
     )
     return value
 

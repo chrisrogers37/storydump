@@ -273,7 +273,7 @@ describe("rename_workspace", () => {
 
 describe("disconnect_account", () => {
   //: built at all three layers — command, executor, and the
-  // background Google revoke — and this table is what offers it.
+  // manual provider withdrawal record. This table controls who can disconnect.
   // the privacy page's disconnect description commits to the disconnect publicly.
   const spec = COMMAND_SPECS.disconnect_account;
 

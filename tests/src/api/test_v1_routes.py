@@ -78,7 +78,9 @@ class TestAuthentication:
 
         monkeypatch.setattr(sessions, "resolve", resolve)
         assert (
-            client.get("/api/v1/me", cookies={"sd_session": "opaque"}).status_code
+            client.get(
+                "/api/v1/me", cookies={"__Host-sd_session": "opaque"}
+            ).status_code
             == 200
         )
         assert (
@@ -87,7 +89,7 @@ class TestAuthentication:
             ).status_code
             == 200
         )
-        assert hashes == [sessions.token_hash("opaque")] * 2
+        assert hashes == [sessions.session_hash("opaque")] * 2
 
     @pytest.mark.parametrize(
         "reason", ["expired_session", "revoked_session", "disabled_user"]
@@ -734,7 +736,7 @@ def instagram_configured(monkeypatch):
     monkeypatch.setattr(settings, "INSTAGRAM_APP_ID", "app-1", raising=False)
     monkeypatch.setattr(settings, "INSTAGRAM_APP_SECRET", "sec", raising=False)
     monkeypatch.setattr(
-        settings, "OAUTH_REDIRECT_BASE_URL", "https://api.example.test", raising=False
+        settings, "WEB_APP_URL", "https://app.example.test", raising=False
     )
 
 
@@ -1332,7 +1334,7 @@ def drive_configured(monkeypatch):
     monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "gid", raising=False)
     monkeypatch.setattr(settings, "GOOGLE_CLIENT_SECRET", "sec", raising=False)
     monkeypatch.setattr(
-        settings, "OAUTH_REDIRECT_BASE_URL", "https://api.example.test", raising=False
+        settings, "WEB_APP_URL", "https://app.example.test", raising=False
     )
 
 

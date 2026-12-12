@@ -472,6 +472,9 @@ the worker and the API.
 - **Credentials.** `src/services/target/email_sender.py` still ships inert
   without them: `sender_from_env` returns `None` unless `RESEND_API_KEY` and
   the sender address (`EMAIL_FROM`) are both set.
+- **Mailbox verification.** The API needs the sender to verify a third-party Google
+  address for admission or an invitation. A transferable admission link authorizes
+  a signup spot. Address-based access also requires current mailbox proof.
 - **Invitations.** They are emailed from the API after the invitation commits:
   `invitations.InvitationEmail`, run by the command route. Their link never
   rests in a job row.

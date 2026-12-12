@@ -33,7 +33,7 @@ DELETE rode the loop's session, the loop's own `finalize_job` would then match
 zero rows, raise `JobFenced` **inside** the session context, and the context
 manager would roll the deletion back — an offboard that can never complete and
 retries forever. So the finalize leg owns its own transaction (the
-`publish_pipeline` / `revoke_workspace_credentials` precedent), commits, and the
+`publish_pipeline` precedent), commits, and the
 fence the loop logs afterwards is expected: it is the job observing its own
 erasure, not another owner winning. It is announced on the line above it for the
 same reason `send_email` announces its deferral — that warning is what an
@@ -99,6 +99,9 @@ from sqlalchemy import text
 
 from src.exceptions.base import StorydumpError
 from src.services.target import (
+    credential_removal,
+    oauth_states,
+    vocabulary,
     past_posts_lifecycle,
     past_posts_transit_cleanup,
     audit,
@@ -270,31 +273,26 @@ async def fence_past_posts(factory, workspace_id: str) -> int:
 
 
 async def revoke_credentials(session, workspace_id: str) -> int:
-    """Leg 2 — every credential goes `revoked` here, and the best-effort
-    provider call rides its own job (`revoke_workspace_credentials`). A
-    revocation that still fails is recorded and abandoned, because the row
-    dies with the workspace and the provider token expires on its own.
-    """
+    """Revoke each remaining local grant and record manual provider withdrawal."""
     revoked = (
         await session.execute(
             text(
-                "UPDATE oauth_credentials SET state = 'revoked'"
+                "UPDATE oauth_credentials AS c SET state = 'revoked'"
                 " WHERE workspace_id = :ws AND state <> 'revoked'"
-                " RETURNING id::text"
+                f" RETURNING id::text, provider, {oauth_states.CIPHERTEXT_DIGEST_SQL}"
             ),
             {"ws": workspace_id},
         )
     ).all()
-    for (credential_id,) in revoked:
-        await jobs.enqueue(
-            session,
-            kind="revoke_workspace_credentials",
-            workspace_id=workspace_id,
-            lane=LANE,
-            serialization_key=f"revoke:{credential_id}",
-            payload={"v": 1, "credential_id": credential_id},
-            unless_pending=True,
-        )
+    for credential_id, provider, digest in revoked:
+        if provider in (vocabulary.PROVIDER_IG_LOGIN, vocabulary.PROVIDER_GDRIVE):
+            await credential_removal.record_manual_withdrawal(
+                session,
+                workspace_id=workspace_id,
+                credential_id=credential_id,
+                digest=digest,
+                provider=provider,
+            )
     return len(revoked)
 
 

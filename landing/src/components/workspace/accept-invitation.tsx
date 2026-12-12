@@ -81,6 +81,9 @@ export function AcceptRefusal({
         <p role="alert" className="text-sm text-destructive">
           {ACCEPT_REFUSAL_COPY.identity_mismatch}
         </p>
+        <a className="block text-sm underline underline-offset-2" href={`/join/${encodeURIComponent(token)}/start`}>
+          Verify your email
+        </a>
         <SignOutButton
           className="text-sm underline underline-offset-2"
           redirectTo={`/join/${encodeURIComponent(token)}`}
@@ -125,7 +128,7 @@ export const ACCEPT_REFUSAL_COPY: Record<string, string> = {
   not_acceptable:
     "This invitation has expired, has already been used, or was withdrawn. Ask the person who invited you for a new link.",
   identity_mismatch:
-    "This invitation is for a different Google account. Sign out, then sign in with the one it was sent to.",
+    "Verify the email address this invitation was sent to. If you’re using a different Google account, sign out and sign in with the one it was sent to.",
   invalid_invitation: "This link is not a valid invitation. Check you copied all of it.",
   unreachable: "We could not reach Storydump. This one is on us.",
 };

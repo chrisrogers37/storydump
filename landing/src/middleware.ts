@@ -1,3 +1,4 @@
+import { expiredCookie } from "@/lib/browser-auth";
 import { NextRequest, NextResponse } from "next/server";
 import { createNonce, isReportOnly, noncePolicy } from "@/lib/csp";
 import { INVITE_COOKIE, SESSION_COOKIE, WORKSPACE_COOKIE, isWorkspaceId } from "@/lib/session";
@@ -58,10 +59,13 @@ function inviteBounce(request: NextRequest): NextResponse | null {
   if (request.nextUrl.pathname !== "/welcome") return null;
   const token = request.cookies.get(INVITE_COOKIE)?.value;
   if (!token) return null;
-  const response = NextResponse.redirect(
-    new URL(`/join/${encodeURIComponent(token)}`, request.url),
-  );
-  response.cookies.delete(INVITE_COOKIE);
+  // Continuing with an unverified session spends the bounce cookie but leaves
+  // the invitation pending. The person can return through their original link.
+  const destination = request.nextUrl.searchParams.get("continue") === "account"
+    ? "/welcome"
+    : `/join/${encodeURIComponent(token)}`;
+  const response = NextResponse.redirect(new URL(destination, request.url));
+  response.cookies.set(INVITE_COOKIE, "", expiredCookie);
   return response;
 }
 
@@ -101,7 +105,7 @@ function gate(request: NextRequest): NextResponse | null {
   // valid users to tidy up invalid ones.
   if (isLegacyJwt(cookie)) {
     const response = NextResponse.redirect(new URL("/login", request.url));
-    response.cookies.delete(SESSION_COOKIE);
+    response.cookies.set(SESSION_COOKIE, "", expiredCookie);
     response.cookies.delete(WORKSPACE_COOKIE);
     return response;
   }

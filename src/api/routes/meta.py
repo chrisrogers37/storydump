@@ -146,23 +146,8 @@ async def deauthorize(request: Request):
     callback never revokes a newer grant
     (`past_posts_lifecycle.revoke_subject_authorizations`).
 
-    **For an account no mapping names, the account-reference lookup decides.**
-    No mapping is recorded while the past-posts source is not live, so the lookup
-    (`resolve_ig_accounts`, then `revoke_for_accounts`) runs for every
-    request. It skips only the (workspace, account) pairs a mapping names for
-    the subject, whatever the mapped path decided about them (revoked, held,
-    or left alone as newer): a mapping is evidence, and the account-reference
-    lookup is the fallback for the accounts without any, never a second
-    opinion on the rest. One workspace's mapping therefore never costs another
-    workspace's unmapped account its revocation, and nothing is revoked twice.
-
-    Answers 200 even when nothing matched. Meta retries non-2xx and there is
-    nothing to retry: a subject we hold no credential for is a completed no-op.
-    **A miss on the account-reference lookup is logged as "not established"
-    rather than "none"**: the lookup reads every workspace through its door
-    (fleet health functions), but the subject Meta sends names a person while
-    `provider_account_ref` names an account — sometimes a provisional
-    `manual:<handle>` no Meta id equals — see `resolve_ig_accounts`.
+    Legacy account-reference matches are counted for operator reconciliation.
+    They cannot identify a person's grant. The response is uniform.
     """
     subject, verified = _verified_subject(await _signed_request(request))
     engine = require_engine(request)
@@ -187,14 +172,18 @@ async def deauthorize(request: Request):
             for account in await meta_callbacks.resolve_ig_accounts(conn, subject)
             if (account.workspace_id, account.ig_account_id) not in outcome.mapped
         ]
-        revoked = await meta_callbacks.revoke_for_accounts(conn, accounts)
-    logger.info(
-        "meta deauthorize: %d account(s) matched, %d credential(s) revoked"
-        " (a zero here is NOT established as 'no such account': the subject"
-        " names a person, the stored reference an account)",
-        len(accounts),
-        revoked,
-    )
+    if not outcome.workspaces or outcome.held or accounts:
+        # An operator can compare a later independently verified subject under
+        # the same signing key. The subject and account references stay private.
+        issued = meta_callbacks.order_evidence(verified.payload.get("issued_at"))
+        logger.warning(
+            "meta deauthorize: reconciliation required, %d unmapped reference match(es),"
+            " %d ambiguous authorization(s), issued %s, reference %s",
+            len(accounts),
+            outcome.held,
+            issued.isoformat() if issued is not None else "unknown",
+            meta_callbacks.deauthorization_reference(verified, subject),
+        )
     return {"status": "ok"}
 
 

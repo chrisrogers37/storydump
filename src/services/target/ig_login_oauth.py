@@ -52,7 +52,11 @@ from sqlalchemy import text
 
 from src.exceptions.base import RefusalError, StorydumpError
 from src.services.target import egress, meta_adapter, vocabulary
-from src.services.target.oauth_states import OAuthStateRefused, ring
+from src.services.target.oauth_states import (
+    CIPHERTEXT_DIGEST_SQL,
+    OAuthStateRefused,
+    ring,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -90,9 +94,8 @@ PROVIDER = vocabulary.PROVIDER_IG_LOGIN
 class CredentialUndecryptable(StorydumpError):
     """No key in the ring decrypts this payload.
 
-    Fail CLOSED. The credential flips `expired` and the account flips
-    `reauth_required`; the re-auth path recovers it. Never guess, never log
-    ciphertext.
+    The captured grant expires if it is still active. Its account then needs
+    reauthorization. A replacement grant keeps its state.
     """
 
 
@@ -167,31 +170,38 @@ async def store_credential(
     return str(result.scalar_one())
 
 
-async def swap_credential(conn, *, credential_id, token: str, expires_at=None) -> None:
-    """Reconnect: replace the payload IN PLACE, same row id.
+# PostgreSQL rechecks this predicate after a concurrent UPDATE releases the
+# credential row. A late success and a late rejection use the same fence.
+_ACTIVE_CAPTURE = (
+    "c.id = :cid AND c.provider = 'ig_login' AND c.state = 'active'"
+    f" AND {CIPHERTEXT_DIGEST_SQL} = :digest"
+)
 
-    There is no window where the account has zero credentials: deleting and
-    re-inserting would open exactly that window, and it is the kind of window
-    nothing in the test suite would notice.
-    """
+
+async def store_refreshed_credential(
+    conn,
+    *,
+    workspace_id: str,
+    credential_id: str,
+    expected_digest: str,
+    token: str,
+    expires_at,
+) -> bool:
+    """Accept the provider answer only for the active grant that requested it."""
     result = await conn.execute(
         text(
-            "UPDATE oauth_credentials"
-            " SET encrypted_payload = :payload, expires_at = :exp, state = 'active'"
-            # A revoked credential (a removed destination's) stays revoked: a
-            # refresh that was in flight when the account was removed must not
-            # bring the token back to life. `expired` → `active` IS allowed —
-            # that is the reconnect edge.
-            " WHERE id = :cid AND state <> 'revoked'"
+            "UPDATE oauth_credentials AS c SET encrypted_payload = :payload, expires_at = :exp"
+            f" WHERE c.workspace_id = :ws AND {_ACTIVE_CAPTURE}"
         ),
         {
-            "cid": str(credential_id),
+            "ws": workspace_id,
+            "cid": credential_id,
             "payload": ring().encrypt(token),
             "exp": expires_at,
+            "digest": expected_digest,
         },
     )
-    if result.rowcount == 0:
-        raise OAuthStateRefused(f"no credential {credential_id} to swap")
+    return result.rowcount == 1
 
 
 async def credential_state(conn, *, credential_id) -> Optional[str]:
@@ -221,9 +231,7 @@ async def load_credential(conn, *, credential_id, captured) -> str:
     BEFORE this call: the flip then takes the account's source prefix first,
     writes a past-posts source's state change through the epoch writer, and flips
     nothing when the credential was reconnected since (the unreadable payload
-    is not what is stored now). It is a required argument so that a bare flip
-    is never silent: None, which `capture_credential` answers for a credential
-    no past-posts source can be on, is the bare `mark_dead`.
+    is not what is stored now). Missing capture evidence refuses the read.
 
     The ring is built FIRST, outside the `try`: one that cannot be built
     (:class:`~src.services.target.oauth_states.RingUnavailable`) propagates
@@ -231,16 +239,18 @@ async def load_credential(conn, *, credential_id, captured) -> str:
     outlive restoring the key.
     """
     keys = ring()
+    if captured is None or captured.credential_id != str(credential_id):
+        raise OAuthStateRefused("credential capture unavailable")
     result = await conn.execute(
         text(
-            "SELECT encrypted_payload, workspace_id::text FROM oauth_credentials"
-            " WHERE id = :cid"
+            "SELECT encrypted_payload, workspace_id::text FROM oauth_credentials c"
+            f" WHERE {_ACTIVE_CAPTURE}"
         ),
-        {"cid": str(credential_id)},
+        {"cid": str(credential_id), "digest": captured.digest},
     )
     row = result.first()
     if row is None:
-        raise OAuthStateRefused(f"no credential {credential_id}")
+        raise OAuthStateRefused("captured grant is no longer active")
     try:
         return keys.decrypt(row[0])
     except Exception as exc:
@@ -264,41 +274,35 @@ async def load_credential(conn, *, credential_id, captured) -> str:
             + (
                 "flipped expired and the account to reauth_required"
                 if outcome == "rejected"
-                else "reconnected since it was read, so nothing was flipped"
+                else "grant changed since it was read, so nothing was flipped"
             )
         ) from exc
 
 
-async def mark_dead(conn, *, credential_id) -> None:
-    """The half that IS this module's: the credential and account state flip.
-
-    The other two halves — the dispatcher minting no further intents, and the
-    publish pipeline recording the fault — are theirs, and this
-    function deliberately does not reach into either.
-    """
-    result = await conn.execute(
-        text(
-            "UPDATE oauth_credentials SET state = 'expired'"
-            # Only a LIVE credential dies here: a revoked one (a removed
-            # destination's) is already dead and must not be relabelled.
-            " WHERE id = :cid AND state = 'active'"
-            " RETURNING ig_account_id"
-        ),
-        {"cid": str(credential_id)},
-    )
-    row = result.first()
-    if row is None or row[0] is None:
-        return
+async def mark_dead(
+    conn, *, workspace_id: str, credential_id: str, expected_digest: str
+) -> bool:
+    """Expire the captured grant and flag its account only if the grant changed state."""
+    row = (
+        await conn.execute(
+            text(
+                "UPDATE oauth_credentials AS c SET state = 'expired'"
+                f" WHERE c.workspace_id = :ws AND {_ACTIVE_CAPTURE}"
+                " RETURNING ig_account_id"
+            ),
+            {"ws": workspace_id, "cid": credential_id, "digest": expected_digest},
+        )
+    ).first()
+    if row is None:
+        return False
     await conn.execute(
         text(
             "UPDATE ig_accounts SET state = 'reauth_required'"
-            # From `active` only: a `disabled` (removed) row must not come
-            # back to the list as "reconnect needed" because a stale refresh
-            # job ran after the removal.
-            " WHERE id = :acct AND state = 'active'"
+            " WHERE workspace_id = :ws AND id = :acct AND state = 'active'"
         ),
-        {"acct": str(row[0])},
+        {"ws": workspace_id, "acct": str(row[0])},
     )
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -505,7 +509,8 @@ async def read_identity(
         "GET",
         PROFILE_URL,
         policy=policy,
-        params={"fields": "id,user_id,username", "access_token": token},
+        params={"fields": "id,user_id,username"},
+        headers={"Authorization": f"Bearer {token}"},
     )
     if profile.status_code != 200:
         meta = meta_adapter.error_fields(profile, secrets=(token,))

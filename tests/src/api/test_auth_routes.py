@@ -12,7 +12,6 @@ revokes.
 
 from __future__ import annotations
 
-import hashlib
 from contextlib import asynccontextmanager
 from urllib.parse import parse_qs, urlsplit
 
@@ -24,7 +23,6 @@ from src.api.principal import (
     COOKIE,
     PREAUTH_LIMIT,
     PREAUTH_SCOPE,
-    session_delivery_gap,
 )
 from src.api.routes import auth
 from src.config.settings import settings
@@ -44,8 +42,6 @@ from src.services.target import (
 from src.services.target.oauth_states import STATE_TTL_SECONDS, OAuthStateRefused, ring
 from tests.src.services.target.conftest import APPENDIX_B_VERIFIER, drive_grant
 from tests.src.api.conftest import (
-    API,
-    COOKIE_DOMAIN,
     FRONT,
     FakeSession,
     cookie_header,
@@ -91,8 +87,12 @@ def state_store(monkeypatch):
         store["consumed"] = True
         return {"state": state, "purpose": "signin"}
 
+    async def retire_superseded(conn, *, who):
+        store["mailbox_subject"] = who.sub
+
     monkeypatch.setattr(auth, "issue_state", issue_state)
     monkeypatch.setattr(auth, "consume_state", consume_state)
+    monkeypatch.setattr(auth.signin_mailbox, "retire_superseded", retire_superseded)
     return store
 
 
@@ -133,9 +133,9 @@ class TestSignin:
         q = parse_qs(loc.query)
         assert q["state"] == ["st-1"]
         assert q["nonce"] == [google_oidc.nonce_for("st-1")]
-        assert q["redirect_uri"] == [f"{API}/auth/google/callback"]
+        assert q["redirect_uri"] == [f"{FRONT}/auth/google/callback"]
         cookie = cookie_header(resp, auth.NONCE_COOKIE)
-        assert "HttpOnly" in cookie and "Path=/auth/google" in cookie
+        assert "HttpOnly" in cookie and "Path=/" in cookie
         assert state_store["nonce"] and state_store["nonce"] in cookie
 
     def test_over_the_preauth_limit_is_429(
@@ -156,6 +156,99 @@ class TestSignin:
             follow_redirects=False,
         )
         assert counter["keys"] == ["203.0.113.9"]
+
+    def test_production_relay_requires_authenticated_visitor_before_debit(
+        self, engine, configured, counter, state_store, monkeypatch
+    ):
+        from src.api.app import create_app
+
+        app = create_app(engine=engine, env={"RAILWAY_ENVIRONMENT_NAME": "production"})
+        client = TestClient(app)
+        monkeypatch.setattr(settings, "AUTH_RELAY_SECRET", None)
+        assert client.get("/auth/google", follow_redirects=False).status_code == 503
+        monkeypatch.setattr(settings, "AUTH_RELAY_SECRET", "synthetic-match")
+        assert client.get("/auth/google", follow_redirects=False).status_code == 403
+        headers = {"X-Auth-Relay-Secret": "synthetic-match"}
+        assert (
+            client.get(
+                "/auth/google", headers=headers, follow_redirects=False
+            ).status_code
+            == 503
+        )
+        assert counter["keys"] == [] and "state" not in state_store
+        for ip in ("192.0.2.10", "192.0.2.11"):
+            headers["X-Auth-Visitor-IP"] = ip
+            assert (
+                client.get(
+                    "/auth/google", headers=headers, follow_redirects=False
+                ).status_code
+                == 302
+            )
+        assert counter["keys"] == ["192.0.2.10", "192.0.2.11"]
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/auth/google/callback",
+            "/auth/google-drive/callback",
+            "/auth/instagram-login/callback",
+            "/auth/google/mailbox",
+        ],
+    )
+    def test_production_rejects_mismatched_relay_before_callback_or_mailbox_work(
+        self, path, engine, configured, counter, state_store, monkeypatch
+    ):
+        from src.api.app import create_app
+
+        monkeypatch.setattr(settings, "AUTH_RELAY_SECRET", "configured-fixture")
+        monkeypatch.setattr(
+            auth.instagram_client, "configured", lambda: ("app", "fixture", FRONT)
+        )
+        client = TestClient(
+            create_app(engine=engine, env={"RAILWAY_ENVIRONMENT_NAME": "production"})
+        )
+        headers = {
+            "X-Auth-Relay-Secret": "different-fixture",
+            "X-Auth-Visitor-IP": "192.0.2.10",
+            "Origin": FRONT,
+        }
+        if path.endswith("/mailbox"):
+            response = client.post(
+                path, data={"code": "00000000"}, headers=headers, follow_redirects=False
+            )
+        else:
+            response = client.get(
+                path,
+                params={"state": "state", "code": "code"},
+                headers=headers,
+                follow_redirects=False,
+            )
+        assert response.status_code == 403 and counter["keys"] == []
+
+    @pytest.mark.parametrize(
+        "secret, ip, expected",
+        [
+            ("synthetic-match", "2001:db8:1:2::1", "2001:db8:1:2::/64"),
+            ("synthetic-wrong", "192.0.2.10", "203.0.113.9"),
+            ("synthetic-match", "bad address", "203.0.113.9"),
+        ],
+    )
+    def test_relay_visitor_needs_authenticated_attribution(
+        self, app, configured, counter, state_store, monkeypatch, secret, ip, expected
+    ):
+        monkeypatch.setattr(settings, "AUTH_RELAY_SECRET", "synthetic-match")
+        client = TestClient(app, client=("203.0.113.9", 4321))
+        response = client.get(
+            "/auth/google",
+            headers={
+                "X-Auth-Relay-Secret": secret,
+                "X-Auth-Visitor-IP": ip,
+            },
+            follow_redirects=False,
+        )
+        assert counter["keys"] == [expected]
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.headers["Referrer-Policy"] == "no-referrer"
 
     def test_behind_railways_edge_the_counter_keys_on_each_visitors_64(
         self, app, configured, counter, state_store
@@ -281,7 +374,9 @@ class TestCallback:
             seen["exchange"] = (code, redirect_uri, client_id)
             return unsigned_id_token(state)
 
-        async def upsert(conn, *, sub, email, display_name, signup_open):
+        async def upsert(
+            conn, *, sub, email, display_name, signup_open, mailbox_proven=False
+        ):
             seen["upsert"] = (sub, email, display_name)
             seen["signup_open"] = signup_open
             return "user-uuid"
@@ -301,7 +396,7 @@ class TestCallback:
         )
         assert resp.status_code == 302
         assert resp.headers["location"] == f"{FRONT}/welcome"
-        assert seen["exchange"] == ("c0de", f"{API}/auth/google/callback", "cid")
+        assert seen["exchange"] == ("c0de", f"{FRONT}/auth/google/callback", "cid")
         assert seen["upsert"] == ("sub-1", "p@example.com", "P")
         assert seen["signup_open"] is False, "sign-up is gated by default (092)"
         assert seen["issue"] == "user-uuid"
@@ -310,6 +405,7 @@ class TestCallback:
         for attr in ("HttpOnly", "Secure", "SameSite=lax", "Path=/"):
             assert attr in cookie, attr
         assert state_store["consumed"] is True
+        assert state_store["mailbox_subject"] == seen["upsert"][0]
 
     def test_a_nonce_mismatch_in_the_token_is_refused(
         self, client, configured, counter, state_store, monkeypatch
@@ -383,15 +479,6 @@ class TestCallback:
         assert resp.headers["location"] == f"{FRONT}/login?error=not_admitted"
         assert COOKIE not in resp.headers.get("set-cookie", "")
 
-    def test_without_a_front_end_the_refusal_is_a_named_400(
-        self, client, configured, counter, state_store, monkeypatch
-    ):
-        monkeypatch.setattr(settings, "WEB_APP_URL", None, raising=False)
-        monkeypatch.setattr(settings, "SESSION_COOKIE_DOMAIN", None, raising=False)
-        resp, _ = self._refused_signup(client, monkeypatch)
-        assert resp.status_code == 400
-        assert resp.json() == {"detail": "not_admitted"}
-
     @pytest.mark.parametrize("value", [False, True])
     def test_the_open_switch_reaches_the_upsert(
         self, client, configured, counter, state_store, monkeypatch, value
@@ -421,7 +508,7 @@ def _assert_claim_cookie(resp, value: str, *, max_age: int) -> None:
         "HttpOnly",
         "Secure",
         "SameSite=lax",
-        "Path=/auth/google",
+        "Path=/",
         f"Max-Age={max_age}",
     ):
         assert attr in cookie, attr
@@ -443,19 +530,20 @@ class TestTheClaimStart:
         q = parse_qs(loc.query)
         assert q["state"] == ["st-1"]
         assert q["nonce"] == [google_oidc.nonce_for("st-1")]
-        assert q["redirect_uri"] == [f"{API}/auth/google/callback"]
+        assert q["redirect_uri"] == [f"{FRONT}/auth/google/callback"]
         assert CLAIM not in resp.headers["location"], "the token rides no URL"
         nonce = cookie_header(resp, auth.NONCE_COOKIE)
-        assert "HttpOnly" in nonce and "Path=/auth/google" in nonce
+        assert "HttpOnly" in nonce and "Path=/" in nonce
         assert state_store["nonce"] and state_store["nonce"] in nonce
         assert len(counter["keys"]) == 1, "the pre-auth counter is spent once"
         _assert_claim_cookie(resp, CLAIM, max_age=STATE_TTL_SECONDS)
 
-    def test_the_cookie_is_secure_as_the_session_cookie_is(
-        self, client, configured, counter, state_store, monkeypatch
+    def test_the_claim_cookie_cannot_be_domain_scoped(
+        self, client, configured, counter, state_store
     ):
-        monkeypatch.setattr(settings, "SESSION_COOKIE_SECURE", False, raising=False)
-        assert "Secure" not in cookie_header(_claim_start(client), auth.CLAIM_COOKIE)
+        cookie = cookie_header(_claim_start(client), auth.CLAIM_COOKIE)
+        assert cookie.startswith("__Host-")
+        assert "Secure" in cookie and "Domain=" not in cookie
 
     def test_the_longest_token_is_kept(self, client, configured, counter, state_store):
         token = "x" * 256
@@ -483,19 +571,63 @@ class TestTheClaimStart:
         "data",
         [
             {f"f{i}": "x" for i in range(auth.CLAIM_MAX_FIELDS + 1)},
-            {"claim": "x" * (auth.CLAIM_MAX_PART_BYTES + 1)},
+            {"claim": "x" * (auth.CLAIM_MAX_VALUE_BYTES + 1)},
         ],
-        ids=["too many fields", "a part too large"],
+        ids=["too many fields", "a value too large"],
     )
     def test_the_form_is_bounded_before_anything_else(
         self, client, configured, counter, state_store, data
     ):
-        """An unauthenticated body is parsed before any gate, so the parse is
-        bounded: past the bound the answer is the parser's 400, with no state,
-        no debit and no cookie."""
+        """Malformed forms spend no state or rate-limit capacity."""
         resp = client.post("/auth/google/claim", data=data, follow_redirects=False)
         assert resp.status_code == 400
         assert resp.headers.get_list("set-cookie") == []
+        assert "state" not in state_store and counter["keys"] == []
+
+    @pytest.mark.parametrize("streamed", [False, True])
+    @pytest.mark.parametrize("over_limit", [False, True])
+    def test_claim_wire_limit_applies_before_decoding(
+        self, client, configured, counter, state_store, streamed, over_limit
+    ):
+        form = f"claim={CLAIM}&a=".encode() + b"%78" * 1024 + b"&b="
+        body = form.ljust(auth.CLAIM_MAX_BODY_BYTES + over_limit, b"x")
+        response = client.post(
+            "/auth/google/claim",
+            content=iter((body[:2048], body[2048:])) if streamed else body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            follow_redirects=False,
+        )
+        if over_limit:
+            assert response.status_code == 400
+            assert response.json() == {"detail": "claim form too large"}
+            assert response.headers.get_list("set-cookie") == []
+            assert "state" not in state_store and counter["keys"] == []
+        else:
+            assert response.status_code == 303
+            assert cookie_value(response, auth.CLAIM_COOKIE) == CLAIM
+            assert state_store["state"] and len(counter["keys"]) == 1
+
+    def test_production_rejects_claim_relay_before_reading_body(
+        self, engine, configured, counter, state_store, monkeypatch
+    ):
+        from src.api.app import create_app
+
+        monkeypatch.setattr(settings, "AUTH_RELAY_SECRET", "synthetic-match")
+
+        async def unexpected_body_read(*args):
+            pytest.fail("claim read the body before authenticating its relay")
+
+        monkeypatch.setattr(auth, "bounded_body", unexpected_body_read)
+        client = TestClient(
+            create_app(engine=engine, env={"RAILWAY_ENVIRONMENT_NAME": "production"})
+        )
+        response = client.post(
+            "/auth/google/claim",
+            data={"claim": CLAIM},
+            headers={"X-Auth-Relay-Secret": "synthetic-mismatch"},
+            follow_redirects=False,
+        )
+        assert response.status_code == 403
         assert "state" not in state_store and counter["keys"] == []
 
     def test_a_body_that_is_not_the_form_is_refused_the_same_way(
@@ -554,7 +686,9 @@ class TestTheClaimAtTheCallback:
 
         engine.session = _Session()
 
-        async def upsert(conn, *, sub, email, display_name, signup_open):
+        async def upsert(
+            conn, *, sub, email, display_name, signup_open, mailbox_proven=False
+        ):
             log.append(("upsert", email, signup_open))
             kind = seams["upsert"]
             if kind == "admitted" or (kind == "new" and signup_open):
@@ -733,7 +867,7 @@ class TestSignout:
         monkeypatch.setattr(sessions, "revoke", revoke)
         resp = client.post("/auth/signout", headers={"Authorization": "Bearer opaque"})
         assert resp.status_code == 200
-        assert revoked == [hashlib.sha256(b"opaque").hexdigest()]
+        assert revoked == [sessions.session_hash("opaque")]
         cookie = cookie_header(resp, COOKIE)
         assert "Max-Age=0" in cookie or "expires=" in cookie.lower()
 
@@ -768,7 +902,7 @@ class TestSignout:
         )
         assert resp.status_code == 200
         assert resp.json() == {"signed_out": True, "revoked": 3}
-        assert seen == [hashlib.sha256(b"opaque").hexdigest()]
+        assert seen == [sessions.session_hash("opaque")]
         cookie = cookie_header(resp, COOKIE)
         assert "Max-Age=0" in cookie or "expires=" in cookie.lower()
 
@@ -783,99 +917,66 @@ class TestSignout:
 
 
 class TestSessionDelivery:
-    """— sign-in refuses rather than minting a session the front end can
-    never read.
-
-    With the session cookie host-only on the API host and the front end on a
-    different registrable domain, a sign-in let through would authenticate
-    correctly and bounce the person back to `/login`: every part works, and
-    the composition does not.
-    """
-
-    def test_a_host_only_cookie_with_a_separate_front_end_refuses(
-        self, client, configured, monkeypatch
+    @pytest.mark.parametrize(
+        "origin",
+        [
+            None,
+            "http://app.example.test",
+            "https://app.example.test/path",
+            "https://xn--a.example.test",
+            "https://app.example.test:443",
+            "https://App.Example.test",
+            "https://-app.example.test",
+            "https://app..example.test",
+            "https://app.example.test.",
+            "https://app%2eexample.test",
+            "https://127.1",
+        ],
+    )
+    def test_unusable_web_origin_refuses_before_start(
+        self, client, configured, monkeypatch, origin
     ):
-        """The shape exactly: everything else configured, cookie host-only."""
-        monkeypatch.setattr(settings, "SESSION_COOKIE_DOMAIN", None, raising=False)
+        monkeypatch.setattr(settings, "WEB_APP_URL", origin)
         resp = client.get("/auth/google", follow_redirects=False)
         assert resp.status_code == 503
-        detail = resp.json()["detail"]
-        assert "SESSION_COOKIE_DOMAIN" in detail
-        assert "api.example.test" in detail and "app.example.test" in detail
+        assert "WEB_APP_URL" in resp.json()["detail"]
 
-    def test_a_cookie_domain_covering_neither_host_refuses(
+    @pytest.mark.parametrize(
+        "origin",
+        [
+            "https://app.example.test",
+            "https://app.example.test:8443",
+            "https://[::1]",
+            "https://xn--bcher-kva.example",
+        ],
+    )
+    def test_canonical_web_origin_matches_callback_redirect(
+        self, client, configured, monkeypatch, origin, counter, state_store
+    ):
+        monkeypatch.setattr(settings, "WEB_APP_URL", origin)
+        response = client.get("/auth/google", follow_redirects=False)
+        assert response.status_code == 302
+        assert parse_qs(urlsplit(response.headers["location"]).query)[
+            "redirect_uri"
+        ] == [f"{origin}/auth/google/callback"]
+
+    def test_railway_production_requires_https_even_for_loopback(
         self, client, configured, monkeypatch
     ):
-        """Production's real shape — the API on one registrable domain, the front
-        end on another, so no cookie scope can span them."""
-        monkeypatch.setattr(
-            settings, "SESSION_COOKIE_DOMAIN", "elsewhere.test", raising=False
-        )
-        resp = client.get("/auth/google", follow_redirects=False)
-        assert resp.status_code == 503
-        assert "does not cover both" in resp.json()["detail"]
+        monkeypatch.setattr(settings, "WEB_APP_URL", "http://localhost:3000")
+        monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "production")
+        assert client.get("/auth/google", follow_redirects=False).status_code == 503
 
-    def test_a_covering_cookie_domain_is_let_through(
-        self, client, configured, counter, state_store
-    ):
-        """The positive control. Without it the two refusals above are also
-        satisfied by a gate that refuses everything."""
-        resp = client.get("/auth/google", follow_redirects=False)
-        assert resp.status_code == 302
-        assert urlsplit(resp.headers["location"]).netloc == "accounts.google.com"
-
-    def test_no_front_end_configured_is_not_a_gap(
+    def test_loopback_may_use_http_but_cookies_stay_secure(
         self, client, configured, counter, state_store, monkeypatch
     ):
-        """`WEB_APP_URL` unset is the documented fail-closed reading, not a
-        misconfiguration this gate owns. This gate must not be the thing that
-        takes sign-in down.
-        """
-        monkeypatch.setattr(settings, "WEB_APP_URL", None, raising=False)
-        monkeypatch.setattr(settings, "SESSION_COOKIE_DOMAIN", None, raising=False)
+        monkeypatch.setattr(settings, "WEB_APP_URL", "http://localhost:3000")
         resp = client.get("/auth/google", follow_redirects=False)
         assert resp.status_code == 302
-
-    def test_a_same_origin_deployment_needs_no_cookie_domain(
-        self, client, configured, counter, state_store, monkeypatch
-    ):
-        """Host-only is correct when the API and the front end are one host."""
-        monkeypatch.setattr(settings, "WEB_APP_URL", API, raising=False)
-        monkeypatch.setattr(settings, "SESSION_COOKIE_DOMAIN", None, raising=False)
-        resp = client.get("/auth/google", follow_redirects=False)
-        assert resp.status_code == 302
-
-    def test_the_gate_does_not_consult_the_public_suffix_list(self, monkeypatch):
-        """The stated bound, pinned so it is not mistaken for coverage.
-
-        `up.railway.app` IS a public suffix, so every browser rejects a cookie
-        scoped to it. This gate compares host suffixes only and PASSES that
-        configuration: the test records what the gate does not check, and a
-        PSL-aware gate fails it.
-        """
-        monkeypatch.setattr(
-            settings,
-            "OAUTH_REDIRECT_BASE_URL",
-            "https://a.up.railway.app",
-            raising=False,
-        )
-        monkeypatch.setattr(
-            settings, "WEB_APP_URL", "https://b.up.railway.app", raising=False
-        )
-        monkeypatch.setattr(
-            settings, "SESSION_COOKIE_DOMAIN", "up.railway.app", raising=False
-        )
-        assert session_delivery_gap() is None
-
-    def test_a_leading_dot_on_the_cookie_domain_is_accepted(self, monkeypatch):
-        """`.example.test` and `example.test` are the same scope (RFC 6265 §5.2.3
-        strips the dot); the gate must not read the legacy spelling as a gap."""
-        monkeypatch.setattr(settings, "OAUTH_REDIRECT_BASE_URL", API, raising=False)
-        monkeypatch.setattr(settings, "WEB_APP_URL", FRONT, raising=False)
-        monkeypatch.setattr(
-            settings, "SESSION_COOKIE_DOMAIN", "." + COOKIE_DOMAIN, raising=False
-        )
-        assert session_delivery_gap() is None
+        assert "Secure" in cookie_header(resp, auth.NONCE_COOKIE)
+        assert parse_qs(urlsplit(resp.headers["location"]).query)["redirect_uri"] == [
+            "http://localhost:3000/auth/google/callback"
+        ]
 
 
 WS = "33333333-3333-3333-3333-333333333333"
@@ -910,7 +1011,7 @@ class TestInstagramCallback:
 
     @pytest.fixture
     def instagram(self, configured, counter, monkeypatch):
-        monkeypatch.setattr(settings, "INSTAGRAM_APP_ID", "app-1", raising=False)
+        monkeypatch.setattr(settings, "INSTAGRAM_APP_ID", "4242", raising=False)
         monkeypatch.setattr(settings, "INSTAGRAM_APP_SECRET", "sec", raising=False)
 
     @pytest.fixture
@@ -974,6 +1075,16 @@ class TestInstagramCallback:
             log.append(("store", workspace_id, ig_account_id, token))
             return "cred-new"
 
+        async def record_mapping(session, **kw):
+            log.append(("map", kw["workspace_id"], kw["credential_id"]))
+
+        async def lock(session, **kw):
+            assert kw["workspace_id"] == WS
+
+        monkeypatch.setattr(auth.identity_mappings, "record", record_mapping)
+        monkeypatch.setattr(
+            auth.connect_choice.source_state, "lock_workspace_sources", lock
+        )
         seams = {"log": log, "connect_refusal": None}
 
         async def connect(
@@ -1002,6 +1113,7 @@ class TestInstagramCallback:
                 expires_at=None,
                 ig_user_id="17841400000000001",
                 username="example.brand",
+                app_scoped_id="101",
             )
 
         monkeypatch.setattr(ig_login_oauth, "exchange_code", exchange_code)
@@ -1076,6 +1188,7 @@ class TestInstagramCallback:
             ("gate", WS, USER, "admin"),
             ("connect", WS, None, "17841400000000001", "example.brand"),
             ("store", WS, "acct-adopted", "IGQVJ-long"),
+            ("map", WS, "cred-new"),
         ]
 
     def test_a_closing_workspace_refuses_the_add_by_name(
@@ -1190,6 +1303,7 @@ class TestInstagramCallback:
             ("gate", WS, USER, "admin"),
             ("connect", WS, ACCOUNT, "17841400000000001", "example.brand"),
             ("store", WS, ACCOUNT, "IGQVJ-long"),
+            ("map", WS, "cred-new"),
         ]
 
     @pytest.mark.parametrize("carried,moved,floor", CALLBACK_FLOOR_CASES)
