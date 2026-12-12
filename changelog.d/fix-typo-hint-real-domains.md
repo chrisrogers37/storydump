@@ -1,0 +1,4 @@
+### Fixed
+
+- **The waitlist form's typo hint leaves real mail domains near aol.com, live.com, msn.com and me.com alone (#141).** A domain one keystroke from one of those four, such as aon.com, love.com, msc.com or ge.com, no longer gets "Did you mean …?". For a common name of four letters or fewer the hint now fixes only the ending (aol.con still gets aol.com), so a typo inside one of those names, such as aoll.com, sends as typed. gmail.com, yahoo.com, hotmail.com, outlook.com, icloud.com and proton.me keep their fixes anywhere in the domain.
+- **A Join after a failed send sends the address as typed (#141).** After a send that failed or found the list busy, a Join on an address the hint was shown for brought the suggestion back beside the old message, and it took one more press to send. The form now keeps that address until it is edited or a signup goes through, so the next Join sends it.
