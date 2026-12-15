@@ -250,6 +250,7 @@ BEGIN
      WHERE ((consumed_at IS NOT NULL AND consumed_at < now() - p_state_slack)
         OR expires_at < now() - p_state_slack)
        AND ((provider, purpose) <> ('google', 'signin') OR expires_at <= now())
+       AND (reconnect_target IS NULL OR expires_at <= now())
      LIMIT p_batch);
   GET DIAGNOSTICS c = ROW_COUNT; n := n + c;
   DELETE FROM session_tokens WHERE id IN (

@@ -106,6 +106,7 @@ from src.services.target import (
     sessions,
     signin_mailbox,
     signup_admissions,
+    source_state,
     tenant_resolution,
 )
 from src.services.target.instagram_sources import (
@@ -116,6 +117,7 @@ from src.services.target.oauth_states import (
     STATE_TTL_SECONDS,
     OAuthStateRefused,
     code_verifier_of,
+    connect_state_current,
     consume_state,
     issue_state,
     new_state,
@@ -777,6 +779,13 @@ async def google_drive_callback(
                 str(row["user_id"]),
                 minimum_role=commands.connect_floor(row["purpose"]),
             )
+            await source_state.lock_workspace_sources(
+                session, workspace_id=workspace_id
+            )
+            if not await connect_state_current(
+                session, state=row["state"], workspace_id=workspace_id
+            ):
+                return _fail("state_refused", flow=DRIVE_FLOW)
             # The state's user is the granter (`oauth_credentials.granted_by_user_id`): the presenter
             # check above proved the returning browser is theirs, so the
             # Google account just consented is theirs, and only they browse it.
@@ -882,6 +891,10 @@ async def instagram_login_callback(
                 )
                 is not None
             )
+            if target is not None and not await connect_state_current(
+                session, state=row["state"], workspace_id=workspace_id
+            ):
+                return _fail("state_refused", flow=INSTAGRAM_FLOW)
             account_id, _ = await provisioning.connect_destination(
                 session,
                 workspace_id=workspace_id,

@@ -594,7 +594,9 @@ class TestQueuedWithdrawalReconciliation:
     async def test_queued_withdrawal_never_uses_the_google_door(
         self, world_db, sync_conn, monkeypatch, legacy, provider
     ):
-        from src.services.target import google_oidc
+        from psycopg2.errors import LockNotAvailable
+
+        from src.services.target import credential_removal, google_oidc
 
         chain = seed_workspace_chain(sync_conn, "w5d-meta-removal")
         store = _store_cred if provider == "ig_login" else self._store_gdrive_cred
@@ -604,6 +606,21 @@ class TestQueuedWithdrawalReconciliation:
         async def forbidden(*args, **kwargs):
             pytest.fail("Workspace withdrawal reached Google")
 
+        record = credential_removal.record_manual_withdrawal
+
+        async def check_locked(*args, **kwargs):
+            # A concurrent reconnect cannot replace the grant before its audit.
+            with sync_conn.cursor() as cur, pytest.raises(LockNotAvailable):
+                cur.execute(
+                    "SELECT id FROM oauth_credentials WHERE id=%s FOR UPDATE NOWAIT",
+                    (cid,),
+                )
+            sync_conn.rollback()
+            await record(*args, **kwargs)
+
+        monkeypatch.setattr(
+            credential_removal, "record_manual_withdrawal", check_locked
+        )
         monkeypatch.setattr(google_oidc, "revoke_token", forbidden)
         await _refresh_cycle(world_db, None)
         assert (

@@ -115,10 +115,8 @@ def _new_account(oauth_db) -> str:
 
 def _call(oauth_db, fn):
     async def go():
-        async with oauth_db["engine"].connect() as conn:
-            out = await fn(conn)
-            await conn.commit()
-            return out
+        async with oauth_db["engine"].begin() as conn:
+            return await fn(conn)
 
     return _run(go())
 
@@ -661,6 +659,33 @@ class TestTheDeadTokenSymptomGate_TheOAuthHalf:
 
 
 class TestReapExpiredCoversTheOauthStatesClass:
+    def test_sweeps_preserve_an_in_flight_reconnect_until_expiry(self, oauth_db):
+        state = _call(
+            oauth_db,
+            lambda c: oauth_states.issue_state(
+                c,
+                purpose="reconnect",
+                user_id=oauth_db["user"],
+                workspace_id=oauth_db["ws"],
+                reconnect_target=oauth_db["iga"],
+            ),
+        )
+        _call(oauth_db, lambda c: oauth_states.consume_state(c, state=state))
+        _call(oauth_db, oauth_states.reap_expired_states)
+        _exec(
+            oauth_db,
+            "SELECT fn_auth_plane_sweep(interval '0', interval '1 day', interval '1 day', 500)",
+        )
+        query = "SELECT 1 FROM oauth_states WHERE state = %s"
+        assert _exec(oauth_db, query, (state,), fetch=True)
+        _exec(
+            oauth_db,
+            "UPDATE oauth_states SET expires_at = now() WHERE state = %s",
+            (state,),
+        )
+        _call(oauth_db, oauth_states.reap_expired_states)
+        assert not _exec(oauth_db, query, (state,), fetch=True)
+
     def test_it_reaps_expired_and_consumed_but_LEAVES_live_states(self, oauth_db):
         _exec(oauth_db, "DELETE FROM oauth_states")
         live = _call(

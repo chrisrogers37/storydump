@@ -1085,6 +1085,38 @@ async def test_header_add_landing_on_an_existing_account_keeps_what_it_saved(
         await scene.assert_no_history_read(first.source, jobs)
 
 
+async def test_a_late_reconnect_keeps_the_newer_grant_and_mapping(scene, monkeypatch):
+    first = await scene.add(REF_X, "example_handle_x", history=False)
+    earlier = state_of(await scene.start(first.account, choice=None))
+    exchange = scene.provider.exchange_code
+
+    def current():
+        return one(
+            scene.world,
+            "SELECT m.authorization_id, c.encrypted_payload FROM meta_identity_mappings m"
+            " JOIN oauth_credentials c ON c.id = m.credential_id"
+            " WHERE m.workspace_id = %s AND m.ig_account_id = %s AND m.is_current",
+            scene.ws,
+            first.account,
+        )
+
+    newer = None
+
+    async def overlapping_exchange(*args, **kwargs):
+        nonlocal newer
+        grant = await exchange(*args, **kwargs)
+        monkeypatch.setattr(ig_login_oauth, "exchange_code", exchange)
+        later = state_of(await scene.start(first.account, choice=None))
+        connection_of(await scene.callback(later, REF_X, "example_handle_x"))
+        newer = current()
+        return grant
+
+    monkeypatch.setattr(ig_login_oauth, "exchange_code", overlapping_exchange)
+    landed = await scene.callback(earlier, REF_X, "example_handle_x")
+    assert landed.headers["location"] == error_page("state_refused")
+    assert current() == newer
+
+
 @pytest.mark.parametrize("saved", [True, False], ids=["existing-on", "existing-off"])
 async def test_row_reconnect_keeps_the_saved_choice_and_resets_nothing(scene, saved):
     world, ws = scene.world, scene.ws

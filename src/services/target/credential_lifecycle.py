@@ -157,7 +157,8 @@ async def revoke_workspace_credentials(deps, session, job) -> str:
     """Reconcile already-queued removal jobs without provider calls.
 
     Google revocation applies across the user's grants to the project. The
-    stored ciphertext digest identifies the local grant for audit purposes.
+    Hold the local grant locked from digest validation through the audit
+    commit so a reconnect cannot change which grant the record describes.
     """
     payload = job.get("payload") or {}
     credential_id = str(payload["credential_id"])
@@ -170,49 +171,35 @@ async def revoke_workspace_credentials(deps, session, job) -> str:
                     "SELECT c.provider, c.state, "
                     f"{oauth_states.CIPHERTEXT_DIGEST_SQL} AS digest"
                     " FROM oauth_credentials c WHERE c.id = :cid AND c.workspace_id = :ws"
+                    " FOR UPDATE"
                 ),
                 {"cid": credential_id, "ws": workspace_id},
             )
         ).first()
-    if row is None:
-        return "absent"
-    provider, state, digest = row
-    if payload.get("v") != 2 or not payload.get("digest"):
-        await _audit_revoke_failed(factory, job, provider, "unbound_legacy_grant")
-        logger.warning(
-            "provider withdrawal requires reconciliation for legacy job %s", job["id"]
-        )
-        return "unbound_legacy_grant"
-    if state != "revoked" or digest != payload["digest"]:
-        await _audit_revoke_failed(factory, job, provider, "grant_changed")
-        return "stale"
-    if provider not in (oauth.PROVIDER, google_drive_oauth.PROVIDER):
-        await _audit_revoke_failed(factory, job, provider, "unknown_provider")
-        return "unknown_provider"
-    async with factory() as s:
-        await credential_removal.record_manual_withdrawal(
-            s,
-            workspace_id=workspace_id,
-            credential_id=credential_id,
-            digest=digest,
-            provider=provider,
-        )
-        await s.commit()
-    return "manual_withdrawal_required"
+        if row is None:
+            return "absent"
+        provider, state, digest = row
+        if payload.get("v") != 2 or not payload.get("digest"):
+            reason = "unbound_legacy_grant"
+            logger.warning(
+                "provider withdrawal requires reconciliation for legacy job %s",
+                job["id"],
+            )
+        elif state != "revoked" or digest != payload["digest"]:
+            reason = "grant_changed"
+        elif provider not in (oauth.PROVIDER, google_drive_oauth.PROVIDER):
+            reason = "unknown_provider"
+        else:
+            await credential_removal.record_manual_withdrawal(
+                s,
+                workspace_id=workspace_id,
+                credential_id=credential_id,
+                digest=digest,
+                provider=provider,
+            )
+            await s.commit()
+            return "manual_withdrawal_required"
 
-
-async def _audit_revoke_failed(factory, job, provider: str, reason: str) -> None:
-    """The `revoke_failed` record. Its own transaction,
-    so the record survives whatever the caller does next.
-
-    The commit is what makes that true, and it is this helper's to make:
-    `poller_session_factory` applies the GUCs and yields, so closing the
-    session rolls back, and `audit.record` writes "in the CALLER's
-    transaction" by contract. Without it the row is written and discarded --
-    and this is the only trace of a revoke that failed, on a branch that
-    deliberately lets the job SUCCEED.
-    """
-    async with factory() as s:
         await audit.record(
             s,
             workspace_id=str(job["workspace_id"]),
@@ -229,6 +216,7 @@ async def _audit_revoke_failed(factory, job, provider: str, reason: str) -> None
             cid=str(job["payload"]["credential_id"]),
         )
         await s.commit()
+        return "stale" if reason == "grant_changed" else reason
 
 
 async def refresh_credential(deps, session, job) -> str:

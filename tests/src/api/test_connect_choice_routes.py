@@ -12,6 +12,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -469,6 +470,7 @@ class TestCallbackLanding:
 
         monkeypatch.setattr(rate_counters, "increment", increment)
         monkeypatch.setattr(auth, "consume_state", consume_state)
+        monkeypatch.setattr(auth, "connect_state_current", AsyncMock(return_value=True))
         monkeypatch.setattr(sessions, "resolve", resolve)
         monkeypatch.setattr(ig_login_oauth, "exchange_code", exchange_code)
         monkeypatch.setattr(auth, "unit_of_work", _Uow)

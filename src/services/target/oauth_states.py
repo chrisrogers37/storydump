@@ -22,7 +22,8 @@ break-in.
 independently issued rows never consume one another, so both callbacks could
 land. :func:`retire_live_states` is the one statement that enforces it, and
 :func:`issue_state` runs it in the issuing transaction so that at most one
-live state exists per target at any commit.
+live state exists per target at any commit. A pinned callback rechecks
+its state after provider I/O, under the same workspace lock as issuance.
 
 ## Why :func:`ring` is here
 
@@ -60,8 +61,7 @@ from typing import Any, Optional
 from sqlalchemy import text
 
 from src.exceptions.base import StorydumpError
-from src.services.target import vocabulary
-
+from src.services.target import source_state, vocabulary
 
 #: State token TTL, 15 minutes, every purpose.
 STATE_TTL_SECONDS = 900
@@ -119,7 +119,16 @@ async def retire_live_states(
         raise ValueError(
             "retire_live_states needs a user, a workspace or a reconnect target"
         )
+    # A pinned state can still be in a provider exchange after consumption.
+    # Expire it too, preserving when it was first consumed.
+    retire = "consumed_at = now()"
     where = ["consumed_at IS NULL"]
+    if reconnect_target is not None:
+        retire = (
+            "consumed_at = coalesce(consumed_at, now()), "
+            "expires_at = least(expires_at, clock_timestamp())"
+        )
+        where = ["(consumed_at IS NULL OR expires_at > clock_timestamp())"]
     params: dict[str, Any] = {}
     if provider is not None:
         where.append("provider = :provider")
@@ -137,9 +146,7 @@ async def retire_live_states(
         where.append("reconnect_target = :target")
         params["target"] = str(reconnect_target)
     result = await conn.execute(
-        text(
-            "UPDATE oauth_states SET consumed_at = now() WHERE " + " AND ".join(where)
-        ),
+        text("UPDATE oauth_states SET " + retire + " WHERE " + " AND ".join(where)),
         params,
     )
     return result.rowcount
@@ -188,8 +195,12 @@ async def issue_state(
         # consented with two different Instagram accounts, would let the
         # second callback re-point the row — so a connect retires its
         # predecessors exactly as a reconnect does).
+        await source_state.lock_workspace_sources(conn, workspace_id=str(workspace_id))
         await retire_live_states(
-            conn, provider=provider, reconnect_target=reconnect_target
+            conn,
+            workspace_id=workspace_id,
+            provider=provider,
+            reconnect_target=reconnect_target,
         )
 
     state = new_state()
@@ -222,6 +233,23 @@ async def issue_state(
         },
     )
     return state
+
+
+async def connect_state_current(conn, *, state: str, workspace_id: str) -> bool:
+    """Recheck a consumed, pinned state under the caller's workspace source lock.
+
+    A later start may have superseded this exchange while no transaction was
+    open. The caller keeps the lock through the credential and mapping writes.
+    """
+    result = await conn.execute(
+        text(
+            "SELECT 1 FROM oauth_states WHERE state = :state AND workspace_id = :ws"
+            " AND reconnect_target IS NOT NULL AND consumed_at IS NOT NULL"
+            " AND expires_at > clock_timestamp()"
+        ),
+        {"state": state, "ws": workspace_id},
+    )
+    return result.first() is not None
 
 
 async def consume_state(
@@ -361,14 +389,16 @@ async def reap_expired_states(conn, *, limit: int = 500) -> int:
 
     A consumed Google sign-in may continue with a mailbox challenge after
     the token exchange. Retain it through expiry, including that interval
-    before the challenge is reserved. Other purposes can be reaped on use.
+    before the challenge is reserved. Pinned exchanges need the same lifetime
+    for the post-exchange check.
     """
     result = await conn.execute(
         text(
             "DELETE FROM oauth_states WHERE state IN ("
             "  SELECT state FROM oauth_states"
             "  WHERE expires_at <= now() OR (consumed_at IS NOT NULL"
-            "    AND (provider, purpose) <> ('google', 'signin'))"
+            "    AND (provider, purpose) <> ('google', 'signin')"
+            "    AND reconnect_target IS NULL)"
             "  ORDER BY created_at LIMIT :lim)"
         ),
         {"lim": limit},

@@ -13,6 +13,7 @@ revokes.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -1037,6 +1038,7 @@ class TestInstagramCallback:
             return dict(row)
 
         monkeypatch.setattr(auth, "consume_state", consume_state)
+        monkeypatch.setattr(auth, "connect_state_current", AsyncMock(return_value=True))
         row["seen"] = seen
         return row
 
@@ -1395,6 +1397,7 @@ class TestDriveCallback:
 
     @pytest.fixture
     def drive_row(self, monkeypatch, ring_env):
+        monkeypatch.setattr(auth.source_state, "lock_workspace_sources", AsyncMock())
         ring_env(key=Fernet.generate_key().decode())
         row = {
             "state": "st-drive",
@@ -1414,6 +1417,7 @@ class TestDriveCallback:
             return dict(row)
 
         monkeypatch.setattr(auth, "consume_state", consume_state)
+        monkeypatch.setattr(auth, "connect_state_current", AsyncMock(return_value=True))
         return row
 
     @pytest.fixture

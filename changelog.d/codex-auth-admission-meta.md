@@ -5,4 +5,5 @@
 - **Production waitlist intake requires the site credential.** Accepted signups share an aggregate limit in every environment.
 - **Provider credentials travel over HTTPS within one origin.** Instagram profile lookups carry the credential in the authorization header.
 - **Instagram connections retain their grant identity across refresh, removal and Meta callbacks.** Local removal stops use in that workspace, and the operator can distinguish a pending provider withdrawal.
+- **The latest connection request wins for a specific Instagram destination or workspace Drive grant.** An earlier callback that finishes later cannot replace the newer connection.
 - **Disconnecting Google Drive stops access in that workspace.** A manual withdrawal record shows when the account owner can withdraw provider access, which can affect other workspaces using the same Google account.

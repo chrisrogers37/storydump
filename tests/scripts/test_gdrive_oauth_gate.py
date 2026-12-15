@@ -471,6 +471,46 @@ class TestTheStateRow:
 
 
 class TestTheRoutePairAsSvcIngress:
+    def test_a_late_exchange_cannot_replace_the_newer_drive_grant(
+        self, world, google_configured, monkeypatch
+    ):
+        async def main():
+            async with api_client(world["ingress"]) as (client, _):
+                owner = await sign_in(
+                    client, monkeypatch, sub="drive-overlap", email="drive@example.test"
+                )
+                made = await client.post(
+                    "/api/v1/workspaces",
+                    json={"name": "Drive"},
+                    headers={**owner, "Idempotency-Key": "drive-overlap"},
+                )
+                ws = made.json()["workspace_id"]
+
+                async def connect(code):
+                    started = await client.post(
+                        f"/api/v1/workspaces/{ws}/drive/connect", headers=owner
+                    )
+                    query = urlsplit(started.json()["authorization_url"]).query
+                    state = parse_qs(query)["state"][0]
+                    return await client.get(
+                        f"/auth/google-drive/callback?state={state}&code={code}",
+                        follow_redirects=False,
+                    )
+
+                async def exchange_code(client_, *, code, **kwargs):
+                    if code == "first":
+                        # The second exchange commits while the first is in flight.
+                        later = await connect("second")
+                        assert "connected=gdrive" in later.headers["location"]
+                    return drive_grant(access_token=code)
+
+                monkeypatch.setattr(drive, "exchange_code", exchange_code)
+                earlier = await connect("first")
+                assert earlier.headers["location"] == _error_page("state_refused")
+                assert await _token(world["ingress"], ws) == "second"
+
+        _run(main())
+
     def test_connect_then_callback_writes_the_grant_and_folders_pick_under_it(
         self, world, google_configured, monkeypatch
     ):
