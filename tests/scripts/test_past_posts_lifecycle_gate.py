@@ -208,7 +208,15 @@ def credentialed(sync_conn, name):
     return chain
 
 
-def map_identity(sync_conn, chain, *, authorization_id, authorized_at, subject=SUBJECT):
+def map_identity(
+    sync_conn,
+    chain,
+    *,
+    authorization_id,
+    authorized_at,
+    subject=SUBJECT,
+    verified_at=None,
+):
     """A verified mapping, made current as the OAuth callback makes it."""
     with sync_conn.cursor() as cur:
         cur.execute(
@@ -220,7 +228,7 @@ def map_identity(sync_conn, chain, *, authorization_id, authorized_at, subject=S
             "INSERT INTO meta_identity_mappings (workspace_id, ig_account_id, credential_id,"
             " authorization_id, app_identity, subject_ref, account_ref, method, authorized_at,"
             " verified_at) VALUES (%s, %s, %s, %s, %s, %s, '900000000000001',"
-            " 'oauth_exchange', %s, %s)",
+            " %s, %s, %s)",
             (
                 chain["ws"],
                 chain["iga"],
@@ -228,8 +236,9 @@ def map_identity(sync_conn, chain, *, authorization_id, authorized_at, subject=S
                 authorization_id,
                 APP,
                 subject,
+                "oauth_exchange" if authorized_at else "reconciled_read",
                 authorized_at,
-                authorized_at,
+                verified_at or authorized_at,
             ),
         )
     sync_conn.commit()
@@ -291,6 +300,19 @@ async def store_token(engine, chain, token):
             token=token,
         )
     assert stored == str(chain["credential"])
+
+
+async def read_token(engine, chain):
+    from src.services.target import ig_login_oauth
+
+    async with uow(engine, chain) as conn:
+        cid = str(chain["credential"])
+        captured = await past_posts_lifecycle.capture_credential(
+            conn, workspace_id=str(chain["ws"]), credential_id=cid
+        )
+        return await ig_login_oauth.load_credential(
+            conn, credential_id=cid, captured=captured
+        )
 
 
 async def refresh(engine, chain, door):
@@ -701,13 +723,10 @@ async def times_revoked(engine, chain):
     )
 
 
-async def test_a_deauthorize_reaches_the_account_no_mapping_names_even_when_another_is_mapped(
+async def test_a_deauthorize_changes_only_the_mapped_account_even_if_references_match(
     ingress, origin, sync_conn, monkeypatch
 ):
-    """The fallback lookup is per account, not all or nothing. The subject is
-    mapped in one workspace and merely named by an account's reference in
-    another (no mapping is recorded while the past-posts source is not live): both
-    credentials are revoked, each once, and a bystander is not touched."""
+    """The same reference in another workspace leaves that unmapped grant alone."""
     then = datetime.now(timezone.utc) - timedelta(days=3)
     map_identity(
         sync_conn, origin, authorization_id=str(uuid.uuid4()), authorized_at=then
@@ -724,11 +743,11 @@ async def test_a_deauthorize_reaches_the_account_no_mapping_names_even_when_anot
 
     assert (answered.status_code, answered.json()) == (200, {"status": "ok"})
     assert await credential_state(ingress, origin) == "revoked", "mapped"
-    assert await credential_state(ingress, unmapped) == "revoked", "by reference"
+    assert await credential_state(ingress, unmapped) == "active", "by reference only"
     assert await credential_state(ingress, bystander) == "active"
     assert [
         await times_revoked(ingress, chain) for chain in (origin, unmapped, bystander)
-    ] == [1, 1, 0]
+    ] == [1, 0, 0]
     for chain in (origin, unmapped, bystander):
         assert await account_state(ingress, chain) == "active"
 
@@ -739,7 +758,7 @@ async def test_the_fallback_lookup_leaves_a_mapped_account_to_the_mapping(
     """A mapping is evidence, whatever it decided. The account's authorization
     is newer than the request, so the mapped path left it alone on purpose; its
     reference also names the subject, so a fallback that ignored the mapping
-    would revoke the newer grant. The unmapped account beside it still is."""
+    would revoke the newer grant. The unmapped account beside it is also left alone."""
     now = datetime.now(timezone.utc)
     map_identity(
         sync_conn,
@@ -760,14 +779,15 @@ async def test_the_fallback_lookup_leaves_a_mapped_account_to_the_mapping(
         "the request predates this grant: the mapping decided, the lookup must not"
     )
     assert await times_revoked(ingress, origin) == 0
-    assert await credential_state(ingress, unmapped) == "revoked"
-    assert await times_revoked(ingress, unmapped) == 1
+    assert await credential_state(ingress, unmapped) == "active"
+    assert await times_revoked(ingress, unmapped) == 0
 
 
 @pytest.mark.parametrize(
     "issued,counts",
     [
         ("before_the_reconnect", (0, 0, 1)),
+        ("same_time_as_reconnect", (0, 1, 0)),
         ("inside_the_skew", (0, 1, 0)),
         ("absent", (0, 1, 0)),
         ("after_the_reconnect", (1, 0, 0)),
@@ -781,7 +801,7 @@ async def test_a_newer_or_ambiguous_authorization_is_left_alone(
     evidence while two grants exist, is ambiguous (held). Only a request issued
     after it revokes the current grant, and it fences only the current
     generation."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc).replace(microsecond=0)
     first_at, second_at = now - timedelta(days=10), now - timedelta(days=1)
     first, second = str(uuid.uuid4()), str(uuid.uuid4())
     old = await foundation.ensure(ingress, origin, authorization_at(first_at, first))
@@ -794,6 +814,7 @@ async def test_a_newer_or_ambiguous_authorization_is_left_alone(
     epoch = (await epochs(ingress, origin))[sid]
     issued_at = {
         "before_the_reconnect": int((second_at - timedelta(hours=1)).timestamp()),
+        "same_time_as_reconnect": int(second_at.timestamp()),
         "inside_the_skew": int((second_at + timedelta(seconds=60)).timestamp()),
         "absent": None,
         "after_the_reconnect": int(now.timestamp()),
@@ -818,7 +839,7 @@ async def test_a_newer_or_ambiguous_authorization_is_left_alone(
     assert (await epochs(ingress, origin))[sid] == epoch + (1 if revoked else 0)
 
 
-async def test_an_only_authorization_is_in_scope_without_order_evidence(
+async def test_even_an_only_verified_authorization_is_held_without_order_evidence(
     ingress, origin, sync_conn
 ):
     authorized = str(uuid.uuid4())
@@ -828,8 +849,33 @@ async def test_an_only_authorization_is_in_scope_without_order_evidence(
     outcome = await past_posts_lifecycle.revoke_subject_authorizations(
         ingress, app_identity=APP, subject=SUBJECT, issued_at=None
     )
-    assert (outcome.revoked, outcome.held, outcome.excluded) == (1, 0, 0)
-    assert await lifecycles(ingress, origin) == {source["generation_id"]: "superseded"}
+    assert (outcome.revoked, outcome.held, outcome.excluded) == (0, 1, 0)
+    assert await lifecycles(ingress, origin) == {source["generation_id"]: "active"}
+
+
+@pytest.mark.parametrize(
+    "lag,expected", [(7200, "revoked"), (0, "held"), (-7200, "held")]
+)
+async def test_only_prior_verification_can_date_a_legacy_reconciled_grant(
+    ingress, origin, sync_conn, lag, expected
+):
+    issued = datetime.now(timezone.utc) - timedelta(days=1)
+    map_identity(
+        sync_conn,
+        origin,
+        authorization_id=str(uuid.uuid4()),
+        authorized_at=None,
+        verified_at=issued - timedelta(seconds=lag),
+    )
+    result = await past_posts_lifecycle.revoke_subject_authorizations(
+        ingress, app_identity=APP, subject=SUBJECT, issued_at=int(issued.timestamp())
+    )
+    assert (result.revoked, result.held) == (
+        (1, 0) if expected == "revoked" else (0, 1)
+    )
+    assert await credential_state(ingress, origin) == (
+        "revoked" if expected == "revoked" else "active"
+    )
 
 
 async def test_a_future_issued_at_is_no_evidence(ingress, origin, sync_conn):
@@ -956,8 +1002,6 @@ async def test_a_refresh_rejection_expires_the_exact_generation_and_bumps_once(
 async def test_a_routine_refresh_keeps_its_generation_and_epoch(
     ingress, worker, origin
 ):
-    from src.services.target import ig_login_oauth
-
     await store_token(ingress, origin, "tok-OLD")
     source = await foundation.ensure(worker, origin, foundation.authorization())
     sid = source["source_id"]
@@ -972,13 +1016,32 @@ async def test_a_routine_refresh_keeps_its_generation_and_epoch(
     assert await epochs(worker, origin) == before
     assert await audit_reasons(worker, origin, sid) == audited
     assert await credential_state(worker, origin) == "active"
-    async with uow(worker, origin) as conn:
-        assert (
-            await ig_login_oauth.load_credential(
-                conn, credential_id=str(origin["credential"]), captured=None
-            )
-            == "tok-NEW"
-        )
+    assert await read_token(worker, origin) == "tok-NEW"
+
+
+@pytest.mark.parametrize("during", ["reconnected", "expired", "revoked"])
+async def test_a_late_success_preserves_the_new_credential_or_closed_state(
+    ingress, worker, origin, during
+):
+    await store_token(ingress, origin, "previous-grant")
+
+    async def answer(token):
+        assert token == "previous-grant"
+        if during == "reconnected":
+            await store_token(ingress, origin, "replacement-grant")
+        else:
+            async with uow(ingress, origin) as conn:
+                await conn.execute(
+                    text("UPDATE oauth_credentials SET state=:state WHERE id=:cid"),
+                    {"cid": origin["credential"], "state": during},
+                )
+        return "late-answer", None
+
+    assert await refresh(worker, origin, answer) == "stale"
+    if during == "reconnected":
+        assert await read_token(worker, origin) == "replacement-grant"
+    else:
+        assert await credential_state(worker, origin) == during
 
 
 @pytest.mark.parametrize("held_by", ["past_posts", "mapping"])
@@ -1152,13 +1215,68 @@ async def test_an_undecryptable_credential_reconnected_since_it_was_read_flips_n
         assert await refresh(worker, origin, never_called) == "undecryptable"
     assert await credential_state(worker, origin) == "active"
     assert await account_state(worker, origin) == "active"
-    async with uow(worker, origin) as conn:
-        assert (
-            await ig_login_oauth.load_credential(
-                conn, credential_id=str(origin["credential"]), captured=None
-            )
-            == "tok-NEW"
-        ), "the reconnect is what is stored, and it reads"
+    assert await read_token(worker, origin) == "tok-NEW", (
+        "the reconnect is what is stored, and it reads"
+    )
+
+
+async def test_a_replacement_between_capture_and_load_is_never_sent_to_refresh(
+    worker, origin, monkeypatch
+):
+    await store_token(worker, origin, "same-plaintext")
+    capture = past_posts_lifecycle.capture_credential
+
+    async def replace_after_capture(conn, *, workspace_id, credential_id):
+        captured = await capture(
+            conn, workspace_id=workspace_id, credential_id=credential_id
+        )
+        await store_token(worker, origin, "same-plaintext")
+        return captured
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            past_posts_lifecycle, "capture_credential", replace_after_capture
+        )
+        assert await refresh(worker, origin, never_called) == "stale"
+    assert await read_token(worker, origin) == "same-plaintext"
+    assert await credential_state(worker, origin) == "active"
+    assert await account_state(worker, origin) == "active"
+
+
+@pytest.mark.parametrize(
+    "with_history", [False, True], ids=["publish_only", "with_history"]
+)
+async def test_a_rejection_waiting_on_a_successful_refresh_preserves_the_new_grant(
+    worker, origin, world_db, with_history
+):
+    from src.services.target import ig_login_oauth
+
+    ws, cid = str(origin["ws"]), str(origin["credential"])
+    await store_token(worker, origin, "previous-grant")
+    if with_history:
+        await foundation.ensure(worker, origin, foundation.authorization())
+
+    async with uow(worker, origin) as successful:
+        captured = await past_posts_lifecycle.capture_credential(
+            successful, workspace_id=ws, credential_id=cid
+        )
+        assert await ig_login_oauth.store_refreshed_credential(
+            successful,
+            workspace_id=ws,
+            credential_id=cid,
+            expected_digest=captured.digest,
+            token="current-grant",
+            expires_at=None,
+        )
+        # Another worker sees the old committed token. Its provider rejects
+        # that token before this successful refresh commits its new one.
+        rejection = asyncio.create_task(refresh(worker, origin, rejecting))
+        await until_blocked(world_db)
+        assert prefix_held(world_db, ws)
+    assert await asyncio.wait_for(rejection, timeout=30) == "stale"
+    assert await credential_state(worker, origin) == "active"
+    assert await account_state(worker, origin) == "active"
+    assert await read_token(worker, origin) == "current-grant"
 
 
 async def test_a_refresh_rejection_locks_the_account_before_the_credential(
@@ -1328,8 +1446,6 @@ async def test_publish_rung_survives_routine_refresh(
     the same generation, the same epoch. A publish waiting at any rung climbs on
     from there over the copy and container it already holds: one upload, one
     container, and the one publish its authorization allows each try."""
-    from src.services.target import ig_login_oauth
-
     await store_token(ingress, origin, "tok-OLD")
     story, waiting = await waiting_at(
         rung, engine=worker, chain=origin, sync_conn=sync_conn
@@ -1347,11 +1463,7 @@ async def test_publish_rung_survives_routine_refresh(
     assert await refresh(worker, origin, door) == "refreshed"
     assert await lifecycles(worker, origin) == generations
     assert await epochs(worker, origin) == before
-    async with uow(worker, origin) as conn:
-        loaded = await ig_login_oauth.load_credential(
-            conn, credential_id=str(origin["credential"]), captured=None
-        )
-    assert loaded == "tok-NEW", "the token really was swapped"
+    assert await read_token(worker, origin) == "tok-NEW"
 
     assert await run_ladder(story) == publish_pipeline.POSTED
     done = await ladder_state(story)
@@ -1596,7 +1708,10 @@ async def test_a_revocation_during_a_graph_listing_lands_nothing_and_is_refused_
         if revocation == "deauthorize":
             done.append(
                 await past_posts_lifecycle.revoke_subject_authorizations(
-                    ingress, app_identity=APP, subject=SUBJECT, issued_at=None
+                    ingress,
+                    app_identity=APP,
+                    subject=SUBJECT,
+                    issued_at=int(time.time()),
                 )
             )
         else:
@@ -1727,6 +1842,17 @@ async def test_offboarding_fences_every_past_posts_once_then_the_cascade_takes_t
     assert await lifecycles(worker, origin) == {source["generation_id"]: "superseded"}
     assert await credential_state(worker, origin) == "revoked"
     assert (await epochs(worker, origin))[sid] == epoch + 1
+
+    assert (
+        await fact(
+            worker,
+            origin,
+            "SELECT count(*) FROM audit_events WHERE entity_id=:id"
+            " AND detail->>'event'='manual_withdrawal_required'",
+            id=str(origin["credential"]),
+        )
+        == 1
+    )
 
     second = await asyncio.wait_for(offboard_run(worker, origin), timeout=60)
 

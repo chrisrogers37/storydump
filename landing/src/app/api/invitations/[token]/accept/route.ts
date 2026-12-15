@@ -1,3 +1,4 @@
+import { expiredCookie } from "@/lib/browser-auth";
 import { NextRequest, NextResponse } from "next/server";
 import {
   INVITE_COOKIE,
@@ -53,7 +54,7 @@ export async function POST(
 
   // Spent. Left behind it would bounce the next sign-in back to an invitation
   // that has already been accepted.
-  response.cookies.delete(INVITE_COOKIE);
+  response.cookies.set(INVITE_COOKIE, "", expiredCookie);
 
   // Land them in the workspace they just joined. Guarded because this value
   // becomes a path segment on the next request.

@@ -37,7 +37,7 @@ export const metadata = {
  * teaches the reader to look for the other one.
  *
  * The card cannot be empty, so nothing guards for that: the button is an
- * unconditional link to the API's sign-in endpoint rather than something that
+ * unconditional link to the web sign-in relay rather than something that
  * renders null when this tier cannot see Google's credentials. See
  * GoogleLoginButton for why that question is the API's.
  */

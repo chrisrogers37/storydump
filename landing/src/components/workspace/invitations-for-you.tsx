@@ -26,10 +26,12 @@ import {
 export function InvitationsForYou({
   mine,
   email,
+  needsVerification,
 }: {
   /** Null when they could not be read. */
   mine: MyInvitations | null;
   email: string | null;
+  needsVerification?: boolean;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<Record<string, string>>({});
@@ -41,6 +43,13 @@ export function InvitationsForYou({
     setBusy(null);
   }
 
+  if (needsVerification) {
+    return (
+      <a href="/auth/google?verify=mailbox" className="text-sm underline underline-offset-2">
+        Verify your email to see invitations
+      </a>
+    );
+  }
   return (
     <InvitationsForYouList
       mine={mine}

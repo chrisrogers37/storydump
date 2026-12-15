@@ -25,11 +25,8 @@ function anchor(): { href: string; className: string } {
 }
 
 describe("GoogleLoginButton", () => {
-  it("links to the API's sign-in endpoint, not to a route in this tier", () => {
-    // A path under this app's own origin would mean the BFF runs a second
-    // OIDC flow.
-    expect(anchor().href).toMatch(/\/auth\/google$/);
-    expect(anchor().href).not.toMatch(/\/api\//);
+  it("starts sign-in through this web origin", () => {
+    expect(anchor().href).toBe("/auth/google");
   });
 
   it("renders unconditionally — availability is the API's question", () => {

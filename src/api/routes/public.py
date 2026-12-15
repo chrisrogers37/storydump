@@ -20,10 +20,10 @@ import time
 from typing import Callable, Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
-from starlette.requests import ClientDisconnect
 from fastapi.responses import JSONResponse
 
 from src.api.principal import (
+    bounded_body,
     address_key,
     client_ip,
     parse_json_object,
@@ -39,11 +39,8 @@ router = APIRouter(tags=["public"])
 
 #: Keys the waitlist's pre-auth counter apart from sign-in's.
 WAITLIST_KEY_PREFIX = "waitlist:"
-#: The caller is the landing site's server, so without the site's secret the
-#: counter's key is the site's egress address and its limit is shared by every
-#: visitor the site forwards. It is a ceiling on the table's growth, not a
-#: per-visitor limit, so it sits well above the pre-auth limit's 30: at 30,
-#: one person sending 30 a minute would refuse everyone.
+#: Outside production a development client may use a per-peer allowance.
+#: A verified site request without a visitor address uses this allowance too.
 WAITLIST_LIMIT = 300
 #: With `WAITLIST_SITE_SECRET` set, the site proves it is the caller with the
 #: secret and names the visitor it is forwarding, and each visitor gets a
@@ -55,7 +52,7 @@ WAITLIST_VISITOR_KEY_PREFIX = "waitlist:visitor:"
 #: A visitor's own limit a minute: a person retrying a typo stays well under
 #: it, and a household or office behind one address has room.
 WAITLIST_VISITOR_LIMIT = 10
-#: With the secret matched, every insert the waitlist accepts also spends one
+#: Every accepted signup, including a duplicate address, also spends one
 #: counter shared by all visitors: a ceiling on the table's growth however the
 #: visitor key is gamed (a leaked secret lets a caller name a fresh visitor
 #: each time). Spent only once the insert has gone in, so refused or malformed
@@ -209,17 +206,10 @@ def _full(
 
 
 def _client(request: Request) -> Optional[tuple[str, str, int, bool]]:
-    """Whose slot share and counter this request spends, as ``(key prefix,
-    client, limit, capped)``, where *capped* (the secret matched) says an
-    accepted insert also spends the all-visitors ceiling; None when the API holds the site's secret
-    and the request does not carry it.
-
-    No secret configured: the attributed peer and the shared counter, whatever
-    the headers say, so the API answers alike whether or not the site sends
-    them. Secret matched: the visitor the site names, at their own limit; a
-    missing or malformed visitor address falls back to the peer and the shared
-    counter rather than failing the signup. Every matched request is capped,
-    the fallback too, or leaving out the visitor would skip the ceiling."""
+    """Return the counter prefix, client, limit and whether this is the site's
+    shared fallback for visitors without an address. Refuse an untrusted site.
+    The aggregate accepted-signup limit is independent of this choice.
+    """
     address = client_ip(request)
     expected = settings.waitlist_site_secret
     if not expected:
@@ -230,31 +220,13 @@ def _client(request: Request) -> Optional[tuple[str, str, int, bool]]:
     if visitor is None:
         logger.warning("waitlist: the site sent no usable visitor address")
         return WAITLIST_KEY_PREFIX, address, WAITLIST_LIMIT, True
-    return WAITLIST_VISITOR_KEY_PREFIX, visitor, WAITLIST_VISITOR_LIMIT, True
+    return WAITLIST_VISITOR_KEY_PREFIX, visitor, WAITLIST_VISITOR_LIMIT, False
 
 
 def _refusal(status: int, detail: str, reason: str) -> JSONResponse:
     return JSONResponse(
         status_code=status, content={"detail": detail, "reason": reason}
     )
-
-
-async def _capped_body(request: Request) -> Optional[bytes]:
-    """The body, or None past :data:`WAITLIST_MAX_BODY_BYTES` — judged by
-    `Content-Length` first and by what arrives, so a chunked body is bounded
-    too."""
-    declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > WAITLIST_MAX_BODY_BYTES:
-        return None
-    body = bytearray()
-    try:
-        async for chunk in request.stream():
-            body += chunk
-            if len(body) > WAITLIST_MAX_BODY_BYTES:
-                return None
-    except ClientDisconnect:  # nobody is left to answer; no traceback for it
-        return None
-    return bytes(body)
 
 
 @router.post("/waitlist", status_code=202)
@@ -275,16 +247,18 @@ async def join_waitlist(request: Request, background: BackgroundTasks):
     answer has gone."""
     if "origin" in request.headers or "sec-fetch-site" in request.headers:
         return _refusal(403, "the waitlist takes no browser requests", "browser")
+    if request.app.state.is_production and not settings.waitlist_site_secret:
+        return _refusal(503, "waitlist intake is not configured", "not_configured")
     counted = _client(request)
     if counted is None:
         # Not logged here, where any caller could fill the log: the site logs
         # the refusal's reason when it is the caller.
         return _refusal(403, "the waitlist takes calls from the site only", "not_site")
-    key_prefix, address, limit, capped = counted
+    key_prefix, address, limit, shared_peer = counted
     media_type = request.headers.get("content-type", "").split(";")[0]
     if media_type.strip().lower() != "application/json":
         return _refusal(415, "the body must be application/json", "not_json")
-    raw = await _capped_body(request)
+    raw = await bounded_body(request, WAITLIST_MAX_BODY_BYTES)
     if raw is None:
         return _refusal(413, "the body is too large", "too_large")
     body = parse_json_object(raw)
@@ -310,7 +284,7 @@ async def join_waitlist(request: Request, background: BackgroundTasks):
                 # With the secret matched, the peer's counter is the fallback
                 # every visitor without an address shares. Without it, it is
                 # one caller's own, and stays the plain 429.
-                if not (capped and key_prefix == WAITLIST_KEY_PREFIX):
+                if not shared_peer:
                     raise
                 return _full(request, background, NO_VISITOR, limit)
             if body is None:
@@ -324,15 +298,14 @@ async def join_waitlist(request: Request, background: BackgroundTasks):
                     joined = await waitlist.join(
                         conn, body.get("email"), waitlist.campaign(body)
                     )
-                    if capped:
-                        await preauth_guard(
-                            conn,
-                            request,
-                            detail=TOO_MANY,
-                            key_prefix="",
-                            limit=WAITLIST_ACCEPTED_LIMIT,
-                            client=WAITLIST_ACCEPTED_KEY,
-                        )
+                    await preauth_guard(
+                        conn,
+                        request,
+                        detail=TOO_MANY,
+                        key_prefix="",
+                        limit=WAITLIST_ACCEPTED_LIMIT,
+                        client=WAITLIST_ACCEPTED_KEY,
+                    )
             except waitlist.InvalidWaitlistEmail:
                 return _refusal(400, "not a valid email address", "invalid_email")
             except HTTPException:  # only the ceiling raises here

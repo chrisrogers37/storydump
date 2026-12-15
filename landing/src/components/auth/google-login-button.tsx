@@ -1,40 +1,12 @@
-import { TARGET_API_URL } from "@/lib/target-api";
 import { buttonVariants } from "@/components/ui/button";
 
 /** The Google sign-in button's look, which the claim page's form button wears too. */
 export const googleButtonClass = buttonVariants({ variant: "outline", size: "lg", className: "w-full" });
 
-/**
- * Sign in with Google.
- *
- * ── It is a LINK to the API, not a flow this tier runs ─────────────────────
- *
- * The API implements the whole OIDC exchange, and this tier does not: minting
- * a session means writing a `session_tokens` row, and this tier holds no
- * database connection. The API's own reasoning is the one that settles it —
- * "no secret anywhere that could mint a session for an arbitrary user — the
- * reason this lives here and not on the front end."
- *
- * So the button is one anchor to `GET /auth/google`, which redirects to
- * Google, verifies, sets the session cookie, and sends the browser back to
- * /welcome.
- *
- * ── Why there is no availability check ─────────────────────────────────────
- *
- * Whether sign-in is available — client id, secret, and an origin Google will
- * redirect back to — belongs entirely to the API: it holds the credentials,
- * and this tier cannot see them. Asking here would mean keeping a second copy
- * of the API's configuration, which is a fork that goes stale silently and
- * answers confidently while it does.
- *
- * A misconfigured API therefore surfaces as the API's own error rather than as
- * a missing button. That is a deliberate trade: a button that fails loudly at
- * the owner of the problem beats a button that vanishes for a reason this tier
- * inferred.
- */
+/** The web relay carries the browser through the API-owned OAuth flow. */
 export function GoogleLoginButton() {
   return (
-    <a href={`${TARGET_API_URL}/auth/google`} className={googleButtonClass}>
+    <a href="/auth/google" className={googleButtonClass}>
       <GoogleMark />
       Continue with Google
     </a>

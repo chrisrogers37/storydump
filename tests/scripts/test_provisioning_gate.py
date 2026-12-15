@@ -1093,7 +1093,7 @@ class TestRemovingADestination:
     live intents — and what it must not: the row itself, which the connect
     that brings the account back needs."""
 
-    def _credential(self, world, account_id: str) -> str:
+    def _credential(self, world, account_id: str, *, tenant="a") -> str:
         """An `ig_login` credential row for *account_id*, written by hand — the
         gate tests the state flip, not the token round trip (that is
         `test_l6_ig_login_oauth.py`'s)."""
@@ -1106,13 +1106,31 @@ class TestRemovingADestination:
                     "INSERT INTO oauth_credentials"
                     " (workspace_id, ig_account_id, provider, encrypted_payload, state)"
                     " VALUES (%s, %s, 'ig_login', 'ciphertext', 'active') RETURNING id",
-                    (str(world["a"]["ws"]), account_id),
+                    (str(world[tenant]["ws"]), account_id),
                 )
                 cred_id = cur.fetchone()[0]
             conn.commit()
             return str(cred_id)
         finally:
             conn.close()
+
+    def test_a_shared_instagram_account_stays_connected_to_the_other_workspace(
+        self, world
+    ):
+        ref = _ref("shared")
+        first, _ = destination(world, ref=ref)
+        second, _ = destination(world, ref=ref, ids=world["b"])
+        self._credential(world, first)
+        other = self._credential(world, second, tenant="b")
+        assert disable(world, account_id=first)["manual_meta_withdrawal_required"]
+        assert _owner(
+            world, "SELECT state FROM oauth_credentials WHERE id=%s", (other,)
+        ) == ("active",)
+        assert _owner(
+            world,
+            "SELECT count(*) FROM jobs WHERE workspace_id=%s AND kind='revoke_workspace_credentials'",
+            (world["a"]["ws"],),
+        ) == (0,)
 
     def test_the_destination_leaves_the_clock_and_the_list_and_its_credential_is_revoked(
         self, world
@@ -1124,6 +1142,7 @@ class TestRemovingADestination:
         effects = disable(world, account_id=account_id)
         assert effects == {
             "credential_revoked": True,
+            "manual_meta_withdrawal_required": True,
             "intents_flagged": 0,
             "states_retired": 0,
         }
@@ -1136,6 +1155,12 @@ class TestRemovingADestination:
             (account_id, cred_id),
         )
         assert row == ("disabled", "revoked")
+        assert _owner(
+            world,
+            "SELECT count(*) FROM audit_events WHERE entity_id=%s"
+            " AND detail->>'event'='manual_withdrawal_required'",
+            (cred_id,),
+        ) == (1,)
         # Out of the clock's scan: due, and still nothing minted for it.
         tick(world)
         minted = _owner(

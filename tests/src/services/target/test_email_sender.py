@@ -277,6 +277,11 @@ class _Seams:
             seams.events.append("debit")
             return seams.budget
 
+        async def recipient_is_current(session, *, key, address):
+            assert key == "email:nudge:account" and address == TO
+            seams.events.append("check_recipient")
+            return True
+
         async def reschedule_job(session, job_id, lease_token, **kw):
             seams.events.append("defer")
 
@@ -289,6 +294,9 @@ class _Seams:
         monkeypatch.setattr(email_sender, "render", render_)
         monkeypatch.setattr(email_sender, "system_session", system_session)
         monkeypatch.setattr(email_sender, "debit_budget", debit_budget)
+        monkeypatch.setattr(
+            email_sender.activation_nudge, "recipient_is_current", recipient_is_current
+        )
         monkeypatch.setattr(jobs, "reschedule_job", reschedule_job)
         monkeypatch.setattr(signup_admissions, "store_link", store_link)
 
@@ -389,10 +397,18 @@ class TestTheAdmissionBranch:
     ):
         seams = _Seams(monkeypatch)
         job = _job("activation_nudge", {"step": "approval", "link": "https://x/q"})
+        job["serialization_key"] = "email:nudge:account"
 
         assert await _execute(seams, job) == "prov-7"
 
-        assert seams.events == ["render", "open", "debit", "close", "send"]
+        assert seams.events == [
+            "render",
+            "open",
+            "check_recipient",
+            "debit",
+            "close",
+            "send",
+        ]
 
     async def test_no_log_line_or_refusal_carries_the_address_or_the_token(
         self, monkeypatch, caplog

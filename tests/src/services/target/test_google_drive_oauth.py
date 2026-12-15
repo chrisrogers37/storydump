@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -66,11 +67,16 @@ class TestIssueConnectState:
         monkeypatch.setattr(
             oauth_states, "new_code_verifier", lambda: APPENDIX_B_VERIFIER
         )
+        lock = AsyncMock()
+        monkeypatch.setattr(oauth_states.source_state, "lock_workspace_sources", lock)
         conn = _Conn()
         state, challenge = await drive.issue_connect_state(
             conn, purpose="connect", user_id="u-1", workspace_id="ws-1"
         )
-        sql, params = conn.statements[-1]
+        lock.assert_awaited_once_with(conn, workspace_id="ws-1")
+        (retire, selectors), (sql, params) = conn.statements
+        assert "UPDATE oauth_states" in retire
+        assert selectors == {"provider": drive.PROVIDER, "ws": "ws-1", "target": "ws-1"}
         assert sql.startswith("INSERT INTO oauth_states") and params["state"] == state
         assert (params["provider"], params["target"]) == (drive.PROVIDER, "ws-1")
         assert challenge == APPENDIX_B_CHALLENGE

@@ -11,12 +11,10 @@ and what the tenant-free door finds as the API's own login with no tenant:
   current, joined to the generation on the SAME authorization id and time; a
   reconnect lands a new one and the previous falls;
 * an exchange that proved no app-scoped id refuses the whole landing;
-* where the past-posts source is not live nothing is recorded;
+* publish-only grants also record a verified mapping, without a history generation;
 * the door finds the mapping by (app, the person's id) and by nothing else: not
   by the account's own id, and not under another app;
-* deauthorize runs the account-reference lookup where no mapping names the
-  subject, and only the past-posts-aware revocation where one does (nothing is
-  revoked twice).
+* account-reference matches can only flag unresolved cases for review.
 """
 
 from __future__ import annotations
@@ -188,7 +186,7 @@ async def test_an_exchange_that_proved_no_app_scoped_id_refuses_the_whole_landin
     state = state_of(await scene.start(choice=choice(True, 1)))
     failed = await scene.callback(state, REF_NEW, "example_handle_new", app_scoped=None)
     assert failed.status_code == 302, failed.text
-    assert failed.headers["location"] == error_page("history_setup_failed")
+    assert failed.headers["location"] == error_page("exchange_failed")
     assert scene.landing() == before
     assert mappings(world, ws) == []
 
@@ -202,7 +200,7 @@ async def test_an_exchange_that_proved_no_app_scoped_id_refuses_the_whole_landin
     [(None, True), (LIVE, False)],
     ids=["no-capability", "capability-but-unconverted-mix"],
 )
-async def test_where_the_past_posts_is_not_live_no_mapping_is_recorded(
+async def test_connections_without_a_past_posts_source_still_record_the_mapping(
     world,
     google_configured,
     instagram_configured,
@@ -211,9 +209,7 @@ async def test_where_the_past_posts_is_not_live_no_mapping_is_recorded(
     capability,
     converted,
 ):
-    """Production changes nothing before activation. The exchange proved an
-    id, but the callback lands only the destination and its credential: not
-    one mapping row is written."""
+    """A credential carries its own evidence, independently of the history choice."""
     async with Scene.open(
         world, monkeypatch, tmp_path, capability=capability, converted=converted
     ) as scene:
@@ -224,7 +220,7 @@ async def test_where_the_past_posts_is_not_live_no_mapping_is_recorded(
         assert [a["provider_account_ref"] for a in after["accounts"]] == [REF_NEW]
         assert [c["state"] for c in after["credentials"]] == ["active"]
         assert after["sources"] == [] and after["generations"] == 0
-        assert count(world, "meta_identity_mappings", scene.ws) == 0
+        assert count(world, "meta_identity_mappings", scene.ws) == 1
 
 
 async def test_the_door_finds_the_person_by_their_app_scoped_id_under_their_app_only(
@@ -295,23 +291,22 @@ def credential_state(world, ws):
     )["state"]
 
 
-async def test_deauthorize_with_no_mapping_runs_the_account_reference_lookup(
+async def test_a_reference_matching_only_the_account_leaves_its_grant_active(
     world, google_configured, instagram_configured, monkeypatch, tmp_path
 ):
-    """While the past-posts source is not live the callback records no mapping, so the
-    subject is matched by the account's own id and its credential revoked."""
+    """The signed subject matches the account ref and differs from its verified subject."""
     async with Scene.open(
         world, monkeypatch, tmp_path, capability=None, converted=True
     ) as scene:
         state = state_of(await scene.start())
         landed = await scene.callback(state, REF_LEGACY_DEAUTH, "example_handle_legacy")
         assert landed.status_code == 302, landed.text
-        assert count(world, "meta_identity_mappings", scene.ws) == 0
+        assert count(world, "meta_identity_mappings", scene.ws) == 1
         assert credential_state(world, scene.ws) == "active"
 
         answered = await deauthorize(scene, REF_LEGACY_DEAUTH)
         assert (answered.status_code, answered.json()) == (200, {"status": "ok"})
-        assert credential_state(world, scene.ws) == "revoked"
+        assert credential_state(world, scene.ws) == "active"
         # A disconnect deletes and disables nothing.
         assert scene.landing()["accounts"][0]["state"] == "active"
         # And a second one is the completed no-op Meta is promised.
@@ -325,7 +320,7 @@ async def test_deauthorize_with_a_mapping_never_also_runs_the_legacy_lookup(scen
     request predates the grant, so the ordering rule leaves the grant alone, and
     because a mapping names the subject the legacy lookup must not run behind
     it: the credential stays. The control removes the mapping, and the same
-    request then revokes through the legacy lookup, which proves it matched."""
+    request also leaves the credential alone."""
     world, ws = scene.world, scene.ws
     shown = (await scene.preview()).json()
     state = state_of(
@@ -346,8 +341,7 @@ async def test_deauthorize_with_a_mapping_never_also_runs_the_legacy_lookup(scen
     assert credential_state(world, ws) == "active"
     assert scene.landing() == before, "a newer grant is left entirely alone"
 
-    # The control: with no mapping the very same request runs the
-    # account-reference lookup.
+    # The control: with no mapping the very same request remains unresolved.
     from tests.scripts.conftest import execute
 
     execute(
@@ -358,4 +352,4 @@ async def test_deauthorize_with_a_mapping_never_also_runs_the_legacy_lookup(scen
     )
     assert door(world, APP, REF_MAPPED_DEAUTH) == []
     await deauthorize(scene, REF_MAPPED_DEAUTH, issued_at=an_hour_before_the_grant)
-    assert credential_state(world, ws) == "revoked"
+    assert credential_state(world, ws) == "active"

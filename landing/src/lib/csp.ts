@@ -18,7 +18,6 @@
  */
 
 import { POSTHOG_HOST } from "./posthog-host";
-import { TARGET_API_URL } from "./target-api-url";
 
 /** Every directive but `script-src`, the same in both policies. */
 const SHARED = [
@@ -33,12 +32,8 @@ const SHARED = [
   `connect-src 'self' ${POSTHOG_HOST}`,
   "object-src 'none'",
   "base-uri 'self'",
-  // A form may send the browser to this tier, the API and Google's sign-in.
-  // The claim page's form posts to the API (`POST /auth/google/claim`), which
-  // answers with a 303 to Google, and Chrome holds every redirect of a form's
-  // submission to this list too. The API's origin comes from `TARGET_API_URL`,
-  // so the static policy, which `next.config.ts` builds, takes the build's.
-  `form-action 'self' ${new URL(TARGET_API_URL).origin} https://accounts.google.com`,
+  // The claim form posts here and redirects to Google's sign-in.
+  "form-action 'self' https://accounts.google.com",
   "frame-ancestors 'none'",
 ];
 

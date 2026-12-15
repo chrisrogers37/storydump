@@ -103,20 +103,27 @@ def parse_choice(body: Any) -> Optional[PastPostsChoice]:
     )
 
 
-async def live_revision(executor, *, workspace_id: str, capability) -> Optional[int]:
+async def live_revision(
+    executor, *, workspace_id: str, capability, connecting: bool = False
+) -> Optional[int]:
     """The mix revision a history choice is checked against, or None where the
-    past-posts source is not live here: no capability injected (the default, where this
-    issues no statement) or a mix not yet converted.
+    past-posts source is not live here. A preview without an active capability
+    needs no lock. A connecting callback also writes verified identity evidence
+    and takes the prefix even when it will create no history source.
 
     With a capability the canonical source prefix is taken first
     (`source_state.lock_workspace_sources`), so the revision and what the
     caller reads next are one view, and a callback that goes on to lock its
     destination and credential rows takes them after the prefix, in the order
     every source writer keeps."""
-    if not is_activated(capability):
-        return None
+    active = is_activated(capability)
     ws = str(workspace_id)
-    await source_state.lock_workspace_sources(executor, workspace_id=ws)
+    if connecting or active:
+        # Mapping writes and callback classification share this lock even in a
+        # workspace without a past-posts source.
+        await source_state.lock_workspace_sources(executor, workspace_id=ws)
+    if not active:
+        return None
     saved = await versioned_mix.state(executor, ws)
     return int(saved["source_mix_revision"]) if versioned_mix.converted(saved) else None
 

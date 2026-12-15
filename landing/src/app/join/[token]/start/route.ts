@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { INVITE_COOKIE, INVITE_MAX_AGE_SECONDS } from "@/lib/session";
-import { TARGET_API_URL } from "@/lib/target-api";
 
 /**
  * GET /join/[token]/start — sign in, and come back here afterwards.
@@ -21,15 +20,12 @@ export async function GET(
 ) {
   const { token } = await context.params;
 
-  // The API owns sign-in, so this hands off to it rather than to a route here.
-  // The invite cookie is set on THIS origin first and survives the round trip,
-  // because the API sends the browser back to /welcome on the same origin.
-  const response = NextResponse.redirect(`${TARGET_API_URL}/auth/google`);
+  const response = NextResponse.redirect(new URL("/auth/google", request.url));
 
   if (token && token.length <= 256) {
     response.cookies.set(INVITE_COOKIE, token, {
       httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
+      secure: true,
       sameSite: "lax",
       path: "/",
       maxAge: INVITE_MAX_AGE_SECONDS,

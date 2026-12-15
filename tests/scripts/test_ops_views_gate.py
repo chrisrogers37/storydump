@@ -313,9 +313,7 @@ def seeded(world):
             for name, value in (
                 ("GOOGLE_CLIENT_ID", api_conftest.CLIENT_ID),
                 ("GOOGLE_CLIENT_SECRET", "sec"),
-                ("OAUTH_REDIRECT_BASE_URL", api_conftest.API),
                 ("WEB_APP_URL", api_conftest.FRONT),
-                ("SESSION_COOKIE_DOMAIN", api_conftest.COOKIE_DOMAIN),
             ):
                 mp.setattr(api_conftest.settings, name, value, raising=False)
             try:

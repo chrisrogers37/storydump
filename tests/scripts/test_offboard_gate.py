@@ -432,7 +432,7 @@ class TestTheWorkflow:
             )[0]
             == "cloudinary/abc"
         ), "the ref stays: leg 1 froze the row, and it dies with the cascade anyway"
-        # Leg 2: the provider call is a job, not an inline call.
+        # Leg 2: local withdrawal records the provider obligation without queuing a call.
         assert (
             _one(
                 off_db,
@@ -440,8 +440,15 @@ class TestTheWorkflow:
                 "   AND workspace_id = %s",
                 (ws["ws"],),
             )[0]
-            == 1
+            == 0
         )
+        assert _one(
+            off_db,
+            "SELECT count(*) FROM audit_events WHERE entity_id = %s"
+            " AND detail->>'event' = 'manual_withdrawal_required'"
+            " AND detail->>'provider' = 'gdrive'",
+            (credential,),
+        ) == (1,)
         successor = _one(
             off_db,
             "SELECT run_at = (SELECT offboarding_at + interval '3600 seconds'"

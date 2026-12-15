@@ -11,6 +11,8 @@ door kept the identity; the door's answers are `test_identity_unlink_gate.py`'s.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 import pytest
 
 from src.services.target import identity
@@ -22,6 +24,10 @@ class _Scripted:
 
     def __init__(self, *results):
         self.results, self.statements = list(results), []
+
+    @asynccontextmanager
+    async def begin_nested(self):
+        yield
 
     async def execute(self, statement, params=None):
         self.statements.append((str(statement), params))
@@ -60,7 +66,7 @@ def _new_user_script(*, admitted=None):
 
 class TestTheSignupGate:
     async def test_a_returning_subject_signs_in_without_asking_the_door(self):
-        ex = _Scripted(LOCK, ("user-1", "p@example.com"), None)
+        ex = _Scripted(LOCK, ("user-1", "p@example.com"), None, None)
 
         user = await identity.upsert_google_identity(
             ex, sub="sub-1", email="p@example.com", display_name="P"

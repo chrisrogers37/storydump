@@ -75,10 +75,9 @@ chats (`reauth_prompt`, `src/services/target/credential_lifecycle.py`).
    `https://developers.facebook.com/apps/<APP_ID>/instagram-business/API-Setup/`)
 2. Under step 3, **Set up Instagram business login → Business login settings → OAuth redirect URIs**, add:
    ```
-   https://api.storydump.app/auth/instagram-login/callback
+   https://storydump.app/auth/instagram-login/callback
    ```
-   The value is `OAUTH_REDIRECT_BASE_URL` + `/auth/instagram-login/callback` — whatever host the API
-   serves from (`src/api/instagram_client.py`, joined in `src/api/oauth_client.py`). A list
+   The value is `WEB_APP_URL` + `/auth/instagram-login/callback` on the canonical web host (`src/api/instagram_client.py`, joined in `src/api/oauth_client.py`). A list
    that holds only another host produces Meta's *"Invalid redirect_uri"*.
 3. Click **Save Changes** — no redeploy is needed; Meta checks the list on every authorize request
 
@@ -88,7 +87,7 @@ chats (`reauth_prompt`, `src/services/target/credential_lifecycle.py`).
 
 ## Step 4: Set Railway Environment Variables
 
-Set these on the **API** service, `storydump`. The worker reads none of them: the
+Set these on the **API** service, `storydump`. The
 code exchange and Meta's callbacks both run on the API, and the worker's refresh
 sends the token alone (`refresh_params`, `ig_login_oauth.py`).
 
@@ -96,23 +95,19 @@ sends the token alone (`refresh_params`, `ig_login_oauth.py`).
 |----------|-------|-------------------|
 | `INSTAGRAM_APP_ID` | Your Meta App ID | App Dashboard → top of page |
 | `INSTAGRAM_APP_SECRET` | Your Meta App Secret | App Settings → Basic → App Secret |
-| `OAUTH_REDIRECT_BASE_URL` | `https://api.storydump.app` — no trailing slash or period | the API's public host |
+| `WEB_APP_URL` | `https://storydump.app` | the canonical web origin |
 
 Those three are everything the connect route reads
 (`src.api.instagram_client.configured`). With any of them unset it answers
 `503 instagram oauth not configured: set <the missing names>`
 (`src.api.oauth_client.configured`) — the flow never half-works.
 
-Two more are read on the way:
+The stored credential also requires encryption:
 
 - `ENCRYPTION_KEY` (or `ENCRYPTION_KEYS`, newest first) — the Fernet key the
   token is encrypted with (`ring`, `ig_login_oauth.py`). Set it on the
   worker too: the refresh and the publish decrypt with it
   (`credential_lifecycle.ig_refresh`, `ig_credentials.token_for_account`).
-- `WEB_APP_URL` — where the finished flow, and a failed one, lands. Without it
-  success redirects to `/` on the API and a failure answers JSON 400
-  (`_landing` and `_fail`, `src/api/routes/auth.py`).
-
 `FACEBOOK_APP_SECRET` is **not** part of this flow. It survives as one setting
 because Meta's signed policy callbacks (`POST /webhooks/meta/deauthorize`,
 `POST /webhooks/meta/data-deletion`) verify against `INSTAGRAM_APP_SECRET`
@@ -167,8 +162,8 @@ A failed callback lands on the web's `/auth/error?reason=<reason>&flow=instagram
 
 | Problem | Cause | Fix |
 |---------|-------|-----|
-| Connect fails, and the API answers `503 instagram oauth not configured: set …` | One of `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, `OAUTH_REDIRECT_BASE_URL` is unset on the API | Set the variables the message names (Step 4) |
-| "Invalid redirect_uri" from Meta | The URI the API sends is not in the app's OAuth redirect URI list | Add the exact value `https://api.storydump.app/auth/instagram-login/callback` (Step 3); the host must be the API's current one |
+| Connect fails, and the API answers `503 instagram oauth not configured: set …` | One of `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, `WEB_APP_URL` is unset on the API | Set the variables the message names (Step 4) |
+| "Invalid redirect_uri" from Meta | The URI the API sends is not in the app's OAuth redirect URI list | Add the exact value `https://storydump.app/auth/instagram-login/callback` (Step 3); the host must match the web login page |
 | `reason=denied` | The person, or Instagram, declined on the consent screen | Start again |
 | `reason=missing_params` | Instagram returned without a `state` or a `code` — a hand-edited or truncated return URL (`src/api/routes/auth.py`) | Press Connect again |
 | `reason=state_refused` | The state is unknown, already used, or older than 15 minutes (`STATE_TTL_SECONDS`, `ig_login_oauth.py`); or the returning browser is not signed in as the user who pressed Connect; or that user is no longer an admin | Press Connect again, in the browser you are signed in with, and finish within 15 minutes |
@@ -203,7 +198,7 @@ Access** on the two scopes this flow requests
 | Scopes | `instagram_business_basic`, `instagram_business_content_publish` |
 | Facebook Page required | **No** |
 | Account discovery | Direct — `user_id` and `username` from the profile read |
-| Variables | `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, `OAUTH_REDIRECT_BASE_URL` |
+| Variables | `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, `WEB_APP_URL` |
 | Start routes | `POST /api/v1/workspaces/{ws}/accounts/connect`, `POST /api/v1/workspaces/{ws}/accounts/{account_id}/connect` |
 | Callback route | `GET /auth/instagram-login/callback` |
 | State | a row in `oauth_states`, one-shot, 15 minutes; a newer state for the same account retires the older one |

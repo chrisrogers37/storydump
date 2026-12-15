@@ -7,7 +7,7 @@ story, idle for the stall window, and never nudged. ONE conditional UPDATE
 then sets `users.activation_nudge_at` for them and returns their addresses,
 and a `send_email` job is enqueued for each, in the same transaction. The
 UPDATE's predicate repeats the door's (still never nudged, still active, still
-has an email), so two sweeps that overlap nudge a person once, and a person
+has current mailbox proof), so two sweeps that overlap nudge a person once, and a person
 the door listed who no longer qualifies is dropped, never stamped: the
 `alert_stranded_sources` shape (`media_sync.py`).
 
@@ -32,8 +32,9 @@ which is why the daily cap starts small (`WorkerConfig.activation_nudge_limit`,
 from __future__ import annotations
 
 import logging
+from uuid import UUID
 
-from src.services.target import jobs, readers
+from src.services.target import identity, jobs, readers
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,27 @@ STEPS = {
 }
 
 TEMPLATE = "activation_nudge"
+KEY_PREFIX = "email:nudge:"
+
+
+async def recipient_is_current(session, *, key: object, address: str) -> bool:
+    """Check the queued recipient against the account named by its job key."""
+    if not isinstance(key, str) or not key.startswith(KEY_PREFIX):
+        return False
+    try:
+        user_id = UUID(key.removeprefix(KEY_PREFIX))
+    except ValueError:
+        return False
+    return (
+        await readers.row(
+            session,
+            "SELECT 1 FROM users WHERE id = :user_id AND state = 'active'"
+            f" AND primary_email = :address AND {identity.EMAIL_VERIFIED_SQL}",
+            user_id=user_id,
+            address=address,
+        )
+        is not None
+    )
 
 
 async def sweep_stalled(
@@ -91,7 +113,7 @@ async def sweep_stalled(
             " WHERE id = ANY(CAST(:ids AS uuid[]))"
             "   AND activation_nudge_at IS NULL"
             "   AND state = 'active'"
-            "   AND primary_email IS NOT NULL"
+            f"   AND {identity.EMAIL_VERIFIED_SQL}"
             " RETURNING id, primary_email",
             ids=list(steps),
         )
@@ -106,7 +128,7 @@ async def sweep_stalled(
             kind="send_email",
             # NULL, by constraint: `send_email` is a system kind.
             workspace_id=None,
-            serialization_key=f"email:nudge:{user_id}",
+            serialization_key=f"{KEY_PREFIX}{user_id}",
             payload={
                 "v": 1,
                 "to": email,

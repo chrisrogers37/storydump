@@ -4,9 +4,8 @@ The out-of-band channel for a **web-born** workspace. Notifications route to
 the workspace's bindings (#1092): `push_bindings` selects `channel_bindings`
 rows, and a workspace that has never bound a Telegram group has none — so
 every notification we produce for it lands nowhere. Email is the other
-channel, and the address already exists — `users.primary_email` is filled
-from the **verified** Google claim at every sign-in, so we hold a deliverable
-address for every account that has ever signed in.
+channel. The activation nudge uses an account's address only while it has
+current mailbox proof.
 
 (`bindings.bind` writes that table, reached from the `/start` door's `bind-`
 lane (#1172): a binding is an explicit act a web-born workspace need never
@@ -109,6 +108,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.exceptions.base import RefusalError
 from src.services.target import (
+    activation_nudge,
     egress,
     jobs,
     rate_counters,
@@ -120,6 +120,8 @@ from src.services.target.unit_of_work import apply_gucs, transaction_discipline
 from src.utils.datetime_utils import utcnow
 
 logger = logging.getLogger(__name__)
+
+SKIPPED_STALE_RECIPIENT = "skipped_stale_recipient"
 
 #: The default provider. One host, declared here rather
 #: than in the shared allowlist — see the module docstring.
@@ -274,7 +276,7 @@ def _admission(params: Mapping[str, Any]) -> tuple[str, str]:
         "Your spot on Storydump is ready.\n\n"
         f"Claim it here:\n{claim_url}\n\n"
         "Continue with any Google account. The one you choose becomes your"
-        " Storydump sign-in. The link works once, and signing in with Google"
+        " Storydump sign-in. The link works once within seven days, and signing in with Google"
         f" as {address} works without it.\n\n"
         "If you weren't expecting this, you can ignore this message — "
         "nothing happens unless you sign in.\n",
@@ -425,9 +427,10 @@ async def debit_budget(
 ) -> Optional[str]:
     """Spend one email from the day's budget, or name the ceiling that refused.
 
-    The provider-wide ceiling always (`email_global`, key ``''``); first, when
-    *person_key* is given, that person's own day under the same scope, at
-    *person_limit*. Returns None when spent, else ``person_limit`` or
+    The provider-wide ceiling always applies (`email_global`, key ``''``).
+    When *person_key* is given, its allowance is checked first. Invitations
+    key this by person, and mailbox verification uses a shared key for its
+    portion of the provider quota. Returns None when spent, else ``person_limit`` or
     ``daily_limit`` (`vocabulary.EMAIL_BUDGET_REASONS`).
 
     No undo: a refused hit spends nothing (`rate_counters.increment`), and the
@@ -467,7 +470,8 @@ async def execute_send_email(
     engine,
     now=utcnow,
 ) -> Optional[str]:
-    """Drain one `send_email` job. Returns the provider ref, or None if deferred.
+    """Drain one `send_email` job. Returns the provider ref, None for a deferral,
+    or `SKIPPED_STALE_RECIPIENT` if a queued nudge no longer has a verified recipient.
 
     Takes **no session**. Every database touch here opens its own transaction
     off *engine* and commits it, because the provider call cannot
@@ -509,6 +513,17 @@ async def execute_send_email(
     subject, body = render(template, params)
 
     async with system_session(engine) as budget_session:
+        if (
+            template == activation_nudge.TEMPLATE
+            and not await activation_nudge.recipient_is_current(
+                budget_session, key=job.get("serialization_key"), address=to
+            )
+        ):
+            logger.info(
+                "send_email %s skipped: activation recipient changed or unverified",
+                job.get("id"),
+            )
+            return SKIPPED_STALE_RECIPIENT
         refused = await debit_budget(budget_session, now=now)
     if refused is not None:
         run_at = now() + timedelta(seconds=backoff_seconds(job.get("attempts")))

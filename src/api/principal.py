@@ -1,6 +1,6 @@
 """The web principal — the session, resolved once per request.
 
-One FastAPI dependency answers "who is calling": the ``sd_session`` cookie, or
+One FastAPI dependency answers "who is calling": the ``__Host-sd_session`` cookie, or
 ``Authorization: Bearer <the same opaque value>`` for a front end that forwards
 the cookie from its server side. Those are ONE credential with two carriers,
 not two credentials — the bearer form exists so SSR can call the API without
@@ -44,6 +44,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
+from starlette.requests import ClientDisconnect
 from fastapi import Depends, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -65,7 +66,7 @@ from src.services.target.vocabulary import DATABASE_URL_VAR
 from src.utils.logger import loggable_path
 
 #: The session cookie. One name, imported by the auth routes and the tests.
-COOKIE = "sd_session"
+COOKIE = "__Host-sd_session"
 
 #: The `command_dedup.channel` and `app.channel` GUC value for the web
 #: surface (`webhook_ingress.CHANNELS`). The browser's sessions, the two
@@ -165,79 +166,6 @@ def require_engine(request: Request) -> AsyncEngine:
     return engine
 
 
-def _covers(domain: str, host: str) -> bool:
-    """Whether a cookie scoped to *domain* is sent to *host* — RFC 6265 §5.1.3
-    domain-matching, which is exact-or-subdomain and nothing cleverer."""
-    return host == domain or host.endswith("." + domain)
-
-
-def session_delivery_gap() -> Optional[str]:
-    """Why a session minted here could not be read by the configured front end,
-    or ``None`` when it can.
-
-    The sign-in leg mints a session on the API host and the front end reads it
-    from the browser's cookie jar. Those are only the same jar when the cookie's
-    scope covers BOTH hosts, and nothing in the request tells you it does not —
-    the sign-in succeeds, the cookie is set, and the front end simply never sees
-    it, so the person is bounced back to `/login` having just signed in.
-
-    That state is not hypothetical: it goes unnoticed because every
-    individual part of it works.
-
-    ``WEB_APP_URL`` unset is NOT a gap here. It is the documented fail-closed
-    reading — no browser origin is admitted and sign-in lands on the API's own
-    root — and changing that is a deployment decision, not this gate's.
-
-    KNOWN BOUND, because a gate that implies more than it checks is worse than
-    none: this compares host suffixes and does NOT consult the Public Suffix
-    List. ``SESSION_COOKIE_DOMAIN`` set to a public suffix (``up.railway.app``
-    is one) passes this check and is still rejected by every browser. The PSL
-    is the browser's to enforce and we do not carry a copy.
-    """
-    front = settings.web_app_origin
-    if not front:
-        return None
-    base = settings.OAUTH_REDIRECT_BASE_URL
-    if not base:
-        return None
-    api_host = urlsplit(base).hostname
-    web_host = urlsplit(front).hostname
-    if not api_host or not web_host:
-        return None
-    if api_host == web_host:
-        return None
-    domain = (settings.SESSION_COOKIE_DOMAIN or "").lstrip(".")
-    if not domain:
-        return (
-            f"the session cookie is host-only on {api_host} and the front end "
-            f"is {web_host}, which will never receive it: set "
-            f"SESSION_COOKIE_DOMAIN to a domain covering both hosts"
-        )
-    if not _covers(domain, api_host) or not _covers(domain, web_host):
-        return (
-            f"SESSION_COOKIE_DOMAIN={domain} does not cover both {api_host} "
-            f"and {web_host}, so the front end will never receive the session: "
-            f"serve the API and the front end from one registrable domain"
-        )
-    return None
-
-
-def require_deliverable_session() -> None:
-    """A 503 that names the variable when sign-in would mint a session the
-    front end cannot read — the same posture as `require_engine`, for the same
-    reason: the condition is the deployment's, not the caller's.
-
-    This refuses at the START of the leg. Sending someone to Google for a
-    sign-in we already know we cannot deliver spends their consent on a round
-    trip that ends at the login page it began on.
-    """
-    gap = session_delivery_gap()
-    if gap is not None:
-        raise HTTPException(
-            status_code=503, detail=f"sign-in cannot deliver a session: {gap}"
-        )
-
-
 def presented_bearer(request: Request) -> Optional[str]:
     """The ``Authorization: Bearer`` value alone, or None."""
     auth = request.headers.get("authorization", "")
@@ -327,7 +255,7 @@ async def current_principal(request: Request) -> Principal:
         raise TenantResolutionError("invalid_session", "no session presented")
     require_same_origin(request)
     async with engine.begin() as conn:
-        session = await sessions.resolve(conn, token_hash=sessions.token_hash(value))
+        session = await sessions.resolve(conn, token_hash=sessions.session_hash(value))
     return Principal(session_id=session.id, user_id=session.user_id)
 
 
@@ -391,16 +319,14 @@ async def require_session(
 
 
 def set_session_cookie(response: Response, value: str) -> None:
-    """HttpOnly, Secure, SameSite=Lax; Domain from settings so a
-    same-site front end's server side can read it (None = host-only)."""
+    """The web relay delivers this credential on its own HTTPS host."""
     response.set_cookie(
         COOKIE,
         value,
         max_age=sessions.SESSION_TTL_SECONDS,
         httponly=True,
-        secure=settings.SESSION_COOKIE_SECURE,
+        secure=True,
         samesite="lax",
-        domain=settings.SESSION_COOKIE_DOMAIN,
         path="/",
     )
 
@@ -410,9 +336,8 @@ def clear_session_cookie(response: Response) -> None:
     response.delete_cookie(
         COOKIE,
         httponly=True,
-        secure=settings.SESSION_COOKIE_SECURE,
+        secure=True,
         samesite="lax",
-        domain=settings.SESSION_COOKIE_DOMAIN,
         path="/",
     )
 
@@ -557,6 +482,24 @@ def declared_length(raw_headers: Iterable[tuple[bytes, bytes]]) -> int | None:
             except ValueError:
                 return None
     return None
+
+
+async def bounded_body(request: Request, limit: int) -> Optional[bytes]:
+    """The body, or None past the byte limit — judged by
+    `Content-Length` first and by what arrives, so a chunked body is bounded
+    too."""
+    declared = declared_length(request.scope["headers"])
+    if declared is not None and declared > limit:
+        return None
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > limit:
+                return None
+            body.extend(chunk)
+    except ClientDisconnect:  # nobody is left to answer; no traceback for it
+        return None
+    return bytes(body)
 
 
 #: Pre-auth admission, 30/min per client (an IPv4 address or an IPv6

@@ -138,7 +138,7 @@ _ACTIVE = f"SELECT 1 AS active{_ACTIVE_CREDENTIAL}"
 #: `same_account` is the account's own id against the one the token just proved.
 _RECHECK = (
     f"SELECT a.provider_account_ref = :user_id AS same_account{_ACTIVE_CREDENTIAL}"
-    f"   AND {past_posts_lifecycle.CIPHERTEXT_DIGEST_SQL} = :digest FOR UPDATE OF c"
+    f"   AND {oauth_states.CIPHERTEXT_DIGEST_SQL} = :digest FOR UPDATE OF c"
 )
 
 _CURRENT_MAPPING = (

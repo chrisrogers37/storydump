@@ -99,6 +99,23 @@ describe("the session gate", () => {
 });
 
 describe("the invitation cookie", () => {
+  it("still returns to the invitation after a slow Google sign-in and mailbox verification", async () => {
+    const { GET } = await import("./app/join/[token]/start/route");
+    const start = await GET(new NextRequest(BASE + "/join/pending/start"), {
+      params: Promise.resolve({ token: "pending" }),
+    });
+    const invite = start.cookies.get(INVITE_COOKIE);
+    const elapsedSeconds = (14 + 9) * 60;
+    expect(invite?.maxAge).toBeGreaterThan(elapsedSeconds);
+    const response = visit("/welcome", { ...SIGNED_IN, [INVITE_COOKIE]: invite!.value });
+    expect(response.headers.get("location")).toBe(BASE + "/join/pending");
+  });
+
+  it("lets a signed-in person continue with a pending invitation after a mail failure", () => {
+    const response = visit("/welcome?continue=account", { ...SIGNED_IN, [INVITE_COOKIE]: "pending" });
+    expect(response.headers.get("location")).toBe(`${BASE}/welcome`);
+    expect(response.headers.getSetCookie().some(cookie => cookie.startsWith(`${INVITE_COOKIE}=;`))).toBe(true);
+  });
   it("is spent on the bounce from /welcome to its link", () => {
     const response = visit("/welcome", { ...SIGNED_IN, [INVITE_COOKIE]: "tok/en" });
     expect(response.status).toBe(307);

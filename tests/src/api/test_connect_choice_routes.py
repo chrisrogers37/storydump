@@ -12,6 +12,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -65,7 +66,7 @@ def instagram_configured(monkeypatch):
     monkeypatch.setattr(settings, "INSTAGRAM_APP_ID", "app-1", raising=False)
     monkeypatch.setattr(settings, "INSTAGRAM_APP_SECRET", "sec", raising=False)
     monkeypatch.setattr(
-        settings, "OAUTH_REDIRECT_BASE_URL", "https://api.example.test", raising=False
+        settings, "WEB_APP_URL", "https://app.example.test", raising=False
     )
 
 
@@ -438,7 +439,8 @@ class TestCallbackLanding:
         async def authorize_member(session, workspace_id, user_id, minimum_role):
             log.append(("gate", workspace_id, user_id, minimum_role))
 
-        async def live_revision(session, *, workspace_id, capability):
+        async def live_revision(session, *, workspace_id, capability, connecting):
+            assert connecting
             log.append(("live", workspace_id, capability))
             return world["revision"]
 
@@ -468,6 +470,7 @@ class TestCallbackLanding:
 
         monkeypatch.setattr(rate_counters, "increment", increment)
         monkeypatch.setattr(auth, "consume_state", consume_state)
+        monkeypatch.setattr(auth, "connect_state_current", AsyncMock(return_value=True))
         monkeypatch.setattr(sessions, "resolve", resolve)
         monkeypatch.setattr(ig_login_oauth, "exchange_code", exchange_code)
         monkeypatch.setattr(auth, "unit_of_work", _Uow)
@@ -551,12 +554,12 @@ class TestCallbackLanding:
         self, client, flow, proven
     ):
         """Nothing can be mapped, so the past-posts source landing is refused whole: the
-        error page names `history_setup_failed`, and neither the mapping nor
+        error page names `exchange_failed`, and neither the mapping nor
         the past-posts source was written (the unit of work rolls the rest back)."""
         flow["app_scoped_id"] = proven
         resp = client.get(self.URL, follow_redirects=False)
         assert resp.headers["location"] == (
-            f"{FRONT}/auth/error?reason=history_setup_failed&flow=instagram"
+            f"{FRONT}/auth/error?reason=exchange_failed&flow=instagram"
         )
         assert [e[0] for e in flow["log"]] == [
             "exchange",
@@ -582,7 +585,7 @@ class TestCallbackLanding:
             assert flow["mapped"] is None
             return
         assert resp.headers["location"] == (
-            f"{FRONT}/auth/error?reason=history_setup_failed&flow=instagram"
+            f"{FRONT}/auth/error?reason=exchange_failed&flow=instagram"
         )
         assert flow["mapped"] is None and flow["landed"] is None
 
@@ -605,6 +608,7 @@ class TestCallbackLanding:
             "live",
             "connect",
             "store",
+            "map",
         ]
 
     def test_a_refused_history_setup_lands_on_the_error_page(self, client, flow):
@@ -633,6 +637,11 @@ class TestCallbackLanding:
             del app.state.past_posts_capability
         else:
             app.state.past_posts_capability = injected
+
+        async def lock(session, *, workspace_id):
+            flow["log"].append(("lock", workspace_id))
+
+        monkeypatch.setattr(connect_choice.source_state, "lock_workspace_sources", lock)
         monkeypatch.setattr(connect_choice, "live_revision", REAL_LIVE_REVISION)
         assert flow["row"]["past_posts_use_history"] is True
 
@@ -646,7 +655,9 @@ class TestCallbackLanding:
             ("exchange",),
             ("uow", WS),
             ("gate", WS, USER, "admin"),
+            ("lock", WS),
             ("connect", WS, None),
             ("store", WS, ACCOUNT),
+            ("map",),
         ]
         assert flow["landed"] is None

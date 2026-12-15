@@ -43,7 +43,7 @@ def instagram_configured(monkeypatch):
     monkeypatch.setattr(settings, "INSTAGRAM_APP_ID", "app-1", raising=False)
     monkeypatch.setattr(settings, "INSTAGRAM_APP_SECRET", "sec", raising=False)
     monkeypatch.setattr(
-        settings, "OAUTH_REDIRECT_BASE_URL", "https://api.example.test", raising=False
+        settings, "WEB_APP_URL", "https://app.example.test", raising=False
     )
 
 

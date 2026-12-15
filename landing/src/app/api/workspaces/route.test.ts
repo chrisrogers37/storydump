@@ -27,7 +27,7 @@ let portAnswer: unknown = CREATED;
 
 vi.mock("@/lib/session", () => ({
   getSessionToken: async () => "tok-test",
-  SESSION_COOKIE: "sd_session",
+  SESSION_COOKIE: "__Host-sd_session",
   WORKSPACE_COOKIE: "storydump_workspace",
 }));
 

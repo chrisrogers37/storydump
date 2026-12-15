@@ -42,6 +42,16 @@ const nextConfig: NextConfig = {
           { key: "Strict-Transport-Security", value: "max-age=63072000" },
         ],
       },
+      // Credential-bearing pages, redirects, errors and rejected forms.
+      ...["/auth/:path*", "/api/auth/:path*", "/claim/:path*", "/join/:path*", "/login/mailbox", "/welcome"].map(source => ({
+        source,
+        headers: [
+          { key: "Cache-Control", value: "private, no-store" },
+          // These two pages submit forms. Send only the origin so browsers
+          // without Fetch Metadata can prove a same-origin POST without disclosing the URL.
+          { key: "Referrer-Policy", value: ["/claim/:path*", "/login/mailbox"].includes(source) ? "strict-origin" : "no-referrer" },
+        ],
+      })),
       // The static policy (`src/lib/csp.ts`), for every path but the pages
       // rendered per request, which get the nonce policy from middleware. The
       // exclusions mirror middleware's matcher; `csp-routing-contract.test.ts`

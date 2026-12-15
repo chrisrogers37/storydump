@@ -1,6 +1,11 @@
 -- Table, column and function privileges.
 
-GRANT SELECT, INSERT, UPDATE ON users TO svc_ingress, svc_worker;
+GRANT SELECT, INSERT, UPDATE ON users TO svc_ingress;
+
+GRANT SELECT ON users TO svc_worker;
+
+GRANT INSERT (id, primary_email, state, created_at, updated_at, activation_nudge_at),
+      UPDATE (id, primary_email, state, created_at, updated_at, activation_nudge_at) ON users TO svc_worker;
 
 GRANT SELECT ON users TO svc_maintenance;
 

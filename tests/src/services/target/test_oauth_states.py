@@ -12,6 +12,7 @@ Drive gate's (`tests/scripts/test_gdrive_oauth_gate.py`).
 from __future__ import annotations
 
 import re
+from unittest.mock import AsyncMock
 
 import pytest
 from cryptography.fernet import Fernet
@@ -72,7 +73,12 @@ class TestTheChallenge:
 
 
 class TestIssueStateKeepsTheVerifierEncrypted:
-    async def test_the_row_stores_ciphertext_that_decrypts_to_the_verifier(self, keyed):
+    async def test_the_row_stores_ciphertext_that_decrypts_to_the_verifier(
+        self, keyed, monkeypatch
+    ):
+        monkeypatch.setattr(
+            oauth_states.source_state, "lock_workspace_sources", AsyncMock()
+        )
         conn = _Conn()
         verifier = oauth_states.new_code_verifier()
         await oauth_states.issue_state(

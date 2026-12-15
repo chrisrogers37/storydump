@@ -275,9 +275,10 @@ export function AccountsTab({ accounts, workspaceId }: AccountsTabProps) {
                             <DialogDescription>
                               Remove{" "}
                               {handleText ? `@${handleText}` : "this destination"} from this
-                              workspace? Its schedule stops, its Instagram connection is
-                              revoked, and posts waiting for approval are cancelled.
-                              Connecting the account again brings it back.
+                              workspace? Its schedule stops and posts waiting for approval are cancelled.
+                              This workspace loses access. To withdraw permission at Instagram,
+                              the account owner must remove Storydump there. That also affects
+                              other workspaces using the same Instagram account.
                             </DialogDescription>
                           </DialogHeader>
                           <DialogFooter>

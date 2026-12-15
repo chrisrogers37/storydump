@@ -66,7 +66,7 @@ export default async function WorkspacesPage() {
         description="Each workspace has its own media, schedule and connected accounts."
       />
 
-      <InvitationsForYou mine={invitations} email={session.email ?? null} />
+      <InvitationsForYou mine={invitations} email={session.email ?? null} needsVerification={session.emailNeedsVerification} />
 
       <WorkspaceList
         workspaces={workspaces.data}

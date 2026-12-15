@@ -42,7 +42,7 @@ from tests.scripts.conftest import (
     seed_workspace_chain,
 )
 from tests.src.api import conftest as api_conftest
-from tests.src.api.conftest import API, FRONT, api_client, cookie_value, sign_in
+from tests.src.api.conftest import FRONT, api_client, cookie_value, sign_in
 from tests.src.services.target.conftest import drive_grant
 
 google_configured = api_conftest.google_configured
@@ -471,6 +471,68 @@ class TestTheStateRow:
 
 
 class TestTheRoutePairAsSvcIngress:
+    @pytest.mark.parametrize("later_action", ["connect", "disconnect"])
+    def test_a_late_drive_exchange_respects_the_later_decision(
+        self, world, google_configured, monkeypatch, later_action
+    ):
+        async def main():
+            async with api_client(world["ingress"]) as (client, _):
+                owner = await sign_in(
+                    client,
+                    monkeypatch,
+                    sub=f"drive-{later_action}",
+                    email=f"{later_action}@example.test",
+                )
+                made = await client.post(
+                    "/api/v1/workspaces",
+                    json={"name": "Drive"},
+                    headers={**owner, "Idempotency-Key": "drive-overlap"},
+                )
+                ws = made.json()["workspace_id"]
+
+                async def connect(code):
+                    started = await client.post(
+                        f"/api/v1/workspaces/{ws}/drive/connect", headers=owner
+                    )
+                    query = urlsplit(started.json()["authorization_url"]).query
+                    state = parse_qs(query)["state"][0]
+                    return await client.get(
+                        f"/auth/google-drive/callback?state={state}&code={code}",
+                        follow_redirects=False,
+                    )
+
+                async def exchange_code(client_, *, code, **kwargs):
+                    if code == "first":
+                        # The later decision commits while this exchange is in flight.
+                        if later_action == "connect":
+                            later = await connect("second")
+                            assert "connected=gdrive" in later.headers["location"]
+                        else:
+                            removed = await client.post(
+                                f"/api/v1/workspaces/{ws}/commands/disconnect_account",
+                                headers={
+                                    **owner,
+                                    "Idempotency-Key": "drive-disconnect",
+                                },
+                                json={},
+                            )
+                            assert removed.status_code == 200
+                    return drive_grant(access_token=code)
+
+                monkeypatch.setattr(drive, "exchange_code", exchange_code)
+                if later_action == "disconnect":
+                    existing = await connect("existing")
+                    assert "connected=gdrive" in existing.headers["location"]
+                earlier = await connect("first")
+                assert earlier.headers["location"] == _error_page("state_refused")
+                if later_action == "connect":
+                    assert await _token(world["ingress"], ws) == "second"
+                else:
+                    (grant,) = _credential_rows(world, ws)
+                    assert grant["state"] == "revoked"
+
+        _run(main())
+
     def test_connect_then_callback_writes_the_grant_and_folders_pick_under_it(
         self, world, google_configured, monkeypatch
     ):
@@ -516,7 +578,7 @@ class TestTheRoutePairAsSvcIngress:
                 q = parse_qs(urlsplit(url).query)
                 assert q["scope"] == [drive.SCOPE]
                 assert q["access_type"] == ["offline"] and q["prompt"] == ["consent"]
-                assert q["redirect_uri"] == [f"{API}/auth/google-drive/callback"]
+                assert q["redirect_uri"] == [f"{FRONT}/auth/google-drive/callback"]
                 state = q["state"][0]
                 *pinned, stored = fetch_one(
                     world["stream"],

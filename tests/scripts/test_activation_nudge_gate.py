@@ -37,7 +37,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from src.services.target import activation_nudge, unit_of_work
+from src.services.target import activation_nudge, email_sender, unit_of_work
 from tests.scripts.conftest import (
     _scratch,
     as_user,
@@ -62,13 +62,23 @@ def _person(
     *,
     ago: str,
     email: bool = True,
+    proof_until: str | None = "infinity",
     state: str = "active",
     nudged_at: str | None = None,
 ) -> str:
+    address = f"{name}@example.com" if email else None
     cur.execute(
-        "INSERT INTO users (primary_email, state, activation_nudge_at, created_at)"
-        " VALUES (%s, %s, %s, now() - %s::interval) RETURNING id",
-        (f"{name}@example.com" if email else None, state, nudged_at, ago),
+        "INSERT INTO users (primary_email, email_verified_for, email_verified_until,"
+        " state, activation_nudge_at, created_at)"
+        " VALUES (%s, %s, %s, %s, %s, now() - %s::interval) RETURNING id",
+        (
+            address,
+            address if proof_until else None,
+            proof_until if email else None,
+            state,
+            nudged_at,
+            ago,
+        ),
     )
     return str(cur.fetchone()[0])
 
@@ -155,10 +165,14 @@ def _seed(conn) -> dict:
                 cur, "nudged", ago="100 hours", nudged_at="2026-01-01T00:00:00Z"
             ),
             "NO_EMAIL": _person(cur, "no-email", ago="100 hours", email=False),
+            "UNPROVEN": _person(cur, "unproven", ago="100 hours", proof_until=None),
+            "PROOF_EXPIRED": _person(
+                cur, "proof-expired", ago="100 hours", proof_until="-infinity"
+            ),
             "DISABLED": _person(cur, "disabled", ago="100 hours", state="disabled"),
             "EARLY": _person(cur, "early", ago="40 days"),
         }
-        for name in ("NUDGED", "NO_EMAIL", "DISABLED"):
+        for name in ("NUDGED", "NO_EMAIL", "UNPROVEN", "PROOF_EXPIRED", "DISABLED"):
             _workspace(cur, people[name], f"nudge-{name.lower()}", ago="99 hours")
         _workspace(cur, people["EARLY"], "nudge-early", ago="40 days")
     conn.commit()
@@ -217,6 +231,40 @@ def test_the_most_recent_stalls_come_first_and_the_limit_is_the_callers(world):
 def test_only_the_worker_login_may_call_the_door(world):
     with pytest.raises(psycopg2.errors.InsufficientPrivilege):
         _read(world["ingress"], STALLED, (50,))
+
+
+@pytest.mark.parametrize(
+    "person,recipient",
+    [
+        ("UNPROVEN", "unproven@example.com"),
+        ("PROOF_EXPIRED", "proof-expired@example.com"),
+        ("AT_INSTAGRAM", "previous@example.com"),
+    ],
+)
+async def test_a_queued_nudge_rechecks_the_recipient_before_debit(
+    world, monkeypatch, person, recipient
+):
+    async def unexpected_debit(*args, **kwargs):
+        pytest.fail("a stale recipient must not spend the email budget")
+
+    monkeypatch.setattr(email_sender, "debit_budget", unexpected_debit)
+    engine = create_async_engine(async_url(world["worker"]))
+    try:
+        job = {
+            "serialization_key": f"email:nudge:{world['people'][person]}",
+            "payload": {
+                "v": 1,
+                "to": recipient,
+                "template": "activation_nudge",
+                "params": {"step": "instagram", "link": ORIGIN + "/dashboard"},
+            },
+        }
+        assert (
+            await email_sender.execute_send_email(job, engine=engine, sender=None)
+            == email_sender.SKIPPED_STALE_RECIPIENT
+        )
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.parametrize("login", ["worker", "ingress"])

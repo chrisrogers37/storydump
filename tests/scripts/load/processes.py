@@ -40,7 +40,7 @@ def operator_session(database_url: str) -> tuple[str, str]:
             cur.execute(
                 "INSERT INTO session_tokens (user_id, token_hash, expires_at)"
                 " VALUES (%s, %s, now() + make_interval(secs => %s))",
-                (user_id, sessions.token_hash(value), sessions.SESSION_TTL_SECONDS),
+                (user_id, sessions.session_hash(value), sessions.SESSION_TTL_SECONDS),
             )
     finally:
         conn.close()

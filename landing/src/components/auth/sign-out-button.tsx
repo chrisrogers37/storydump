@@ -49,7 +49,7 @@ export function SignOutButton({
    * Where to land afterwards. `/login` for the dashboard and `/welcome`.
    *
    * The invitation page passes its OWN url, and that is not cosmetic: the
-   * invite token survives sign-in in a 15-minute httpOnly cookie that ONLY
+   * invite token survives sign-in in a short-lived httpOnly cookie that ONLY
    * `/join/[token]/start` sets. Landing on `/login` therefore depends on a
    * cookie that may already have expired, and a person who signs in as
    * somebody else is stranded at `/welcome` with the invitation lost.

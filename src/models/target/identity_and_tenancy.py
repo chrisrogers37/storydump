@@ -43,6 +43,10 @@ class User(TargetBase):
     #: nudged twice (`users.activation_nudge_at`).
     activation_nudge_at = Column(TZ, nullable=True)
 
+    # NULL on legacy addresses. Invitations require a current mailbox proof.
+    email_verified_for = Column(Text, nullable=True)
+    email_verified_until = Column(TZ, nullable=True)
+
     __table_args__ = (
         CheckConstraint(
             "state IN ('active','disabled')",

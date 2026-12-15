@@ -19,7 +19,7 @@ const state: { token: string | null; apiOk: boolean; revoked: number } = {
 const captured: Array<{ path: string; init?: Record<string, unknown> }> = [];
 
 vi.mock("@/lib/session", () => ({
-  SESSION_COOKIE: "sd_session",
+  SESSION_COOKIE: "__Host-sd_session",
   WORKSPACE_COOKIE: "storydump_workspace",
   getSessionToken: async () => state.token,
 }));
@@ -130,26 +130,13 @@ describe("sign out of all devices", () => {
     expect(plain.headers.get("location")).toBe("https://storydump.app/login");
   });
 
-  // The API sets the cookie with Domain=SESSION_COOKIE_DOMAIN, and a host-only
-  // expiry does not replace it, so the browser would keep sending the session.
-  it("expires the session cookie on this host and every parent domain", async () => {
+  it("expires the host-prefixed credential on the web host only", async () => {
     const response = await POST(post("", {}, "https://www.storydump.app"));
-    const cleared = response.headers.getSetCookie();
-    for (const domain of ["www.storydump.app", "storydump.app"]) {
-      const cookie = cleared.find((c) => c.includes(`Domain=${domain};`));
-      expect(cookie).toMatch(/^sd_session=; /);
-      expect(cookie).toMatch(/Max-Age=0/);
-      expect(cookie).toMatch(/Path=\//);
-      expect(cookie).toMatch(/Secure/);
-    }
-    expect(cleared.some((c) => c.includes("Domain=app;"))).toBe(false);
-    // The host-only deletes still go out alongside.
-    expect(cleared.join("\n")).toMatch(/storydump_workspace=;/);
-  });
-
-  it("sets no Domain on localhost", async () => {
-    const response = await POST(post("", {}, "http://localhost:3000"));
-    expect(response.headers.getSetCookie().join("\n")).not.toMatch(/Domain=/);
+    const cookie = response.headers.getSetCookie().find(line => line.startsWith("__Host-sd_session="));
+    expect(cookie).toMatch(/Max-Age=0/);
+    expect(cookie).toMatch(/Path=\//);
+    expect(cookie).toMatch(/Secure/);
+    expect(cookie).not.toMatch(/Domain=/);
   });
 
   it("refuses a cross-site post before it revokes anything", async () => {

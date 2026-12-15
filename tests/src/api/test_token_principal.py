@@ -163,9 +163,9 @@ class TestRoutingOnThePrefix:
 
         monkeypatch.setattr(sessions, "resolve", resolve)
         monkeypatch.setattr(service_tokens, "resolve", never)
-        resp = client.get("/api/v1/me", cookies={"sd_session": "sdt_abc"})
+        resp = client.get("/api/v1/me", cookies={"__Host-sd_session": "sdt_abc"})
         assert resp.status_code == 401
-        assert seen == [sessions.token_hash("sdt_abc")]
+        assert seen == [sessions.session_hash("sdt_abc")]
 
     @pytest.mark.parametrize("reason", vocabulary.TOKEN_RESOLUTION_REASONS)
     def test_a_dead_token_is_401_without_saying_why(self, client, monkeypatch, reason):

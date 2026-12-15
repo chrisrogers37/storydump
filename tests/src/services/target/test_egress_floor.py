@@ -335,6 +335,31 @@ class TestProofFourARedirectTowardAPrivateAddressIsRefused:
             )
 
     @pytest.mark.asyncio
+    async def test_default_policy_requires_https(self):
+        with pytest.raises(EgressRefused, match="HTTPS"):
+            validate_target("http://graph.instagram.com/", EgressPolicy())
+
+    @pytest.mark.parametrize(
+        "location", ["http://graph.instagram.com/", "https://graph.instagram.com:8443/"]
+    )
+    async def test_redirect_requires_same_scheme_and_port(self, location):
+        visited = []
+
+        def respond(request):
+            visited.append(request.url)
+            return httpx.Response(302, headers={"location": location})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            with pytest.raises(EgressRefused, match="cross-origin"):
+                await request(
+                    client,
+                    "GET",
+                    ALLOWED,
+                    policy=EgressPolicy(),
+                    resolver=lambda _: ["93.184.216.34"],
+                )
+        assert len(visited) == 1
+
     async def test_a_cross_host_redirect_is_refused(self):
         async def redirect(request):
             return httpx.Response(302, headers={"location": "https://evil.example/x"})
@@ -870,7 +895,9 @@ class TestTheSecondResolutionCannotHappen:
                     client,
                     "GET",
                     f"http://{PINNED_HOST}:{port}/x",
-                    policy=EgressPolicy(allowed_hosts=frozenset({PINNED_HOST})),
+                    policy=EgressPolicy(
+                        require_https=False, allowed_hosts=frozenset({PINNED_HOST})
+                    ),
                     resolver=resolver,
                 )
             assert response.status_code == 200
@@ -895,7 +922,9 @@ class TestTheSecondResolutionCannotHappen:
         port, stop, _ = await _serve()
         try:
             policy = EgressPolicy(
-                allowed_hosts=frozenset({PINNED_HOST}), max_attempts=1
+                require_https=False,
+                allowed_hosts=frozenset({PINNED_HOST}),
+                max_attempts=1,
             ).without(enforce_private_address_block=False)
             client = httpx.AsyncClient()
             async with client:
@@ -1100,7 +1129,9 @@ class TestARetryCannotRebind:
                     "GET",
                     f"http://{PINNED_HOST}:{port}/x",
                     policy=EgressPolicy(
-                        allowed_hosts=frozenset({PINNED_HOST}), max_attempts=3
+                        require_https=False,
+                        allowed_hosts=frozenset({PINNED_HOST}),
+                        max_attempts=3,
                     ),
                     resolver=resolver,
                 )
@@ -1128,7 +1159,7 @@ class TestARedirectHopIsPinnedToItsOwnValidation:
 
     Two live servers, one 302 between them, under a hostname that cannot resolve
     so nothing can short-circuit through real DNS. The hops share a name and
-    differ only in port, which keeps the cross-host block out of the way and
+    share the same port on two loopback addresses, which
     leaves the hop's own validation as the only thing deciding.
     """
 
@@ -1146,8 +1177,11 @@ class TestARedirectHopIsPinnedToItsOwnValidation:
     async def test_a_hop_resolving_to_a_forbidden_address_is_refused(self, monkeypatch):
         _second_loopback_or_skip()
         assert _name_cannot_resolve(REDIRECT_HOST)
-        port_two, stop_two, hits_two = await _serve(host="127.0.0.2")
-        port_one, stop_one, _ = await _serve(respond=self._hop_one(port_two))
+        port_two = _free_port_on_both_loopbacks()
+        _, stop_two, hits_two = await _serve(host="127.0.0.2", port=port_two)
+        port_one, stop_one, _ = await _serve(
+            port=port_two, respond=self._hop_one(port_two)
+        )
         try:
             monkeypatch.setattr(egress_mod, "_is_forbidden", _forbidden_except_loopback)
             calls = []
@@ -1165,7 +1199,10 @@ class TestARedirectHopIsPinnedToItsOwnValidation:
                         client,
                         "GET",
                         f"http://{REDIRECT_HOST}:{port_one}/hop1",
-                        policy=EgressPolicy(allowed_hosts=frozenset({REDIRECT_HOST})),
+                        policy=EgressPolicy(
+                            require_https=False,
+                            allowed_hosts=frozenset({REDIRECT_HOST}),
+                        ),
                         resolver=resolver,
                     )
             # Refused BEFORE the hop was touched — the check is not something
@@ -1185,8 +1222,11 @@ class TestARedirectHopIsPinnedToItsOwnValidation:
         never reached for some unrelated reason."""
         _second_loopback_or_skip()
         assert _name_cannot_resolve(REDIRECT_HOST)
-        port_two, stop_two, hits_two = await _serve(host="127.0.0.2")
-        port_one, stop_one, hits_one = await _serve(respond=self._hop_one(port_two))
+        port_two = _free_port_on_both_loopbacks()
+        _, stop_two, hits_two = await _serve(host="127.0.0.2", port=port_two)
+        port_one, stop_one, hits_one = await _serve(
+            port=port_two, respond=self._hop_one(port_two)
+        )
         try:
             monkeypatch.setattr(egress_mod, "_is_forbidden", _forbidden_except_loopback)
             calls = []
@@ -1204,7 +1244,9 @@ class TestARedirectHopIsPinnedToItsOwnValidation:
                     client,
                     "GET",
                     f"http://{REDIRECT_HOST}:{port_one}/hop1",
-                    policy=EgressPolicy(allowed_hosts=frozenset({REDIRECT_HOST})),
+                    policy=EgressPolicy(
+                        require_https=False, allowed_hosts=frozenset({REDIRECT_HOST})
+                    ),
                     resolver=resolver,
                 )
             assert response.status_code == 200
@@ -1247,7 +1289,9 @@ class TestAPooledClientDoesNotReuseAStaleAddress:
                 calls.append(host)
                 return ["127.0.0.1"] if len(calls) == 1 else ["127.0.0.2"]
 
-            policy = EgressPolicy(allowed_hosts=frozenset({POOL_HOST}))
+            policy = EgressPolicy(
+                require_https=False, allowed_hosts=frozenset({POOL_HOST})
+            )
             url = f"http://{POOL_HOST}:{port}/x"
             client = httpx.AsyncClient()
             async with client:  # ONE client, so its pool persists across both

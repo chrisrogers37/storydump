@@ -308,12 +308,10 @@ class TestDeauthorizeIsNotDelete:
         assert statements, "found no SQL at all — the guard would pass vacuously"
         assert not [s for s in statements if "DELETE" in s.upper()]
 
-    def test_the_revoke_path_is_an_update_on_credentials_only(self):
-        revoking = [
-            s for s in _sql_literals(meta_callbacks) if "oauth_credentials" in s
-        ]
-        assert len(revoking) == 1, "expected exactly one credential statement"
-        assert "UPDATE" in revoking[0].upper()
+    def test_account_reference_hints_cannot_update_credentials(self):
+        assert not any(
+            "oauth_credentials" in sql for sql in _sql_literals(meta_callbacks)
+        )
 
     def test_the_route_layer_issues_no_sql_at_all(self):
         """Empty by design — the routes hold no SQL, per the layer rule
@@ -431,24 +429,6 @@ class TestTheGuardsMutationFoundUnpinned:
             meta_callbacks.verify_signed_request(
                 make_signed_request(valid_payload()), []
             )
-
-    def test_the_revoke_predicate_is_scoped_by_workspace_not_account_alone(self):
-        """No migration declares FORCE ROW LEVEL SECURITY, so whether RLS applies
-        depends on whether the connecting role owns the tables — which this code
-        cannot know. Scoped on the pair, the statement is correct either way;
-        scoped on the account alone it is a cross-tenant write whenever RLS is
-        bypassed. Asserted against the statement because the predicate IS the
-        property at this layer."""
-        revoking = [
-            s for s in _sql_literals(meta_callbacks) if "oauth_credentials" in s
-        ]
-        assert len(revoking) == 1
-        sql = revoking[0]
-        assert "UPDATE" in sql.upper()
-        assert "workspace_id" in sql, (
-            "the revoke predicate lost its workspace scope — under an owning"
-            " role that is a cross-tenant credential write"
-        )
 
 
 @pytest.fixture
