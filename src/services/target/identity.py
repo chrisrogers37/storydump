@@ -38,6 +38,12 @@ PROVIDER_TELEGRAM = vocabulary.PROVIDER_TELEGRAM
 EMAIL_VERIFIED_SQL = (
     "email_verified_for = primary_email AND email_verified_until > now()"
 )
+_CLEAR_EMAIL_PROOF = "UPDATE users SET email_verified_until = NULL, email_verified_for = NULL WHERE id = :u"
+# Invitations use independent mailbox proof only during this short window.
+_PROOF_EXPIRY = (
+    "CASE WHEN CAST(:e AS text) IS NULL THEN NULL WHEN :mailbox"
+    " THEN now() + interval '15 minutes' ELSE 'infinity'::timestamptz END"
+)
 
 
 class IdentityCollision(StorydumpError):
@@ -157,8 +163,7 @@ async def upsert_google_identity(
             # A recent independent code still qualifies the same mailbox.
             await executor.execute(
                 text(
-                    "UPDATE users SET email_verified_until = NULL, email_verified_for = NULL WHERE id = :u"
-                    " AND (primary_email IS DISTINCT FROM :seen"
+                    _CLEAR_EMAIL_PROOF + " AND (primary_email IS DISTINCT FROM :seen"
                     " OR email_verified_until = 'infinity'::timestamptz)"
                     " AND email_verified_until IS NOT NULL"
                 ),
@@ -223,13 +228,6 @@ async def _refuse_if_email_held(executor, *, email: str) -> None:
         raise IdentityCollision(_COLLISION)
 
 
-# Invitations use independent mailbox proof only during this short window.
-_PROOF_EXPIRY = (
-    "CASE WHEN CAST(:e AS text) IS NULL THEN NULL WHEN :mailbox"
-    " THEN now() + interval '15 minutes' ELSE 'infinity'::timestamptz END"
-)
-
-
 async def _refresh_primary_email(
     executor, *, user_id: str, email: str, mailbox_proven: bool
 ) -> None:
@@ -250,12 +248,7 @@ async def _refresh_primary_email(
     except IntegrityError as exc:
         if not _dbapi.constraint_violated(exc, _EMAIL_HELD):
             raise
-        await executor.execute(
-            text(
-                "UPDATE users SET email_verified_until = NULL, email_verified_for = NULL WHERE id = :u"
-            ),
-            {"u": user_id},
-        )
+        await executor.execute(text(_CLEAR_EMAIL_PROOF), {"u": user_id})
         # A warning, not `logger.exception`: the driver's detail quotes the
         # key ("Key (primary_email)=(...)"), and an address never reaches a log.
         logger.warning(

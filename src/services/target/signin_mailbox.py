@@ -34,6 +34,12 @@ DAILY_CHALLENGES = 30
 CHALLENGE_BUDGET_KEY = "mailbox-challenges"
 
 
+_CLEAR_CHALLENGE = (
+    "UPDATE oauth_states SET mailbox_subject_hash = NULL, mailbox_address_hash = NULL,"
+    " mailbox_code_hash = NULL, mailbox_attempts = NULL"
+)
+
+
 class ClaimMailLimitReached(StorydumpError):
     """This transferable link has already funded its daily verification emails."""
 
@@ -50,9 +56,7 @@ async def retire_superseded(conn, *, who: google_oidc.GoogleIdentity) -> None:
     address = who.email if not who.email_authoritative else None
     await conn.execute(
         text(
-            "UPDATE oauth_states SET mailbox_subject_hash = NULL, mailbox_address_hash = NULL,"
-            " mailbox_code_hash = NULL, mailbox_attempts = NULL"
-            " WHERE mailbox_subject_hash = :subject"
+            _CLEAR_CHALLENGE + " WHERE mailbox_subject_hash = :subject"
             " AND (CAST(:address AS text) IS NULL OR mailbox_address_hash IS DISTINCT FROM :address)"
         ),
         {"subject": sessions.token_hash(who.sub), "address": _address_hash(address)},
@@ -139,10 +143,7 @@ async def _reserve(
     cookie = continuation(state=state, who=who, claim=claim)
     code = f"{secrets.randbelow(100_000_000):08d}"
     await conn.execute(
-        text(
-            "UPDATE oauth_states SET mailbox_subject_hash = NULL, mailbox_address_hash = NULL,"
-            " mailbox_code_hash = NULL, mailbox_attempts = NULL WHERE mailbox_subject_hash = :subject"
-        ),
+        text(_CLEAR_CHALLENGE + " WHERE mailbox_subject_hash = :subject"),
         {"subject": subject_hash},
     )
     reserved = await conn.execute(
@@ -219,10 +220,7 @@ async def consume(
     matched, exhausted = result
     if exhausted:
         await conn.execute(
-            text(
-                "UPDATE oauth_states SET mailbox_subject_hash = NULL, mailbox_address_hash = NULL,"
-                " mailbox_code_hash = NULL, mailbox_attempts = NULL WHERE state = :state"
-            ),
+            text(_CLEAR_CHALLENGE + " WHERE state = :state"),
             {"state": state},
         )
     if not matched:

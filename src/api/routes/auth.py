@@ -70,6 +70,7 @@ choice and returns the applied result's id (`connect_choice`).
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Optional
 from urllib.parse import parse_qsl, urlencode
@@ -146,6 +147,7 @@ INVITE_MARKER_COOKIE = "__Host-storydump_invite"
 CLAIM_MAX_BODY_BYTES = 4096
 CLAIM_MAX_FIELDS = 4
 CLAIM_MAX_VALUE_BYTES = 1024
+MAILBOX_MAX_BODY_BYTES = 64
 
 #: The pre-auth guard's 429 (`principal.preauth_guard`).
 SIGNIN_LIMITED = "too many sign-in attempts"
@@ -583,20 +585,16 @@ async def google_mailbox(request: Request) -> Response:
     visitor = _signin_visitor(request)
     # The relay sends a single form field. Bound the wire body too: multipart's
     # field limits do not apply to application/x-www-form-urlencoded.
-    body = await bounded_body(request, 64)
-    if (
-        body is None
-        or len(body) != 13
-        or not body.startswith(b"code=")
-        or not body[5:].isdigit()
-    ):
+    body = await bounded_body(request, MAILBOX_MAX_BODY_BYTES)
+    match = re.fullmatch(rb"code=([0-9]{8})", body or b"")
+    if match is None:
         return _refuse("/login/mailbox", "error", "code")
     async with require_engine(request).begin() as conn:
         await preauth_guard(conn, request, detail=SIGNIN_LIMITED, client=visitor)
         proved = await signin_mailbox.consume(
             conn,
             cookie=request.cookies.get(MAILBOX_COOKIE, ""),
-            code=body[5:].decode("ascii"),
+            code=match.group(1).decode("ascii"),
         )
         if proved is None:
             return _refuse("/login/mailbox", "error", "code")
