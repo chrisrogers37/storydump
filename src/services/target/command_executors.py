@@ -86,6 +86,7 @@ from src.services.target import (
     provisioning,
     publish_cap,
     readers,
+    source_state,
     vocabulary,
     workspaces,
 )
@@ -1871,6 +1872,16 @@ async def disconnect_account(session, command: Command) -> CommandResult:
     other workspaces using the same Google account. The withdrawal obligation
     is recorded in the same transaction as the local disconnect.
     """
+    # A callback already exchanging a code must not undo this disconnect.
+    await source_state.lock_workspace_sources(
+        session, workspace_id=command.workspace_id
+    )
+    await oauth_states.retire_live_states(
+        session,
+        provider=google_drive_oauth.PROVIDER,
+        workspace_id=command.workspace_id,
+        reconnect_target=command.workspace_id,
+    )
     revoked = (
         await session.execute(
             text(

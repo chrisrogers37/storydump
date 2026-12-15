@@ -471,13 +471,17 @@ class TestTheStateRow:
 
 
 class TestTheRoutePairAsSvcIngress:
-    def test_a_late_exchange_cannot_replace_the_newer_drive_grant(
-        self, world, google_configured, monkeypatch
+    @pytest.mark.parametrize("later_action", ["connect", "disconnect"])
+    def test_a_late_drive_exchange_respects_the_later_decision(
+        self, world, google_configured, monkeypatch, later_action
     ):
         async def main():
             async with api_client(world["ingress"]) as (client, _):
                 owner = await sign_in(
-                    client, monkeypatch, sub="drive-overlap", email="drive@example.test"
+                    client,
+                    monkeypatch,
+                    sub=f"drive-{later_action}",
+                    email=f"{later_action}@example.test",
                 )
                 made = await client.post(
                     "/api/v1/workspaces",
@@ -499,15 +503,33 @@ class TestTheRoutePairAsSvcIngress:
 
                 async def exchange_code(client_, *, code, **kwargs):
                     if code == "first":
-                        # The second exchange commits while the first is in flight.
-                        later = await connect("second")
-                        assert "connected=gdrive" in later.headers["location"]
+                        # The later decision commits while this exchange is in flight.
+                        if later_action == "connect":
+                            later = await connect("second")
+                            assert "connected=gdrive" in later.headers["location"]
+                        else:
+                            removed = await client.post(
+                                f"/api/v1/workspaces/{ws}/commands/disconnect_account",
+                                headers={
+                                    **owner,
+                                    "Idempotency-Key": "drive-disconnect",
+                                },
+                                json={},
+                            )
+                            assert removed.status_code == 200
                     return drive_grant(access_token=code)
 
                 monkeypatch.setattr(drive, "exchange_code", exchange_code)
+                if later_action == "disconnect":
+                    existing = await connect("existing")
+                    assert "connected=gdrive" in existing.headers["location"]
                 earlier = await connect("first")
                 assert earlier.headers["location"] == _error_page("state_refused")
-                assert await _token(world["ingress"], ws) == "second"
+                if later_action == "connect":
+                    assert await _token(world["ingress"], ws) == "second"
+                else:
+                    (grant,) = _credential_rows(world, ws)
+                    assert grant["state"] == "revoked"
 
         _run(main())
 

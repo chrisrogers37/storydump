@@ -397,8 +397,7 @@ async def _audit(factory, workspace_id: str, event: str, *details: dict) -> None
     rolled back with it: the durable signal for a parked drain would be exactly
     as durable as no signal at all. The refusals are written before the park
     raises, one row per refused attempt: a run that reads the intent again
-    records it again. Same reason
-    `credential_lifecycle._audit_revoke_failed` opens its own.
+    records it again.
     """
     async with factory() as session:
         for detail in details:

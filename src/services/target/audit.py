@@ -10,11 +10,9 @@ difference and not a drift.
 `src/api/routes/v1.py`'s `cli_command` row is the documented API-side
 exception and stays where it is: it is the API tier's, not this one's.
 
-What a caller keeps: its own transaction.
-`credential_lifecycle._audit_revoke_failed` and `offboarding._audit` open one
-deliberately, so the record survives the raise that follows;
-:func:`record` takes the executor and writes one statement, and commits
-nothing.
+The caller owns the transaction. Withdrawal audits commit under the grant
+lock. `offboarding._audit` opens a separate transaction so its record survives
+the subsequent exception. :func:`record` itself never commits.
 """
 
 from __future__ import annotations

@@ -51,9 +51,8 @@ export function middleware(request: NextRequest) {
  * The invitation cookie's one job is to carry a link through Google's sign-in
  * and back to /welcome (`/join/[token]/start` sets it), so it is spent on that
  * bounce. Here rather than in the page, because a page cannot delete a cookie.
- * Left behind, it would send every visit to /welcome back to the link for its
- * 15 minutes, whether the link was refused, replaced or simply not accepted,
- * and the invitations waiting for the person (invitee invitation functions) could not show.
+ * A leftover cookie would redirect every visit to /welcome until it expires,
+ * hiding other invitations even after this link was refused or replaced.
  */
 function inviteBounce(request: NextRequest): NextResponse | null {
   if (request.nextUrl.pathname !== "/welcome") return null;
