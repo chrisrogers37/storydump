@@ -27,6 +27,7 @@ export type Flow = "signin" | "drive" | "instagram";
 
 /** Reasons either leg can send. */
 export type SharedReason =
+  | "rate_limited"
   | "denied"
   | "missing_params"
   | "state_refused"
@@ -65,6 +66,12 @@ export type Content = {
  * fails `tsc` until copy exists rather than falling silently to `generic`.
  */
 export const SIGNIN: Record<SigninReason | "generic", Content> = {
+  rate_limited: {
+    heading: "Too many sign-in attempts.",
+    body: "Wait a minute before signing in again. If you followed an invitation or admission link, reopen it then.",
+    href: "/login",
+    primary: "Back to sign-in",
+  },
   denied: {
     heading: "Sign-in was cancelled.",
     body: "You closed the Google window or declined the request. Nothing was created and nothing was shared.",
@@ -123,6 +130,12 @@ export const SIGNIN: Record<SigninReason | "generic", Content> = {
  * affected; and `href` returns to Settings, where they were, not to /login.
  */
 export const DRIVE: Record<DriveReason | "generic", Content> = {
+  rate_limited: {
+    heading: "Too many connection attempts.",
+    body: "Wait a minute, then reconnect Google Drive from settings.",
+    href: "/dashboard/settings",
+    primary: "Back to settings",
+  },
   denied: {
     // Describes the OBSERVABLE, not the cause. `denied` is reached when the
     // person declined AND when Google refused (#1116), and this page
@@ -178,6 +191,12 @@ export const DRIVE: Record<DriveReason | "generic", Content> = {
  * to Settings.
  */
 export const INSTAGRAM: Record<InstagramReason | "generic", Content> = {
+  rate_limited: {
+    heading: "Too many connection attempts.",
+    body: "Wait a minute, then reconnect Instagram from settings.",
+    href: "/dashboard/settings",
+    primary: "Back to settings",
+  },
   denied: {
     heading: "Instagram was not connected.",
     body: "Instagram came back without granting access. That happens if the request was declined, and it can also happen when Instagram refuses it — an account that is not a Professional account, or one the app is not yet approved for. Nothing about your workspace changed.",

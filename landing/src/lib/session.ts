@@ -107,8 +107,8 @@ export const WORKSPACE_COOKIE_OPTIONS = {
   maxAge: WORKSPACE_MAX_AGE_SECONDS,
 };
 
-/** 15 minutes. Long enough for a sign-in, short enough that a stale invite dies. */
-export const INVITE_MAX_AGE_SECONDS = 60 * 15;
+/** Cover 15 minutes at Google, 10 for mailbox proof, and the redirects between them. */
+export const INVITE_MAX_AGE_SECONDS = 60 * 30;
 
 type MeResponse = {
   user: {

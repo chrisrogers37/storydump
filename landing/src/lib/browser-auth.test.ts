@@ -205,6 +205,25 @@ describe("browser auth route handlers over HTTP", () => {
     expect(sent.has("x-auth-visitor-ip")).toBe(false);
   });
 
+  it("gives rate-limited visitors the right return path for each flow", async () => {
+    const { resolveContent, resolveFlow } = await import("../app/auth/error/content");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    upstream("", [], 429);
+    for (const [route, path, expectedFlow] of [
+      [await import("../app/auth/google/route"), "/auth/google", "signin"],
+      [await import("../app/auth/google-drive/callback/route"), "/auth/google-drive/callback", "drive"],
+      [await import("../app/auth/instagram-login/callback/route"), "/auth/instagram-login/callback", "instagram"],
+    ] as const) {
+      const response = await route.GET(get(path));
+      const params = new URL(response.headers.get("location")!, origin).searchParams;
+      const flow = resolveFlow(params.get("flow") ?? undefined);
+      expect(flow).toBe(expectedFlow);
+      const content = resolveContent(flow, params.get("reason") ?? undefined);
+      expect(content.body).toMatch(/wait/i);
+      expect(content.href).toBe(flow === "signin" ? "/login" : "/dashboard/settings");
+    }
+  });
+
   it("logs only the fixed route, category and status for upstream failures", async () => {
     const path = "/auth/google/callback";
     const { GET } = await import("../app/auth/google/callback/route");

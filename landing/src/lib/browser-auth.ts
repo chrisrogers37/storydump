@@ -44,7 +44,8 @@ function unavailable(path: Route, reason: RelayFailure, status?: number): Respon
   console.warn("Browser auth relay unavailable", { path, reason, status });
   const flow = path === "/auth/google-drive/callback" ? "&flow=drive"
     : path === "/auth/instagram-login/callback" ? "&flow=instagram" : "";
-  return redirect(`/auth/error?reason=unavailable${flow}`);
+  const error = status === 429 ? "rate_limited" : "unavailable";
+  return redirect(`/auth/error?reason=${error}${flow}`);
 }
 
 /** The single form field used by each HTML form. Bound the streamed bytes, including chunked requests. */
