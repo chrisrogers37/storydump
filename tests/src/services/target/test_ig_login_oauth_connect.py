@@ -505,10 +505,8 @@ class _RetireConn:
 
 
 class TestRetireLiveStates:
-    """ "Last issued wins" is one rule with four writers — the link
-    mint, the bind mint, `issue_state`'s own reconnect retire and
-    `disable_destination`'s — and a removal is a fifth caller, by
-    user AND workspace. One statement per call, never an unselective one."""
+    """A new start, disconnect or membership removal retires matching
+    states in one statement, never an unselective one."""
 
     async def test_liveness_is_always_in_the_where_and_provider_when_given(self):
         conn = _RetireConn()
@@ -524,21 +522,23 @@ class TestRetireLiveStates:
         conn = _RetireConn()
         await oauth_states.retire_live_states(
             conn,
-            provider="telegram",
-            purpose="bind",
+            provider="ig_login",
+            purpose="reconnect",
             user_id="u-1",
             workspace_id="ws-1",
             reconnect_target="acct-1",
         )
         ((sql, params),) = conn.statements
         assert sql == (
-            "UPDATE oauth_states SET consumed_at = now() WHERE consumed_at IS NULL"
+            "UPDATE oauth_states SET consumed_at = coalesce(consumed_at, now()), "
+            "expires_at = least(expires_at, clock_timestamp())"
+            " WHERE (consumed_at IS NULL OR expires_at > clock_timestamp())"
             " AND provider = :provider AND purpose = :purpose AND user_id = :uid"
             " AND workspace_id = :ws AND reconnect_target = :target"
         )
         assert params == {
-            "provider": "telegram",
-            "purpose": "bind",
+            "provider": "ig_login",
+            "purpose": "reconnect",
             "uid": "u-1",
             "ws": "ws-1",
             "target": "acct-1",

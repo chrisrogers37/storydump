@@ -104,12 +104,10 @@ async def retire_live_states(
 ) -> int:
     """Consume every live state this selector matches. Returns the count.
 
-    "Last issued wins" is one security rule with four writers: a
-    link mint, a bind mint, :func:`issue_state`'s own reconnect-target retire
-    and `disable_destination`'s. Four spellings is how one of them keeps a
-    state tappable after the next is minted. A removal is the
-    fifth caller: it spends whatever the removed person holds for one
-    workspace, so it selects by user AND workspace and names no provider.
+    A new link, bind or pinned grant replaces its predecessors. Disabling an
+    Instagram destination or disconnecting Drive also cancels pinned exchanges
+    already in progress. Membership removal selects unused states by user AND
+    workspace across providers.
     The selectors given are ANDed, and a user, a workspace or a reconnect
     target is required: a provider or a purpose narrows a selection and is
     never one on its own. The statement is built from named fragments, never

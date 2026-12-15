@@ -607,8 +607,12 @@ class TestDisableDestination:
             "the user never writes a terminal state"
         )
         assert flag[1] == {"acct": "acct", "ws": "ws"}
-        assert "UPDATE oauth_states SET consumed_at = now()" in retire[0]
-        assert "consumed_at IS NULL" in retire[0]
+        assert (
+            "UPDATE oauth_states SET consumed_at = coalesce(consumed_at, now())"
+            in retire[0]
+        )
+        assert "expires_at = least(expires_at, clock_timestamp())" in retire[0]
+        assert "(consumed_at IS NULL OR expires_at > clock_timestamp())" in retire[0]
         assert retire[1] == {"provider": "ig_login", "target": "acct"}
 
     async def test_a_planned_story_not_yet_served_is_told_about_once(self, monkeypatch):
