@@ -724,6 +724,10 @@ async def list_media(
 
 
 LIBRARY_READ_SECONDS = 1.0
+# P1b should submit stored labels verbatim. Labels beyond this query budget
+# remain visible and browsable without an exact category filter.
+_LIBRARY_CATEGORY_MAX = 4096
+_LIBRARY_CURSOR_ERROR = "invalid_library_cursor"
 _LIBRARY_DATE_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
 
 
@@ -736,7 +740,12 @@ async def library_page(
     provider: Optional[Literal["gdrive", "instagram_past_posts"]] = Query(None),
     source: Optional[uuid.UUID] = Query(None),
     kind: Optional[Literal["image", "video"]] = Query(None),
-    category: Optional[str] = Query(None, min_length=1, max_length=256),
+    category: Optional[str] = Query(
+        None,
+        min_length=1,
+        max_length=_LIBRARY_CATEGORY_MAX,
+        description="Exact stored label, up to 4096 Unicode code points, without truncation.",
+    ),
     date_mode: Optional[Literal["original", "added", "unknown"]] = Query(
         None, alias="date"
     ),
@@ -745,10 +754,18 @@ async def library_page(
     use: Optional[Literal["workspace_unused", "workspace_used"]] = Query(None),
     limit: int = Query(24, ge=1, le=24),
     cursor: Optional[str] = Query(
-        None, min_length=1, max_length=workspaces.LIBRARY_CURSOR_MAX
+        None,
+        description="One opaque Library cursor. A rejected cursor requires a reset.",
     ),
 ):
     """Search available, indexed media with session membership and keyset paging."""
+    # Scalar query binding takes the last repeated value. Check the original
+    # query and keep all cursor failures on the same reset contract.
+    if cursor is not None and (
+        not 1 <= len(cursor) <= workspaces.LIBRARY_CURSOR_MAX
+        or len(request.query_params.getlist("cursor")) != 1
+    ):
+        raise HTTPException(status_code=422, detail=_LIBRARY_CURSOR_ERROR)
     # An empty category is invalid. Whitespace in a stored category remains
     # significant, so preserve the original string for matching and cursor scope.
     if category is not None and (not category.strip() or "\x00" in category):
@@ -788,7 +805,7 @@ async def library_page(
                     cursor=cursor,
                 )
     except workspaces.InvalidLibraryCursor:
-        raise HTTPException(status_code=422, detail="invalid_library_cursor") from None
+        raise HTTPException(status_code=422, detail=_LIBRARY_CURSOR_ERROR) from None
     except TimeoutError:
         raise HTTPException(
             status_code=503, detail="library_read_timeout", headers={"Retry-After": "1"}

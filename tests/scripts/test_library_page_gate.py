@@ -400,3 +400,33 @@ async def test_redacted_rows_do_not_reappear_under_unknown(ingress, origin):
         await obs.redact(ingress, origin, source)
         assert not _items(await _get(client, origin, provider="instagram_past_posts"))
         assert not _items(await _get(client, origin, date="unknown"))
+
+
+async def test_exact_drive_category_round_trips_long_labels_without_truncation(
+    ingress, origin, sync_conn, monkeypatch
+):
+    from src.api.routes import v1
+
+    # This gate checks the exact label contract. The route timeout has its own
+    # test, so give this fixture room when the test host is contended.
+    monkeypatch.setattr(v1, "LIBRARY_READ_SECONDS", 5)
+    labels = ("É" + "a" * 255 + "B", "É" + "a" * 4094 + "B")
+    with sync_conn, sync_conn.cursor() as cur:
+        ids = [
+            _insert_drive(
+                cur, origin, f"long-category-{n}", "2020-01-01", category=label
+            )
+            for n, label in enumerate(labels)
+        ]
+    async with preview.api(ingress, origin["user"], preview.unreachable()) as client:
+        browsed = await _get(client, origin, provider="gdrive")
+        assert {
+            row["id"]: row["category"] for row in browsed["items"] if row["id"] in ids
+        } == dict(zip(ids, labels, strict=True))
+        for item, label in zip(ids, labels, strict=True):
+            exact = await _get(client, origin, category=label)
+            assert _items(exact) == [item]
+            assert exact["items"][0]["category"] == label
+            assert not _items(await _get(client, origin, category=label[:-1] + "b"))
+        too_long = await client.get(_url(origin), params={"category": labels[-1] + "x"})
+        assert too_long.status_code == 422

@@ -2512,8 +2512,7 @@ class TestLibraryPage:
             "category=%00",
             "limit=0",
             "limit=25",
-            "cursor=",
-            "cursor=" + "a" * 1025,
+            "category=" + "a" * 4097,
         ],
     )
     def test_bad_input_refuses_without_opening_tenant(
@@ -2521,6 +2520,25 @@ class TestLibraryPage:
     ):
         response = client.get(f"/api/v1/workspaces/{WS}/library?{query}")
         assert response.status_code == 422
+        assert not tenant
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "cursor",
+            "cursor=",
+            "cursor=" + "a" * (workspaces.LIBRARY_CURSOR_MAX + 1),
+            "cursor=old&cursor=opaque",
+            "cursor=&cursor=opaque",
+            "cursor=opaque&cursor=opaque",
+        ],
+    )
+    def test_invalid_cursor_shape_resets_before_opening_tenant(
+        self, client, signed_in, tenant, query
+    ):
+        response = client.get(f"/api/v1/workspaces/{WS}/library?{query}")
+        assert response.status_code == 422
+        assert response.json() == {"detail": "invalid_library_cursor"}
         assert not tenant
 
     def test_forwards_exact_filters_after_membership(
