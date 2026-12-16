@@ -76,12 +76,10 @@ export default async function WorkspacesPage({ searchParams }: {
 
       <InvitationsForYou mine={invitations} email={session.email ?? null} needsVerification={session.emailNeedsVerification} />
 
-      {(recovery === "lost" || recovery === "choose" || recovery === "unavailable") && (
-        <p role="status" className="text-sm text-muted-foreground">
-          {recovery === "lost" ? "The previous workspace is no longer available. " : ""}
-          Choose where to continue. If you followed a saved link, reopen it after choosing.
-        </p>
-      )}
+      <p role={recovery === "lost" ? "status" : undefined} className="text-sm text-muted-foreground">
+        {recovery === "lost" ? "The previous workspace is no longer available. " : ""}
+        Choose where to continue. If you followed a saved link, reopen it after choosing.
+      </p>
       {workspaces.length > 0 ? (
         <WorkspaceList workspaces={workspaces} activeId={session.activeWorkspaceId} userId={session.userId} />
       ) : (

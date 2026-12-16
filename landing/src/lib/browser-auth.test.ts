@@ -220,8 +220,32 @@ describe("browser auth route handlers over HTTP", () => {
       expect(flow).toBe(expectedFlow);
       const content = resolveContent(flow, params.get("reason") ?? undefined);
       expect(content.body).toMatch(/wait/i);
-      expect(content.href).toBe(flow === "signin" ? "/login" : "/dashboard/settings");
+      expect(content.href).toBe(flow === "signin" ? "/login" : `/dashboard/settings?task=${flow}`);
     }
+  });
+
+  it.each([
+    ["/auth/google-drive/callback", "drive", "Google Drive"],
+    ["/auth/instagram-login/callback", "instagram", "Instagram"],
+  ] as const)("keeps a lost %s callback reply neutral and sends the reader to saved status", async (path, flow, label) => {
+    const { resolveContent, resolveFlow } = await import("../app/auth/error/content");
+    const route = flow === "drive"
+      ? await import("../app/auth/google-drive/callback/route")
+      : await import("../app/auth/instagram-login/callback/route");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    respond = res => res.destroy();
+    const reply = await route.GET(get(path + "?code=synthetic&state=synthetic"));
+    expect(incoming).toHaveLength(1);
+    const redirect = new URL(reply.headers.get("location")!, origin);
+    expect(redirect.pathname).toBe("/auth/error");
+    expect(redirect.searchParams.get("reason")).toBe("unavailable");
+    expect(redirect.searchParams.get("flow")).toBe(flow);
+    const content = resolveContent(resolveFlow(redirect.searchParams.get("flow")!),
+      redirect.searchParams.get("reason")!);
+    expect(content.heading).toBe(`We couldn’t confirm the ${label} connection result.`);
+    expect(content.body).toContain(`Check the saved ${label} status`);
+    expect(content.href).toBe(`/dashboard/settings?task=${flow}`);
+    expect(content).not.toBe(resolveContent(flow, "denied"));
   });
 
   it("logs only the fixed route, category and status for upstream failures", async () => {

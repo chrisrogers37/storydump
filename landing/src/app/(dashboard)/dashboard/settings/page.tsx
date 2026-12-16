@@ -3,6 +3,7 @@ import { requireWorkspacePage } from "@/lib/page-guards";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { targetFetch } from "@/lib/target-api";
 import { workspaceFetch } from "@/lib/workspaces";
+import { workspaceEditorKey } from "@/lib/workspace-context";
 import {
   deriveSettings,
   type AccountsResponse,
@@ -18,7 +19,7 @@ import { RetrySettings, ScheduleDraftProvider } from "@/components/dashboard/set
 import { ApprovalsCard } from "@/components/dashboard/settings/approvals-card";
 import { MixDrafts } from "@/components/dashboard/settings/mix-drafts";
 import { SettingsEditorReads } from "@/components/dashboard/settings/editor-read-state";
-import { GeneralSettingsPanel, SettingsTabSelection, SettingsTabs } from "@/components/dashboard/settings/settings-tabs";
+import { GeneralSettingsPanel, IntegrationsSettingsPanel, SettingsTabSelection, SettingsTabs } from "@/components/dashboard/settings/settings-tabs";
 import { AccountConnectionScope, AccountsTab } from "@/components/dashboard/settings/accounts-tab";
 import type { BindingsResponse, MembersResponse } from "@/lib/types";
 import { MembersCard } from "@/components/dashboard/settings/members-card";
@@ -29,7 +30,6 @@ import type { CategoryMixResponse } from "@/lib/category-mix";
 import { parseSourceMix } from "@/lib/source-mix";
 import { IntegrationsTab } from "@/components/dashboard/settings/integrations-tab";
 import { ApiTokensTab } from "@/components/dashboard/settings/api-tokens-tab";
-import { Notice } from "@/components/ui/notice";
 import { tokenRowsFrom } from "@/lib/tokens";
 import { InviteMember } from "@/components/dashboard/settings/invite-member";
 import { pendingInvitationsFrom } from "@/lib/invitations";
@@ -37,11 +37,11 @@ import { SettingsHeader } from "@/components/dashboard/page-headers";
 import { ScrollToHash } from "@/components/dashboard/scroll-to-hash";
 import { APPROVALS_ID, POSTING_MIX_ID } from "@/lib/fragment-scroll";
 import { resolveSettingsDestination, type SettingsSearch } from "@/lib/dashboard-links";
+import { PROVIDER_SETTINGS, type ConnectionProvider } from "@/lib/provider-settings";
 import { PassiveSettingsTask } from "@/components/dashboard/settings/passive-task";
+import { ProviderInspection } from "@/components/dashboard/settings/provider-inspection";
 import { ConnectionResultBanner } from "@/components/dashboard/settings/connection-result-banner";
 import { parseConnectionResult } from "@/lib/connection-result";
-import { RESOLVED_IN } from "@/lib/conditions";
-import { WorkspaceReadActions } from "@/components/workspace/workspace-read-actions";
 import { settingsAccounts, settingsBindings, settingsDrive, settingsLegacyMix, settingsMembers, settingsSources, settingsStats, settingsWorkspace } from "@/lib/settings-reads";
 
 /** Shared reads keep the current layout. Individual editors decide whether
@@ -68,7 +68,35 @@ export default async function SettingsPage({
       </WorkspacePageScope>
     );
   }
+  async function inspectProvider(provider: ConnectionProvider | null, fromReturn: boolean) {
+    // A flag can identify the task, never the origin workspace or a grant.
+    const resource = provider === "instagram" ? "accounts" : provider === "drive" ? "drive" : null;
+    const read = resource ? await workspaceFetch(resource, workspaceId) : null;
+    const data = read?.ok ? read.data : null;
+    return (
+      <WorkspacePageScope scope={context}>
+        <ProviderInspection workspaceId={workspaceId} fromReturn={fromReturn} status={
+          provider === "instagram" ? { provider, accounts: settingsAccounts(data) }
+            : provider === "drive" ? { provider, drive: settingsDrive(data) }
+            : { provider }
+        } />
+      </WorkspacePageScope>
+    );
+  }
+  if (destination.kind === "inspection") return inspectProvider(destination.provider, destination.fromReturn);
+
   const { tab: initialTab, provider } = destination;
+  // Only the original person, workspace and returning session can read it.
+  // Keep that historical answer independent of the shared editor reads.
+  const resultRead = provider.kind === "result"
+    ? await workspaceFetch(`connection-results/${provider.id}`, workspaceId)
+    : null;
+  const connectionResult = resultRead?.ok ? parseConnectionResult(resultRead.data) : null;
+  const historyUnavailable = provider.kind === "result" && !connectionResult;
+  // Keep the editor boundary mounted. An unread receipt authorizes neither
+  // account attribution nor a live editor, so wait for a verified Settings read.
+  const readEditor = <T,>(path: string) => historyUnavailable ? null : workspaceFetch<T>(path, workspaceId);
+
   const workspaceName = membership?.name ?? "";
   const hasMembership = membership?.role === "owner" || membership?.role === "admin" || membership?.role === "member";
   const isOwner = membership?.role === "owner";
@@ -86,40 +114,31 @@ export default async function SettingsPage({
     personalTokensResult,
     serviceTokensResult,
     invitationsResult,
-    connectionResultRead,
   ] = await Promise.all([
-    workspaceFetch<WorkspaceConfig>("", workspaceId),
-    workspaceFetch<AccountsResponse>("accounts", workspaceId),
-    workspaceFetch<SourcesResponse>("sources", workspaceId),
-    workspaceFetch<BindingsResponse>("bindings", workspaceId),
-    workspaceFetch<MembersResponse>("members", workspaceId),
-    workspaceFetch<StatsResponse>("stats", workspaceId),
-    workspaceFetch<DriveStatusResponse>("drive", workspaceId),
-    workspaceFetch<CategoryMixResponse & { protocol_version?: unknown }>(
-      "category-mix",
-      workspaceId,
-    ),
+    readEditor<WorkspaceConfig>(""),
+    readEditor<AccountsResponse>("accounts"),
+    readEditor<SourcesResponse>("sources"),
+    readEditor<BindingsResponse>("bindings"),
+    readEditor<MembersResponse>("members"),
+    readEditor<StatsResponse>("stats"),
+    readEditor<DriveStatusResponse>("drive"),
+    readEditor<CategoryMixResponse & { protocol_version?: unknown }>("category-mix"),
     // The one TENANT-LESS read on this page: a person's tokens are theirs,
     // not a workspace's, so it is `targetFetch` with the session token
     // rather than `workspaceFetch`. Non-critical, like `drive`: a failed
     // read is a null the card names, never a bail.
-    targetFetch<{ tokens?: unknown }>("/me/tokens", await getSessionToken()),
+    historyUnavailable ? null : targetFetch<{ tokens?: unknown }>("/me/tokens", await getSessionToken()),
     // Service identities are read only for an admin or owner. A member is
     // answered 403, and asking for a refusal to render its own absence is a
     // wasted call; `null` here is "not asked", which the card never sees
     // because it is not rendered for a member.
     isAdmin
-      ? workspaceFetch<{ tokens?: unknown }>("tokens", workspaceId)
+      ? readEditor<{ tokens?: unknown }>("tokens")
       : Promise.resolve(null),
     // Pending invitations carry the invitees' addresses, and only an
     // admin can invite, so a member's page never asks for them.
     isAdmin
-      ? workspaceFetch<{ invitations?: unknown }>("invitations", workspaceId)
-      : Promise.resolve(null),
-    // Non-critical, like `drive`: a result that is not there, expired or is
-    // not this session's is a 404, and no banner.
-    provider.kind === "result"
-      ? workspaceFetch<unknown>(`connection-results/${provider.id}`, workspaceId)
+      ? readEditor<{ invitations?: unknown }>("invitations")
       : Promise.resolve(null),
   ]);
 
@@ -149,34 +168,24 @@ export default async function SettingsPage({
         </MixDrafts>
       </ScheduleDraftProvider>
     );
-    return <WorkspacePageScope scope={context}>{editor}</WorkspacePageScope>;
+    return <WorkspacePageScope key={workspaceEditorKey(context)} scope={context}>{editor}</WorkspacePageScope>;
   }
 
-  const instagramRecovery = (provider.kind === "instagram" || provider.kind === "result") && (
-    <Notice>
-      <WorkspaceReadActions
-        workspaceId={workspaceId}
-        actions={[{ href: RESOLVED_IN.accounts.href, label: "Open Accounts" }]}
-      >
-        <p>Check Accounts in the workspace where you started.</p>
-        <a href="/workspaces" className="underline underline-offset-2">Choose workspace</a>
-      </WorkspaceReadActions>
-    </Notice>
-  );
-
-  const config = configResult.ok
+  const config = configResult?.ok
     ? settingsWorkspace(configResult.data, workspaceId, context.state)
     : null;
-  const accounts = accountsResult.ok ? settingsAccounts(accountsResult.data) : null;
-  const sources = sourcesResult.ok ? settingsSources(sourcesResult.data) : null;
-  const stats = statsResult.ok ? settingsStats(statsResult.data) : null;
-  const ready = config !== null && accounts !== null && sources !== null && stats !== null;
-  const drive = driveResult.ok ? settingsDrive(driveResult.data) : null;
+  const accounts = accountsResult?.ok ? settingsAccounts(accountsResult.data) : null;
+  const sources = sourcesResult?.ok ? settingsSources(sourcesResult.data) : null;
+  const stats = statsResult?.ok ? settingsStats(statsResult.data) : null;
+  const currentAccount = connectionResult && accounts?.find(({ id }) => id === connectionResult.accountId);
+  const ready = !historyUnavailable && config !== null && accounts !== null && sources !== null && stats !== null &&
+    (connectionResult === null || !!currentAccount);
+  const drive = driveResult?.ok ? settingsDrive(driveResult.data) : null;
 
   const settings = deriveSettings(config, sources ?? [], stats, drive);
-  const bindings = bindingsResult.ok ? settingsBindings(bindingsResult.data) : null;
-  const members = membersResult.ok ? settingsMembers(membersResult.data) : null;
-  const personalTokens = personalTokensResult.ok
+  const bindings = bindingsResult?.ok ? settingsBindings(bindingsResult.data) : null;
+  const members = membersResult?.ok ? settingsMembers(membersResult.data) : null;
+  const personalTokens = personalTokensResult?.ok
     ? completeList(personalTokensResult.data?.tokens, tokenRowsFrom)
     : null;
   const serviceTokens = serviceTokensResult?.ok
@@ -185,14 +194,11 @@ export default async function SettingsPage({
   const invitations = invitationsResult?.ok
     ? completeList(invitationsResult.data?.invitations, pendingInvitationsFrom)
     : null;
-  const connectionResult = ready && connectionResultRead?.ok
-    ? parseConnectionResult(connectionResultRead.data)
-    : null;
   // The read says which protocol the workspace's mix speaks; nothing here
   // guesses it from the rows. A protocol this page does not know gets neither
   // editor: the protocol-1 card with no rows says the mix could not be loaded,
   // and writes nothing.
-  const mixData = mixResult.ok ? mixResult.data : null;
+  const mixData = mixResult?.ok ? mixResult.data : null;
   const mixProtocol = mixData?.protocol_version;
   // A converted workspace's mix, as the cards model it; null for protocol 1 or
   // a read that could not be made. The Posting mix card draws it, and the
@@ -203,10 +209,13 @@ export default async function SettingsPage({
   const legacyMix = settingsLegacyMix(mixData);
   const revision = crypto.randomUUID();
 
-  const fallback = !ready && (
+  const fallback = provider.kind === "result" ? (
+    <ProviderInspection workspaceId={workspaceId} fromReturn resumeSettings={context} status={{
+      provider: "instagram", accounts: null, history: connectionResult ?? undefined,
+    }} />
+  ) : (
     <div className="space-y-6">
       <SettingsHeader />
-      {instagramRecovery}
       {initialTab === "general" && (
         <>
           <ScrollToHash />
@@ -231,24 +240,27 @@ export default async function SettingsPage({
   );
 
   return withSettingsScope(
-    <SettingsEditorReads scope={context} revision={revision} ready={ready} fallback={fallback}>
+    <SettingsEditorReads
+      scope={context}
+      revision={revision}
+      ready={ready}
+      fromReceipt={provider.kind === "result"}
+      fallback={fallback}
+    >
       {/* Keep recovery across tab changes, inside the hold for unavailable reads. */}
       <AccountConnectionScope key={JSON.stringify([session.userId, workspaceId])} workspaceId={workspaceId}>
         <SettingsTabSelection initialTab={initialTab}>
           <SettingsHeader />
-          {ready && provider.kind === "none" && <ScrollToHash />}
+          {ready && !connectionResult && (
+            <ScrollToHash target={initialTab === "accounts" ? PROVIDER_SETTINGS.instagram.id : undefined} />
+          )}
 
-          {ready && !connectionResult && instagramRecovery}
-
-          {connectionResult && <ConnectionResultBanner result={connectionResult} workspaceId={workspaceId} />}
-
-          {ready && provider.kind === "drive" && drive?.status === "active" && (
-            <Notice tone="success">
-              <span className="font-medium">Google Drive access was granted.</span>{" "}
-              The grant completed, so an empty library is not a failed connection.
-              Its current state is shown on the Google Drive card under
-              Integrations.
-            </Notice>
+          {ready && connectionResult && (
+            <section aria-labelledby="instagram-connection-result" className="space-y-2">
+              <h2 id="instagram-connection-result" tabIndex={-1} className="scroll-mt-6 font-semibold">Instagram connection result</h2>
+              <ScrollToHash target="instagram-connection-result" />
+              <ConnectionResultBanner result={connectionResult} workspaceId={workspaceId} />
+            </section>
           )}
 
           <SettingsTabs>
@@ -327,7 +339,7 @@ export default async function SettingsPage({
               <AccountsTab key={workspaceId} accounts={accounts ?? []} workspaceId={workspaceId} isAdmin={isAdmin && ready} />
             </TabsContent>
 
-            <TabsContent value="integrations">
+            <IntegrationsSettingsPanel>
               <IntegrationsTab
                 settings={settings}
                 sources={sources ?? []}
@@ -341,7 +353,7 @@ export default async function SettingsPage({
                 telegramDisplayName={session.telegramDisplayName}
                 isAdmin={isAdmin && ready}
               />
-            </TabsContent>
+            </IntegrationsSettingsPanel>
 
             {/*
               API tokens: the first step of the

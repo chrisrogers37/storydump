@@ -23,6 +23,8 @@
  * Every reason the Drive leg sends has its own entry, `grant_incomplete`
  * included, so none falls to the generic copy.
  */
+import { PROVIDER_SETTINGS } from "@/lib/provider-settings";
+
 export type Flow = "signin" | "drive" | "instagram";
 
 /** Reasons either leg can send. */
@@ -38,7 +40,7 @@ export type SigninReason = SharedReason | "identity_collision" | "mailbox_unavai
 
 /** Drive only: `google_drive_oauth.REDIRECT_REASON` maps
  *  `no_refresh_token` and `scope_not_granted` onto it. */
-export type DriveReason = SharedReason | "grant_incomplete";
+export type DriveReason = SharedReason | "grant_incomplete" | "unavailable";
 
 /** Instagram only: the real account is already another destination here;
  *  and, where past posts are a choice, `history_setup_failed` (#1644). */
@@ -48,13 +50,13 @@ export type InstagramReason =
   | "wrong_account"
   | "destination_gone"
   | "workspace_closing"
-  | "history_setup_failed";
+  | "history_setup_failed"
+  | "unavailable";
 
 export type Content = {
   heading: string;
   body: string;
-  /** Where the primary action goes. Every reason here is recoverable by
-   *  starting again, so it is /login unless a reason says otherwise. */
+  /** The sign-in entry or the provider’s read-only Settings view. */
   href: string;
   primary: string;
   /** Rendered only where a person genuinely cannot self-serve. */
@@ -129,12 +131,14 @@ export const SIGNIN: Record<SigninReason | "generic", Content> = {
  * it never says "sign in" or "session"; it never claims the account is
  * affected; and `href` returns to Settings, where they were, not to /login.
  */
+const driveStatus = { href: PROVIDER_SETTINGS.drive.inspectHref, primary: "Check Google Drive status" };
+const instagramStatus = { href: PROVIDER_SETTINGS.instagram.inspectHref, primary: "Check Instagram status" };
+
 export const DRIVE: Record<DriveReason | "generic", Content> = {
   rate_limited: {
     heading: "Too many connection attempts.",
     body: "Wait a minute, then reconnect Google Drive from settings.",
-    href: "/dashboard/settings",
-    primary: "Back to settings",
+    ...driveStatus,
   },
   denied: {
     // Describes the OBSERVABLE, not the cause. `denied` is reached when the
@@ -143,43 +147,42 @@ export const DRIVE: Record<DriveReason | "generic", Content> = {
     // did. "You closed the Google window or declined access" would be the same
     // collapse one leg over.
     heading: "Google Drive was not connected.",
-    body: "Google came back without granting access. That happens if the request was declined, and it can also happen when Google refuses it. You are still signed in and nothing about your workspace changed.",
-    href: "/dashboard/settings",
-    primary: "Try connecting again",
+    body: "Google came back without granting access. That happens if the request was declined, and it can also happen when Google refuses it. This return did not change the saved connection.",
+    ...driveStatus,
   },
   missing_params: {
     heading: "That Drive connection link was incomplete.",
-    body: "The address was cut short on the way back from Google. Nothing was connected. Start the connection again from Settings.",
-    href: "/dashboard/settings",
-    primary: "Back to settings",
+    body: "The address was cut short on the way back from Google. Check the saved connection in the workspace where you started.",
+    ...driveStatus,
   },
   state_refused: {
     heading: "That Drive connection attempt has expired.",
-    body: "A connection has to finish in one go, from the browser that started it. Nothing was connected — start it again and it should work.",
-    href: "/dashboard/settings",
-    primary: "Try connecting again",
+    body: "A connection has to finish in the browser that started it. Check the saved connection in that workspace.",
+    ...driveStatus,
   },
   exchange_failed: {
     heading: "We could not finish connecting Drive.",
     body: "Google accepted the request but the last step did not complete. Nothing was connected. This one is on us — try again in a moment.",
-    href: "/dashboard/settings",
-    primary: "Try connecting again",
+    ...driveStatus,
   },
   grant_incomplete: {
     // Says WHY, because the remedy depends on it: this is the one Drive
     // failure a person can fix by doing something DIFFERENT rather than by
     // repeating themselves. Retrying identically reproduces it.
-    heading: "Drive was connected without the access we need.",
+    heading: "Google Drive returned an incomplete grant.",
     body: "Google returned a grant that leaves out either offline access or the Drive permission, so syncing could not be set up. Nothing was connected. Start again and accept both prompts.",
-    href: "/dashboard/settings",
-    primary: "Try connecting again",
+    ...driveStatus,
     secondary: "Contact us if it keeps coming back incomplete",
+  },
+  unavailable: {
+    heading: "We couldn’t confirm the Google Drive connection result.",
+    body: "The return response was unavailable. Check the saved Google Drive status in the workspace where you started before trying again.",
+    ...driveStatus,
   },
   generic: {
     heading: "We could not connect Google Drive.",
-    body: "Something went wrong on the way back from Google. Nothing was connected and you are still signed in.",
-    href: "/dashboard/settings",
-    primary: "Back to settings",
+    body: "Something went wrong on the way back from Google. Check the current Google Drive status in the workspace where you started.",
+    ...driveStatus,
     secondary: "Contact us if this keeps happening",
   },
 };
@@ -194,38 +197,32 @@ export const INSTAGRAM: Record<InstagramReason | "generic", Content> = {
   rate_limited: {
     heading: "Too many connection attempts.",
     body: "Wait a minute, then reconnect Instagram from settings.",
-    href: "/dashboard/settings",
-    primary: "Back to settings",
+    ...instagramStatus,
   },
   denied: {
     heading: "Instagram was not connected.",
     body: "Instagram came back without granting access. That happens if the request was declined, and it can also happen when Instagram refuses it — an account that is not a Professional account, or one the app is not yet approved for. Nothing about your workspace changed.",
-    href: "/dashboard/settings",
-    primary: "Try connecting again",
+    ...instagramStatus,
   },
   missing_params: {
     heading: "That Instagram connection link was incomplete.",
-    body: "The address was cut short on the way back from Instagram. Nothing was connected. Start the connection again from Settings.",
-    href: "/dashboard/settings",
-    primary: "Back to settings",
+    body: "The address was cut short on the way back from Instagram. Check Accounts in the workspace where you started.",
+    ...instagramStatus,
   },
   state_refused: {
     heading: "That Instagram connection attempt has expired.",
-    body: "A connection has to finish in one go, from the browser that started it, by an admin of the workspace. Nothing was connected — start it again and it should work.",
-    href: "/dashboard/settings",
-    primary: "Try connecting again",
+    body: "A workspace admin has to finish connecting in the browser that started it. Check Accounts in that workspace.",
+    ...instagramStatus,
   },
   exchange_failed: {
     heading: "We could not finish connecting Instagram.",
     body: "Instagram accepted the request but the last step did not complete. Nothing was connected. This one is on us — try again in a moment.",
-    href: "/dashboard/settings",
-    primary: "Try connecting again",
+    ...instagramStatus,
   },
   already_connected: {
     heading: "That Instagram account is already a destination here.",
     body: "The account you signed in with is already connected to another destination in this workspace, so it was not attached a second time. Nothing changed. Remove the duplicate destination, or connect a different account.",
-    href: "/dashboard/settings",
-    primary: "Back to settings",
+    ...instagramStatus,
   },
   wrong_account: {
     // Says WHY, because the remedy is "sign in to a different account", not
@@ -233,14 +230,12 @@ export const INSTAGRAM: Record<InstagramReason | "generic", Content> = {
     // that signed in is not it.
     heading: "That is not the Instagram account this destination is for.",
     body: "Instagram authorised a different account than this destination was set up for. Nothing was connected and the destination was not changed. Switch Instagram to that account and try again — or add the account Instagram authorised as its own destination.",
-    href: "/dashboard/settings",
-    primary: "Back to settings",
+    ...instagramStatus,
   },
   workspace_closing: {
     heading: "This workspace is being deleted.",
     body: "Nothing new can be connected to a workspace that is closing, so the Instagram account you authorised was not added. Nothing was connected — restore the workspace first if that was a mistake.",
-    href: "/dashboard/settings",
-    primary: "Back to settings",
+    ...instagramStatus,
   },
   history_setup_failed: {
     // The callback's unit of work rolled back whole (`auth.py`): no
@@ -248,21 +243,23 @@ export const INSTAGRAM: Record<InstagramReason | "generic", Content> = {
     // says the account was connected, though Instagram did grant access.
     heading: "Setting up your past posts failed.",
     body: "Instagram granted access, but your past posts could not be set up as a content source, so the account was not connected. Nothing was changed — try connecting again.",
-    href: "/dashboard/settings",
-    primary: "Try connecting again",
+    ...instagramStatus,
     secondary: "Contact us if this keeps happening",
   },
   destination_gone: {
     heading: "That destination is no longer here.",
     body: "The destination you were connecting was removed, or its workspace is being deleted, while you were at Instagram. Nothing was connected.",
-    href: "/dashboard/settings",
-    primary: "Back to settings",
+    ...instagramStatus,
+  },
+  unavailable: {
+    heading: "We couldn’t confirm the Instagram connection result.",
+    body: "The return response was unavailable. Check the saved Instagram status in the workspace where you started before trying again.",
+    ...instagramStatus,
   },
   generic: {
     heading: "We could not connect Instagram.",
-    body: "Something went wrong on the way back from Instagram. Nothing was connected.",
-    href: "/dashboard/settings",
-    primary: "Back to settings",
+    body: "Something went wrong on the way back from Instagram. Check Accounts in the workspace where you started.",
+    ...instagramStatus,
     secondary: "Contact us if this keeps happening",
   },
 };
@@ -278,7 +275,7 @@ export function resolveFlow(flow: string | undefined): Flow {
 export function resolveContent(flow: Flow, reason: string | undefined): Content {
   const table: Record<string, Content> =
     flow === "drive" ? DRIVE : flow === "instagram" ? INSTAGRAM : SIGNIN;
-  return reason && reason !== "generic" && reason in table
+  return reason && reason !== "generic" && Object.hasOwn(table, reason)
     ? table[reason]
     : table.generic;
 }

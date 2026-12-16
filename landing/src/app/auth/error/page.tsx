@@ -48,7 +48,8 @@ export default async function AuthErrorPage({
   searchParams: Promise<{ reason?: string; flow?: string }>;
 }) {
   const { reason, flow } = await searchParams;
-  const content = resolveContent(resolveFlow(flow), reason);
+  const resolved = resolveFlow(flow);
+  const content = resolveContent(resolved, reason);
 
   return (
     <Screen className="text-center">
@@ -56,10 +57,17 @@ export default async function AuthErrorPage({
 
       <Link
         href={content.href}
+        prefetch={false}
         className={buttonVariants({ size: "lg" })}
       >
         {content.primary}
       </Link>
+
+      {resolved !== "signin" && (
+        <p className="text-sm text-muted-foreground">
+          You can check the saved connection in the workspace where you started. If you saved a final Storydump Settings link, reopen it there to look for the earlier result.
+        </p>
+      )}
 
       {content.secondary && (
         <div>

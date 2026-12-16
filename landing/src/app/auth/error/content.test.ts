@@ -53,9 +53,9 @@ describe("the error page knows which leg it is rendering for", () => {
     }
   });
 
-  it("never sends a Drive user to /login", () => {
+  it("opens read-only Google Drive status without a provider restart", () => {
     for (const reason of [...DRIVE_REASONS, "unrecognised"]) {
-      expect(asRendered(reason).href, reason).not.toBe("/login");
+      expect(asRendered(reason).href, reason).toBe("/dashboard/settings?task=drive");
     }
   });
 
@@ -83,6 +83,7 @@ describe("the error page knows which leg it is rendering for", () => {
     // table, any fallback would be a sign-in fallback.
     expect(resolveContent("drive", "not_a_real_reason")).toBe(DRIVE.generic);
     expect(resolveContent("signin", "not_a_real_reason")).toBe(SIGNIN.generic);
+    expect(resolveContent("instagram", "__proto__")).toBe(INSTAGRAM.generic);
   });
 
   it("does not name a single cause for a reason that has two", () => {
@@ -126,7 +127,7 @@ describe("the Instagram connect leg has its own table", () => {
     expect(prose).toMatch(/past posts/i);
     expect(prose).toMatch(/not connected/i);
     expect(prose).toMatch(/nothing was changed/i);
-    expect(content.primary).toMatch(/try connecting again/i);
+    expect(content.primary).toBe("Check Instagram status");
     // The reason is the Instagram leg's alone: the other legs fall back.
     expect(resolveContent("drive", "history_setup_failed")).toBe(DRIVE.generic);
     expect(resolveContent("signin", "history_setup_failed")).toBe(SIGNIN.generic);
@@ -135,7 +136,7 @@ describe("the Instagram connect leg has its own table", () => {
   it("never tells an Instagram user anything about their sign-in or session, and returns them to Settings", () => {
     for (const content of Object.values(INSTAGRAM) as { heading: string; body: string; href: string }[]) {
       expect(`${content.heading} ${content.body}`).not.toMatch(/sign[- ]in|session|signed out/i);
-      expect(content.href).toBe("/dashboard/settings");
+      expect(content.href).toBe("/dashboard/settings?task=instagram");
     }
   });
 

@@ -1,0 +1,84 @@
+import { ScrollToHash } from "@/components/dashboard/scroll-to-hash";
+import { WorkspaceReadActions } from "@/components/workspace/workspace-read-actions";
+import { connectionOutcomeCopy, isSuperseded, type ConnectionResult } from "@/lib/connection-result";
+import { SETTINGS_TABS } from "@/lib/dashboard-links";
+import { PROVIDER_SETTINGS } from "@/lib/provider-settings";
+import type { DriveStatus } from "@/lib/dashboard-payloads";
+import { connectControlFor, destinationName } from "@/lib/destination";
+import { driveStatusBadge } from "@/lib/drive";
+import type { Destination } from "@/lib/types";
+import type { WorkspaceContext } from "@/lib/workspace-context";
+
+type Inspection =
+  | { provider: "instagram"; accounts: Destination[] | null; history?: ConnectionResult }
+  | { provider: "drive"; drive: DriveStatus | null }
+  | { provider: null };
+
+export function ProviderInspection({ workspaceId, status, fromReturn, resumeSettings }: {
+  workspaceId: string;
+  status: Inspection;
+  fromReturn: boolean;
+  resumeSettings?: WorkspaceContext;
+}) {
+  const task = status.provider ? PROVIDER_SETTINGS[status.provider] : null;
+  const heading = task?.heading ?? "Connection status";
+  const id = task?.id ?? "connection-status";
+  const actions = resumeSettings ? [] : task ? [{ href: task.openHref, label: `Open ${SETTINGS_TABS[task.tab]}` }]
+    : Object.values(PROVIDER_SETTINGS).map(({ inspectHref, heading }) => ({ href: inspectHref, label: heading }));
+  const history = status.provider === "instagram" ? status.history : undefined;
+
+  return (
+    <section aria-labelledby={id} className="space-y-3 rounded-lg border bg-card p-5">
+      <h1 id={id} tabIndex={-1} className="page-title scroll-mt-6">{heading}</h1>
+      <ScrollToHash target={id} />
+      <WorkspaceReadActions workspaceId={workspaceId} actions={actions} retry={!!task} resumeSettings={resumeSettings}>
+        <p className="text-sm font-medium">Read-only connection status</p>
+        {history ? (
+          <p role="status" className="text-sm">
+            <span className="font-medium">Earlier result. </span>
+            {connectionOutcomeCopy(history, false)}
+            {isSuperseded(history) && " The posting mix has changed since this result."}
+          </p>
+        ) : fromReturn && (
+          <p className="text-sm">The earlier connection result is unavailable. Check the saved status in this workspace.</p>
+        )}
+        {status.provider === "instagram" && (status.accounts === null ? (
+          <p className="text-sm text-muted-foreground">Current Instagram status could not be confirmed.</p>
+        ) : status.accounts.length === 0 ? (
+          <p className="text-sm">No Instagram accounts are listed in this workspace.</p>
+        ) : (
+          <ul className="list-disc space-y-1 pl-5 text-sm">
+            {status.accounts.map((account) => {
+              const action = connectControlFor(account.credential_status);
+              return (
+                <li key={account.id} className="wrap-anywhere">
+                  {destinationName(account)} · {action === null ? "Current access is active"
+                    : action.kind === "reconnect" ? "Current access needs reconnecting" : "No active access"}
+                </li>
+              );
+            })}
+          </ul>
+        ))}
+        {status.provider === "drive" && (
+          <p className="text-sm">
+            {status.drive ? `Current Google Drive status · ${driveStatusBadge(status.drive.status).label}`
+              : "Current Google Drive status could not be confirmed."}
+          </p>
+        )}
+        {resumeSettings && (
+          <p className="text-sm text-muted-foreground">
+            Continue to Settings to review any unsaved edits in this tab.
+          </p>
+        )}
+        {fromReturn && !history && (
+          <p className="text-sm text-muted-foreground">
+            If you started in a different workspace, choose it before reopening the final Storydump Settings link.
+          </p>
+        )}
+        {!history && (
+          <a href="/workspaces" className="block w-fit text-sm underline underline-offset-2">Choose workspace</a>
+        )}
+      </WorkspaceReadActions>
+    </section>
+  );
+}

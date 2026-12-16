@@ -7,6 +7,9 @@ import { ConnectionResultBanner } from "@/components/dashboard/settings/connecti
 import { WORKSPACE_COOKIE } from "@/lib/workspace-selection";
 import { WorkspaceReadActions } from "./workspace-read-actions";
 
+const { refresh } = vi.hoisted(() => ({ refresh: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
+
 const assign = vi.fn();
 let host: HTMLDivElement;
 let root: Root;
@@ -18,6 +21,7 @@ function select(id: string) {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   assign.mockReset();
+  refresh.mockReset();
   // Keep the real DOM and browser event target. Only document navigation is fake.
   const browser = Object.create(window, { location: { value: { assign } } });
   vi.stubGlobal("window", browser);
@@ -44,7 +48,7 @@ it("navigates to the live status and mix destinations after connection", () => {
   act(() => root.render(
     <ConnectionResultBanner
       workspaceId="ws-1"
-      result={{ outcome: "connected_history_on", historyEnabled: true, mixRevision: 3, currentMixRevision: 3 }}
+      result={{ outcome: "connected_history_on", accountId: null, historyEnabled: true, mixRevision: 3, currentMixRevision: 3 }}
     />,
   ));
   press("See current status");
@@ -89,3 +93,18 @@ it.each(["mount", "click", "focus", "pageshow", "visibilitychange"])(
     expect(host.textContent).not.toContain("Current status");
   },
 );
+
+it("retries an inspection by rereading the scoped page and drops it after a workspace switch", () => {
+  act(() => root.render(<WorkspaceReadActions workspaceId="ws-1" actions={[]} retry>
+    Earlier result
+  </WorkspaceReadActions>));
+
+  press("Retry status");
+  expect(refresh).toHaveBeenCalledTimes(1);
+  select("ws-2");
+  press("Retry status");
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(assign).not.toHaveBeenCalled();
+  expect(host.querySelector("a")?.getAttribute("href")).toBe("/workspaces");
+  expect(host.textContent).not.toContain("Earlier result");
+});

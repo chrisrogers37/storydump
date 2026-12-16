@@ -1,5 +1,6 @@
 import { APPROVALS_ID, POSTING_MIX_ID } from "./fragment-scroll";
 import { isUuid } from "./session";
+import { PROVIDER_SETTINGS, type ConnectionProvider } from "./provider-settings";
 
 export const SETTINGS_TABS = {
   general: "General",
@@ -19,8 +20,7 @@ const SETTINGS_TASKS = {
   team: { tab: "general", heading: "Members", id: "members" },
   invite: { tab: "general", heading: "Invite a teammate", id: "invite-member", hint: "Members", adminOnly: true },
   workspace: { tab: "general", heading: "Workspace", id: "workspace" },
-  instagram: { tab: "accounts", heading: "Instagram accounts", id: "instagram" },
-  drive: { tab: "integrations", heading: "Google Drive", id: "google-drive" },
+  ...PROVIDER_SETTINGS,
   "telegram-me": { tab: "integrations", heading: "Your Telegram connection", id: "telegram-me", hint: "Telegram", personal: true },
   "telegram-groups": { tab: "integrations", heading: "Workspace Telegram groups", id: "telegram-groups", hint: "Telegram" },
   "personal-tokens": { tab: "tokens", heading: "Personal API tokens", id: "personal-tokens", personal: true },
@@ -43,51 +43,41 @@ export type SettingsSearch = {
   connection?: string | string[];
 };
 
-type ProviderReturn =
-  | { kind: "none" | "drive" | "instagram" | "invalid" }
-  | { kind: "result"; id: string };
-
 type SettingsDestination =
-  | { kind: "legacy"; tab: SettingsTab; provider: ProviderReturn }
-  | { kind: "passive"; task: SettingsTask | null; issue: "task" | "provider" | null };
-
-function parseProviderReturn({ connected, connection }: SettingsSearch): ProviderReturn {
-  if (connected === undefined && connection === undefined) return { kind: "none" };
-  if (connected !== undefined && connection !== undefined) return { kind: "invalid" };
-  if (isUuid(connection)) return { kind: "result", id: connection };
-  if (connected === "gdrive") return { kind: "drive" };
-  if (connected === "instagram") return { kind: "instagram" };
-  return { kind: "invalid" };
-}
+  | { kind: "legacy"; tab: SettingsTab; provider: { kind: "none" } | { kind: "result"; id: string } }
+  | { kind: "passive"; task: SettingsTask | null; issue: "task" | null }
+  | { kind: "inspection"; provider: ConnectionProvider | null; fromReturn: boolean };
 
 function knownKey<T extends object>(table: T, value: unknown): value is keyof T {
   return typeof value === "string" && Object.hasOwn(table, value);
 }
 
-/** A provider marker can select a view. It never starts a provider flow. */
+/** A provider marker can select a view. Only the final Settings URL can read a receipt. */
 export function resolveSettingsDestination(search: SettingsSearch): SettingsDestination {
-  const { task, tab } = search;
-  const provider = parseProviderReturn(search);
-  if (provider.kind === "invalid") return { kind: "passive", task: null, issue: "provider" };
-
-  const legacyTab = knownKey(SETTINGS_TABS, tab) ? tab : null;
-  const providerTask = provider.kind === "drive" ? SETTINGS_TASKS.drive
-    : provider.kind === "instagram" || provider.kind === "result" ? SETTINGS_TASKS.instagram
-    : null;
-
-  // Any task marker stays passive, including a malformed marker or a provider
-  // return pasted alongside it. Only the established return paths read results.
-  if (task !== undefined) {
-    if (providerTask) return { kind: "passive", task: providerTask, issue: "provider" };
-    const destination = knownKey(SETTINGS_TASKS, task) ? SETTINGS_TASKS[task] : null;
-    const matchesTab = tab === undefined || destination?.tab === legacyTab;
-    return destination && matchesTab
-      ? { kind: "passive", task: destination, issue: null }
-      : { kind: "passive", task: null, issue: "task" };
+  const { task, tab, connected, connection } = search;
+  if (connected !== undefined || connection !== undefined) {
+    if (tab === "accounts" && isUuid(connection) &&
+        Object.entries(search).every(([key, value]) => value === undefined || key === "tab" || key === "connection")) {
+      return { kind: "legacy", tab, provider: { kind: "result", id: connection } };
+    }
+    const flags = Array.isArray(connected) ? connected : [connected];
+    const drive = flags.includes("gdrive");
+    const instagram = connection !== undefined || flags.includes("instagram");
+    const provider = drive === instagram ? null : drive ? "drive" : "instagram";
+    return { kind: "inspection", provider, fromReturn: true };
   }
 
-  const initialTab = provider.kind === "drive" ? "integrations"
-    : provider.kind === "result" ? "accounts"
-    : legacyTab ?? "general";
-  return { kind: "legacy", tab: initialTab, provider };
+  const legacyTab = knownKey(SETTINGS_TABS, tab) ? tab : null;
+  if (task !== undefined) {
+    const destination = knownKey(SETTINGS_TASKS, task) ? SETTINGS_TASKS[task] : null;
+    if (!destination || (tab !== undefined && destination.tab !== legacyTab)) {
+      return { kind: "passive", task: null, issue: "task" };
+    }
+    if (task === "instagram" || task === "drive") {
+      return { kind: "inspection", provider: task, fromReturn: false };
+    }
+    return { kind: "passive", task: destination, issue: null };
+  }
+
+  return { kind: "legacy", tab: legacyTab ?? "general", provider: { kind: "none" } };
 }

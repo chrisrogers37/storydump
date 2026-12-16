@@ -75,15 +75,22 @@ export function useScheduleHeading() {
   return useContext(Selection)?.scheduleHeading;
 }
 
-/** Keep the current workspace's General editors mounted after first entry.
- * Hidden panels and their portals stay outside the interactive surface. */
 export function GeneralSettingsPanel({ children }: { children: ReactNode }) {
-  const active = useContext(Selection)?.tab === "general";
+  return <VisitedSettingsPanel value="general">{children}</VisitedSettingsPanel>;
+}
+
+export function IntegrationsSettingsPanel({ children }: { children: ReactNode }) {
+  return <VisitedSettingsPanel value="integrations">{children}</VisitedSettingsPanel>;
+}
+
+/** Keep mounted editor and handoff state across tabs, with hidden portals held. */
+function VisitedSettingsPanel({ value, children }: { value: "general" | "integrations"; children: ReactNode }) {
+  const active = useContext(Selection)?.tab === value;
   const portal = useContext(PortalScope);
   const [visited, setVisited] = useState(active);
   if (active && !visited) setVisited(true);
   return (
-    <TabsContent value="general" forceMount hidden={!active} inert={!active}>
+    <TabsContent value={value} forceMount hidden={!active} inert={!active}>
       <PortalScope.Provider value={portal ? { ...portal, held: portal.held || !active } : null}>
         {visited && children}
       </PortalScope.Provider>

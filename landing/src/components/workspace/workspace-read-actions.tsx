@@ -1,7 +1,12 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, useTransition, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { useSettingsResumeFocus } from "@/components/dashboard/settings/editor-read-state";
 import { Button } from "@/components/ui/button";
+import { PortalScope } from "@/components/ui/portal-scope";
+import { resolveWorkspaceContext, workspaceEditorKey, type WorkspaceContext } from "@/lib/workspace-context";
+import { readWorkspaceSession } from "@/lib/workspace-context-client";
 import { isSelectedWorkspace } from "@/lib/workspace-selection";
 
 function selectionIsCurrent(workspaceId: string) {
@@ -13,12 +18,14 @@ function selectionIsCurrent(workspaceId: string) {
 }
 
 export function WorkspaceReadActions({
-  workspaceId, actions, children, navigateInPlace,
+  workspaceId, actions, children, navigateInPlace, retry = false, resumeSettings,
 }: {
   workspaceId: string;
   actions: readonly { href: string; label: string }[];
   children: ReactNode;
   navigateInPlace?: { href: string; open: () => void };
+  retry?: boolean;
+  resumeSettings?: WorkspaceContext;
 }) {
   const [stale, setStale] = useState(false);
 
@@ -38,6 +45,12 @@ export function WorkspaceReadActions({
     };
   }, [workspaceId]);
 
+  function checkSelection() {
+    if (selectionIsCurrent(workspaceId)) return true;
+    setStale(true);
+    return false;
+  }
+
   if (stale) {
     return (
       <div className="space-y-2">
@@ -51,17 +64,21 @@ export function WorkspaceReadActions({
     <div className="space-y-3">
       {children}
       <div className="flex flex-wrap gap-2">
+        {resumeSettings && (
+          <ResumeSettings scope={resumeSettings} check={checkSelection} onScopeChange={() => setStale(true)} />
+        )}
+        {retry && <RetryRead check={checkSelection} primary={!resumeSettings} />}
         {actions.map(({ href, label }, index) => (
           <Button
             key={href}
             type="button"
             size="sm"
-            variant={index === 0 ? "default" : "outline"}
+            variant={index === 0 && !retry && !resumeSettings ? "default" : "outline"}
             data-mix-leave={navigateInPlace?.href !== href || undefined}
             // Same-tab activation checks the selection again, including after Back.
             onClick={() => {
-              if (!selectionIsCurrent(workspaceId)) setStale(true);
-              else if (navigateInPlace?.href === href) navigateInPlace.open();
+              if (!checkSelection()) return;
+              if (navigateInPlace?.href === href) navigateInPlace.open();
               else window.location.assign(href);
             }}
             className="h-auto max-w-full whitespace-normal py-1.5 text-left"
@@ -71,5 +88,74 @@ export function WorkspaceReadActions({
         ))}
       </div>
     </div>
+  );
+}
+
+function RetryRead({ check, primary }: { check: () => boolean; primary: boolean }) {
+  const router = useRouter();
+  const [refreshing, startRefresh] = useTransition();
+  return (
+    <Button type="button" size="sm" variant={primary ? "default" : "outline"} disabled={refreshing} onClick={() => {
+      if (check()) startRefresh(() => router.refresh());
+    }}>
+      {refreshing ? "Checking status…" : "Retry status"}
+    </Button>
+  );
+}
+
+/** Strip the receipt on the same route, without leaving the mounted editor. */
+function ResumeSettings({ scope, check, onScopeChange }: {
+  scope: WorkspaceContext;
+  check: () => boolean;
+  onScopeChange: () => void;
+}) {
+  const router = useRouter();
+  const held = useContext(PortalScope)?.held === true;
+  const requestResumeFocus = useSettingsResumeFocus();
+  const editorKey = workspaceEditorKey(scope);
+  const view = useRef<symbol | null>(null);
+  const verifying = useRef(false);
+  const [pending, startResume] = useTransition();
+  const [unavailable, setUnavailable] = useState(false);
+
+  useLayoutEffect(() => {
+    view.current = held ? null : Symbol();
+    return () => { view.current = null; };
+  }, [editorKey, held]);
+
+  function resume() {
+    const expected = view.current;
+    if (!expected || pending || verifying.current || !check()) return;
+    const previousFocus = document.activeElement;
+    verifying.current = true;
+    setUnavailable(false);
+    startResume(async () => {
+      try {
+        const reply = await readWorkspaceSession();
+        if (view.current !== expected || !check()) return;
+        const current = reply.ok ? resolveWorkspaceContext(reply.data.user) : null;
+        if (reply.ok && reply.data.user === null) {
+          onScopeChange();
+        } else if (!current || current.kind === "unavailable") {
+          setUnavailable(true);
+        } else if (current.kind !== "ready" || workspaceEditorKey(current.context) !== editorKey) {
+          onScopeChange();
+        } else {
+          requestResumeFocus?.(previousFocus);
+          router.replace("/dashboard/settings", { scroll: false });
+        }
+      } finally {
+        verifying.current = false;
+      }
+    });
+  }
+
+  return (
+    <>
+      <Button type="button" size="sm" disabled={held || pending} onClick={resume}>
+        {pending ? "Checking workspace…" : "Continue to Settings"}
+      </Button>
+      {unavailable && <p role="status" className="basis-full">We couldn’t verify your workspace. Try again.</p>}
+    </>
   );
 }
