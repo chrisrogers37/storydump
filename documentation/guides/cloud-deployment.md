@@ -331,8 +331,8 @@ establish proof on their own account.
 
 The media source (a connected Google Drive folder), the schedule, **Pause
 Posting**, **Dry Run Mode** and **Instagram API** publishing are per-workspace
-settings in the ledger, set on the web (Settings › Integrations and
-Settings › General).
+settings in the ledger, set on the web (Settings › Connections and
+Settings › Publishing).
 
 ### Reading a service's variables
 
@@ -389,14 +389,14 @@ the door.
 ### Groups
 
 There is no channel id to configure. Each workspace binds its own group on the
-web — Settings › Integrations → **Link Telegram**, then **Add a Telegram
+web — Settings › Connections → **Link Telegram**, then **Add a Telegram
 group** — and its approval cards go there.
 
 ---
 
 ## 5. Instagram OAuth Setup
 
-An Instagram account is connected on the web (Settings › Accounts → **Connect
+An Instagram account is connected on the web (Settings › Connections → **Connect
 Instagram**) through Instagram Login; the web callback relays to the API. The full
 walkthrough — the Meta app, the redirect URI, the variables, the failure
 reasons — is [`instagram-login-setup.md`](instagram-login-setup.md). In short:
@@ -442,7 +442,7 @@ One Google OAuth client serves two legs (`src/api/google_client.py`): **sign-in*
 
 1. A person signs in on the web with Google (`GET /auth/google`); the web relay sets
    the session cookie from the API response
-2. An admin opens Settings › Integrations and connects Google Drive — one grant
+2. An admin opens Settings › Connections and connects Google Drive — one grant
    per workspace (`POST /api/v1/workspaces/{ws}/drive/connect`,
    `src/api/routes/v1.py`)
 3. The callback stores the grant, encrypted, in `oauth_credentials`
@@ -595,6 +595,6 @@ rate- or quota-limited.
 9. [ ] Admit your own email: sign-up is invite-only (`fn_signup_admitted`) and the first account is no exception, so as the owner (the `DATABASE_URL` login), in lower case: `psql "$DATABASE_URL" -c "INSERT INTO signup_admissions (email) VALUES ('you@example.com');"`
 10. [ ] Sign in on the web with that Google account, create a workspace
 11. [ ] Mint an API token (Settings › API tokens), run `storydump login`, set `OPS_USER_IDS` on the API and worker services to the `user` line of `storydump whoami`, let them redeploy; `storydump health` now exits 0
-12. [ ] Settings › Integrations: link Telegram, add a Telegram group, connect Google Drive, add a folder, Sync Now
-13. [ ] Settings › Accounts: Connect Instagram
-14. [ ] Settings › General: set the schedule. **Instagram API** is off on a new workspace (cards offer **Posted myself**, not **Post now**); turn it on when the workspace should publish through the API. **Dry Run Mode** with it on runs the whole publish leg without calling Meta — and spends the media's rotation as a real post would (`src/services/target/publish_pipeline.py`)
+12. [ ] Settings › Connections: link Telegram, add a Telegram group, connect Google Drive, add a folder, Sync Now
+13. [ ] Settings › Connections: Connect Instagram
+14. [ ] Settings › Publishing: set the schedule. **Instagram API** is off on a new workspace (cards offer **Posted myself**, not **Post now**); turn it on when the workspace should publish through the API. **Dry Run Mode** with it on runs the whole publish leg without calling Meta — and spends the media's rotation as a real post would (`src/services/target/publish_pipeline.py`)

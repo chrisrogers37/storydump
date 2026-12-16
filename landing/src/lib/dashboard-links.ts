@@ -1,12 +1,12 @@
 import { APPROVALS_ID, POSTING_MIX_ID } from "./fragment-scroll";
 import { isUuid } from "./session";
 import { PROVIDER_SETTINGS, type ConnectionProvider } from "./provider-settings";
+import { SETTINGS_SECTIONS } from "./settings-sections";
 
 export const SETTINGS_TABS = {
-  general: "General",
-  accounts: "Accounts",
-  integrations: "Integrations",
-  tokens: "API tokens",
+  ...SETTINGS_SECTIONS,
+  accounts: SETTINGS_SECTIONS.connections,
+  integrations: SETTINGS_SECTIONS.connections,
 } as const;
 
 type SettingsTab = keyof typeof SETTINGS_TABS;
@@ -15,11 +15,11 @@ const SETTINGS_TASKS = {
   schedule: { tab: "general", heading: "Posting schedule", id: "posting-schedule" },
   mix: { tab: "general", heading: "Posting mix", id: POSTING_MIX_ID },
   repost: { tab: "general", heading: "Repost cadence", id: "repost-cadence" },
-  controls: { tab: "general", heading: "Posting controls", id: "posting-controls", hint: "Toggles" },
+  controls: { tab: "general", heading: "Posting controls", id: "posting-controls", hint: "Posting controls" },
   approvals: { tab: "general", heading: "Approvals", id: APPROVALS_ID },
-  team: { tab: "general", heading: "Members", id: "members" },
-  invite: { tab: "general", heading: "Invite a teammate", id: "invite-member", hint: "Members", adminOnly: true },
-  workspace: { tab: "general", heading: "Workspace", id: "workspace" },
+  team: { tab: "general", section: "team", heading: "Members", id: "members" },
+  invite: { tab: "general", section: "team", heading: "Invite a teammate", id: "invite-member", hint: "Members", adminOnly: true },
+  workspace: { tab: "general", section: "workspace", heading: "Workspace", id: "workspace" },
   ...PROVIDER_SETTINGS,
   "telegram-me": { tab: "integrations", heading: "Your Telegram connection", id: "telegram-me", hint: "Telegram", personal: true },
   "telegram-groups": { tab: "integrations", heading: "Workspace Telegram groups", id: "telegram-groups", hint: "Telegram" },
@@ -29,6 +29,7 @@ const SETTINGS_TASKS = {
 
 export type SettingsTask = {
   tab: SettingsTab;
+  section?: SettingsTab;
   heading: string;
   id: string;
   hint?: string;

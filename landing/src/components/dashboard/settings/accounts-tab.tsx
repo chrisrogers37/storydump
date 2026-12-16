@@ -1,5 +1,7 @@
 "use client";
 
+import { Instagram } from "lucide-react";
+
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -34,7 +36,7 @@ import { CHECK_CONNECTION_ACCOUNTS_COPY, useAccountConnection } from "./use-acco
 
 const AccountConnectionContext = createContext<ReturnType<typeof useAccountConnection> | null>(null);
 
-/** Radix unmounts inactive panels. Keep pending grants and return checks at Settings scope. */
+/** Keep recovery mounted inside Connections so leaving the panel pauses handoffs. */
 export function AccountConnectionScope({ workspaceId, children }: {
   workspaceId: string;
   children: ReactNode;
@@ -84,7 +86,7 @@ export function AccountsTab({ accounts, workspaceId, isAdmin }: AccountsTabProps
   }
 
   return (
-    <div className="space-y-6 pt-4">
+    <div className="space-y-5">
       {error && (
         <Notice tone="error" className="mb-4" onDismiss={() => setError(null)}>
           {error}
@@ -104,7 +106,7 @@ export function AccountsTab({ accounts, workspaceId, isAdmin }: AccountsTabProps
                 </Button>
               </>
             ) : issue.kind === "checking" ? (
-              <p role="status">Checking Accounts and publishing settings…</p>
+              <p role="status">Checking Instagram accounts and publishing settings…</p>
             ) : issue.kind === "workspace" ? (
               <>
                 <p>We can’t confirm the selected workspace. {CHECK_CONNECTION_ACCOUNTS_COPY}</p>
@@ -113,14 +115,14 @@ export function AccountsTab({ accounts, workspaceId, isAdmin }: AccountsTabProps
             ) : (
               <>
                 <p>{issue.kind === "returned" && issue.changed
-                  ? "Instagram access is now active in this workspace. Open Accounts to see the current account."
+                  ? "Instagram access is now active in this workspace. Open Connections to see the current account."
                   : CHECK_CONNECTION_ACCOUNTS_COPY}</p>
                 <div className="flex flex-wrap gap-3">
                   {issue.kind === "return_retry" ? (
                     <Button type="button" size="sm" onClick={connection.retry}>Retry status</Button>
                   ) : (
                     <a href={RESOLVED_IN.accounts.href} className="underline underline-offset-2"
-                      onClick={(event) => { if (!connection.checkScope()) event.preventDefault(); }}>Open Accounts</a>
+                      onClick={(event) => { if (!connection.checkScope()) event.preventDefault(); }}>Open Connections</a>
                   )}
                   <a href="/workspaces" className="underline underline-offset-2">Choose workspace</a>
                 </div>
@@ -130,8 +132,10 @@ export function AccountsTab({ accounts, workspaceId, isAdmin }: AccountsTabProps
         </Notice>
       )}
       {showAccounts && <Card>
-        <CardHeader className="flex flex-row items-center justify-between gap-4">
-          <h2 id={PROVIDER_SETTINGS.instagram.id} tabIndex={-1} className="page-title scroll-mt-6 text-base leading-tight">Instagram accounts</h2>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+          <h2 id={PROVIDER_SETTINGS.instagram.id} tabIndex={-1} className="page-title flex scroll-mt-6 items-center gap-2 text-lg leading-tight sm:text-xl">
+            <Instagram aria-hidden className="size-5 text-tap-ink" />Instagram accounts
+          </h2>
           {/*
             A destination is ADDED by connecting.
             Nothing is typed: Instagram says which account signed in, and the
@@ -167,9 +171,9 @@ export function AccountsTab({ accounts, workspaceId, isAdmin }: AccountsTabProps
                 return (
                 <div
                   key={account.id}
-                  className="flex items-center justify-between gap-4 rounded-lg border p-4"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 sm:p-4"
                 >
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-[1_1_10rem]">
                     <div className="flex items-center gap-2">
                       <p className="font-medium truncate">
                         {destinationName(account)}
@@ -186,7 +190,7 @@ export function AccountsTab({ accounts, workspaceId, isAdmin }: AccountsTabProps
                       </Badge>
                     </div>
                     {handleText && (
-                      <p className="text-sm text-muted-foreground">@{handleText}</p>
+                      <p className="wrap-anywhere text-sm text-muted-foreground">@{handleText}</p>
                     )}
                     {/* The credential is a separate fact from the schedule
                         state above it: a destination can be scheduled and
@@ -214,7 +218,8 @@ export function AccountsTab({ accounts, workspaceId, isAdmin }: AccountsTabProps
                       <Dialog open={removingDialogOpen === account.id} onOpenChange={(open) => setRemovingDialogOpen(open ? account.id : null)}>
                         <DialogTrigger asChild>
                           <Button
-                            variant="destructive"
+                            variant="outline"
+                            className="text-alarm"
                             size="sm"
                             disabled={connectHeld || choice !== null}
                           >

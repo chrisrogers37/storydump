@@ -73,7 +73,7 @@ export default function ConnectTelegram() {
         <StepCard number={2} title="Link your Telegram account">
           <p>
             Sign in on the web and open{" "}
-            <UiTerm>Settings &rarr; Integrations</UiTerm>. On the Telegram card:
+            <UiTerm>Settings &rarr; Connections</UiTerm>. On the Telegram card:
           </p>
           <ol className="mt-2 list-inside list-decimal space-y-1">
             <li>

@@ -256,7 +256,7 @@ describe("QueueView: a planned story (#1413)", () => {
 
     const description = [...walk(tree)].find((el) => el.type === DialogDescription);
     expect(text(description)).toBe(
-      "sample.jpg won't post to example.brand. The item stays in your Media library.",
+      "sample.jpg won't post to example.brand. The item stays in your Library.",
     );
 
     const confirm = [...walk(tree)].find(
@@ -457,7 +457,7 @@ describe("a past-posts item's row (#1644)", () => {
       .map((el) => text(el));
     expect(bodies).toEqual([
       "Instagram post will never be offered again for example.brand. Skip instead if it should come back later.",
-      "Instagram post won't post to example.brand. The item stays in your Media library.",
+      "Instagram post won't post to example.brand. The item stays in your Library.",
     ]);
   });
 

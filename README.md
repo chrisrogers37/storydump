@@ -177,7 +177,7 @@ If you joined a workspace as a member, open Queue to review waiting Stories.
 Ask a workspace owner or admin to connect Instagram or change the posting
 schedule.
 
-For workspace setup, choose **Connect Instagram** under Settings › Accounts
+For workspace setup, choose **Connect Instagram** under Settings › Connections
 for a supported professional account. If Storydump offers **Use my past posts
 as a content source**, it starts On for a new connection. Make your choice
 before selecting **Continue to Instagram**. On Instagram's screen, review
@@ -186,9 +186,9 @@ your saved past-posts setting.
 
 Use **Posting mix** in Settings to turn past posts on or off and set their
 share of the rotation. To include other media, connect Google Drive under
-Settings › Integrations and add folders to the mix.
+Settings › Connections and add folders to the mix.
 
-Set the schedule on the Posting Schedule card under Settings › General. The
+Set the schedule on the Posting Schedule card under Settings › Publishing. The
 worker checks enabled sources for eligible media as slots fall due. Open the
 web Queue for Stories waiting for review. Telegram cards are optional. The
 current publishing and approval settings determine who acts. The [past-posts guide](documentation/operations/instagram-past-posts-review.md)

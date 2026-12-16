@@ -94,8 +94,8 @@ export default async function QueuePage({
           <EmptyState
             icon={CalendarClock}
             title="Nothing is planned"
-            description="Plan a Story from the Media library to choose its scheduled time."
-            action={{ label: "Open the Media library", href: "/dashboard/media" }}
+            description="Plan a Story from the Library to choose its scheduled time."
+            action={{ label: "Open the Library", href: "/dashboard/media" }}
           />
         ) : (
           <EmptyState

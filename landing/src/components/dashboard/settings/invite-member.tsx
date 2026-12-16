@@ -278,7 +278,7 @@ export function InviteMember({
       ) : (
         <form onSubmit={invite} className="space-y-2">
           <Label htmlFor={`${ids}-email`}>Invite by email</Label>
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-[1fr_8rem_auto]">
             <Input
               ref={emailRef}
               id={`${ids}-email`}
@@ -288,10 +288,10 @@ export function InviteMember({
               placeholder="name@example.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="min-w-48 flex-1"
+              className="col-span-2 min-w-0 sm:col-span-1"
             />
             <Select value={role} onValueChange={(v) => setRole(v === "admin" ? "admin" : "member")}>
-              <SelectTrigger aria-label="Role" className="w-28">
+              <SelectTrigger aria-label="Role" className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

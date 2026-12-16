@@ -128,7 +128,7 @@ export function AutomateInstagramStories() {
       <p>
         Storydump checks Drive about every six hours, and{" "}
         <strong>Sync Now</strong> in the dashboard checks right away. Want a
-        particular Story at a particular time? Pick it in the Media library
+        particular Story at a particular time? Pick it in the Library
         and choose the time; it still waits for approval. The Queue lists what
         is coming in slot order, and the Calendar shows what has posted and
         what is planned.

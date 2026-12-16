@@ -23,7 +23,7 @@ export default function MediaOrganize() {
         Organizing Your Media
       </h1>
       <p className="mt-4 text-lg text-muted-foreground">
-        Google Drive is an optional source. In <UiTerm>Settings &rarr; Integrations</UiTerm>,
+        Google Drive is an optional source. In <UiTerm>Settings &rarr; Connections</UiTerm>,
         choose <UiTerm>Connect Google Drive</UiTerm> for read-only access,
         then <UiTerm>Add folder</UiTerm> for each folder you want to use.
       </p>
@@ -74,7 +74,7 @@ export default function MediaOrganize() {
 
         <StepCard number={3} title="Set your posting mix">
           <p>
-            Open <UiTerm>Settings &rarr; General &rarr; Posting mix</UiTerm>.
+            Open <UiTerm>Settings &rarr; Publishing &rarr; Posting mix</UiTerm>.
             In the source-aware mix, <UiTerm>Equal shares</UiTerm> gives enabled
             sources equal weight. Use <UiTerm>Custom percentages</UiTerm> to
             choose target shares, or turn a source <UiTerm>Off</UiTerm> to leave
@@ -108,7 +108,7 @@ export default function MediaOrganize() {
             <li>
               You can add or remove files anytime — Storydump syncs on its own,
               and <UiTerm>Sync Now</UiTerm>{" "}
-              in Settings &rarr; Integrations requests a fresh sync
+              in Settings &rarr; Connections requests a fresh sync
             </li>
           </ul>
         </StepCard>

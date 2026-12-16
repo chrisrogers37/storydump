@@ -42,6 +42,8 @@ export function MixDepartureGuard({ dirty, busy, scopeHeld, discard, children }:
   children: ReactNode;
 }) {
   const [departure, setDeparture] = useState<Departure | null>(null);
+  const [withdrawn, setWithdrawn] = useState(false);
+  if (withdrawn && !dirty) setWithdrawn(false);
   const portal = useContext(PortalScope);
   const held = scopeHeld || portal?.held === true;
   const canKeep = departure?.keep && !held;
@@ -56,6 +58,7 @@ export function MixDepartureGuard({ dirty, busy, scopeHeld, discard, children }:
       if (!trigger || trigger === bypass.current) return;
       event.preventDefault();
       event.stopPropagation();
+      setWithdrawn(false);
       setDeparture({
         trigger,
         keep: false,
@@ -71,12 +74,24 @@ export function MixDepartureGuard({ dirty, busy, scopeHeld, discard, children }:
   }, [dirty]);
 
   function request(next: Departure) {
+    setWithdrawn(false);
     if (dirty) setDeparture(next);
     else next.continue();
   }
 
   function close(leave?: "discard" | "keep") {
     if (!departure || (leave === "discard" && busy) || (leave === "keep" && !canKeep)) return;
+    // A workspace check can withdraw the action while the warning is open.
+    // Do not discard a draft if the original action cannot be replayed.
+    if (leave && departure.trigger && !departure.trigger.isConnected) {
+      setDeparture(null);
+      setWithdrawn(true);
+      return;
+    }
+    // Focusing the dialog dismisses Account. Reveal its action again for
+    // focus restoration or the result of a sign-out that fails.
+    const menu = departure.trigger?.closest<HTMLDetailsElement>("details:not([open])");
+    if (menu) menu.open = true;
     restore.current = leave ? departure.focusOnContinue ?? null : () => departure.trigger;
     setDeparture(null);
     if (leave === "discard") discard();
@@ -85,6 +100,7 @@ export function MixDepartureGuard({ dirty, busy, scopeHeld, discard, children }:
 
   return (
     <RequestDeparture.Provider value={request}>
+      {withdrawn && dirty && <p role="status">That action is no longer available. Your edits are still here. Try again.</p>}
       {children}
       {/* During a workspace hold, the chooser can still open this prompt.
           Its content makes no claim about the workspace or role. */}

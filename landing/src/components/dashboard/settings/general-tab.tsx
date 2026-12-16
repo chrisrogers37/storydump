@@ -28,7 +28,7 @@ import type { Destination } from "@/lib/types";
 import { WORKSPACE_NAME_MAX } from "@/lib/workspace-name";
 import { DangerZoneCard } from "./danger-zone-card";
 import { RepostCadenceCard } from "./repost-cadence-card";
-import { SignInSessionsCard } from "./sign-in-sessions-card";
+import { ArrowDown, Building2, CalendarClock, ChevronDown, Globe2, SlidersHorizontal } from "lucide-react";
 import { Unavailable } from "./unavailable";
 import { RetrySettings, useScheduleDraft } from "./schedule-draft";
 import { useScheduleHeading } from "./settings-tabs";
@@ -174,29 +174,18 @@ export function GeneralTab({
   settings,
   accounts = [],
   workspaceId,
-  workspaceName,
   workspaceState,
-  restorableUntil,
   isOwner,
   isAdmin,
-  members,
   categoryMix,
   approvals,
 }: {
   settings: SettingsView;
   accounts?: Destination[];
   workspaceId: string;
-  workspaceName: string;
-  /** `workspaces.state`; drives the Delete / Restore card (#1127). */
   workspaceState: string;
-  /** Server-computed restore deadline while offboarding, else null. */
-  restorableUntil: string | null;
-  /** The card is owner-only; the page decides from the session's role. */
   isOwner: boolean;
   isAdmin: boolean;
-  /** The Members card, rendered ABOVE the danger zone: deleting the workspace
-   * is the last thing on the page, not something people scroll past. */
-  members?: React.ReactNode;
   /** The Category mix card, rendered right after the schedule it shapes. */
   categoryMix?: React.ReactNode;
   /**
@@ -266,27 +255,26 @@ export function GeneralTab({
   }
 
   return (
-    <div className="space-y-6 pt-4">
+    <div className="space-y-5">
       {error && (
         <Notice tone="error" className="mb-4">
           {error}
         </Notice>
       )}
 
-      <WorkspaceNameEditor
-        workspaceId={workspaceId}
-        savedName={workspaceName}
-        editable={isAdmin}
-        onError={report}
-      />
-
-      <Card>
-        <CardHeader>
-          <CardTitle ref={scheduleHeading} role="heading" aria-level={2} tabIndex={-1}>
+      <Card className="gap-5">
+        <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle ref={scheduleHeading} role="heading" aria-level={2} tabIndex={-1} className="flex items-center gap-2 text-base min-[354px]:text-lg sm:text-xl">
+            <CalendarClock className="size-5" aria-hidden />
             Posting schedule
           </CardTitle>
+          {approvals && (
+            <a href="#approvals" className="inline-flex min-h-8 items-center gap-1 text-xs sm:text-sm font-medium text-muted-foreground hover:text-foreground hover:underline">
+              Approvals <ArrowDown aria-hidden className="size-3.5" />
+            </a>
+          )}
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="space-y-5">
           {!current || !fields ? (
             <>
               <Notice>We couldn’t read the full posting schedule. Try again before editing.</Notice>
@@ -316,9 +304,24 @@ export function GeneralTab({
                   </div>
                 </Notice>
               )}
-              <div className="grid gap-4 sm:grid-cols-4">
+              <div className="relative isolate overflow-hidden rounded-xl bg-gradient-to-r from-paper to-tap/15 p-3.5 sm:px-5 sm:py-4">
+                <ScheduleArtwork />
+                <div className="relative space-y-1.5 sm:w-2/3">
+                  <p className="text-xs font-semibold text-muted-foreground">Saved check times</p>
+                  <p className="sr-only">Saved workspace check times are {savedSlots.join(", ")} ({current.tz}).</p>
+                  <p aria-hidden className="flex flex-wrap gap-x-2.5 gap-y-1 font-semibold tracking-tight tabular-nums sm:gap-x-5">
+                    {savedSlots.map((time) => (
+                      <span key={time} className={savedSlots.length > 6 ? "text-sm" : "text-[clamp(0.875rem,4.25vw,1.125rem)] sm:text-2xl"}>{time}</span>
+                    ))}
+                  </p>
+                  <p aria-hidden className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <Globe2 className="size-3.5" />{current.tz}
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-[1fr_1fr_1fr_1.6fr] sm:gap-4">
                 <div className="space-y-2">
-                  <Label htmlFor="posts-per-day">Posts per day</Label>
+                  <Label className="whitespace-nowrap text-xs sm:text-sm" htmlFor="posts-per-day">Posts per day</Label>
                   <Input
                     id="posts-per-day"
                     inputMode="numeric"
@@ -332,13 +335,13 @@ export function GeneralTab({
                   ["posting_hours_end", "End hour"],
                 ] as const).map(([key, label]) => (
                   <div key={key} className="space-y-2">
-                    <Label htmlFor={key}>{label}</Label>
+                    <Label className="text-xs sm:text-sm" htmlFor={key}>{label}</Label>
                     <Select
                       disabled={held}
                       value={fields[key]}
                       onValueChange={(value) => schedule.change({ [key]: value })}
                     >
-                      <SelectTrigger id={key} className="w-full">
+                      <SelectTrigger id={key} className="w-full gap-1 px-2 sm:px-3">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -351,7 +354,7 @@ export function GeneralTab({
                     </Select>
                   </div>
                 ))}
-                <div className="space-y-2">
+                <div className="col-span-3 min-w-0 space-y-2 sm:col-span-1">
                   <Label htmlFor="schedule-zone">Time zone</Label>
                   <Select
                     disabled={held}
@@ -371,9 +374,6 @@ export function GeneralTab({
                   </Select>
                 </div>
               </div>
-              <p className="text-sm text-muted-foreground">
-                Saved workspace check times are {savedSlots.join(", ")} ({current.tz}).
-              </p>
               {hasDraft && preview && (
                 <p className="text-sm text-muted-foreground">
                   Unsaved draft check times are {draftSlots.join(", ")} ({preview.tz}).
@@ -390,31 +390,45 @@ export function GeneralTab({
           )}
           {current && (
             <p className="text-sm text-muted-foreground">
-              Storydump looks for eligible media when a check is due. A check may find nothing to review.
+              At each check, Storydump looks for eligible media. If nothing qualifies, there’s no Story to review.
             </p>
           )}
           {settings.is_paused === true && <Notice>{PAUSED_CHECKS_COPY}</Notice>}
           {accountSchedules.length > 0 && (
             <ul className="space-y-1 text-sm text-muted-foreground">
               {accountSchedules.map(({ id, summary }) => summary && (
-                <li key={id}>
-                  {summary.label}’s {summary.hasOverride ? "account schedule with overrides" : "account schedule"} · {summary.details}.
+                <li key={id} className="wrap-anywhere">
+                  {summary.hasOverride ? (
+                    <>{summary.label}’s account schedule with overrides · {summary.details}.</>
+                  ) : (
+                    <details className="group/account">
+                      <summary className="flex cursor-pointer list-none items-center gap-1 font-medium text-foreground [&::-webkit-details-marker]:hidden">
+                        Account schedule for {summary.label}
+                        <ChevronDown aria-hidden className="size-4 shrink-0 group-open/account:rotate-180" />
+                      </summary>
+                      <p className="mt-1">{summary.details}</p>
+                    </details>
+                  )}
                 </li>
               ))}
             </ul>
           )}
-          {isOwner && (
-            <details className="rounded-md border p-3 text-sm">
-              <summary className="cursor-pointer font-medium">Starting out?</summary>
-              <p className="mt-2 text-muted-foreground">
-                Try one daily check at 10 AM in your time zone, with a 10 AM–6 PM window.
-                With direct publishing off, review Stories in Queue and post them yourself in Instagram.
-              </p>
-            </details>
-          )}
-          <Button type="button" onClick={saveSchedule} disabled={held || !preview}>
-            {savingSchedule ? "Saving..." : "Save Schedule"}
-          </Button>
+          <div className="flex flex-wrap items-start justify-between gap-3 border-t pt-4">
+            {isOwner && (
+              <details className="group/tip max-w-md py-2 text-sm">
+                <summary className="flex cursor-pointer list-none items-center gap-1 font-medium [&::-webkit-details-marker]:hidden">
+                  Starting out?<ChevronDown aria-hidden className="size-4 group-open/tip:rotate-180" />
+                </summary>
+                <p className="mt-2 text-muted-foreground">
+                  Try one daily check at 10 AM in your time zone, with a 10 AM–6 PM window.
+                  With direct publishing off, review Stories in Queue and post them yourself in Instagram.
+                </p>
+              </details>
+            )}
+            <Button className="ml-auto" type="button" onClick={saveSchedule} disabled={held || !preview}>
+              {savingSchedule ? "Saving..." : "Save Schedule"}
+            </Button>
+          </div>
         </CardContent>
       </Card>
 
@@ -449,7 +463,7 @@ export function GeneralTab({
 
       <Card>
         <CardHeader>
-          <CardTitle>Toggles</CardTitle>
+          <CardTitle className="flex items-center gap-2 text-lg"><SlidersHorizontal aria-hidden className="size-5" />Posting controls</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           {!isAdmin && <p className="text-sm text-muted-foreground">Only an admin can change posting controls.</p>}
@@ -469,10 +483,28 @@ export function GeneralTab({
       </Card>
 
       {approvals}
+    </div>
+  );
+}
 
-      {members}
-
-      <SignInSessionsCard />
+export function WorkspaceSettings({ workspaceId, workspaceName, workspaceState, restorableUntil, isOwner, isAdmin }: {
+  workspaceId: string;
+  workspaceName: string;
+  workspaceState: string;
+  restorableUntil: string | null;
+  isOwner: boolean;
+  isAdmin: boolean;
+}) {
+  const [error, report] = useState<string | null>(null);
+  return (
+    <div className="space-y-5">
+      {error && <Notice tone="error">{error}</Notice>}
+      <WorkspaceNameEditor
+        workspaceId={workspaceId}
+        savedName={workspaceName}
+        editable={isAdmin}
+        onError={report}
+      />
 
       {/*
         Owner-only, and gated HERE rather than left to the port's 403: a delete
@@ -488,6 +520,21 @@ export function GeneralTab({
         />
       )}
     </div>
+  );
+}
+
+/** Decorative landscape. Only the saved schedule above describes actual times. */
+function ScheduleArtwork() {
+  return (
+    <svg aria-hidden viewBox="0 0 360 128" preserveAspectRatio="xMaxYMax slice"
+      className="absolute right-0 bottom-0 -z-10 w-2/5 text-tap [mask-image:linear-gradient(to_right,transparent,black_48%)] sm:h-full sm:w-1/3">
+      <circle cx="238" cy="75" r="49" fill="currentColor" />
+      <circle cx="238" cy="75" r="61" fill="none" stroke="currentColor" strokeOpacity=".35" strokeDasharray="2 5" />
+      <path d="M0 93Q51 46 123 76T262 83Q318 57 360 61V128H0" fill="#ffbc87" />
+      <path d="M0 110Q77 67 173 92T308 85Q340 68 360 70V128H0" fill="#ff8654" />
+      <path d="M0 120Q120 85 198 110T360 85V128H0" fill="currentColor" />
+      <path d="M105 39q7-1 11 5 2-8 11-9m19-11q5 0 8 4 1-5 7-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/>
+    </svg>
   );
 }
 
@@ -512,7 +559,9 @@ function WorkspaceNameEditor({ workspaceId, savedName, editable, onError }: {
 
   return (
     <Card>
-      <CardHeader><CardTitle>Workspace</CardTitle></CardHeader>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-lg"><Building2 aria-hidden className="size-5" />Workspace</CardTitle>
+      </CardHeader>
       <CardContent className="space-y-3">
         <Label htmlFor="workspace-name">Workspace name</Label>
         {saved === undefined ? <Unavailable /> : (

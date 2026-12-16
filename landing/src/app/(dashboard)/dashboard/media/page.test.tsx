@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
 
 const { workspaceFetch, requestHeaders } = vi.hoisted(() => ({ workspaceFetch: vi.fn(), requestHeaders: vi.fn() }));
 vi.mock("next/headers", () => ({ headers: requestHeaders }));
@@ -6,14 +9,24 @@ vi.mock("next/navigation", () => ({ redirect: (path: string) => { throw new Erro
 vi.mock("@/lib/page-guards", () => ({ requireWorkspacePage: async () => ({ workspaceId: "fixture-workspace", context: { workspaceId: "fixture-workspace" } }) }));
 vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
 
+import { LibraryHeader } from "@/components/dashboard/page-headers";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import LibraryPage from "./page";
+import MediaLayout from "./layout";
+import MediaLoading from "./loading";
 
-async function renderLibrary(props: Parameters<typeof LibraryPage>[0]) {
+async function scopedLibrary(props: Parameters<typeof LibraryPage>[0]) {
   const scoped = await LibraryPage(props);
   expect(scoped.type).toBe(WorkspacePageScope);
   expect(scoped.props.scope.workspaceId).toBe("fixture-workspace");
   return scoped.props.children;
+}
+
+async function renderLibrary(props: Parameters<typeof LibraryPage>[0]) {
+  const content = await scopedLibrary(props);
+  const [header, view] = content.props.children;
+  expect(header.type).toBe(LibraryHeader);
+  return view;
 }
 
 const options = { sources: [], categories: [], sources_truncated: false, categories_truncated: false };
@@ -105,4 +118,24 @@ it.each([
   expect(view.props.query.filters.category).toBe("Spring");
   expect(view.props.page.data).toBe(ready);
   expect(view.props.options).toBeNull();
+});
+
+describe("Library page identity", () => {
+  function expectHeading(tree: ReactNode) {
+    const html = renderToStaticMarkup(<MediaLayout>{tree}</MediaLayout>);
+    expect(html.match(/<h1\b/g) ?? []).toHaveLength(1);
+    expect(html).toMatch(/<h1[^>]*>Library<\/h1>/);
+    expect(html.match(/<title>[^<]*<\/title>/g)).toEqual(["<title>Library</title>"]);
+    expect(html).not.toContain('aria-label="Media tabs"');
+  }
+
+  it("renders its heading on the route and its loading state, with one document title", async () => {
+    expectHeading(await scopedLibrary({ searchParams: Promise.resolve({}) }));
+    expectHeading(<MediaLoading />);
+  });
+
+  it("keeps its heading when the matches read fails", async () => {
+    workspaceFetch.mockResolvedValueOnce({ ok: false, status: 503, error: "http_503" });
+    expectHeading(await scopedLibrary({ searchParams: Promise.resolve({}) }));
+  });
 });

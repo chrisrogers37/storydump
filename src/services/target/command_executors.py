@@ -454,7 +454,7 @@ async def approve(session, command: Command) -> CommandResult:
         raise CommandRefused(
             "not_connected",
             "Instagram is not connected for this account — connect it in"
-            " Settings › Accounts, or post by hand and use mark_posted",
+            " Settings › Connections, or post by hand and use mark_posted",
         )
     await _admit_media(session, command, intent, require_validation=True)
     await _flip(session, str(intent["id"]), "approved")
@@ -705,7 +705,7 @@ async def resolve_review(session, command: Command) -> CommandResult:
         raise CommandRefused(
             "not_connected",
             "Instagram is not connected for this account — connect it in"
-            " Settings › Accounts, or post by hand",
+            " Settings › Connections, or post by hand",
         )
     if op is not None and op["state"] in ("ambiguous", "permitted"):
         if command.args.get("verdict") != NOT_POSTED:

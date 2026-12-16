@@ -266,7 +266,7 @@ describe("the guidance, for an admin and for a member", () => {
     );
     const view = readinessView(read(data), { isAdmin: true })!;
     expect(view.title).toBe("Every account is inactive");
-    expect(view.action).toEqual({ href: RESOLVED_IN.accounts.href, label: "Open Accounts" });
+    expect(view.action).toEqual({ href: RESOLVED_IN.accounts.href, label: "Open Connections" });
   });
 
   it("no source at all is setup, not a choice: add a Drive folder, in the server's order", () => {

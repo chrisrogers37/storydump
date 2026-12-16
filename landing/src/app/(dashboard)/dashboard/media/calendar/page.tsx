@@ -1,3 +1,4 @@
+import { CalendarHeader } from "@/components/dashboard/page-headers";
 import { requireWorkspacePage } from "@/lib/page-guards";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { workspaceFetch } from "@/lib/workspaces";
@@ -106,15 +107,22 @@ export default async function CalendarPage({
   const { workspaceId, context } = await requireWorkspacePage();
   const params = await searchParams;
 
+  function screen(content: React.ReactNode) {
+    return (
+      <WorkspacePageScope scope={context}>
+        <div className="space-y-6">
+          <CalendarHeader />
+          {content}
+        </div>
+      </WorkspacePageScope>
+    );
+  }
+
   // Which month to draw depends on today in the WORKSPACE's zone, so its
   // config is read first.
   const configResult = await workspaceFetch<WorkspaceConfig>("", workspaceId);
   if (!configResult.ok) {
-    return (
-      <WorkspacePageScope scope={context}>
-        <RouterUnavailable what="Your calendar" />
-      </WorkspacePageScope>
-    );
+    return screen(<RouterUnavailable what="Your calendar" />);
   }
   const config = configResult.data;
   const tz = config.tz ?? "UTC";
@@ -167,11 +175,7 @@ export default async function CalendarPage({
     !statsResult.ok ||
     (dayResult !== null && !dayResult.ok)
   ) {
-    return (
-      <WorkspacePageScope scope={context}>
-        <RouterUnavailable what="Your calendar" />
-      </WorkspacePageScope>
-    );
+    return screen(<RouterUnavailable what="Your calendar" />);
   }
 
   const stats = statsResult.data;
@@ -222,8 +226,8 @@ export default async function CalendarPage({
 
   const dayIntents = dayResult?.ok ? (dayResult.data.intents ?? []) : [];
 
-  const content = (
-    <div className="space-y-6">
+  return screen(
+    <>
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
         <StatCard label="Posts Today" value={postsToday} />
         <StatCard
@@ -274,7 +278,6 @@ export default async function CalendarPage({
           }
         />
       )}
-    </div>
+    </>,
   );
-  return <WorkspacePageScope scope={context}>{content}</WorkspacePageScope>;
 }

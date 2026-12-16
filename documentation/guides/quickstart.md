@@ -24,15 +24,15 @@ connect Instagram or change the posting schedule.
 If you're setting up a workspace, choose it or create a new one, then
 follow these steps.
 
-1. In **Settings › Accounts**, choose **Connect Instagram** for a supported
+1. In **Settings › Connections**, choose **Connect Instagram** for a supported
    professional account. If Storydump offers **Use my past posts as a content
    source**, it starts On for a new connection. Choose whether to reuse
    eligible media from your own past feed posts, then select **Continue to
    Instagram**. On Instagram's screen, review the account access and content
    publishing permissions. Reconnecting keeps your saved past-posts setting.
-2. Under **Settings › General**, check **Posting mix** and the **Posting
+2. Under **Settings › Publishing**, check **Posting mix** and the **Posting
    Schedule**. A scheduled check may find no eligible media. To add other
-   media, optionally connect Google Drive read-only under **Integrations**
+   media, optionally connect Google Drive read-only under **Connections**
    and choose **Add folder**. You can also link a Telegram group there.
 3. Check **Queue** for Stories awaiting a decision. With **Post to Instagram
    for me** off, post it in Instagram yourself and choose **Posted myself**
@@ -44,11 +44,11 @@ follow these steps.
 |------|-------|
 | Approve, skip or reject a story | The card in your Telegram group, or **Queue** on the web |
 | See what is scheduled and what posted | **Queue** and **Calendar** on the web |
-| See imported media | **Media library** |
-| Pause or resume posting | Settings › General → **Pause Posting** |
-| Change frequency, hours, time zone | Settings › General → the Posting Schedule card |
-| Add, reconnect or remove an Instagram account | Settings › Accounts |
-| Invite or remove people | Settings › General → Members |
+| See imported media | **Library** |
+| Pause or resume posting | Settings › Publishing → **Pause Posting** |
+| Change frequency, hours, time zone | Settings › Publishing → the Posting Schedule card |
+| Add, reconnect or remove an Instagram account | Settings › Connections |
+| Invite or remove people | Settings › Team → Members |
 
 The bot answers `/start` links the web hands you (linking your Telegram,
 adding a group). It does not serve typed commands.
@@ -106,19 +106,19 @@ Operator runbooks are separate from both paths above:
 
 **A `/start` link did nothing** — the links are one-shot and last 15 minutes,
 and the bot stays silent when it refuses one. Mint a fresh link from Settings ›
-Integrations. To add a group, your own Telegram must be linked first.
+Connections. To add a group, your own Telegram must be linked first.
 
 **No review appears** — check **Overview** for the account and sources, and
-**Media library** for imported media. An item there may still be ineligible
+**Library** for imported media. An item there may still be ineligible
 for a particular check. If you use Telegram, confirm that the group is listed
-under Settings › Integrations and check the web Queue for any waiting Story.
+under Settings › Connections and check the web Queue for any waiting Story.
 
 **An Instagram account reads "Reconnect needed"** — Instagram stopped accepting
 the stored token. Press **Reconnect Instagram** on that row under Settings ›
-Accounts.
+Connections.
 
 **Google Drive reads "Access expired — reconnect"** — reconnect it under
-Settings › Integrations; the folders stay.
+Settings › Connections; the folders stay.
 
 **Something looks wrong in the product itself** — open an issue in this
 repository with what you did, what you expected, and what happened.

@@ -206,12 +206,12 @@ export const INSTAGRAM: Record<InstagramReason | "generic", Content> = {
   },
   missing_params: {
     heading: "That Instagram connection link was incomplete.",
-    body: "The address was cut short on the way back from Instagram. Check Accounts in the workspace where you started.",
+    body: "The address was cut short on the way back from Instagram. Check Instagram accounts under Settings › Connections in the workspace where you started.",
     ...instagramStatus,
   },
   state_refused: {
     heading: "That Instagram connection attempt has expired.",
-    body: "A workspace admin has to finish connecting in the browser that started it. Check Accounts in that workspace.",
+    body: "A workspace admin has to finish connecting in the browser that started it. Check Instagram accounts under Settings › Connections in that workspace.",
     ...instagramStatus,
   },
   exchange_failed: {
@@ -258,7 +258,7 @@ export const INSTAGRAM: Record<InstagramReason | "generic", Content> = {
   },
   generic: {
     heading: "We could not connect Instagram.",
-    body: "Something went wrong on the way back from Instagram. Check Accounts in the workspace where you started.",
+    body: "Something went wrong on the way back from Instagram. Check Instagram accounts under Settings › Connections in the workspace where you started.",
     ...instagramStatus,
     secondary: "Contact us if this keeps happening",
   },

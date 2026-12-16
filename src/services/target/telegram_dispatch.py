@@ -132,7 +132,7 @@ ANSWERS: dict[str, tuple[str, bool]] = {
     "no_message": (f"This card can't be acted on from here — {_WEB}.", True),
     "unlinked": (
         "Link your Telegram account first: sign in on the web and open"
-        " Settings › Integrations → Link Telegram.",
+        " Settings › Connections → Link Telegram.",
         True,
     ),
     "tap_failed": (
@@ -141,7 +141,7 @@ ANSWERS: dict[str, tuple[str, bool]] = {
     ),
     # resolver refusals
     "unknown_binding": (
-        "This chat isn't connected to a workspace — add it from Settings › Integrations on the web.",
+        "This chat isn't connected to a workspace — add it from Settings › Connections on the web.",
         True,
     ),
     "revoked_binding": ("This chat is no longer connected to a workspace.", True),
@@ -155,7 +155,7 @@ ANSWERS: dict[str, tuple[str, bool]] = {
     ),
     "not_connected": (
         "Instagram isn't connected for this account yet — connect it in Settings ›"
-        " Integrations, or post by hand and tap ✅ Posted myself.",
+        " Connections, or post by hand and tap ✅ Posted myself.",
         True,
     ),
     "nothing_to_confirm": (

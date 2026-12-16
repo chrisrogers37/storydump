@@ -233,9 +233,8 @@ export function SourceMixView({
     <Card>
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">
-          Each source that is on gets a share of the posts the mix picks. Off keeps a source
-          connected without picking from it. Matching posts are the ones whose details fit a
-          source&apos;s settings. {MEDIA_CHECKED_COPY} {LONG_RUN_COPY}
+          Choose how often to use each source. Turning one off keeps it connected.
+          Only posts that match the source’s settings qualify. {MEDIA_CHECKED_COPY} {LONG_RUN_COPY}
         </p>
         {conversion && <Notice tone="info">{conversion}</Notice>}
         {flow.error && <Notice tone="error">{flow.error}</Notice>}

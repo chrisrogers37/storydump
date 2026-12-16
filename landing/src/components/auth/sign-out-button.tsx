@@ -58,8 +58,8 @@ export function SignOutButton({
   redirectTo?: string;
   /**
    * Sign out of EVERY device, not only this browser: the API revokes every
-   * live session of this person (`?everywhere=1` on the route). Settings ›
-   * General offers it; the header's plain sign-out never does.
+   * live session of this person (`?everywhere=1` on the route). Only
+   * Account › Signed-in devices offers this action.
    */
   everywhere?: boolean;
 }) {

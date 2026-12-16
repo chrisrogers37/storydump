@@ -11,7 +11,8 @@ export function PassiveSettingsTask({ task, issue, membership }: {
   const workspaceName = knownRole ? membership.name.trim() : "";
   let guidance = "Open Settings to choose a task.";
   if (task) {
-    const location = task.hint ? `${SETTINGS_TABS[task.tab]} → ${task.hint}` : SETTINGS_TABS[task.tab];
+    const section = SETTINGS_TABS[task.section ?? task.tab];
+    const location = task.hint ? `${section} → ${task.hint}` : section;
     guidance = task.adminOnly && membership?.role === "member"
       ? "A workspace owner or admin manages this task."
       : `Find this task in Settings → ${location}.`;

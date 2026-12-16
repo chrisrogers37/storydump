@@ -1,5 +1,7 @@
 "use client";
 
+import { HardDrive } from "lucide-react";
+
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -258,7 +260,9 @@ export function DriveCard({
   return (
     <Card>
       <CardHeader>
-        <h2 id={PROVIDER_SETTINGS.drive.id} tabIndex={-1} className="page-title scroll-mt-6 text-base leading-tight">Google Drive</h2>
+        <h2 id={PROVIDER_SETTINGS.drive.id} tabIndex={-1} className="page-title flex scroll-mt-6 items-center gap-2 text-lg leading-tight sm:text-xl">
+          <HardDrive aria-hidden className="size-5 text-tap-ink" />Google Drive
+        </h2>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-2">
@@ -284,7 +288,7 @@ export function DriveCard({
                       : "Google no longer accepts this workspace's access. Reconnect to resume syncing."}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {connectControl && (
                   <Button
                     size="sm"
@@ -320,7 +324,7 @@ export function DriveCard({
         <SettingWriteStatus write={grantWrite} />
 
         <div className="space-y-2 border-t pt-4">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm font-medium">Folders</p>
             <DriveFolderPickerDialog
               workspaceId={workspaceId}

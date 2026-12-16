@@ -1,7 +1,10 @@
 "use client";
 
+import { Send } from "lucide-react";
+
 import { useState } from "react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { TELEGRAM_ID } from "@/lib/fragment-scroll";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -175,7 +178,9 @@ export function TelegramCard({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Telegram</CardTitle>
+        <h2 id={TELEGRAM_ID} tabIndex={-1} className="page-title flex scroll-mt-6 items-center gap-2 text-lg leading-tight sm:text-xl">
+          <Send aria-hidden className="size-5 text-tap-ink" />Telegram
+        </h2>
       </CardHeader>
       <CardContent className="space-y-3">
         {telegramLinked == null ? (

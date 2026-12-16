@@ -22,7 +22,7 @@ import {
 const nav = vi.hoisted(() => ({ pathname: "/dashboard" }));
 vi.mock("next/navigation", () => ({ usePathname: () => nav.pathname }));
 
-import { Sidebar, type SidebarItem } from "./sidebar";
+import { MobileNavigation, Sidebar, type SidebarItem } from "./sidebar";
 
 /** Every element in a returned tree, depth-first. */
 function* walk(node: unknown): Generator<ReactElement> {
@@ -44,6 +44,7 @@ function text(node: unknown): string {
 }
 
 type LinkProps = {
+  onNavigate?: (event: { preventDefault: () => void }) => void;
   href: string;
   className?: string;
   "aria-current"?: string;
@@ -89,6 +90,18 @@ describe("Sidebar", () => {
     ]);
   });
 
+  it.each([false, true])("exposes distinct current Library and Calendar links (mobile: %s)", (mobile) => {
+    for (const [href, label] of [
+      ["/dashboard/media", "Library"],
+      ["/dashboard/media/calendar", "Calendar"],
+    ]) {
+      nav.pathname = href;
+      const tree = Sidebar({ mobile });
+      expect(active(tree)).toEqual([href]);
+      expect(links(tree).filter((link) => link.href === href).map((link) => text(link.children))).toEqual([label]);
+    }
+  });
+
   it("links its name to the caller's home and draws the caller's links", () => {
     expect(links(sample("/demo")).map((l) => l.href)).toEqual([
       "/demo",
@@ -110,5 +123,28 @@ describe("Sidebar", () => {
     expect(text(tree)).toContain("SettingsIn your workspace");
     expect(links(tree).map((l) => text(l.children))).not.toContain("Media Library");
     expect([...walk(tree)].some((el) => el.type === "button")).toBe(false);
+  });
+});
+
+describe("leaving Library during the first read", () => {
+  it.each([false, true])("keeps the Calendar choice ahead of a late cursor (phone: %s)", (phone) => {
+    nav.pathname = "/dashboard/media";
+    const assign = vi.fn();
+    const history = { state: {} };
+    vi.stubGlobal("window", { location: { pathname: nav.pathname, assign }, history });
+    try {
+      const tree = phone ? MobileNavigation() : Sidebar({});
+      const calendar = links(tree).find(link => link.href === "/dashboard/media/calendar")!;
+      const event = { preventDefault: vi.fn() };
+      calendar.onNavigate!(event);
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+      expect(assign).toHaveBeenCalledWith("/dashboard/media/calendar");
+      history.state = { storydumpLibrary: { workspaceId: "selected" } };
+      calendar.onNavigate!(event);
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+      expect(assign).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

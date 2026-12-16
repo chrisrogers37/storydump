@@ -15,10 +15,10 @@ import { SettingsEditorReads } from "./editor-read-state";
 import { GeneralTab } from "./general-tab";
 import { MixDrafts } from "./mix-drafts";
 import { SourceMixCard } from "./source-mix-card";
-import { GeneralSettingsPanel, SettingsTabs, SettingsTabSelection } from "./settings-tabs";
+import { VisitedSettingsPanel, SettingsTabs, SettingsTabSelection } from "./settings-tabs";
 import { TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => null, useRouter: () => ({ refresh: vi.fn() }) }));
 
 const WS = "workspace-example";
 const RETURN_URL = "https://api.instagram.com/oauth/authorize?state=synthetic";
@@ -456,7 +456,7 @@ describe("scope and interruption", () => {
     await returned(event);
     expect(dialog()).toBeNull();
     expect(document.body.textContent).toContain("Instagram access is now active in this workspace");
-    expect(document.querySelector('a[href="/dashboard/settings?tab=accounts"]')?.textContent).toBe("Open Accounts");
+    expect(document.querySelector('a[href="/dashboard/settings?tab=accounts"]')?.textContent).toBe("Open Connections");
     expect(host.textContent).not.toContain("Connect Instagram");
     expect(methods()).toEqual(["GET", "GET", "POST", "GET"]);
   });
@@ -470,7 +470,7 @@ describe("scope and interruption", () => {
     await press("Continue to Instagram");
     await press("Retry status");
     expect(dialog()).toBeNull();
-    expect(document.body.textContent).toContain("Check Accounts in the workspace where you started");
+    expect(document.body.textContent).toContain("Check Instagram accounts under Settings › Connections in the workspace where you started");
     expect(host.textContent).not.toContain("Connect Instagram");
     expect(methods()).toEqual(["GET", "GET", "POST", "GET", "GET"]);
     expect(assign).not.toHaveBeenCalled();
@@ -526,8 +526,8 @@ function mountSettings(
   } = {},
 ) {
   const general = (
-    <GeneralTab settings={settings} workspaceId={WS} workspaceName="Example studio"
-      workspaceState="active" restorableUntil={null} isOwner={isOwner} isAdmin accounts={accounts}
+    <GeneralTab settings={settings} workspaceId={WS}
+      workspaceState="active" isOwner={isOwner} isAdmin accounts={accounts}
       categoryMix={includeMix ? <SourceMixCard workspaceId={WS} data={settingsMix} editable /> : undefined} />
   );
   const editor = (
@@ -544,7 +544,7 @@ function mountSettings(
               <TabsTrigger value="accounts">Accounts</TabsTrigger>
             </TabsList>
             {persistGeneral
-              ? <GeneralSettingsPanel>{general}</GeneralSettingsPanel>
+              ? <VisitedSettingsPanel value="general">{general}</VisitedSettingsPanel>
               : <TabsContent value="general">{general}</TabsContent>}
             <TabsContent value="accounts"><AccountsTab isAdmin workspaceId={WS} accounts={accounts} /></TabsContent>
           </SettingsTabs>
@@ -641,7 +641,7 @@ it("focuses the schedule from a receipt when General is already selected, even i
   expect(methods()).toEqual([]);
 });
 
-it("keeps a detected attachment behind Open Accounts across Settings tab switches", async () => {
+it("keeps a detected attachment behind Open Connections across Settings tab switches", async () => {
   fetchMock.mockResolvedValueOnce(preview()).mockResolvedValueOnce(preview())
     .mockResolvedValueOnce(response({ authorizationUrl: RETURN_URL }))
     .mockResolvedValueOnce(preview({ rows: [{ ...named, credential_status: "active" }] }));
@@ -658,7 +658,7 @@ it("keeps a detected attachment behind Open Accounts across Settings tab switche
   await switchTab("Accounts");
 
   expect(host.textContent).toContain("Instagram access is now active in this workspace");
-  expect(host.querySelector('a[href="/dashboard/settings?tab=accounts"]')?.textContent).toBe("Open Accounts");
+  expect(host.querySelector('a[href="/dashboard/settings?tab=accounts"]')?.textContent).toBe("Open Connections");
   expect(host.textContent).not.toContain("Connect Instagram");
   expect(methods()).toEqual(["GET", "GET", "POST", "GET"]);
   expect(assign).toHaveBeenCalledExactlyOnceWith(RETURN_URL);
@@ -680,7 +680,7 @@ it("keeps an in-flight return check and Retry status across Settings tabs withou
   await switchTab("General");
   expect(scheduleField()?.value).toBe("4");
   await switchTab("Accounts");
-  expect(host.textContent).toContain("Checking Accounts and publishing settings");
+  expect(host.textContent).toContain("Checking Instagram accounts and publishing settings");
   expect(host.textContent).not.toContain("Connect Instagram");
 
   await switchTab("General");
@@ -689,7 +689,7 @@ it("keeps an in-flight return check and Retry status across Settings tabs withou
   await switchTab("Accounts");
   expect(host.textContent).not.toContain("Connect Instagram");
   await press("Retry status");
-  expect(host.textContent).toContain("Check Accounts in the workspace where you started");
+  expect(host.textContent).toContain("Check Instagram accounts under Settings › Connections in the workspace where you started");
   expect(host.textContent).not.toContain("Connect Instagram");
   expect(methods()).toEqual(["GET", "GET", "POST", "GET", "GET"]);
   expect(assign).toHaveBeenCalledExactlyOnceWith(RETURN_URL);

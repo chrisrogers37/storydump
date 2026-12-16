@@ -1,5 +1,7 @@
 "use client";
 
+import { Repeat2 } from "lucide-react";
+
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,7 +24,7 @@ type Props = {
 export function RepostCadenceCard({ workspaceId, editable, repostTtlDays, skipTtlDays, defaults, onError }: Props) {
   return (
     <Card>
-      <CardHeader><CardTitle>Repost cadence</CardTitle></CardHeader>
+      <CardHeader><CardTitle className="flex items-center gap-2 text-lg sm:text-xl"><Repeat2 aria-hidden className="size-5 text-tap-ink" />Repost cadence</CardTitle></CardHeader>
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">
           How long a media item must wait before becoming eligible to post again,

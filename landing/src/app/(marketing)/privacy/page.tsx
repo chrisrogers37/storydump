@@ -772,7 +772,7 @@ export default function PrivacyPolicy() {
           </h2>
           <p className="mt-3">
             A workspace owner or admin can disconnect Google Drive at any time
-            under Settings › Integrations in the dashboard. That stops our use
+            under Settings › Connections in the dashboard. That stops our use
             of your Drive in that workspace at once. To withdraw access at
             Google, visit{" "}
             <ExternalLink href="https://myaccount.google.com/permissions">
@@ -795,8 +795,8 @@ export default function PrivacyPolicy() {
             then drops out of our
             database backups as they roll forward. In the
             dashboard, a workspace owner can delete a workspace under Settings ›
-            General, and it is permanently deleted 30 days later. You can
-            unlink Telegram under Settings › Integrations at any time.
+            Workspace, and it is permanently deleted 30 days later. You can
+            unlink Telegram under Settings › Connections at any time.
           </p>
         </section>
 

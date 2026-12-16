@@ -1,5 +1,7 @@
 "use client";
 
+import { UsersRound } from "lucide-react";
+
 import { useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
@@ -75,7 +77,7 @@ export function MembersCard({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Members</CardTitle>
+        <CardTitle className="flex items-center gap-2 text-lg sm:text-xl"><UsersRound aria-hidden className="size-5 text-tap-ink" />Members</CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
         {error && (
@@ -94,10 +96,10 @@ export function MembersCard({
               return (
                 <li
                   key={m.user_id}
-                  className="flex items-center justify-between gap-3 py-2"
+                  className="flex flex-wrap items-center justify-between gap-2 py-3"
                 >
                   <div className="min-w-0">
-                    <p className="truncate text-sm">
+                    <p className="wrap-anywhere text-sm">
                       {m.primary_email ?? "No email on file"}
                       {isSelf ? " (you)" : ""}
                     </p>

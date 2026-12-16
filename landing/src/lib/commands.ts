@@ -249,7 +249,7 @@ export const COMMAND_SPECS: Record<string, CommandSpec> = {
    * pre-judge.
    */
   restore_workspace: submissionCommand(() => ({ ok: true, body: {} })),
-  // Pause Posting on Settings › General: one command per
+  // Pause Posting on Settings › Publishing: one command per
   // direction; the port's admin floor and the flag's readers (the clock, the
   // prompt sweep, the publish leg) are all on the other side.
   pause_workspace: submissionCommand(() => ({ ok: true, body: {} })),

@@ -203,12 +203,12 @@ Everything here happens on the web front end, signed in with Google.
   nothing else can admit anyone. Every later admission is `storydump admit`,
   the ping's Admit or the site's `/ops/waitlist`.
 - [ ] Sign in with that Google account and create a workspace
-- [ ] **Settings › Integrations → Link Telegram** — attaches your Telegram
+- [ ] **Settings › Connections → Link Telegram** — attaches your Telegram
   account to your user (the link opens the bot with a `/start link-…` payload)
-- [ ] **Settings › Integrations → Add a Telegram group** — opens Telegram's
+- [ ] **Settings › Connections → Add a Telegram group** — opens Telegram's
   group picker, adds the bot to the group you choose and binds that group to
   the workspace. Approval cards go there
-- [ ] **Settings › Integrations → Connect Google Drive**, then **Add folder**
+- [ ] **Settings › Connections → Connect Google Drive**, then **Add folder**
   and pick the media folder. Subfolders are walked to any depth, every image
   and video is indexed, and a file's category is the top-level folder it sits
   under (e.g., `announcements/`, `behind-the-scenes/`)
@@ -216,11 +216,11 @@ Everything here happens on the web front end, signed in with Google.
 
 ```bash
 storydump sync <source_id> --workspace <ws>
-# the Media Library on the web lists what was indexed
+# the Library on the web lists what was indexed
 ```
 
-- [ ] **Settings › Accounts → Connect Instagram**
-- [ ] **Settings › General** — the schedule card (posts per day, the window,
+- [ ] **Settings › Connections → Connect Instagram**
+- [ ] **Settings › Publishing** — the schedule card (posts per day, the window,
   the timezone), the category weights, and the toggles
 
 Nothing is scheduled by hand: the worker's clock mints each account's next
@@ -239,7 +239,7 @@ storydump jobs --since 3h                     # the queue, by kind, lane and sta
 ## 6. Team Onboarding (5 minutes per person)
 
 - [ ] Each person signs in on the web with Google and links their Telegram
-  (Settings › Integrations → Link Telegram). Sign-up is gated (`fn_signup_admitted`): a new
+  (Settings › Connections → Link Telegram). Sign-up is gated (`fn_signup_admitted`): a new
   account needs a pending invitation addressed to its email, sent from an
   active workspace by someone still its owner or an admin (invitation legitimacy checks), or an
   admission: `storydump admit <email>`, for any address, on the waitlist or
@@ -257,7 +257,7 @@ storydump jobs --since 3h                     # the queue, by kind, lane and sta
   who posts in — or is added to — a bound group becomes a member of that
   workspace, at the member role
   (`src/services/target/membership_sync.py`)
-- [ ] Or invite them from the Members card under Settings › General. Where
+- [ ] Or invite them from the Members card under Settings › Team. Where
   the API has `RESEND_API_KEY` and `EMAIL_FROM`, the invitation is emailed to
   them. Either way the card shows its join link once, and says whether it was
   emailed; send the link yourself when it was not. They accept by signing in
@@ -276,7 +276,7 @@ owner; there is no product door for it. In order:
   exists (each workspace has exactly one): the commit fails
   (`ct_members_owner_exists`), and ownership cannot be handed over yet
   (`transfer_ownership` is not built). Delete that workspace first (Settings ›
-  General) and let its grace window end, or keep the person.
+  Workspace) and let its grace window end, or keep the person.
 - [ ] **What nothing ties to them.** Two things can outlive the person
   without a record naming them, so list both before the removals:
   - Workspace service tokens with no recorded minter, so neither a
@@ -322,7 +322,7 @@ owner; there is no product door for it. In order:
   inviter, and an invitation to them able to bring them back.
 - [ ] **Their Google Drive**, when they connected a workspace's
   (`oauth_credentials.granted_by_user_id` names them): disconnect it
-  (Settings › Integrations → Google Drive → Disconnect). Otherwise `ON DELETE
+  (Settings › Connections → Google Drive → Disconnect). Otherwise `ON DELETE
   SET NULL` clears the granter and leaves the grant active, still holding the
   deleted person's Google token, and a grant with no granter is browsable by
   the workspace's owner — the whole of that person's Drive, Shared with me
@@ -476,7 +476,7 @@ A Facebook Page is not required.
 Every due slot produces an approval card — the media itself, with buttons — in
 the workspace's Telegram group, and the same story is actionable in the web's
 Queue. What the card offers depends on the workspace's **Instagram API** toggle
-(Settings › General; off on a new workspace):
+(Settings › Publishing; off on a new workspace):
 
 | Toggle | The card offers | Posting |
 |---|---|---|
@@ -504,7 +504,7 @@ period (45 days by default), **Reject** locks it for good
   - Read a story's whole timeline: `storydump story <intent_id>`
 
 - [ ] **Day 1 Afternoon** (if the workspace will publish through the API):
-  - Turn **Dry Run Mode** ON, then **Instagram API** ON (Settings › General).
+  - Turn **Dry Run Mode** ON, then **Instagram API** ON (Settings › Publishing).
     Both are per-workspace settings in the ledger, not variables
   - Press **Post now** on the next card (a card sent before the toggle has no
     such button): a dry run does everything a post does — the
@@ -541,14 +541,14 @@ period (45 days by default), **Reject** locks it for good
 - [ ] Backup system verified
 - [ ] Monitoring alerts configured
 - [ ] Emergency stop known: `storydump pause --workspace <ws>` (or **Pause
-  Posting** under Settings › General) — a restart does not stop posting
+  Posting** under Settings › Publishing) — a restart does not stop posting
 - [ ] Meta App Review status understood: until Advanced Access is granted, only
   accounts with a role on the Meta app, or allowlisted by Meta, can connect
 
 ### Go Live
 
 ```bash
-# Turn the workspace's Dry Run Mode off on the web (Settings › General);
+# Turn the workspace's Dry Run Mode off on the web (Settings › Publishing);
 # it takes effect for posts approved from then on — no restart
 
 # Monitor first day
@@ -562,7 +562,7 @@ storydump burst --since 3h --watch
 - [ ] Verify all posts going out
 - [ ] Monitor team feedback
 - [ ] Track any issues
-- [ ] Adjust the schedule if needed (the schedule card on the web, Settings › General)
+- [ ] Adjust the schedule if needed (the schedule card on the web, Settings › Publishing)
 
 ---
 
@@ -574,7 +574,7 @@ storydump burst --since 3h --watch
 
 ### Weekly
 - [ ] Add new media to the Google Drive folder
-- [ ] Run media sync: Sync Now under Settings › Integrations, or `storydump sync <source_id> --workspace <ws>`
+- [ ] Run media sync: Sync Now under Settings › Connections, or `storydump sync <source_id> --workspace <ws>`
 - [ ] Check health: `storydump health`
 
 ### Monthly
@@ -584,9 +584,9 @@ storydump burst --since 3h --watch
 - [ ] Review team permissions
 
 ### As Needed
-- [ ] Review the schedule card under Settings › General
-- [ ] Invite team members from the Members card under Settings › General (role changes: `change_role`, not yet built)
-- [ ] Reconnect an Instagram account that reads **Reconnect needed** (Settings › Accounts)
+- [ ] Review the schedule card under Settings › Publishing
+- [ ] Invite team members from the Members card under Settings › Team (role changes: `change_role`, not yet built)
+- [ ] Reconnect an Instagram account that reads **Reconnect needed** (Settings › Connections)
 
 ---
 

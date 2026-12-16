@@ -78,12 +78,12 @@ describe("reading the web setup journey", () => {
     expect(userGuide).toContain("Telegram review cards are optional")
     expectMemberPath(userGuide)
     expectConsentOrder(userGuide)
-    const label = "Media library"
+    const label = "Library"
     expect(text(renderToStaticMarkup(<Sidebar />))).toContain(label)
     expect(userGuide).toContain(`**${label}**`)
     expect(userGuide.replace(/\s+/g, " ")).toContain("**Post to Instagram for me**")
     expect(guide.split("## Troubleshooting")[1]).toContain(`**${label}**`)
-    expect(guide).not.toContain("Media Library")
+    expect(guide).not.toMatch(/\bmedia library\b/i)
   })
   it("keeps the README's two connection explanations in the same order", () => {
     const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8")

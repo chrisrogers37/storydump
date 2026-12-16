@@ -24,7 +24,7 @@ export const faqs = [
   {
     question: "Can I manage multiple Instagram accounts?",
     answer:
-      "Yes. Add each one in the dashboard under Settings › Accounts with Connect Instagram. The accounts in a workspace share its schedule and posting mix, so use a workspace per client, each with its own schedule.",
+      "Yes. Add each one in the dashboard under Settings › Connections with Connect Instagram. The accounts in a workspace share its schedule and posting mix, so use a workspace per client, each with its own schedule.",
   },
   {
     question: "What happens if I skip or reject a story?",

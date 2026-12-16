@@ -10,7 +10,7 @@ The flow is the target tier's (`src/services/target/ig_login_oauth.py`).
 
 ## What This Enables
 
-A workspace admin, signed in on the web, opens **Settings › Accounts** and
+A workspace admin, signed in on the web, opens **Settings › Connections** and
 presses **Connect Instagram**. Then:
 
 1. The API mints a one-shot state row in `oauth_states` and answers with
@@ -147,7 +147,7 @@ Your app starts in **Testing mode**, limited to users with explicit roles. To le
 After setting the variables and the redeploy:
 
 1. Sign in on the web as an admin of the workspace
-2. Open **Settings › Accounts** and press **Connect Instagram**
+2. Open **Settings › Connections** and press **Connect Instagram**
 3. You should see Instagram's OAuth consent screen
 4. Authorize the app
 5. You land back on Settings with `?connected=instagram`, and the account is

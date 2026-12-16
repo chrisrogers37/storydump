@@ -11,6 +11,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { leaveLibrary } from "./media/library-history";
 import { Wordmark } from "@/design/brand";
 
 /**
@@ -23,10 +24,10 @@ export type SidebarItem =
   | { label: string; icon: LucideIcon; href: string }
   | { label: string; icon: LucideIcon; note: string };
 
-const navItems: SidebarItem[] = [
+const navItems = [
   { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
   { href: "/dashboard/queue", label: "Queue", icon: ListChecks },
-  { href: "/dashboard/media", label: "Media library", icon: ImageIcon },
+  { href: "/dashboard/media", label: "Library", icon: ImageIcon },
   { href: "/dashboard/media/calendar", label: "Calendar", icon: CalendarDays },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
@@ -60,20 +61,13 @@ export function Sidebar({
   const current = activeHref(pathname, items, home);
 
   return (
-    // `lg`, matching the header trigger's `lg:hidden`, because the two are
-    // complements: the drawer is the navigation below this width and this
-    // aside is the navigation above it. A disagreement between them (`md`
-    // here, `lg` there) would show both at 768–1023px. `lg` rather than
-    // `md` because at 768px this 224px column leaves the Queue and
-    // Calendar under 500px of content; a drawer is the better affordance
-    // there (#1363).
-    <aside className={mobile ? "w-56 bg-card" : "hidden w-56 shrink-0 border-r bg-card lg:block"}>
-      <div className="flex h-14 items-center border-b px-4">
-        <Link href={home} className="text-lg">
-          <Wordmark />
+    <aside className={mobile ? "w-56 bg-card" : "hidden w-56 shrink-0 overflow-y-auto border-r bg-card lg:block"}>
+      <div className="flex h-16 items-center px-6">
+        <Link href={home} onNavigate={leaveLibrary(home)} className="text-xl">
+          <Wordmark markClassName="size-6" />
         </Link>
       </div>
-      <nav className="space-y-1 p-3">
+      <nav aria-label="Dashboard" className="space-y-1 px-3 py-5">
         {items.map((item) => {
           if (!("href" in item)) {
             return (
@@ -96,15 +90,16 @@ export function Sidebar({
             <Link
               key={item.href}
               href={item.href}
+              onNavigate={leaveLibrary(item.href)}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "flex items-center gap-3 rounded-full px-3 py-2 text-sm font-medium transition-colors",
+                "flex items-center gap-3 rounded-xl px-4 py-3 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring",
                 active
-                  ? "bg-primary text-primary-foreground"
+                  ? "bg-primary font-semibold text-primary-foreground [&_svg]:text-tap"
                   : "text-muted-foreground hover:bg-muted hover:text-foreground"
               )}
             >
-              <item.icon className="h-4 w-4" />
+              <item.icon className="size-[18px]" aria-hidden />
               {item.label}
             </Link>
           );
@@ -114,9 +109,33 @@ export function Sidebar({
   );
 }
 
+/** Sits outside the scrolling page so it never covers the last control. */
+export function MobileNavigation() {
+  const current = activeHref(usePathname());
+  return (
+    <nav aria-label="Dashboard" className="grid shrink-0 grid-cols-5 border-t bg-card pb-[env(safe-area-inset-bottom)] lg:hidden">
+      {navItems.map(({ href, icon: Icon, label }) => (
+        <Link
+          key={href}
+          href={href}
+          onNavigate={leaveLibrary(href)}
+          aria-current={current === href ? "page" : undefined}
+          className={cn(
+            "relative flex min-h-16 flex-col items-center justify-center gap-1 text-[11px] font-medium text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            current === href && "font-semibold text-foreground before:absolute before:inset-x-1/4 before:top-0 before:h-[3px] before:rounded-b-full before:bg-tap",
+          )}
+        >
+          <Icon className={cn("size-5", current === href && "text-tap-ink")} aria-hidden />
+          {label}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
 /**
  * The nav item for a path: the longest href it sits under, so the Calendar
- * (/dashboard/media/calendar) is not also the Media library, and home
+ * (/dashboard/media/calendar) is not also Library, and home
  * (/dashboard, unless the caller has its own) only on its own page. A label
  * is never the current page.
  */

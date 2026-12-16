@@ -65,7 +65,43 @@ async function render(children?: ReactNode, shell = scope, body = shell) {
 const draft = () => host.querySelector<HTMLInputElement>('input[aria-label="Draft"]')!;
 const focus = () => window.dispatchEvent(new Event("focus"));
 
+it("keeps Account open when WebKit blurs a summary before an inside click", async () => {
+  await render();
+  const menu = host.querySelector<HTMLDetailsElement>("header details")!;
+  const summary = menu.querySelector("summary")!;
+  menu.open = true;
+  summary.focus();
+  menu.querySelector("button")!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  summary.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+  expect(menu.open).toBe(true);
+  draft().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  expect(menu.open).toBe(false);
+
+  menu.open = true;
+  draft().focus();
+  expect(menu.open).toBe(false);
+});
+
 describe("restoring the dashboard", () => {
+  it("withdraws all-device sign-out while checking a changed account", async () => {
+    const pending = Promise.withResolvers<Response>();
+    fetchSession.mockReturnValueOnce(pending.promise);
+    await render();
+    const menu = host.querySelector<HTMLDetailsElement>("header details")!;
+    menu.open = true;
+    menu.querySelector("details")!.open = true;
+    expect(menu.textContent).toContain("Sign out of all devices");
+    await act(async () => { focus(); });
+    expect(menu.textContent).not.toContain("Sign out of all devices");
+    await act(async () => pending.resolve(Response.json({ user: {
+      userId: "different", activeWorkspaceId: scope.workspaceId,
+      workspaces: [{ id: scope.workspaceId, name: scope.name, role: scope.role, state: scope.state }],
+    } })));
+    expect(host.textContent).toContain("Your workspace or role changed");
+    expect(menu.textContent).not.toContain("Sign out of all devices");
+    expect(menu.textContent).toContain("Sign out");
+  });
+
   it.each([
     ["focus", focus],
     ["visibility", () => document.dispatchEvent(new Event("visibilitychange"))],
@@ -229,7 +265,7 @@ describe("portaled controls", () => {
         <SelectTrigger><SelectValue /></SelectTrigger>
         <SelectContent><SelectItem value="a">Example</SelectItem></SelectContent>
       </Select>
-    ) : null);
+    ) : <NavDrawer workspace={scope} />);
     if (kind !== "select") {
       const trigger = kind === "drawer" ? '[aria-label="Open navigation"]' : "main button";
       await act(async () => host.querySelector<HTMLButtonElement>(trigger)!.click());

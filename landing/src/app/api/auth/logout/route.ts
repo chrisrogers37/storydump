@@ -38,7 +38,7 @@ function signOutNotice(
  * happens; the durable half is attempted, and when it fails the person is told
  * rather than kept signed in.
  *
- * `?everywhere=1` is "Sign out of all devices" (Settings › General): the API
+ * `?everywhere=1` is "Sign out of all devices" (Account › Signed-in devices): the API
  * revokes every live session of this person, this one included
  * (`POST /auth/signout?everywhere=true`). The local half is the same either
  * way: this browser's cookies go too.

@@ -2,6 +2,7 @@
 
 import { useId, useState, type RefObject } from "react";
 import Link from "next/link";
+import { TELEGRAM_ID } from "@/lib/fragment-scroll";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -293,7 +294,7 @@ export function ScheduleDialog({
               <Button variant="outline">Close</Button>
             </DialogClose>
             <Button asChild>
-              <Link href="/dashboard/settings?tab=accounts">Open Accounts</Link>
+              <Link href="/dashboard/settings?tab=accounts">Open Connections</Link>
             </Button>
           </DialogFooter>
         </>
@@ -319,8 +320,9 @@ export function ScheduleDialog({
           {phase.outcome.noChat && (
             <p id={`${ids}-no-chat`} className="text-sm text-muted-foreground">
               Telegram notifications are unavailable for this workspace. Web Queue is available without a chat.{" "}
-              <Link href="/dashboard/settings?tab=integrations" className="underline">
-                Link one in Settings
+              An owner or admin can{" "}
+              <Link href={`/dashboard/settings?tab=connections#${TELEGRAM_ID}`} className="underline">
+                link a Telegram group in Settings
               </Link>
               .
             </p>
