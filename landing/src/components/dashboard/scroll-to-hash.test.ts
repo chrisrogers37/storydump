@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ScrollToHash } from "./scroll-to-hash";
+import { PortalScope } from "@/components/ui/portal-scope";
 
 let root: Root;
 const scroll = vi.fn();
@@ -58,6 +59,27 @@ describe("Settings fragment focus", () => {
   it("uses the passive task's heading even when a different fragment is supplied", () => {
     visit("#posting-mix", "google-drive");
     expect(document.activeElement).toBe(heading("google-drive"));
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
+  it("focuses a targeted provider after the scope becomes visible and leaves focus alone on a later recheck", () => {
+    const provider = heading("google-drive")!;
+    const scope = (held: boolean) => {
+      provider.hidden = held;
+      act(() => root.render(createElement(
+        PortalScope.Provider, { value: { held, label: "Example" } },
+        createElement(ScrollToHash, { target: "google-drive" }),
+      )));
+    };
+
+    scope(true);
+    expect(scroll).not.toHaveBeenCalled();
+    scope(false);
+    expect(document.activeElement).toBe(provider);
+    heading("destructive")?.focus();
+    scope(true);
+    scope(false);
+    expect(document.activeElement).toBe(heading("destructive"));
     expect(scroll).toHaveBeenCalledTimes(1);
   });
 

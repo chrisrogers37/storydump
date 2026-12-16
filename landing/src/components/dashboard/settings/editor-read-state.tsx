@@ -7,6 +7,7 @@ import { PortalScope } from "@/components/ui/portal-scope";
 import { REPLAYED_ERROR, type SubmitResult } from "@/lib/command-client";
 import { readWorkspaceSession } from "@/lib/workspace-context-client";
 import { resolveWorkspaceContext, workspaceEditorKey, type WorkspaceContext } from "@/lib/workspace-context";
+import { isSelectedWorkspace } from "@/lib/workspace-selection";
 
 type Value = string | number | boolean | null;
 type Check = { draft?: symbol; sessionValue?: (user: unknown) => Value | undefined };
@@ -26,19 +27,22 @@ type ReadState = {
   reconcile: (key: string, receipt: Receipt, matches: boolean) => void;
   retire: (key: string, receipt: Receipt) => void;
   retry: (key: string) => Promise<void>;
+  requestResumeFocus: (previousFocus: Element | null) => void;
 };
 const EditorReads = createContext<ReadState | null>(null);
 
-export function SettingsEditorReads({ scope, revision, ready, fallback, children }: {
+export function SettingsEditorReads({ scope, revision, ready, fromReceipt = false, fallback, children }: {
   scope: WorkspaceContext;
   revision: string;
   ready: boolean;
+  fromReceipt?: boolean;
   fallback: ReactNode;
   children: ReactNode;
 }) {
   const router = useRouter();
   const portal = useContext(PortalScope);
-  const held = !ready || portal?.held === true;
+  const scopeHeld = portal?.held === true;
+  const held = !ready || scopeHeld;
   const editorKey = workspaceEditorKey(scope);
   const [loaded, setLoaded] = useState(ready);
   if (ready && !loaded) setLoaded(true);
@@ -52,6 +56,34 @@ export function SettingsEditorReads({ scope, revision, ready, fallback, children
     current.current = { editorKey, revision, held };
     return () => { current.current = null; };
   }, [editorKey, revision, held]);
+
+  const editor = useRef<HTMLDivElement>(null);
+  const resumeFocus = useRef<{ editorKey: string; sourceUrl: string; previousFocus: Element | null } | null>(null);
+  function requestResumeFocus(previousFocus: Element | null) {
+    resumeFocus.current = { editorKey, sourceUrl: window.location.href, previousFocus };
+  }
+
+  useLayoutEffect(() => {
+    const request = resumeFocus.current;
+    if (!request) return;
+    const { href, pathname, search, hash } = window.location;
+    const atDestination = pathname === "/dashboard/settings" && !search && !hash;
+    if (scopeHeld || request.editorKey !== editorKey ||
+        !isSelectedWorkspace(document.cookie, scope.workspaceId) ||
+        (!atDestination && href !== request.sourceUrl)) {
+      resumeFocus.current = null;
+      return;
+    }
+    // Wait for the replacement server snapshot and its usable editor.
+    if (fromReceipt || !ready) return;
+    resumeFocus.current = null;
+
+    if (!atDestination) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== request.previousFocus) return;
+    const tab = editor.current?.querySelector<HTMLButtonElement>('button[role="tab"][aria-selected="true"]:enabled');
+    if (tab && !tab.closest("[hidden], [inert]")) tab.focus();
+  }, [editorKey, fromReceipt, ready, revision, scopeHeld, scope.workspaceId]);
 
   function remember(key: string, value: Receipt | undefined) {
     currentReceipts.current = { ...currentReceipts.current, [key]: value };
@@ -115,7 +147,7 @@ export function SettingsEditorReads({ scope, revision, ready, fallback, children
 
   const unresolved = Object.values(receipts).filter((receipt) => receipt && !receipt.resolution);
   return (
-    <EditorReads.Provider value={{ revision, held, refreshing, receipts, retry, submit, reconcile, retire }}>
+    <EditorReads.Provider value={{ revision, held, refreshing, receipts, retry, submit, reconcile, retire, requestResumeFocus }}>
       {!ready && fallback}
       {!ready && unresolved.some((receipt) => receipt?.phase === "accepted") && (
         <p role="status" className="text-sm text-muted-foreground">{ACCEPTED_UNCONFIRMED}</p>
@@ -124,10 +156,14 @@ export function SettingsEditorReads({ scope, revision, ready, fallback, children
         <p role="status" className="text-sm text-muted-foreground">{UNKNOWN_OUTCOME}</p>
       )}
       <PortalScope.Provider value={portal ? { ...portal, held } : null}>
-        <div hidden={!ready} inert={!ready}>{loaded && children}</div>
+        <div ref={editor} hidden={!ready} inert={!ready}>{loaded && children}</div>
       </PortalScope.Provider>
     </EditorReads.Provider>
   );
+}
+
+export function useSettingsResumeFocus() {
+  return useContext(EditorReads)?.requestResumeFocus;
 }
 
 const ACCEPTED_UNCONFIRMED = "The change was accepted but the saved value isn’t confirmed yet.";

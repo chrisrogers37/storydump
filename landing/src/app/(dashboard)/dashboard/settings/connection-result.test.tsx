@@ -4,8 +4,8 @@
  * the result the id names and says its outcome. What is pinned: each outcome's
  * sentence, the line beside a result the mix has moved past, the link to the
  * current source status, that only an id-shaped query is read, that a result
- * the API will not give (404: expired, another session) is no banner, and that
- * the query-only return is recovery guidance without a live status claim.
+ * the API will not give stays historical-unknown, and provider flags cannot
+ * prove an authorization happened.
  *
  * As in `mix-card-choice.test.tsx`, the page, an async server component, is
  * called with its doors mocked and the returned tree is read without
@@ -18,20 +18,24 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 const { workspaceFetch, viewer } = vi.hoisted(() => ({
   workspaceFetch: vi.fn(),
-  viewer: { role: "admin", hasMembership: true },
+  viewer: { role: "admin", hasMembership: true, workspaceId: "ws-1" },
 }));
 
 vi.mock("@/lib/page-guards", () => ({
   requireWorkspacePage: async () => ({
-    workspaceId: "ws-1",
-    context: { userId: "u-1", workspaceId: "ws-1", name: "Example Workspace", role: viewer.role, state: "active" },
+    workspaceId: viewer.workspaceId,
+    context: { userId: "u-1", workspaceId: viewer.workspaceId, name: "Example Workspace", role: viewer.role, state: "active" },
     session: {
       userId: "u-1",
-      workspaces: viewer.hasMembership ? [{ id: "ws-1", name: "Example Workspace", role: viewer.role, state: "active" }] : [],
+      workspaces: viewer.hasMembership ? [
+        { id: "ws-1", name: "Example Workspace", role: viewer.role, state: "active" },
+        { id: "ws-2", name: "Other Workspace", role: "member", state: "active" },
+      ] : [],
     },
   }),
 }));
 vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/lib/target-api", () => ({ targetFetch: async () => ({ ok: true, data: { tokens: [] } }) }));
 vi.mock("@/lib/session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/session")>()),
@@ -39,8 +43,8 @@ vi.mock("@/lib/session", async (importOriginal) => ({
 }));
 
 import SettingsPage from "./page";
+import AuthErrorPage from "@/app/auth/error/page";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
-import { Notice } from "@/components/ui/notice";
 import { ConnectionResultBanner } from "@/components/dashboard/settings/connection-result-banner";
 import { SUPERSEDED_COPY, parseConnectionResult, type ConnectionResult } from "@/lib/connection-result";
 
@@ -74,31 +78,27 @@ function* walk(node: ReactNode): Generator<ReactElement> {
   }
 }
 
-function textOf(node: ReactNode): string {
-  if (node === null || node === undefined || typeof node === "boolean") return "";
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(textOf).join("");
-  return textOf((node as ReactElement<{ children?: ReactNode }>).props?.children);
-}
-
 const ok = (data: unknown) => ({ ok: true, data });
 let resultRead: unknown = ok(applied());
-let missingConfig = false;
+let missingStats = false;
+let matchingAccount = true;
 
 function answer(path: string) {
   if (path.startsWith("connection-results/")) return resultRead;
   switch (path) {
     case "":
-      return missingConfig ? { ok: false, status: 503 } :
-        ok({ id: "ws-1", name: "WS", state: "active", tz: "UTC" });
+      return ok({ id: viewer.workspaceId, name: "WS", state: "active", tz: "UTC" });
     case "accounts":
-      return ok({ accounts: [] });
+      return ok({ accounts: matchingAccount ? [{
+        id: "55555555-5555-4555-8555-555555555555",
+        display_name: "Example creator", handle: null, credential_status: "active", state: "active",
+      }] : [] });
     case "sources":
       return ok({ sources: [] });
     case "stats":
-      return ok({ intents_by_state: {}, media_by_state: {}, posts_by_day: [], accounts: 0, sources: 0 });
+      return missingStats ? { ok: false, status: 503 } : ok({ intents_by_state: {}, media_by_state: {}, posts_by_day: [], accounts: 0, sources: 0 });
     case "drive":
-      return ok({ drive: null });
+      return ok({ drive: { status: "active", connected_at: null } });
     case "category-mix":
       return ok({ rows: [] });
   }
@@ -110,13 +110,13 @@ import type { SettingsSearch } from "@/lib/dashboard-links";
 async function page(params: SettingsSearch) {
   const scoped = await SettingsPage({ searchParams: Promise.resolve(params) });
   expect(scoped.type).toBe(WorkspacePageScope);
-  expect(scoped.props.scope.workspaceId).toBe("ws-1");
+  expect(scoped.props.scope.workspaceId).toBe(viewer.workspaceId);
   const tree = scoped.props.children;
   const elements = [...walk(tree)];
   return {
     tree,
     banners: elements.filter((el) => el.type === ConnectionResultBanner),
-    notices: elements.filter((el) => el.type === Notice).map((el) => textOf(el)),
+    markup: () => renderToStaticMarkup(tree),
   };
 }
 
@@ -138,74 +138,87 @@ beforeEach(() => {
   resultRead = ok(applied());
   viewer.role = "admin";
   viewer.hasMembership = true;
-  missingConfig = false;
+  viewer.workspaceId = "ws-1";
+  missingStats = false;
+  matchingAccount = true;
   workspaceFetch.mockReset();
   workspaceFetch.mockImplementation(async (path: string) => answer(path));
 });
 
-describe("the page reads the result the callback names", () => {
-  it("reads it by its id and hands the banner what the API answered", async () => {
+describe("the final Settings result", () => {
+  const params = { tab: "accounts", connection: RESULT_ID };
+
+  it("only reads the exact id in the selected workspace, then renders the receipt with a matching live account", async () => {
     resultRead = ok(applied({ outcome: "reconnected_preserved", history_enabled: false }));
-    const { banners } = await page({ tab: "accounts", connection: RESULT_ID });
-    expect(workspaceFetch.mock.calls.map(([path]) => path)).toContain(`connection-results/${RESULT_ID}`);
+    const { banners, markup } = await page(params);
+    expect(workspaceFetch.mock.calls[0]).toEqual([`connection-results/${RESULT_ID}`, "ws-1"]);
     expect(banners).toHaveLength(1);
-    expect((banners[0].props as { result: ConnectionResult }).result).toEqual({
+    expect(banners[0].props).toMatchObject({ result: {
+      accountId: "55555555-5555-4555-8555-555555555555",
       outcome: "reconnected_preserved",
       historyEnabled: false,
       mixRevision: 10,
       currentMixRevision: 10,
-    });
+    }});
+    expect(markup()).toContain('id="instagram-connection-result" tabindex="-1"');
   });
 
-  it("reads nothing for a query that is not an id, and shows no banner", async () => {
-    for (const connection of ["connected_history_on", "../accounts", ""]) {
-      const { banners } = await page({ connection });
-      expect(banners, connection).toHaveLength(0);
-    }
-    expect(workspaceFetch.mock.calls.some(([path]) => String(path).startsWith("connection-results"))).toBe(false);
+  it.each([404, 503])("keeps a neutral named view when the result read fails with %s", async (status) => {
+    resultRead = { ok: false, status };
+    missingStats = true;
+    const { markup } = await page(params);
+    expect(markup()).toContain("The earlier connection result is unavailable");
+    expect(markup()).toContain("Retry status");
+    expect(markup()).toContain("Continue to Settings");
+    expect(markup()).not.toMatch(/Earlier result|Instagram connected|Connect Instagram|Example creator|role="tab"/);
+    expect(workspaceFetch.mock.calls).toEqual([[`connection-results/${RESULT_ID}`, "ws-1"]]);
   });
 
-  it("does not look up a result when both provider return markers are present", async () => {
-    const seen = await page({ connection: RESULT_ID, connected: "gdrive" });
-    expect(seen.banners).toHaveLength(0);
-    expect(seen.notices.join(" ")).not.toContain("access was granted");
-    expect(workspaceFetch.mock.calls.some(([path]) => String(path).startsWith("connection-results"))).toBe(false);
+  it("does not try another membership when the bookmark is opened in the wrong workspace", async () => {
+    viewer.workspaceId = "ws-2";
+    viewer.role = "member";
+    resultRead = { ok: false, status: 404 };
+    const { markup } = await page(params);
+    expect(markup()).toContain("The earlier connection result is unavailable");
+    expect(markup()).not.toContain("Example creator");
+    expect(workspaceFetch.mock.calls).toEqual([[`connection-results/${RESULT_ID}`, "ws-2"]]);
   });
 
-  it("shows only neutral recovery for an expired or inaccessible result", async () => {
-    resultRead = { ok: false, status: 404, error: "http_404" };
-    const { banners, notices } = await page({ connection: RESULT_ID });
-    expect(banners).toHaveLength(0);
-    expect(notices).toEqual(["Check Accounts in the workspace where you started.Choose workspace"]);
+  it("keeps valid history visible with unknown live status during a Stats outage and restores the live account after a read", async () => {
+    missingStats = true;
+    resultRead = ok(applied({ outcome: "reconnected_preserved", history_enabled: false, current_mix_revision: 11 }));
+    const historic = (await page(params)).markup();
+    expect(historic).toContain("Instagram reconnected. Your past-posts setting was kept: Off.");
+    expect(historic).toContain("Earlier result.");
+    expect(historic).toContain("The posting mix has changed since this result.");
+    expect(historic).toContain("Current Instagram status could not be confirmed.");
+    expect(historic).not.toMatch(/Example creator|Check schedule|Turn past posts on|Connect Instagram|role="tab"/);
+
+    missingStats = false;
+    const current = (await page(params)).markup();
+    expect(current).toContain("Example creator");
+    expect(current).toContain("Check schedule");
   });
 
-  it("shows nothing for an answer that is not a result", async () => {
+  it("does not attribute an unrelated saved account to the result", async () => {
+    resultRead = ok(applied({ account_id: "80000000-0000-4000-8000-000000000003" }));
+    const historical = (await page(params)).markup();
+    expect(historical).toContain("Instagram connected. Past posts were turned on");
+    expect(historical).toContain("Current Instagram status could not be confirmed.");
+    expect(historical).not.toMatch(/Example creator|Connect Instagram/);
+  });
+
+  it("treats malformed result data as unavailable", async () => {
     resultRead = ok(applied({ outcome: "connected_everything" }));
-    expect((await page({ connection: RESULT_ID })).banners).toHaveLength(0);
-  });
-
-  it("keeps return recovery neutral when current Settings could not be read", async () => {
-    missingConfig = true;
-    const { banners, notices } = await page({ connection: RESULT_ID });
-    expect(banners).toHaveLength(0);
-    expect(notices).toContain("Check Accounts in the workspace where you started.Choose workspace");
-  });
-
-  it("gives the query-only return neutral recovery options", async () => {
-    const { banners, notices } = await page({ connected: "instagram" });
-    expect(banners).toHaveLength(0);
-    expect(notices).toEqual([
-      "Check Accounts in the workspace where you started.Choose workspace",
-    ]);
+    expect((await page(params)).markup()).toContain("The earlier connection result is unavailable");
   });
 });
 
-describe("passive Settings task entry", () => {
-  it.each(["mix", "instagram", "drive", "invite", "personal-tokens", "service-tokens"])(
-    "renders %s without tabs, edit controls, provider starts or extra workspace reads",
+describe("passive Settings entry", () => {
+  it.each(["mix", "invite", "personal-tokens", "service-tokens"])(
+    "keeps the %s task independent of editor reads",
     async (task) => {
-      const { tree } = await page({ task });
-      const markup = renderToStaticMarkup(tree);
+      const markup = (await page({ task })).markup();
       expect(markup).toContain("Read-only task view");
       expect(markup).toContain("Example Workspace");
       expect(markup).not.toMatch(/<form|<input|<button|<a |role="tab|\/auth\//);
@@ -213,34 +226,62 @@ describe("passive Settings task entry", () => {
     },
   );
 
-  it("does not introduce an editor or lookup on a mixed task and result URL", async () => {
-    const { tree } = await page({ task: "mix", connection: RESULT_ID });
-    const markup = renderToStaticMarkup(tree);
+  it.each([
+    [{ connected: "instagram" }, "Instagram accounts", "accounts"],
+    [{ connected: "gdrive" }, "Google Drive", "drive"],
+    [{ connection: "../accounts" }, "Instagram accounts", "accounts"],
+    [{ task: "drive", connection: RESULT_ID }, "Instagram accounts", "accounts"],
+    [{ tab: "general", connection: RESULT_ID }, "Instagram accounts", "accounts"],
+    [{ connected: ["gdrive", "gdrive"] }, "Google Drive", "drive"],
+  ] satisfies Array<[SettingsSearch, string, string]>)("inspects saved provider status without claiming success from %j", async (input, label, path) => {
+    const markup = (await page(input)).markup();
+    expect(markup).toContain(label);
+    expect(markup).toContain("The earlier connection result is unavailable.");
+    expect(markup).toContain("Retry status");
+    expect(markup).not.toMatch(/access was granted|Instagram connected|Connect Instagram|Reconnect Google Drive|<form|\/auth\//);
+    expect(workspaceFetch.mock.calls).toEqual([[path, "ws-1"]]);
+  });
+
+  it.each([
+    { connected: ["instagram", "gdrive"] },
+    { connection: RESULT_ID, connected: "gdrive" },
+  ])("offers both provider tasks for %j without fetching either", async (input) => {
+    const markup = (await page(input)).markup();
+    expect(markup).toContain("Connection status");
     expect(markup).toContain("Instagram accounts");
-    expect(markup).toContain("could not verify a connection result");
-    expect(markup).not.toMatch(/<form|<button|<a /);
+    expect(markup).toContain("Google Drive");
+    expect(markup).not.toContain("Retry status");
     expect(workspaceFetch).not.toHaveBeenCalled();
   });
 
-  it("remains neutral for repeat or ambiguous provider parameters", async () => {
-    const { tree } = await page({ connected: ["instagram", "gdrive"] });
-    const markup = renderToStaticMarkup(tree);
-    expect(markup).toContain("could not verify a connection result");
-    expect(markup).not.toMatch(/connected\.|granted\.|<button|\/auth\//);
+  it.each([
+    ["drive", "Google Drive", "Current Google Drive status · Connected", "drive"],
+    ["instagram", "Instagram", "Example creator · Current access is active", "accounts"],
+  ] as const)("offers read-only access to an active %s grant after an unavailable return", async (flow, label, current, resource) => {
+    const error = renderToStaticMarkup(await AuthErrorPage({
+      searchParams: Promise.resolve({ flow, reason: "unavailable" }),
+    }));
+    expect(error).toContain(`We couldn’t confirm the ${label} connection result.`);
+    expect(error).toContain(`href="/dashboard/settings?task=${flow}"`);
+    expect(error).not.toMatch(/was not connected|access was granted|\/callback|\/connect\b/);
     expect(workspaceFetch).not.toHaveBeenCalled();
+
+    const inspection = (await page({ task: flow })).markup();
+    expect(inspection).toContain(current);
+    expect(inspection).not.toMatch(/Earlier result|access was granted|Reconnect Google Drive|Connect Instagram/);
+    expect(workspaceFetch.mock.calls).toEqual([[resource, "ws-1"]]);
   });
 
   it("shows the service-token role restriction without reading tokens", async () => {
     viewer.role = "member";
-    const { tree } = await page({ task: "service-tokens" });
-    expect(renderToStaticMarkup(tree)).toContain("A workspace owner or admin manages this task.");
+    expect((await page({ task: "service-tokens" })).markup())
+      .toContain("A workspace owner or admin manages this task.");
     expect(workspaceFetch).not.toHaveBeenCalled();
   });
 
   it("gives reopen guidance when the selected membership cannot be verified", async () => {
     viewer.hasMembership = false;
-    const { tree } = await page({ task: "invite" });
-    const markup = renderToStaticMarkup(tree);
+    const markup = (await page({ task: "invite" })).markup();
     expect(markup).toContain("Choose a workspace and reopen this link.");
     expect(markup).not.toMatch(/<form|<button|Example Workspace/);
     expect(workspaceFetch).not.toHaveBeenCalled();

@@ -24,6 +24,7 @@ export const CONNECTION_OUTCOMES = [
 export type ConnectionOutcome = (typeof CONNECTION_OUTCOMES)[number];
 
 export type ConnectionResult = {
+  accountId: string | null;
   outcome: ConnectionOutcome;
   /** The committed past-posts setting: what a reconnect kept. */
   historyEnabled: boolean;
@@ -45,6 +46,7 @@ export function parseConnectionResult(data: unknown): ConnectionResult | null {
   const mixRevision = revision(raw.mix_revision);
   if (!outcome || typeof raw.history_enabled !== "boolean" || mixRevision === null) return null;
   return {
+    accountId: typeof raw.account_id === "string" ? raw.account_id : null,
     outcome,
     historyEnabled: raw.history_enabled,
     mixRevision,
@@ -61,17 +63,17 @@ export function parseConnectionResult(data: unknown): ConnectionResult | null {
 export const TURN_ON_PAST_POSTS_COPY = "Turn past posts on in Posting mix.";
 
 /** What happened, in the outcome's own sentence. */
-export function connectionOutcomeCopy(result: ConnectionResult): string {
+export function connectionOutcomeCopy(result: ConnectionResult, offerMix = true): string {
   switch (result.outcome) {
     case "connected_history_on":
       return "Instagram connected. Past posts were turned on and indexing started.";
     case "connected_history_off":
-      return "Instagram connected. Past posts were left Off. You can turn them on in Posting mix.";
+      return "Instagram connected. Past posts were left Off." + (offerMix ? " You can turn them on in Posting mix." : "");
     case "connected_history_off_mix_conflict":
       return "Instagram connected. Past posts were left Off because the posting mix changed while you were connecting.";
     case "reconnected_preserved":
       return `Instagram reconnected. Your past-posts setting was kept: ${
-        result.historyEnabled ? "On." : `Off. ${TURN_ON_PAST_POSTS_COPY}`
+        result.historyEnabled ? "On." : offerMix ? `Off. ${TURN_ON_PAST_POSTS_COPY}` : "Off."
       }`;
   }
 }

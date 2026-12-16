@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, useState, type ReactNode } from "react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { TONE_CLASS } from "@/components/dashboard/tone";
@@ -25,6 +25,7 @@ import {
   destinationStateBadge,
 } from "@/lib/destination";
 import { RESOLVED_IN } from "@/lib/conditions";
+import { PROVIDER_SETTINGS } from "@/lib/provider-settings";
 import type { Destination } from "@/lib/types";
 import { SettingWriteStatus, useSettingsWrite } from "./editor-read-state";
 import { useCheckSchedule } from "./settings-tabs";
@@ -130,7 +131,7 @@ export function AccountsTab({ accounts, workspaceId, isAdmin }: AccountsTabProps
       )}
       {showAccounts && <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-4">
-          <CardTitle>Instagram accounts</CardTitle>
+          <h2 id={PROVIDER_SETTINGS.instagram.id} tabIndex={-1} className="page-title scroll-mt-6 text-base leading-tight">Instagram accounts</h2>
           {/*
             A destination is ADDED by connecting.
             Nothing is typed: Instagram says which account signed in, and the

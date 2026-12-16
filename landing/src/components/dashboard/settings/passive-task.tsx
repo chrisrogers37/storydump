@@ -3,7 +3,7 @@ import { SETTINGS_TABS, type SettingsTask } from "@/lib/dashboard-links";
 
 export function PassiveSettingsTask({ task, issue, membership }: {
   task: SettingsTask | null;
-  issue: "task" | "provider" | null;
+  issue: "task" | null;
   membership: { name: string; role: string } | null;
 }) {
   const id = task?.id ?? "settings-preview";
@@ -32,9 +32,6 @@ export function PassiveSettingsTask({ task, issue, membership }: {
         <>
           <p className="wrap-anywhere text-sm text-muted-foreground">Current workspace: {workspaceName}</p>
           {task?.personal && <p className="text-sm text-muted-foreground">This task applies to your account.</p>}
-          {issue === "provider" && (
-            <p role="status" className="text-sm text-muted-foreground">This link could not verify a connection result.</p>
-          )}
           {issue === "task" && (
             <p role="status" className="text-sm text-muted-foreground">This link does not identify a Settings task.</p>
           )}

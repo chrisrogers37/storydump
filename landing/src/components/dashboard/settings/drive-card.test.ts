@@ -11,6 +11,9 @@ vi.mock("react", async (importOriginal) => ({
   useId: () => "drive-hint",
   useRef: (initial: unknown) => ({ current: initial }),
   useEffect: () => {},
+  useLayoutEffect: () => {},
+  useContext: () => null,
+  useTransition: () => [false, vi.fn()],
 }));
 
 vi.mock("./editor-read-state", () => ({

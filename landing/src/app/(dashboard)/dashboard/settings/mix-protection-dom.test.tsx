@@ -8,17 +8,21 @@ import { SignOutButton } from "@/components/auth/sign-out-button";
 import { NavDrawer } from "@/components/dashboard/nav-drawer";
 import { WorkspaceContextBoundary } from "@/components/dashboard/workspace-context-boundary";
 import type { WorkspaceContext } from "@/lib/workspace-context";
+import { WORKSPACE_COOKIE } from "@/lib/workspace-selection";
+import type { SettingsSearch } from "@/lib/dashboard-links";
 import SettingsPage from "./page";
 
-const { guard, workspaceFetch, refresh, push, watcher } = vi.hoisted(() => ({
-  guard: vi.fn(), workspaceFetch: vi.fn(), refresh: vi.fn(), push: vi.fn(),
+const { guard, workspaceFetch, refresh, push, replace, watcher } = vi.hoisted(() => ({
+  guard: vi.fn(), workspaceFetch: vi.fn(), refresh: vi.fn(), push: vi.fn(), replace: vi.fn(),
   watcher: { current: undefined as undefined | ((source: "selection") => void) },
 }));
 vi.mock("@/lib/page-guards", () => ({ requireWorkspacePage: guard }));
 vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
 vi.mock("@/lib/target-api", () => ({ targetFetch: async () => ({ ok: true, data: { tokens: [] } }) }));
-vi.mock("@/lib/session", () => ({ isUuid: () => false, getSessionToken: async () => null }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh, push }), usePathname: () => "/dashboard/settings" }));
+vi.mock("@/lib/session", async (actual) => ({
+  ...(await actual<typeof import("@/lib/session")>()), getSessionToken: async () => null,
+}));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh, push, replace }), usePathname: () => "/dashboard/settings" }));
 vi.mock("@/lib/workspace-context-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/workspace-context-client")>()),
   watchWorkspaceSession: (callback: typeof watcher.current) => {
@@ -29,6 +33,10 @@ vi.mock("@/lib/workspace-context-client", async (importOriginal) => ({
 
 const A: WorkspaceContext = { userId: "person", workspaceId: "workspace-a", name: "Example A", role: "admin", state: "active" };
 const B = { ...A, workspaceId: "workspace-b", name: "Example B" };
+const RESULT = "77777777-7777-4777-8777-777777777777";
+const RESULT_PATH = `connection-results/${RESULT}`;
+const FINAL_SETTINGS = `/dashboard/settings?tab=accounts&connection=${RESULT}`;
+const ACCOUNT = "55555555-5555-4555-8555-555555555555";
 const v2Row = (id: string, name: string, ratio: string) => ({
   source_id: id, name, provider: "gdrive", state: "active", enabled: Number(ratio) > 0, ratio, target_share: ratio,
 });
@@ -86,23 +94,42 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  document.cookie = `${WORKSPACE_COOKIE}=; path=/; max-age=0`;
+  window.history.replaceState(null, "", "/");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-async function draw(mix: unknown, { scope = A, failed, plain = false }: { scope?: WorkspaceContext; failed?: string; plain?: boolean } = {}) {
+async function draw(mix: unknown, { scope = A, failed, plain = false, fromAddress = false, resultStatus = 200 }: {
+  scope?: WorkspaceContext;
+  failed?: string;
+  plain?: boolean;
+  fromAddress?: boolean;
+  resultStatus?: 200 | 404 | 503;
+} = {}) {
   guard.mockResolvedValue({
     context: scope, workspaceId: scope.workspaceId,
     session: { userId: scope.userId, workspaces: [{ id: scope.workspaceId, name: scope.name, role: scope.role }] },
   });
   const reads: Record<string, unknown> = {
-    "": { id: scope.workspaceId, state: "active", tz: "UTC", defaults: { repost_ttl_days: 30, skip_ttl_days: 7 } }, stats: { media_by_state: {} },
-    accounts: { accounts: [] }, sources: { sources: [] }, bindings: { bindings: [] }, members: { members: [] },
+    "": { id: scope.workspaceId, state: "active", tz: "UTC", defaults: { repost_ttl_days: 30, skip_ttl_days: 7 },
+      ...(fromAddress ? { posts_per_day: 1, posting_hours_start: 9, posting_hours_end: 18 } : {}) },
+    stats: { media_by_state: {} },
+    accounts: { accounts: fromAddress ? [{
+      id: ACCOUNT, state: "active", credential_status: "active", handle: "fixture_creator", display_name: "Fixture creator",
+    }] : [] },
+    [RESULT_PATH]: {
+      account_id: ACCOUNT, outcome: "connected_history_off", history_enabled: false, mix_revision: 8, current_mix_revision: 8,
+    },
+    sources: { sources: [] }, bindings: { bindings: [] }, members: { members: [] },
     drive: { drive: null }, "category-mix": mix, tokens: { tokens: [] }, invitations: { invitations: [] },
   };
-  workspaceFetch.mockImplementation(async (path: string) =>
-    failed === path ? { ok: false, status: 503 } : { ok: true, data: reads[path] });
-  const page = await SettingsPage({ searchParams: Promise.resolve({}) });
+  workspaceFetch.mockImplementation(async (path: string) => {
+    if (path === RESULT_PATH && resultStatus !== 200) return { ok: false, status: resultStatus };
+    return failed === path ? { ok: false, status: 503 } : { ok: true, data: reads[path] };
+  });
+  const query: SettingsSearch = fromAddress ? Object.fromEntries(new URLSearchParams(window.location.search)) : {};
+  const page = await SettingsPage({ searchParams: Promise.resolve(query) });
   await act(async () => root.render(
     <WorkspaceContextBoundary key={plain ? scope.workspaceId : "same shell"} scope={scope}>
       <Link id="sidebar" href="/dashboard/queue">Queue shortcut</Link>
@@ -173,6 +200,226 @@ async function setLegacyMode(name: string, value: string) {
 }
 
 const writes = () => request.mock.calls.filter(([, init]) => init?.method === "PUT");
+
+describe("provider receipt recovery with mounted drafts", () => {
+  function openReceipt() {
+    document.cookie = `${WORKSPACE_COOKIE}=${A.workspaceId}; path=/`;
+    window.history.replaceState(null, "", FINAL_SETTINGS);
+    // Simulate only the router's history commit. The next draw reads the
+    // resulting URL and invokes the real Settings server component again.
+    replace.mockImplementation((href: string) => window.history.replaceState(null, "", href));
+  }
+
+  function schedule() {
+    return container.querySelector<HTMLInputElement>('#posts-per-day:not([hidden])');
+  }
+
+  async function draftSchedule() {
+    const input = schedule()!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "4");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("keeps exact percentages and schedule through 503, permanent 404 and a deliberate return without the receipt", async () => {
+    openReceipt();
+    await draw(v2(), { fromAddress: true });
+    await click(button("Check schedule"));
+    await editV2();
+    await draftSchedule();
+
+    await draw(v2(), { fromAddress: true, resultStatus: 503 });
+    expect(visibleStatus()).toContain("Your work is held here");
+    expect(field("Event photos")).toBeUndefined();
+    expect(container.textContent).not.toContain("Fixture creator");
+    expect(window.location.search).toContain(RESULT);
+    await click(button("Retry status"));
+    expect(refresh).toHaveBeenCalledOnce();
+    await draw(v2(), { fromAddress: true });
+    expect(field("Event photos")?.value).toBe("60.");
+    expect(field("Products")?.value).toBe("40.00");
+    expect(schedule()?.value).toBe("4");
+    expect(button("Save Schedule").disabled).toBe(true);
+
+    await draw(v2(), { fromAddress: true, resultStatus: 404 });
+    expect(field("Event photos")).toBeUndefined();
+    expect(() => button("Open Accounts")).toThrow();
+    await click(button("Continue to Settings"));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(replace).toHaveBeenCalledExactlyOnceWith("/dashboard/settings", { scroll: false });
+    expect(window.location.pathname).toBe("/dashboard/settings");
+    expect(window.location.search).toBe("");
+    expect(document.activeElement).not.toBe(container.querySelector('[role="tab"][aria-selected="true"]'));
+    workspaceFetch.mockClear();
+    await draw(v2(), { fromAddress: true, resultStatus: 404 });
+    expect(workspaceFetch.mock.calls).not.toContainEqual([RESULT_PATH, A.workspaceId]);
+    expect(container.textContent).not.toContain("Instagram connection result");
+    expect(field("Event photos")?.value).toBe("60.");
+    expect(schedule()?.value).toBe("4");
+    const general = container.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!;
+    expect(general.textContent).toBe("General");
+    expect(document.activeElement).toBe(general);
+
+    const accounts = await chooseTab("Accounts");
+    expect(accounts.getAttribute("aria-selected")).toBe("false");
+    await click(button("Keep and switch tab"));
+    expect(accounts.getAttribute("aria-selected")).toBe("true");
+    await chooseTab("General");
+    expect(field("Event photos")?.value).toBe("60.");
+    expect(field("Products")?.value).toBe("40.00");
+    expect(schedule()?.value).toBe("4");
+    expect(schedule()?.closest("[hidden], [inert]")).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("focuses the restored Accounts tab and leaves normal refresh focus alone afterward", async () => {
+    openReceipt();
+    await draw(v2(), { fromAddress: true });
+    await draw(v2(), { fromAddress: true, resultStatus: 404 });
+    await click(button("Continue to Settings"));
+    await draw(v2(), { fromAddress: true });
+
+    const accounts = container.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!;
+    expect(accounts.textContent).toBe("Accounts");
+    expect(document.activeElement).toBe(accounts);
+
+    const queue = container.querySelector<HTMLAnchorElement>("#sidebar")!;
+    queue.focus();
+    await draw(v2(), { fromAddress: true });
+    expect(document.activeElement).toBe(queue);
+  });
+
+  it("waits for a usable editor when entering from an expired receipt", async () => {
+    openReceipt();
+    await draw(v2(), { fromAddress: true, resultStatus: 404 });
+    await click(button("Continue to Settings"));
+    await draw(v2(), { fromAddress: true, failed: "stats" });
+    expect(container.querySelector('[role="tab"]')).toBeNull();
+    expect(container.textContent).toContain("We couldn’t load all your settings");
+
+    await draw(v2(), { fromAddress: true });
+    expect(document.activeElement).toBe(container.querySelector('[role="tab"][aria-selected="true"]'));
+    expect(document.activeElement?.textContent).toBe("General");
+  });
+
+  it("leaves focus where the person moves it while continuing", async () => {
+    openReceipt();
+    await draw(v2(), { fromAddress: true, resultStatus: 404 });
+    const continuation = button("Continue to Settings");
+    continuation.focus();
+    await click(continuation);
+    const queue = container.querySelector<HTMLAnchorElement>("#sidebar")!;
+    queue.focus();
+
+    await draw(v2(), { fromAddress: true });
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("General");
+    expect(document.activeElement).toBe(queue);
+  });
+
+  it("does not carry a focus request past a competing Settings link", async () => {
+    openReceipt();
+    await draw(v2(), { fromAddress: true, resultStatus: 404 });
+    await click(button("Continue to Settings"));
+    expect(replace).toHaveBeenCalledOnce();
+
+    window.history.replaceState(null, "", "/dashboard/settings?tab=integrations");
+    await draw(v2(), { fromAddress: true, failed: "stats" });
+    expect(container.querySelector('[role="tab"]')).toBeNull();
+
+    window.history.replaceState(null, "", "/dashboard/settings");
+    await draw(v2(), { fromAddress: true });
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("General");
+    expect(document.activeElement).not.toBe(container.querySelector('[role="tab"][aria-selected="true"]'));
+  });
+
+  it("cancels pending editor focus when workspace access is held during the return", async () => {
+    openReceipt();
+    await draw(v2(), { fromAddress: true, resultStatus: 404 });
+    const continuation = button("Continue to Settings");
+    continuation.focus();
+    await click(continuation);
+    expect(replace).toHaveBeenCalledOnce();
+
+    unreadSession = true;
+    await act(async () => watcher.current?.("selection"));
+    await draw(v2(), { fromAddress: true });
+    expect(visibleStatus()).toContain("Workspace access is temporarily unavailable");
+
+    unreadSession = false;
+    await act(async () => watcher.current?.("selection"));
+    const general = container.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!;
+    expect(general.textContent).toBe("General");
+    expect(general.closest("[hidden], [inert]")).toBeNull();
+    expect(document.activeElement).not.toBe(general);
+  });
+
+  it("keeps legacy weights on the same owner when the expired result is cleared", async () => {
+    openReceipt();
+    await draw(v1(), { fromAddress: true });
+    await click(button("Check schedule"));
+    await enter("Event photos", "60.");
+    await draftSchedule();
+    await draw(v1(), { fromAddress: true, resultStatus: 404 });
+    await click(button("Continue to Settings"));
+    expect(window.location.search).toBe("");
+    await draw(v1(), { fromAddress: true, resultStatus: 404 });
+    expect(field("Event photos")?.value).toBe("60.");
+    expect(schedule()?.value).toBe("4");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("allows an explicit retry when the current workspace could not be verified", async () => {
+    openReceipt();
+    await draw(v2(), { fromAddress: true, resultStatus: 404 });
+    unreadSession = true;
+    await click(button("Continue to Settings"));
+    expect(visibleStatus()).toContain("We couldn’t verify your workspace. Try again.");
+    expect(replace).not.toHaveBeenCalled();
+    expect(window.location.search).toContain(RESULT);
+
+    unreadSession = false;
+    await click(button("Continue to Settings"));
+    expect(replace).toHaveBeenCalledExactlyOnceWith("/dashboard/settings", { scroll: false });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("drops a delayed successful verification after workspace access changes", async () => {
+    openReceipt();
+    await draw(v2(), { fromAddress: true, resultStatus: 404 });
+    const oldReply = currentSessionReply();
+    const pending = Promise.withResolvers<Response>();
+    sessionOverride = () => pending.promise;
+    await click(button("Continue to Settings"));
+    expect(button("Checking workspace…").disabled).toBe(true);
+
+    sessionOverride = null;
+    session = B;
+    await act(async () => watcher.current?.("selection"));
+    await act(async () => pending.resolve(oldReply));
+    expect(container.textContent).toContain("Your workspace or role changed");
+    expect(window.location.search).toContain(RESULT);
+    expect(replace).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([{ ...A, role: "member" as const }, B, null])("blocks clean continuation after the session changes to %j", async (next) => {
+    openReceipt();
+    await draw(v2(), { fromAddress: true });
+    await click(button("Check schedule"));
+    await editV2();
+    await draw(v2(), { fromAddress: true, resultStatus: 404 });
+    const continueButton = button("Continue to Settings");
+    session = next;
+    await click(continueButton);
+    expect(replace).not.toHaveBeenCalled();
+    expect(window.location.search).toContain(RESULT);
+    expect(container.textContent).not.toContain("Fixture creator");
+    expect(field("Event photos")).toBeUndefined();
+    expect(container.textContent).toContain("Choose workspace");
+    expect(request).not.toHaveBeenCalled();
+  });
+});
 
 describe("mounted protocol 2", () => {
   it.each(["stats", "category-mix"])("keeps exact text through a separate %s 503 and a revision below the conflict floor", async (failed) => {

@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { PortalScope } from "@/components/ui/portal-scope";
 import { TONE_CLASS } from "@/components/dashboard/tone";
 import type { DriveStatus, SourceRow } from "@/lib/dashboard-payloads";
 import {
@@ -24,6 +25,8 @@ import {
   sourceStateLabel,
 } from "@/lib/drive";
 import { onReturnAfterHandoff } from "@/lib/handoff-return";
+import { PROVIDER_SETTINGS } from "@/lib/provider-settings";
+import { isSelectedWorkspace } from "@/lib/workspace-selection";
 import type { SourceMix } from "@/lib/source-mix";
 import { settingsRefusalCopy, submitCommand } from "@/lib/command-client";
 import { DriveFolderPickerDialog } from "./drive-folder-picker";
@@ -73,9 +76,25 @@ export function DriveCard({
   const router = useRouter();
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
-  /** Stops listening for the page to be shown again after the hand-off. */
+  const [checkingReturn, checkReturn] = useTransition();
+  const pendingGrant = useRef(false);
+  const scopeHeld = useContext(PortalScope)?.held ?? false;
+  const view = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    view.current = scopeHeld ? null : Symbol();
+    return () => { view.current = null; };
+  }, [scopeHeld, workspaceId]);
+
   const stopListening = useRef<(() => void) | null>(null);
-  useEffect(() => () => stopListening.current?.(), []);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      stopListening.current?.();
+    };
+  }, []);
+  const grantBusy = connecting || checkingReturn;
   // The folder whose removal is waiting on a confirmation: only where removing
   // it resets the shares (`removeFolderWarning`).
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
@@ -96,7 +115,7 @@ export function DriveCard({
   const folderWrite = useSettingsWrite("drive-folders",
     canSync && mixEstablished ? [...connectedRefs].sort().join(",") : undefined,
   );
-  const canChangeFolders = isAdmin && mixEstablished && !folderWrite.blocked && !grantWrite.blocked;
+  const canChangeFolders = isAdmin && mixEstablished && !folderWrite.blocked && !grantWrite.blocked && !grantBusy;
 
   /** What removing this folder does to the shares, said first; null where it changes none. */
   const removalWarning = (source: SourceRow) =>
@@ -105,29 +124,48 @@ export function DriveCard({
   const isConfirming = (source: SourceRow) =>
     confirmingId === source.id && removalWarning(source) !== null;
 
-  /**
-   * Start the WORKSPACE's grant, then hand the browser to Google.
-   *
-   * `window.location.assign`, not a new tab: the callback is a real
-   * navigation (`GET /auth/google-drive/callback`) that lands back in this
-   * app. `connecting` stays set while the page leaves, so the button does not
-   * flash back to its resting label during the navigation, and clears if the
-   * page is shown again instead (`handoff-return.ts`).
-   */
+  function sameSelection() {
+    try {
+      return isSelectedWorkspace(document.cookie, workspaceId);
+    } catch {
+      return false;
+    }
+  }
+
+  function recheckDrive() {
+    if (!mounted.current) return;
+    pendingGrant.current = false;
+    setConnecting(false);
+    if (sameSelection()) checkReturn(() => router.refresh());
+  }
+
+  /** Preserve the normal same-tab provider handoff, and read saved status once on return. */
   async function connectDrive() {
-    if (!connectControl || connecting || grantWrite.blocked) return;
+    const startedIn = view.current;
+    if (!startedIn || !connectControl || grantBusy || pendingGrant.current || grantWrite.blocked || !sameSelection()) return;
     onError(null);
     onNotice(null);
+    pendingGrant.current = true;
     setConnecting(true);
     const result = await requestDriveConnect(workspaceId);
+    if (startedIn !== view.current || !sameSelection()) {
+      recheckDrive();
+      return;
+    }
     if (!result.ok) {
+      pendingGrant.current = false;
       setConnecting(false);
       onError(driveConnectRefusalCopy(result.error));
       return;
     }
-    window.location.assign(result.authorizationUrl);
     stopListening.current?.();
-    stopListening.current = onReturnAfterHandoff(() => setConnecting(false));
+    stopListening.current = onReturnAfterHandoff(recheckDrive);
+    try {
+      window.location.assign(result.authorizationUrl);
+    } catch {
+      stopListening.current();
+      recheckDrive();
+    }
   }
 
   /**
@@ -170,7 +208,7 @@ export function DriveCard({
 
   /** Disconnect this workspace's Drive grant and pause its folders. */
   async function disconnectDrive() {
-    if (!isAdmin || !drive || drive.status === "none" || grantWrite.blocked) return;
+    if (!isAdmin || !drive || drive.status === "none" || grantWrite.blocked || grantBusy) return;
     onError(null);
     onNotice(null);
     const refusal = await grantWrite.submit("revoked", () => submitCommand(workspaceId, "disconnect_account", {}));
@@ -191,7 +229,7 @@ export function DriveCard({
    * did something it did not, so the two are said differently.
    */
   async function syncSource(sourceId: string) {
-    if (!canSync || !driveActive || grantWrite.blocked || syncingId !== null ||
+    if (!canSync || !driveActive || grantWrite.blocked || grantBusy || syncingId !== null ||
         !driveSources.some((source) => source.id === sourceId)) return;
     onError(null);
     onNotice(null);
@@ -220,7 +258,7 @@ export function DriveCard({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Google Drive</CardTitle>
+        <h2 id={PROVIDER_SETTINGS.drive.id} tabIndex={-1} className="page-title scroll-mt-6 text-base leading-tight">Google Drive</h2>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-2">
@@ -253,10 +291,10 @@ export function DriveCard({
                     variant={driveActive ? "outline" : "default"}
                     data-mix-leave
                     onClick={connectDrive}
-                    disabled={connecting || grantWrite.blocked}
+                    disabled={grantBusy || grantWrite.blocked}
                     aria-describedby={connectWarning ? hintId : undefined}
                   >
-                    {connecting ? "Opening Google..." : connectControl.label}
+                    {checkingReturn ? "Checking Google Drive…" : connecting ? "Opening Google..." : connectControl.label}
                   </Button>
                 )}
                 {isAdmin && drive.status !== "none" && (
@@ -264,7 +302,7 @@ export function DriveCard({
                     variant="destructive"
                     size="sm"
                     onClick={disconnectDrive}
-                    disabled={grantWrite.blocked}
+                    disabled={grantWrite.blocked || grantBusy}
                   >
                     {grantWrite.sending ? "Disconnecting..." : "Disconnect"}
                   </Button>
@@ -347,7 +385,7 @@ export function DriveCard({
                       variant="outline"
                       size="sm"
                       onClick={() => syncSource(source.id)}
-                      disabled={!canSync || syncingId !== null || !driveActive || grantWrite.blocked}
+                      disabled={!canSync || syncingId !== null || !driveActive || grantWrite.blocked || grantBusy}
                     >
                       {syncingId === source.id ? "Syncing..." : "Sync Now"}
                     </Button>

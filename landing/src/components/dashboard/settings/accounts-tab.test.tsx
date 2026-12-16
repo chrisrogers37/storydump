@@ -527,7 +527,7 @@ function mountSettings(receipt = false, accounts: Destination[] = [], persistGen
         <SettingsTabSelection initialTab="general">
           {receipt && (
             <ConnectionResultBanner workspaceId={WS} result={{
-              outcome: "connected_history_on", historyEnabled: true, mixRevision: 8, currentMixRevision: 8,
+              outcome: "connected_history_on", accountId: null, historyEnabled: true, mixRevision: 8, currentMixRevision: 8,
             }} />
           )}
           <SettingsTabs>

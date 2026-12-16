@@ -13,8 +13,6 @@ describe("Settings destinations", () => {
     ["team", "general", "members"],
     ["invite", "general", "invite-member"],
     ["workspace", "general", "workspace"],
-    ["instagram", "accounts", "instagram"],
-    ["drive", "integrations", "google-drive"],
     ["telegram-me", "integrations", "telegram-me"],
     ["telegram-groups", "integrations", "telegram-groups"],
     ["personal-tokens", "tokens", "personal-tokens"],
@@ -50,12 +48,12 @@ describe("Settings destinations", () => {
     expect(resolveSettingsDestination(search)).toEqual({ kind: "passive", task: null, issue: "task" });
   });
 
-  it("recognizes the published callback destinations and preserves the old Drive tab precedence", () => {
+  it("recognizes the exact Instagram Settings result and reads legacy flags as inspection", () => {
     expect(resolveSettingsDestination({ connected: "gdrive", tab: "accounts" })).toEqual({
-      kind: "legacy", tab: "integrations", provider: { kind: "drive" },
+      kind: "inspection", provider: "drive", fromReturn: true,
     });
     expect(resolveSettingsDestination({ connected: "instagram" })).toEqual({
-      kind: "legacy", tab: "general", provider: { kind: "instagram" },
+      kind: "inspection", provider: "instagram", fromReturn: true,
     });
     expect(resolveSettingsDestination({ connection: RESULT, tab: "accounts" })).toEqual({
       kind: "legacy", tab: "accounts", provider: { kind: "result", id: RESULT },
@@ -63,25 +61,24 @@ describe("Settings destinations", () => {
   });
 
   it.each([
-    { connected: "" },
-    { connected: "facebook" },
-    { connected: ["gdrive", "gdrive"] },
-    { connected: ["instagram", "gdrive"] },
-    { connection: "" },
-    { connection: "../accounts" },
-    { connection: [RESULT, RESULT] },
-    { connected: "instagram", connection: RESULT },
-    { connected: "gdrive", connection: "" },
-  ])("treats %j as a neutral return without a result lookup", (search) => {
-    expect(resolveSettingsDestination(search)).toEqual({ kind: "passive", task: null, issue: "provider" });
+    [{ connected: "" }, null],
+    [{ connected: "other" }, null],
+    [{ connected: ["gdrive", "gdrive"] }, "drive"],
+    [{ connected: ["instagram", "gdrive"] }, null],
+    [{ connection: "" }, "instagram"],
+    [{ connection: "../accounts" }, "instagram"],
+    [{ connection: RESULT }, "instagram"],
+    [{ connection: [RESULT, RESULT], tab: "accounts" }, "instagram"],
+    [{ connection: RESULT, tab: "general" }, "instagram"],
+    [{ connection: RESULT, tab: "accounts", task: "drive" }, "instagram"],
+    [{ connection: RESULT, tab: "accounts", state: "opaque" }, "instagram"],
+    [{ connected: "instagram", connection: RESULT }, "instagram"],
+    [{ connected: "gdrive", connection: RESULT }, null],
+  ] satisfies Array<[SettingsSearch & { state?: string }, string | null]>)("uses neutral inspection for %j", (search, provider) => {
+    expect(resolveSettingsDestination(search)).toEqual({ kind: "inspection", provider, fromReturn: true });
   });
 
-  it("chooses the recognized provider's heading but stays passive when a task marker accompanies it", () => {
-    expect(resolveSettingsDestination({ task: "mix", connected: "gdrive" })).toMatchObject({
-      kind: "passive", task: { id: "google-drive" }, issue: "provider",
-    });
-    expect(resolveSettingsDestination({ task: "drive", connection: RESULT })).toMatchObject({
-      kind: "passive", task: { id: "instagram" }, issue: "provider",
-    });
+  it.each(["drive", "instagram"] as const)("offers direct read-only inspection for %s", (task) => {
+    expect(resolveSettingsDestination({ task })).toEqual({ kind: "inspection", provider: task, fromReturn: false });
   });
 });

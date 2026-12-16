@@ -62,8 +62,11 @@ export default function LoginPage() {
         <LoginNotice />
       </Suspense>
 
-      <Card className="p-6">
+      <Card className="gap-3 p-6">
         <GoogleLoginButton />
+        <p className="text-center text-sm text-muted-foreground">
+          If you opened a saved Storydump page, sign in and choose its workspace before reopening it.
+        </p>
       </Card>
 
       <div className="flex flex-col items-center gap-3">

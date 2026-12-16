@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceContextBoundary } from "@/components/dashboard/workspace-context-boundary";
 import type { WorkspaceContext } from "@/lib/workspace-context";
+import { WORKSPACE_COOKIE } from "@/lib/workspace-selection";
 import SettingsPage from "./page";
 
 const { requirePage, workspaceFetch, refresh } = vi.hoisted(() => ({
@@ -13,10 +14,17 @@ const { requirePage, workspaceFetch, refresh } = vi.hoisted(() => ({
 vi.mock("@/lib/page-guards", () => ({ requireWorkspacePage: requirePage }));
 vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
 vi.mock("@/lib/target-api", () => ({ targetFetch: async () => ({ ok: true, data: { tokens: [] } }) }));
-vi.mock("@/lib/session", () => ({ isUuid: () => false, getSessionToken: async () => null }));
+vi.mock("@/lib/session", async (actual) => ({
+  ...(await actual<typeof import("@/lib/session")>()), getSessionToken: async () => null,
+}));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
 
 const SCOPE: WorkspaceContext = { userId: "person", workspaceId: "workspace", name: "Example", role: "admin", state: "active" };
+const RESULT_ID = "77777777-7777-4777-8777-777777777777";
+const RESULT_PATH = `connection-results/${RESULT_ID}`;
+const ACCOUNT_ID = "55555555-5555-4555-8555-555555555555";
+const AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth?state=synthetic";
+const assign = vi.fn();
 const command = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
 let container: HTMLDivElement;
 let root: Root;
@@ -27,6 +35,7 @@ let sessionUnavailable: boolean;
 beforeEach(() => {
   vi.resetAllMocks();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  document.cookie = `${WORKSPACE_COOKIE}=${SCOPE.workspaceId}; path=/`;
   sessionLinked = true;
   sessionRole = "admin";
   sessionUnavailable = false;
@@ -48,16 +57,18 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  document.cookie = `${WORKSPACE_COOKIE}=; path=/; max-age=0`;
   vi.unstubAllGlobals();
 });
 
 async function draw({
   name = SCOPE.name, ttl = 30, failed = false, tab, linked = true, role = SCOPE.role, drive = "none",
-  bound = false, state = SCOPE.state, restorableUntil = null,
+  bound = false, state = SCOPE.state, restorableUntil = null, receipt,
 }: {
   name?: string; ttl?: number; failed?: boolean; tab?: string; linked?: boolean | null; role?: WorkspaceContext["role"];
   drive?: "none" | "empty" | "connected";
   bound?: boolean; state?: WorkspaceContext["state"]; restorableUntil?: unknown;
+  receipt?: "available" | 404 | 503;
 } = {}) {
   const scope = { ...SCOPE, role, name, state };
   requirePage.mockResolvedValue({
@@ -71,7 +82,13 @@ async function draw({
     "": { id: scope.workspaceId, state: scope.state, restorable_until: restorableUntil,
       posts_per_day: 3, posting_hours_start: 0, posting_hours_end: 6,
       tz: "UTC", repost_ttl_days: ttl, skip_ttl_days: 7, api_publishing_enabled: true, approval_mode: "manual" },
-    accounts: { accounts: [] },
+    accounts: { accounts: receipt ? [{
+      id: ACCOUNT_ID, state: "active", credential_status: "active", handle: "example_creator", display_name: "Example creator",
+    }] : [] },
+    [RESULT_PATH]: {
+      account_id: ACCOUNT_ID, outcome: "connected_history_off", history_enabled: false,
+      mix_revision: 3, current_mix_revision: 3,
+    },
     sources: { sources: drive === "connected" ? [{
       id: "source-fixture", provider: "gdrive", state: "active", folder_ref: "folder-fixture",
       folder_name: "Example folder", last_sync_success_at: null,
@@ -86,9 +103,12 @@ async function draw({
     tokens: { tokens: [] },
     invitations: { invitations: [] },
   };
-  workspaceFetch.mockImplementation(async (path: string) =>
-    failed && path === "stats" ? { ok: false, status: 503 } : { ok: true, data: responses[path] });
-  const page = await SettingsPage({ searchParams: Promise.resolve({ tab }) });
+  workspaceFetch.mockImplementation(async (path: string) => {
+    if (typeof receipt === "number" && path === RESULT_PATH) return { ok: false, status: receipt };
+    return failed && path === "stats" ? { ok: false, status: 503 } : { ok: true, data: responses[path] };
+  });
+  const query = receipt === undefined ? { tab } : { tab: "accounts", connection: RESULT_ID };
+  const page = await SettingsPage({ searchParams: Promise.resolve(query) });
   await act(async () => root.render(<WorkspaceContextBoundary scope={scope}>{page}</WorkspaceContextBoundary>));
 }
 
@@ -251,6 +271,118 @@ describe("Settings editors on the real tabs", () => {
     await click(button("Use saved value"));
     expect(field("repost-ttl").value).toBe("30");
     expect(command).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Settings retained during receipt or provider recovery", () => {
+  it.each([404, 503] as const)("holds the mounted draft and save receipt through an Instagram result %s and Retry", async (status) => {
+    await draw({ receipt: "available" });
+    await click(button("Check schedule"));
+    await enter("posts-per-day", "4");
+    await enter("repost-ttl", "45");
+    await click(button("Save", cadence()));
+    expect(command).toHaveBeenCalledTimes(1);
+    refresh.mockClear();
+    workspaceFetch.mockClear();
+
+    await draw({ receipt: status });
+    expect(container.textContent).toContain("The earlier connection result is unavailable.");
+    expect(container.textContent).not.toContain("Instagram connected. Past posts");
+    expect(visibleStatus()).toContain("The change was accepted but the saved value isn’t confirmed yet.");
+    expect(container.querySelector('[role="tabpanel"][data-state="active"]')?.closest("[hidden][inert]")).not.toBeNull();
+    expect(workspaceFetch.mock.calls).toEqual([[RESULT_PATH, SCOPE.workspaceId]]);
+    await click(button("Retry status"));
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(command).toHaveBeenCalledTimes(1);
+    await draw({ receipt: status });
+    expect(container.querySelector('[role="tabpanel"][data-state="active"]')?.closest("[hidden][inert]")).not.toBeNull();
+
+    await draw({ receipt: "available", ttl: 45 });
+    expect(visibleStatus()).toContain("Saved.");
+    expect(field("posts-per-day").value).toBe("4");
+    expect(field("repost-ttl").value).toBe("45");
+    expect(button("Save Schedule").disabled).toBe(true);
+    await click(button("Keep my edits"));
+    expect(field("posts-per-day").value).toBe("4");
+    expect(button("Save Schedule").disabled).toBe(false);
+    expect(command).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the hidden editor and historical text when focus revalidation reports lost role", async () => {
+    await draw({ receipt: "available" });
+    await click(button("Check schedule"));
+    await enter("posts-per-day", "4");
+    await draw({ receipt: 503 });
+    expect(button("Retry status")).toBeDefined();
+
+    sessionRole = "member";
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await vi.waitFor(() => expect(container.textContent).toContain("Your workspace or role changed"));
+    expect(container.textContent).not.toMatch(/Instagram connected|earlier connection result|Retry status/);
+    expect(container.querySelector("#posts-per-day")).toBeNull();
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  function stubDriveNavigation() {
+    vi.stubGlobal("window", Object.create(window, { location: { value: { assign, hash: window.location.hash } } }));
+  }
+
+  it("holds Drive over Integrations tab switches while the start is deferred", async () => {
+    stubDriveNavigation();
+    const start = Promise.withResolvers<Response>();
+    const currentRead = Promise.withResolvers<void>();
+    command.mockReturnValueOnce(start.promise);
+    refresh.mockReturnValueOnce(currentRead.promise);
+    await draw({ tab: "integrations", drive: "empty" });
+    await click(button("Reconnect Google Drive"));
+    const opening = button("Opening Google...");
+    await chooseTab("General");
+    expect(opening.closest("[hidden][inert]")).not.toBeNull();
+    expect(document.activeElement?.closest("[hidden], [inert]")).toBeNull();
+    await chooseTab("Integrations");
+    expect(button("Opening Google...")).toBe(opening);
+    expect(opening.disabled).toBe(true);
+    expect(button("Add folder").disabled).toBe(true);
+    await click(opening);
+    expect(command).toHaveBeenCalledTimes(1);
+
+    await act(async () => start.resolve(Response.json({ authorizationUrl: AUTHORIZE })));
+    expect(assign).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(button("Checking Google Drive…").disabled).toBe(true);
+    await act(async () => currentRead.resolve());
+    expect(button("Reconnect Google Drive").disabled).toBe(false);
+    expect(command).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds Drive controls during a slow return refresh even across a second tab visit", async () => {
+    stubDriveNavigation();
+    const currentRead = Promise.withResolvers<void>();
+    command.mockResolvedValueOnce(Response.json({ authorizationUrl: AUTHORIZE }));
+    refresh.mockReturnValueOnce(currentRead.promise);
+    await draw({ tab: "integrations", drive: "connected" });
+    await click(button("Reconnect Google Drive"));
+    expect(assign).toHaveBeenCalledExactlyOnceWith(AUTHORIZE);
+    await act(async () => {
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    const checking = button("Checking Google Drive…");
+    await chooseTab("General");
+    expect(checking.closest("[hidden][inert]")).not.toBeNull();
+    expect(document.activeElement?.closest("[hidden], [inert]")).toBeNull();
+    await chooseTab("Integrations");
+    expect(button("Checking Google Drive…")).toBe(checking);
+    for (const control of [checking, button("Disconnect"), button("Add folder"), button("Sync Now")]) {
+      expect(control.disabled).toBe(true);
+      await click(control);
+    }
+    await act(async () => currentRead.resolve());
+    expect(button("Reconnect Google Drive").disabled).toBe(false);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(command).toHaveBeenCalledExactlyOnceWith(`/api/workspaces/${SCOPE.workspaceId}/drive/connect`, expect.objectContaining({ method: "POST" }));
+    expect(assign).toHaveBeenCalledTimes(1);
   });
 });
 
