@@ -15,7 +15,7 @@ import { SettingsEditorReads } from "./editor-read-state";
 import { GeneralTab } from "./general-tab";
 import { MixDrafts } from "./mix-drafts";
 import { SourceMixCard } from "./source-mix-card";
-import { GeneralSettingsPanel, SettingsTabs, SettingsTabSelection } from "./settings-tabs";
+import { VisitedSettingsPanel, SettingsTabs, SettingsTabSelection } from "./settings-tabs";
 import { TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
@@ -544,7 +544,7 @@ function mountSettings(
               <TabsTrigger value="accounts">Accounts</TabsTrigger>
             </TabsList>
             {persistGeneral
-              ? <GeneralSettingsPanel>{general}</GeneralSettingsPanel>
+              ? <VisitedSettingsPanel value="general">{general}</VisitedSettingsPanel>
               : <TabsContent value="general">{general}</TabsContent>}
             <TabsContent value="accounts"><AccountsTab isAdmin workspaceId={WS} accounts={accounts} /></TabsContent>
           </SettingsTabs>

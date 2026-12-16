@@ -20,7 +20,7 @@ import { RetrySettings, ScheduleDraftProvider } from "@/components/dashboard/set
 import { ApprovalsCard } from "@/components/dashboard/settings/approvals-card";
 import { MixDrafts } from "@/components/dashboard/settings/mix-drafts";
 import { SettingsEditorReads } from "@/components/dashboard/settings/editor-read-state";
-import { GeneralSettingsPanel, SettingsNavigation, SettingsTabSelection, SettingsTabs, VisitedSettingsPanel } from "@/components/dashboard/settings/settings-tabs";
+import { SettingsNavigation, SettingsTabSelection, SettingsTabs, VisitedSettingsPanel } from "@/components/dashboard/settings/settings-tabs";
 import { AccountConnectionScope, AccountsTab } from "@/components/dashboard/settings/accounts-tab";
 import type { BindingsResponse, MembersResponse } from "@/lib/types";
 import { MembersCard } from "@/components/dashboard/settings/members-card";
@@ -271,7 +271,7 @@ export default async function SettingsPage({
           <SettingsTabs>
             <SettingsNavigation />
 
-            <GeneralSettingsPanel>
+            <VisitedSettingsPanel value="general">
               <GeneralTab
                 settings={settings}
                 accounts={ready ? accounts ?? [] : []}
@@ -317,7 +317,7 @@ export default async function SettingsPage({
                   />
                 }
               />
-            </GeneralSettingsPanel>
+            </VisitedSettingsPanel>
 
             <VisitedSettingsPanel value="connections">
               <AccountsTab key={workspaceId} accounts={accounts ?? []} workspaceId={workspaceId} isAdmin={isAdmin && ready} />

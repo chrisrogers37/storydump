@@ -140,10 +140,6 @@ export function useScheduleHeading() {
   return useContext(Selection)?.scheduleHeading;
 }
 
-export function GeneralSettingsPanel({ children }: { children: ReactNode }) {
-  return <VisitedSettingsPanel value="general">{children}</VisitedSettingsPanel>;
-}
-
 /** Keep mounted editor and handoff state across tabs, with hidden portals held. */
 export function VisitedSettingsPanel({ value, children }: { value: SettingsSection; children: ReactNode }) {
   const active = useContext(Selection)?.tab === value;
