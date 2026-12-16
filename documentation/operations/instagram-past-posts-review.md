@@ -3,13 +3,8 @@
 Instagram past posts lets a workspace reuse a connected professional account's own
 past feed posts as a posting source, through the normal approval and publishing
 workflow. It is **on in every process that holds its key ring**, with no record file
-and no switch. This guide covers:
-- how to test it locally with fakes;
-- what is still unproven on real providers;
-- how it is turned on, and what a connected account sees;
-- the Meta permissions it needs;
-- the key ring;
-- its limits.
+and no switch. Use the [capability checklist](#capability-checklist) before
+offering connection, reuse, web review or publishing.
 
 ## How it switches on
 
@@ -90,22 +85,20 @@ what is still unproven against the real ones.
 
 ## 2. What is still unproven
 
-None of these holds the past-posts source back. They are the open questions about real
-providers, and each wants live evidence before anyone relies on the behavior it
-names.
+The key ring enables the code. Keep each offer closed until the
+[capability checklist](#4-meta-permissions-and-review) has the evidence for it.
+Any real check requires separate explicit owner approval.
 
-1. **Meta access beyond your own accounts.** Accounts you own or manage connect under
-   Standard Access, which needs no App Review. Anyone else's account needs Advanced
-   Access first; see step 4.
-2. **The callback identity.** The Meta app the callback URLs are registered under
-   decides the app identity that verified mappings are keyed to. The code takes
-   `/me`'s `id` to be the app-scoped id Meta's callbacks name as `user_id`. Confirm
-   both against Meta's test callback. The endpoints are described in
-   [`meta-callback-endpoints.md`](meta-callback-endpoints.md).
-3. **The Graph version.** The past-posts source uses the application's shared Graph version:
-   `META_GRAPH_VERSION`, default `v21.0` (`instagram_graph.DEFAULT_GRAPH_VERSION`).
-   Publishing uses the same one. Verify it against Meta's current documentation.
-   Upgrading it requires publishing evidence on an owned account first.
+1. **Meta access.** Verify the audience, permissions and approved use for
+   each account class.
+2. **Callback identity and cleanup.** Follow the
+   [callback checklist](meta-callback-endpoints.md#callback-checklist).
+3. **The Graph version.** Past posts and publishing share
+   `META_GRAPH_VERSION`, which defaults to `v21.0`. Meta's
+   [version table](https://developers.facebook.com/docs/graph-api/changelog/versions)
+   lists January 21, 2027 as its expiry. Check the effective version and
+   support through follow-up before each round. Stop at an unverified change.
+   An upgrade needs separate publishing evidence on an owned account first.
 4. **Fields and pagination on a real account:**
    - **Fields:** which are available (`media_url`, `like_count`, `comments_count`,
      `permalink`, `owner`, and `caption` under Instagram Login).
@@ -139,10 +132,9 @@ names.
    `not found`, and the removal of the derived frame.
 8. **Privacy review of what a deletion keeps.** The retention allowlist is in
    [`meta-callback-endpoints.md`](meta-callback-endpoints.md#what-a-completed-deletion-leaves).
-   There is no surface that resolves a deletion receipt held in `needs_review`; such a
-   receipt waits.
+   Require a reviewed resolution process for held scopes before external reuse.
 
-Record what a live check shows without naming the account or any of its posts.
+Keep observations private and free of account and post identifiers.
 
 ## 3. Turning it on
 
@@ -174,56 +166,145 @@ else to set.
 - The source-mediated status and the explicit preview reach a provider only in an
   armed process. Elsewhere, every past-posts thumbnail answers the placeholder's 404.
 
-**Turning it off** means removing the ring, and the ring is not a switch: without it
-the API stops keeping Meta data-deletion receipts and the worker parks their
-cleanup (step 5). To stop reusing one account's posts, switch its past-posts source Off on
-the posting-mix card instead.
+**Never remove the ring to pause reuse.** The API needs it for durable
+deletion receipts and the worker needs it for cleanup. An owner can switch
+an account's past-posts source Off on the posting-mix card.
 
 ## 4. Meta permissions and review
 
-**Permissions.** Use the Instagram Login permissions already appropriate to each
-operation:
-- `instagram_business_basic` for the documented media read;
-- the existing publishing permission for optional API publishing.
+### Capability checklist
 
-The past-posts source needs no Facebook Page, no Facebook Login grant and no insights
-permission.
+Copy this table **privately**. Make separate rows for Business and Creator,
+app roles and independent customers, and each advertised media format. Cite
+each source and label its evidence as code, guidance, simulation, owner
+confirmation or an authorized observation.
+Keep completed rows, decisions and recordings out of the repository. Never
+collect tokens, payloads, identifiers or permission telemetry for this check.
 
-**Describe the actual use case.** A consenting professional account selects its own
-past feed posts for reuse through a managed Story publishing workflow.
-- Storydump reads feed metadata.
-- It resolves a fresh media URL when the bytes are needed for an approval card or for
-  temporary publishing transit.
-- It does not offer a past-posts mirror, permanent media copies, or a general Instagram
-  download or backup product.
+| Capability | Login, class, audience, effective version | Requested scopes | Approved scopes and reviewed use | Confirmed grant | Evidence type and source | Date, responsible role, next recheck | Verdict and allowed wording |
+|---|---|---|---|---|---|---|---|
+| [Connection](../../src/services/target/ig_login_oauth.py) | | | | | | | |
+| [Own-feed reuse](../../src/services/target/instagram_sync.py) | | | | | | | |
+| [Web review](../../landing/src/components/dashboard/queue/queue-view.tsx) | | | | | | | |
+| [Manual handoff](../../src/services/target/publish_cap.py) | | | | | | | |
+| [Story publishing](../../src/services/target/instagram_graph.py) | | | | | | | |
+| [Withdrawal and deletion](meta-callback-endpoints.md#callback-checklist) | | | | | | | |
 
-**Access levels.** Accounts you own or manage, and have added to the app in the App
-Dashboard, connect under Standard Access, which needs no App Review. An account you
-do not own or manage can connect only after the app has Advanced Access, which
-requires App Review.
+Start at **unknown**. Mark a failed or disputed check **withheld**. Only
+**proved** permits the corresponding wording. Require app clearance, a
+confirmed grant and observed behavior for that use. Simulations alone never
+qualify. If evidence lapses, withdraw the claim, keep cleanup running and
+preserve each saved History choice.
 
-**Describe the past-posts source in that review.** Meta's developer policy §6.2 asks for Meta's
-permission before the platform is used simply to display, import or back up content.
-An App Review submission for the permissions the past-posts source reads with must describe
-the past-posts source's use as it is, so Meta's answer covers it.
+### First rehearse with fakes
 
-**Prepare truthful evidence of the implemented flow:**
-- Instagram Login consent and the connected account;
-- source controls and eligibility explanations;
-- review cards and the optional publishing decision;
-- disconnect and reconnect;
-- the data-deletion confirmation.
+Label simulations throughout. Prepare a description, reviewer path and
+captioned walkthrough for each permission, following [App Review](https://developers.facebook.com/documentation/instagram-platform/app-review).
+These checks authorize no live action. Each real step, provider setting
+change and submission needs separate explicit owner approval.
 
-Describe metadata retention and temporary-byte cleanup precisely, as the limits below
-and the retention allowlist do. Never record or submit a screen claiming a feature
-works that has not been walked on a real account.
+- [ ] Show Google sign-in, the intended workspace and Instagram consent.
+  Explain each scope and the History choice **before** connecting. Verify the
+  saved result on return, On and Off, a stale mix falling back to Off and
+  [reconnect preserving the choice](../../src/services/target/connect_choice.py).
+  Include cancellation, refusal and a different or superseded authorization.
+- [ ] Walk a small feed, an empty feed and one with only recent posts. Check
+  pagination ties, carousel children, attribution exclusions, images, mixed
+  video, missing media URLs, preview fallback and no eligible results. Show
+  the first regular review in the web Queue, including Skip and Reject.
+  Distinguish manual posting, dry runs and optional API publishing.
+- [ ] Rehearse wrong identity, partial, declined or unavailable permissions,
+  a version change mid-trial and held deletion. Each must stop the affected
+  offer and explain recovery. Use the [callback checklist](meta-callback-endpoints.md#callback-checklist)
+  for disconnect, replay, cleanup and reconnect.
 
-**Register the deauthorize and data-deletion callback URLs**
-([`meta-callback-endpoints.md`](meta-callback-endpoints.md)), and note which Meta app
-they are registered under. Before relying on automated deauthorization, use a
-consented test account on the registered app to verify that the same-token
-`/me.id` equals the signed callback's `user_id`. Record only the app type and
-the equality result. A local test cannot establish what the provider sends.
+### Before any independent trial exchange
+
+1. **Requested.** Check the actual app, mode, redirect, audience and login
+   flow. [Instagram Login](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/)
+   serves professional accounts without a linked Facebook Page. Storydump
+   requests both `instagram_business_basic` for profile and media reads and
+   `instagram_business_content_publish` for optional publishing, even with API
+   publishing off. Its profile lookup omits account type. For a personal or
+   unknown account, offer a sample and eligibility guidance only.
+2. **Approved.** Hold the two-scope flow, even for manual use, until the
+   owner verifies both permissions for the exact audience, class and use.
+   [Standard Access](https://developers.facebook.com/documentation/instagram-platform/overview#access-levels)
+   covers owned or managed accounts added to the app. Independent customers
+   need Advanced Access. Check Business Verification, App Review or documented
+   migrated access, and applicable [Tech Provider access verification](https://developers.facebook.com/docs/development/release/tech-providers/).
+   Pilot size and an invitation change none of these requirements.
+3. **Resolve discrepancies.** App Review lists `instagram_business_content_publishing`.
+   [Business Login](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/business-login)
+   and the [permission reference](https://developers.facebook.com/documentation/development/permissions#i)
+   use the name in the code. Verify the actual permission. The reference
+   describes Business metadata and feed posting. Seek explicit confirmation
+   for Creator use, selection from the connected account's own feed and
+   Story-only publishing. Check current policy, reuse rights, indexing,
+   review, temporary media, retention and deletion.
+   Never stage invented feed posts or captions. A basic-only flow would need
+   separate approval and fresh consent, refusal, reconnect and deletion tests.
+4. **Bound the exercise.** Confirm authority to check the returned identity
+   and a safe plan for an issued grant that cannot be saved. Stop if identity
+   must be known before exchange and the flow cannot enforce it. Check the
+   [effective Graph version](#2-what-is-still-unproven) through follow-up.
+
+### Before recruiting anyone
+
+Keep recruitment closed until each check passes. Fix any gaps and retest.
+
+- [ ] On a phone and desktop, walk the rendered flow with fakes. Before Google,
+  explain that one spot goes to the chosen sign-in and forwarding transfers
+  the opportunity. Show eligibility and who posts before anyone joins.
+  Test recovery from cancellation, a failed connection, a wrong-account
+  invite or an admission email accepted without its link being saved.
+  Record pass or fail privately.
+- [ ] Reconcile setup, privacy, invitations, reminders and the README. Have
+  the owner review disclosures about indexed metadata, temporary files,
+  retained ledger records and already-delivered copies. Once proved, use
+  “Connect a supported professional account. Choose whether to reuse eligible
+  feed posts. Drive and Telegram are optional.”
+- [ ] With a fake sender, exercise [reminder selection](../../src/services/target/activation_nudge.py)
+  and [dispatch of already queued reminders](../../src/services/target/email_sender.py).
+  Prove exclusion at both stages or render accurate worker emails for every
+  reachable step. Check for misleading Drive requirements or automatic posting
+  claims. Keep admission, invitation and verification mail independent.
+  Disclose planned reminders. Record exposure so a prompted return cannot
+  count as unassisted.
+
+### One controlled check before wider access
+
+Require separate owner approval for one screened, consenting independent
+account, one recipient, workspace and destination. Specify permitted actions,
+observations and stop conditions. Recheck eligibility at start, exchange
+and commit. An app role proves only its path. Each grant proves only its case.
+Keep wider access closed if any required check is missing or deletion is held.
+
+- [ ] **Granted.** Verify that the `permissions` field confirms each requested
+  scope. Storydump's exchange discards that result. Connection alone
+  proves neither scope. Withhold access on missing, partial, declined,
+  mismatched or unobservable evidence. Explain how to recover safely.
+- [ ] **Operational.** Verify the use with that grant, including controls and
+  deletion. A readable record can lack usable media. For discovery alone,
+  limit wording to “Find eligible older posts and review on the web.”
+- [ ] **Manual handoff.** The owner independently identifies the first offered
+  asset, explains where and when to return and who posts, and reaches its
+  usable original or an already-held usable copy on the intended device
+  through a supported path. Record only path category and outcome, including
+  missing, unusable or unknown. A preview or a member's Posted acknowledgment
+  proves no handoff. Count a later choice separately as recovery. If the first
+  fails, keep discovery wording and explain how to choose later. After proof
+  use “Review on the web. You post in Instagram and mark it posted.” Posting
+  and recording a real acknowledgment each require separate approval.
+- [ ] **API publishing.** Require explicit opt-in, both permissions and a
+  separately approved, owner-controlled check per class, version and format.
+  Match the [publish receipt](https://developers.facebook.com/documentation/instagram-platform/content-publishing/)
+  to the observed Story. Verify monitoring, cleanup and failure handling.
+  Never retry an unknown publication automatically. Keep Creator Stories
+  unavailable until eligibility is confirmed for this login and version,
+  enforced per destination and independently demonstrated.
+  [Facebook Login](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-facebook-login/)
+  has its own Business-only Story rule.
 
 ## 5. The key ring
 

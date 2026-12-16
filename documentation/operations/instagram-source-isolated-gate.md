@@ -164,8 +164,9 @@ the buttons carry as `v1:<verb>:<intent id>`.
 
 `test_a_connected_past_posts_runs_from_connect_to_a_posted_audit`, the whole path:
 
-1. **Armed by records.** The worker's capability is enabled, its evidence carries the
-   record's run id, and `sync_media_source` is not parked.
+1. **Armed by the test key ring.** The worker's capability is enabled, its evidence
+   matches `release_evidence` for the worker's release, and `sync_media_source`
+   can run. No activation file is involved.
 2. **Source created On.** Connecting with History On gives outcome
    `connected_history_on`, one generation (`lifecycle = active`, `subject_id` the
    account's id), one verified mapping (`method = oauth_exchange`, `is_current`),
@@ -326,10 +327,10 @@ sweeps a crashed run's strays, which is why the cluster is dropped rather than r
 
 ## What a green run does not show
 
-Every provider is a fake. The gate does not satisfy any activation gate: Meta's access
-path for this use, the shared Graph version, the live field and pagination check,
-mixed-video validator compatibility, or the deployment and drain evidence. Those are
-listed in [`instagram-past-posts-review.md`](instagram-past-posts-review.md#2-what-is-still-unproven).
+Every provider is a fake. Use these scenes to rehearse the
+[capability checklist](instagram-past-posts-review.md#4-meta-permissions-and-review).
+Access for this use, Graph version support, fields, pagination, mixed video,
+deployment and cleanup each need [separate evidence](instagram-past-posts-review.md#2-what-is-still-unproven).
 
 ## See also
 
