@@ -25,7 +25,7 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 
 const { workspaceFetch, viewer, mixRead } = vi.hoisted(() => ({
   workspaceFetch: vi.fn(),
-  viewer: { role: "admin" },
+  viewer: { role: "admin", statsAvailable: true },
   mixRead: { current: undefined as unknown },
 }));
 
@@ -123,6 +123,7 @@ function answer(path: string) {
     case "members":
       return ok({ members: [] });
     case "stats":
+      if (!viewer.statsAvailable) return { ok: false, status: 503 };
       return ok({ intents_by_state: {}, media_by_state: {}, posts_by_day: [], accounts: 0, sources: 0 });
     case "drive":
       return ok({ drive: null });
@@ -150,6 +151,7 @@ async function draw(read: unknown, role = "admin") {
 }
 
 beforeEach(() => {
+  viewer.statsAvailable = true;
   workspaceFetch.mockReset();
   workspaceFetch.mockImplementation(async (path: string) => answer(path));
 });
@@ -213,6 +215,7 @@ describe("a workspace that has not converted (protocol 1)", () => {
     const seen = await draw(ok(data));
     expect(seen.source).toHaveLength(0);
     expect(seen.legacy).toHaveLength(1);
+    expect(seen.elements.filter((el) => (el.props as { id?: string }).id === POSTING_MIX_ID)).toHaveLength(1);
     const card = seen.legacy[0];
     const props = card.props as { workspaceId: string; data: unknown; editable: boolean };
     expect(props.workspaceId).toBe("ws-1");
@@ -299,19 +302,26 @@ describe("the Drive card writes against the mix this page read", () => {
 });
 
 describe("a link to the Posting mix reaches the card", () => {
-  // The dashboard scrolls inside <main>, so the browser's own fragment scroll
-  // does not reach the card on a document load: the page carries the anchor the
-  // links name and scrolls to it once it has mounted (`fragment-scroll.ts`).
-  it("carries the id its links name around the source card, and mounts the scroller", async () => {
+  it("uses one focusable heading before the protocol-2 card", async () => {
     const seen = await draw(ok(CONVERTED));
-    const anchor = seen.elements.find((el) => (el.props as { id?: string }).id === POSTING_MIX_ID);
-    expect(anchor, "an element with the Posting mix's id").toBeDefined();
-    expect([...walk((anchor!.props as { children: ReactNode }).children)].map((el) => el.type)).toContain(
-      SourceMixCard,
-    );
-    // The id the links end in is the one the card carries.
+    const anchors = seen.elements.filter((el) => (el.props as { id?: string }).id === POSTING_MIX_ID);
+    expect(anchors).toHaveLength(1);
+    expect(anchors[0]).toMatchObject({ type: "h2", props: { children: "Posting mix", tabIndex: -1 } });
+    expect(seen.elements.indexOf(anchors[0])).toBeLessThan(seen.elements.indexOf(seen.source[0]));
     expect(RESOLVED_IN.mix.href.split("#")[1]).toBe(POSTING_MIX_ID);
     expect(seen.elements.filter((el) => el.type === ScrollToHash)).toHaveLength(1);
+  });
+
+  it("keeps both named destinations available for focus when a critical read fails", async () => {
+    viewer.statsAvailable = false;
+    const seen = await draw(ok(CONVERTED));
+    expect(seen.source).toHaveLength(0);
+    expect(seen.legacy).toHaveLength(0);
+    for (const id of [POSTING_MIX_ID, "approvals"]) {
+      const anchors = seen.elements.filter((el) => (el.props as { id?: string }).id === id);
+      expect(anchors).toHaveLength(1);
+      expect(anchors[0]).toMatchObject({ type: "h2", props: { tabIndex: -1 } });
+    }
   });
 
   it("mounts the scroller whichever card is drawn, since a document load can name the fragment on either", async () => {

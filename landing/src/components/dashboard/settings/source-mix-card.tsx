@@ -4,7 +4,7 @@ import { useId, useReducer, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 import { Switch } from "@/components/ui/switch";
@@ -230,9 +230,6 @@ export function SourceMixView({
   const conversion = current ? conversionNotice(current.conversionKind, current.mode) : null;
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Posting mix</CardTitle>
-      </CardHeader>
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">
           Each source that is on gets a share of the posts the mix picks. Off keeps a source
