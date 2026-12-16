@@ -9,15 +9,17 @@
  * to `<body>`, and a keyboard or screen-reader user is sent back to the top of
  * the page (WCAG 2.4.3, Focus Order).
  *
- * So every dialog and sheet in the tree opens through its own trigger. Two
+ * So every dialog and sheet in the tree opens through its own trigger. The state-driven
  * dialogs are named below instead, each opening from state and returning
  * focus itself with `onCloseAutoFocus`: the Media Library's Schedule…, one
  * dialog for every row's button; the Approvals card's Approve everything
  * question, which a choice opens (Save with Approve everything chosen, or a
  * folder's select picking Approve everything, or Workspace default while the
  * workspace is on Approve everything), so focus goes back to that control;
- * and the Accounts tab's past-posts choice, which opens only
- * once the connect preview has answered (#1644).
+ * the Accounts tab's past-posts choice, which opens only
+ * once the connect preview has answered (#1644); and the posting-mix
+ * departure prompt, which restores the initiating control on Stay or
+ * focuses the selected tab after a confirmed switch.
  *
  * WHAT THIS CANNOT SEE. It matches text, and this suite has no DOM, so nothing
  * here watches focus move. It does not see:
@@ -58,6 +60,7 @@ const RETURNS_FOCUS_ITSELF = [
   "components/dashboard/media/schedule-dialog.tsx",
   "components/dashboard/settings/approvals-card.tsx",
   "components/dashboard/settings/connect-choice-dialog.tsx",
+  "components/dashboard/settings/mix-departure.tsx",
 ];
 
 function walk(dir: string): string[] {

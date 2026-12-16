@@ -1,4 +1,4 @@
-import type { CategoryMixResponse } from "./category-mix";
+import { parseLegacyMix, type CategoryMixResponse } from "./category-mix";
 import type { DriveStatus, SourceRow, StatsResponse, WorkspaceConfig } from "./dashboard-payloads";
 import type { ChannelBinding, Destination, WorkspaceMember } from "./types";
 
@@ -87,12 +87,5 @@ export function settingsDrive(data: unknown): DriveStatus | null {
 }
 
 export function settingsLegacyMix(data: unknown): CategoryMixResponse | null {
-  const mix = record(data);
-  if (!mix || (mix.protocol_version !== undefined && mix.protocol_version !== 1)) return null;
-  const rows = list<CategoryMixResponse["rows"][number]>(mix, "rows", "source_id", (row) =>
-    hasText(row.name) && hasText(row.provider) && hasText(row.state) && count(row.media_count) &&
-    (row.ratio === null || (typeof row.ratio === "number" && row.ratio >= 0 && row.ratio <= 1)) &&
-    typeof row.effective === "number" && Number.isFinite(row.effective) && row.effective >= 0,
-  );
-  return rows ? data as CategoryMixResponse : null;
+  return parseLegacyMix(data);
 }

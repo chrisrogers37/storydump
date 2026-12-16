@@ -16,6 +16,7 @@ import { TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { GeneralTab } from "@/components/dashboard/settings/general-tab";
 import { RetrySettings, ScheduleDraftProvider } from "@/components/dashboard/settings/schedule-draft";
 import { ApprovalsCard } from "@/components/dashboard/settings/approvals-card";
+import { MixDrafts } from "@/components/dashboard/settings/mix-drafts";
 import { SettingsEditorReads } from "@/components/dashboard/settings/editor-read-state";
 import { GeneralSettingsPanel, SettingsTabSelection, SettingsTabs } from "@/components/dashboard/settings/settings-tabs";
 import { AccountConnectionScope, AccountsTab } from "@/components/dashboard/settings/accounts-tab";
@@ -122,7 +123,8 @@ export default async function SettingsPage({
       : Promise.resolve(null),
   ]);
 
-  // An unavailable read still reaches the mounted schedule draft for review.
+  // The schedule and mix owners survive failed shared reads. The mix only
+  // receives a usable snapshot when all shared editor reads are ready.
   function withSettingsScope(children: React.ReactNode, config?: WorkspaceConfig) {
     const editor = (
       <ScheduleDraftProvider
@@ -136,7 +138,15 @@ export default async function SettingsPage({
           tz: config.tz,
         } : null}
       >
-        {children}
+        <MixDrafts
+          scope={context}
+          editable={isAdmin}
+          readId={revision}
+          source={ready ? sourceMix : null}
+          legacy={ready ? legacyMix : null}
+        >
+          {children}
+        </MixDrafts>
       </ScheduleDraftProvider>
     );
     return <WorkspacePageScope scope={context}>{editor}</WorkspacePageScope>;
@@ -191,6 +201,7 @@ export default async function SettingsPage({
   // revision it was made against.
   const sourceMix = parseSourceMix(mixData);
   const legacyMix = settingsLegacyMix(mixData);
+  const revision = crypto.randomUUID();
 
   const fallback = !ready && (
     <div className="space-y-6">
@@ -220,7 +231,7 @@ export default async function SettingsPage({
   );
 
   return withSettingsScope(
-    <SettingsEditorReads scope={context} revision={crypto.randomUUID()} ready={ready} fallback={fallback}>
+    <SettingsEditorReads scope={context} revision={revision} ready={ready} fallback={fallback}>
       {/* Keep recovery across tab changes, inside the hold for unavailable reads. */}
       <AccountConnectionScope key={JSON.stringify([session.userId, workspaceId])} workspaceId={workspaceId}>
         <SettingsTabSelection initialTab={initialTab}>
@@ -265,15 +276,13 @@ export default async function SettingsPage({
                       // A conflict refresh updates the current read without remounting the draft.
                       <SourceMixCard
                         workspaceId={workspaceId}
-                        data={sourceMix}
+                        data={ready ? sourceMix : null}
                         editable={isAdmin && ready}
                       />
                     ) : (
-                      // The legacy editor remounts when its saved rows change.
                       <CategoryWeightsCard
-                        key={mixResult.ok ? JSON.stringify(mixResult.data?.rows ?? null) : "unavailable"}
                         workspaceId={workspaceId}
-                        data={legacyMix}
+                        data={ready ? legacyMix : null}
                         editable={isAdmin && ready}
                       />
                     )}

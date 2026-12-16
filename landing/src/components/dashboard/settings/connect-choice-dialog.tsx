@@ -83,12 +83,14 @@ export function ConnectChoiceView({
   ids,
   titleRef,
   reviewRef,
+  scheduleInPlace = false,
   on,
 }: {
   state: ConnectChoiceState;
   ids: string;
   titleRef?: RefObject<HTMLHeadingElement | null>;
   reviewRef?: RefObject<HTMLDivElement | null>;
+  scheduleInPlace?: boolean;
   on: ConnectChoiceHandlers;
 }) {
   const { preview, useHistory, notice, error, busy } = state;
@@ -119,7 +121,7 @@ export function ConnectChoiceView({
           : "A new connection can start regular checks under this workspace’s saved schedule and pause setting."} Eligibility is checked when Storydump acts.</p>
         {!notice && <p>{modeCopy}</p>}
         {busy ? <span className="opacity-50">Check schedule</span> : (
-          <a href={RESOLVED_IN.schedule.href} onClick={on.checkSchedule} className="inline-block underline underline-offset-2">
+          <a href={RESOLVED_IN.schedule.href} data-mix-in-place={scheduleInPlace || undefined} onClick={on.checkSchedule} className="inline-block underline underline-offset-2">
             Check schedule
           </a>
         )}
@@ -189,7 +191,7 @@ export function ConnectChoiceView({
         <Button type="button" variant="outline" onClick={on.cancel} disabled={busy}>
           Cancel
         </Button>
-        <Button type="button" onClick={on.confirm} disabled={busy}>
+        <Button type="button" data-mix-leave onClick={on.confirm} disabled={busy}>
           {busy ? "Opening Instagram..." : "Continue to Instagram"}
         </Button>
       </DialogFooter>
@@ -206,12 +208,14 @@ export function ConnectChoiceDialog({
   state,
   on,
   returnFocusTo,
+  scheduleInPlace,
 }: {
   /** Open while there is one. */
   state: ConnectChoiceState | null;
   on: ConnectChoiceHandlers;
   /** The button that asked for the dialog, where focus goes back on close. */
   returnFocusTo: RefObject<HTMLElement | null>;
+  scheduleInPlace?: boolean;
 }) {
   const ids = useId();
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -251,7 +255,7 @@ export function ConnectChoiceDialog({
           if (opener.isConnected) opener.focus();
         }}
       >
-        {state && <ConnectChoiceView state={state} ids={ids} titleRef={titleRef} reviewRef={reviewRef} on={on} />}
+        {state && <ConnectChoiceView state={state} ids={ids} titleRef={titleRef} reviewRef={reviewRef} scheduleInPlace={scheduleInPlace} on={on} />}
       </DialogContent>
     </Dialog>
   );

@@ -198,7 +198,7 @@ export function parseSourceMix(data: unknown): SourceMix | null {
   if (mode !== "equal" && mode !== "custom") return null;
   if (!Array.isArray(data.rows)) return null;
   const rows = data.rows.map(readRow);
-  if (rows.some((row) => row === null)) return null;
+  if (rows.some((row) => row === null) || new Set(rows.map((row) => row?.sourceId)).size !== rows.length) return null;
   const destinations = Array.isArray(data.destinations) ? data.destinations : [];
   return {
     revision: revision as number,

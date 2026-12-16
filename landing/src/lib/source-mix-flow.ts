@@ -48,6 +48,9 @@ export type MixFlow = {
   draft: CustomDraft | null;
   /** A custom save is in flight. */
   savingDraft: boolean;
+  unconfirmed?: MixAction;
+  readAfter?: string;
+  reviewDraft?: boolean;
   pending: PendingChange | null;
   /** The revision a conflict named. The card waits for a mix at least this new. */
   conflictRevision: number | null;
@@ -69,6 +72,11 @@ export const INITIAL_FLOW: MixFlow = {
 
 export type MixFlowEvent =
   | { type: "draft_opened"; mix: SourceMix }
+  | { type: "discard" }
+  | { type: "scope_lost" }
+  | { type: "read_unavailable" }
+  | { type: "review_required" }
+  | { type: "saved_read"; mix: SourceMix }
   | { type: "draft_edited"; sourceId: string; text: string }
   | { type: "draft_rebased"; mix: SourceMix }
   | { type: "draft_discarded" }
@@ -77,7 +85,7 @@ export type MixFlowEvent =
   | { type: "change_confirmed" }
   | { type: "change_cancelled" }
   | { type: "preview_answered"; action: ChangeAction; result: MixCallResult }
-  | { type: "save_answered"; action: MixAction; result: MixCallResult };
+  | { type: "save_answered"; action: MixAction; result: MixCallResult; readId?: string };
 
 export function isMixConflict(result: MixCallResult): boolean {
   return !result.ok && result.error === "mix_conflict";
@@ -95,7 +103,7 @@ export function currentMix(page: SourceMix | null, flow: MixFlow): SourceMix | n
  */
 export function canRequestChange(flow: MixFlow): boolean {
   if (flow.draft) return false;
-  return !flow.pending || (flow.pending.phase !== "previewing" && flow.pending.phase !== "saving");
+  return !flow.unconfirmed && (!flow.pending || (flow.pending.phase !== "previewing" && flow.pending.phase !== "saving"));
 }
 
 /** Whether the card is still waiting for the mix a conflict named. */
@@ -105,7 +113,7 @@ export function awaitingReload(flow: MixFlow, current: SourceMix | null): boolea
 
 /** Whether the open draft was made against another mix than the one shown. */
 export function draftIsStale(flow: MixFlow, current: SourceMix | null): boolean {
-  return flow.draft !== null && current !== null && flow.draft.basedOn !== current.revision;
+  return flow.draft !== null && current !== null && (flow.reviewDraft === true || flow.draft.basedOn !== current.revision);
 }
 
 /** Whether the open change was previewed against another mix than the one shown. */
@@ -141,24 +149,83 @@ function refused(result: Extract<MixCallResult, { ok: false }>): string {
  * does not still means the draft's revision is gone, so wait for a later one.
  */
 function conflictAt(result: Extract<MixCallResult, { ok: false }>, basedOn: number): number {
-  return result.currentRevision ?? basedOn + 1;
+  return Math.max(result.currentRevision ?? 0, basedOn + 1);
+}
+
+/** A missing or invalid successful reply may follow a committed write. */
+export function mixWriteUnconfirmed(status: number, error?: string): boolean {
+  return error !== "past_posts_not_activated" && (status < 400 || status === 408 || status >= 500);
+}
+
+const UNCONFIRMED = "We couldn’t confirm whether the mix saved. Check the saved mix before making another change.";
+
+function matchesSavedMix(action: MixAction, mix: SourceMix, preview: SourceMix | null): boolean {
+  if (action.action !== "save_custom") {
+    if (mix.mode !== "equal" || (action.action === "set_enabled" &&
+        !mix.rows.some((row) => row.sourceId === action.source_id && row.enabled === action.enabled))) return false;
+    const enabled = new Map(preview?.rows.map((row) => [row.sourceId, row.enabled]));
+    return enabled.size === mix.rows.length && mix.rows.every((row) => enabled.get(row.sourceId) === row.enabled);
+  }
+  if (mix.mode !== "custom" || action.rows.length !== mix.rows.length) return false;
+  const values = new Map(action.rows.map((row) => [row.source_id, Number(row.ratio)]));
+  const sum = [...values.values()].reduce((a, b) => a + b, 0);
+  return sum > 0 && mix.rows.every((row) => {
+    const value = values.get(row.sourceId);
+    return value !== undefined && (value > 0) === row.enabled && Math.abs(Number(row.ratio) - value / sum) < 1e-10;
+  });
 }
 
 export function mixFlowReducer(flow: MixFlow, event: MixFlowEvent): MixFlow {
   switch (event.type) {
+    case "scope_lost":
+      return INITIAL_FLOW;
+    case "discard":
+      return { ...INITIAL_FLOW, conflictRevision: flow.conflictRevision, local: flow.local };
+
+    case "read_unavailable":
+      if (!flow.pending || flow.pending.phase === "saving" || flow.unconfirmed) return flow;
+      return {
+        ...flow,
+        pending: { ...flow.pending, phase: "stale", preview: null },
+        announcement: "Preview again after the saved mix is available.",
+      };
+
+    case "review_required":
+      return flow.draft ? { ...flow, reviewDraft: true } : flow;
+
+    case "saved_read": {
+      if (!flow.unconfirmed || awaitingReload(flow, event.mix) ||
+          event.mix.revision < flow.unconfirmed.expected_revision) return flow;
+      const matched = matchesSavedMix(flow.unconfirmed, event.mix, flow.pending?.preview ?? null);
+      if (matched) {
+        return {
+          ...flow, unconfirmed: undefined, draft: null, pending: null, reviewDraft: false,
+          announcement: "The saved posting mix now matches the changes you requested.",
+        };
+      }
+      return {
+        ...flow,
+        unconfirmed: undefined,
+        reviewDraft: !!flow.draft,
+        pending: flow.pending && { ...flow.pending, phase: "stale", preview: null },
+        announcement: "The current saved mix differs from your request. Review it before making another change.",
+      };
+    }
+
     case "draft_opened":
-      if (flow.draft || flow.pending) return flow;
+      if (flow.draft || flow.pending || flow.unconfirmed) return flow;
       return { ...flow, draft: openDraft(event.mix), error: null, announcement: "" };
 
     case "draft_edited":
-      if (!flow.draft || flow.savingDraft) return flow;
+      if (!flow.draft || flow.savingDraft || flow.unconfirmed) return flow;
       return { ...flow, draft: editDraft(flow.draft, event.sourceId, event.text) };
 
     case "draft_rebased":
-      if (!flow.draft || flow.savingDraft) return flow;
+      if (!flow.draft || flow.savingDraft || flow.unconfirmed) return flow;
       return {
         ...flow,
         draft: rebaseDraft(flow.draft, event.mix),
+        reviewDraft: false,
         conflictRevision: null,
         error: null,
         announcement:
@@ -167,10 +234,10 @@ export function mixFlowReducer(flow: MixFlow, event: MixFlowEvent): MixFlow {
 
     case "draft_discarded":
       if (flow.savingDraft) return flow;
-      return { ...flow, draft: null, conflictRevision: null, error: null, announcement: "" };
+      return { ...flow, draft: null, unconfirmed: undefined, reviewDraft: false, error: null, announcement: "" };
 
     case "draft_save_started":
-      if (!flow.draft || flow.savingDraft) return flow;
+      if (!flow.draft || flow.savingDraft || flow.unconfirmed) return flow;
       return { ...flow, savingDraft: true, error: null, announcement: "" };
 
     case "change_requested":
@@ -184,8 +251,8 @@ export function mixFlowReducer(flow: MixFlow, event: MixFlowEvent): MixFlow {
       };
 
     case "change_cancelled":
-      if (!flow.pending || flow.pending.phase === "saving") return flow;
-      return { ...flow, pending: null, conflictRevision: null, error: null, announcement: "" };
+      if (!flow.pending || flow.pending.phase === "saving" || flow.unconfirmed) return flow;
+      return { ...flow, pending: null, error: null, announcement: "" };
 
     case "change_confirmed":
       if (!flow.pending || flow.pending.phase !== "ready") return flow;
@@ -209,6 +276,13 @@ export function mixFlowReducer(flow: MixFlow, event: MixFlowEvent): MixFlow {
           pending: { ...pending, phase: "stale" },
           conflictRevision: conflictAt(result, event.action.expected_revision),
           announcement: CHANGE_CONFLICT,
+        };
+      }
+      if (mixWriteUnconfirmed(result.status, result.error)) {
+        return {
+          ...flow,
+          pending: { ...pending, phase: "stale", preview: null },
+          announcement: "The preview could not be read. Preview again before confirming.",
         };
       }
       return { ...flow, pending: null, error: refused(result), announcement: "" };
@@ -239,6 +313,9 @@ export function mixFlowReducer(flow: MixFlow, event: MixFlowEvent): MixFlow {
             announcement: DRAFT_CONFLICT,
           };
         }
+        if (mixWriteUnconfirmed(result.status, result.error)) {
+          return { ...flow, savingDraft: false, unconfirmed: action, readAfter: event.readId, announcement: UNCONFIRMED };
+        }
         return { ...flow, savingDraft: false, error: refused(result), announcement: "" };
       }
       const pending = flow.pending;
@@ -261,6 +338,9 @@ export function mixFlowReducer(flow: MixFlow, event: MixFlowEvent): MixFlow {
           error: null,
           announcement: CHANGE_CONFLICT,
         };
+      }
+      if (mixWriteUnconfirmed(result.status, result.error)) {
+        return { ...flow, pending: { ...pending, phase: "stale" }, unconfirmed: action, readAfter: event.readId, announcement: UNCONFIRMED };
       }
       // Refused for another reason: the preview stays, to retry or cancel.
       return { ...flow, pending: { ...pending, phase: "ready" }, error: refused(result), announcement: "" };

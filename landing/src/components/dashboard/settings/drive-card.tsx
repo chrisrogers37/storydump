@@ -251,6 +251,7 @@ export function DriveCard({
                   <Button
                     size="sm"
                     variant={driveActive ? "outline" : "default"}
+                    data-mix-leave
                     onClick={connectDrive}
                     disabled={connecting || grantWrite.blocked}
                     aria-describedby={connectWarning ? hintId : undefined}

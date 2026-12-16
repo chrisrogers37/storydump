@@ -18,7 +18,7 @@ export function WorkspaceReadActions({
   workspaceId: string;
   actions: readonly { href: string; label: string }[];
   children: ReactNode;
-  navigateInPlace?: (href: string) => boolean;
+  navigateInPlace?: { href: string; open: () => void };
 }) {
   const [stale, setStale] = useState(false);
 
@@ -57,10 +57,12 @@ export function WorkspaceReadActions({
             type="button"
             size="sm"
             variant={index === 0 ? "default" : "outline"}
+            data-mix-leave={navigateInPlace?.href !== href || undefined}
             // Same-tab activation checks the selection again, including after Back.
             onClick={() => {
               if (!selectionIsCurrent(workspaceId)) setStale(true);
-              else if (!navigateInPlace?.(href)) window.location.assign(href);
+              else if (navigateInPlace?.href === href) navigateInPlace.open();
+              else window.location.assign(href);
             }}
             className="h-auto max-w-full whitespace-normal py-1.5 text-left"
           >

@@ -1,6 +1,7 @@
 "use client";
 
-import { useId, useReducer, useState } from "react";
+import { useId } from "react";
+import { usePolicyEditor } from "./source-policy-editors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -8,7 +9,6 @@ import { Notice } from "@/components/ui/notice";
 import { Switch } from "@/components/ui/switch";
 import { describedBy } from "@/lib/utils";
 import {
-  INITIAL_POLICY_FLOW,
   MEMBER_POLICY_COPY,
   POLICY_FIELD_COPY,
   ageBoundsCopy,
@@ -24,6 +24,7 @@ import {
   saveSourcePolicy,
   type PolicyDraft,
   type PolicyFlow,
+  type PolicyFlowEvent,
   type PolicyField,
 } from "@/lib/source-policy";
 
@@ -57,9 +58,12 @@ export function SourcePolicyEditor({
   sourceName: string;
   editable: boolean;
 }) {
-  const [open, setOpen] = useState(false);
-  const [flow, dispatch] = useReducer(policyFlowReducer, INITIAL_POLICY_FLOW);
+  const [{ open, flow }, update] = usePolicyEditor(sourceId);
   const ids = useId();
+
+  function dispatch(event: PolicyFlowEvent) {
+    update((editor) => ({ ...editor, flow: policyFlowReducer(editor.flow, event) }));
+  }
 
   async function load() {
     dispatch({ type: "load_started" });
@@ -68,12 +72,12 @@ export function SourcePolicyEditor({
 
   function toggle() {
     const next = !open;
-    setOpen(next);
+    update((editor) => ({ ...editor, open: next }));
     if (next && (flow.status === "idle" || flow.status === "failed")) void load();
   }
 
   async function save() {
-    if (!flow.draft || !flow.saved) return;
+    if (!editable || !flow.draft || !flow.saved || flow.saving || flow.conflict || policyDraftStale(flow)) return;
     const check = checkPolicyDraft(flow.draft, flow.saved);
     if (!check.ok) return;
     dispatch({ type: "save_started" });

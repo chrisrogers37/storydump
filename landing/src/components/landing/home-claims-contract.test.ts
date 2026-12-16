@@ -201,7 +201,7 @@ describe("the setup guide", () => {
     ["End hour", "components/dashboard/settings/general-tab.tsx"],
     ["Time zone", "components/dashboard/settings/general-tab.tsx"],
     ["Save Schedule", "components/dashboard/settings/general-tab.tsx"],
-    ["Posting mix", "components/dashboard/settings/category-weights-card.tsx"],
+    ["Posting mix", "app/(dashboard)/dashboard/settings/page.tsx"],
     ["Split evenly", "components/dashboard/settings/category-weights-card.tsx"],
     ["Link Telegram", "components/dashboard/settings/telegram-card.tsx"],
     ["Open Telegram to finish linking", "components/dashboard/settings/telegram-card.tsx"],

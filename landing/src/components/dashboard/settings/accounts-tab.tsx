@@ -260,6 +260,7 @@ export function AccountsTab({ accounts, workspaceId, isAdmin }: AccountsTabProps
       <ConnectChoiceDialog
         state={choice && canConnect(choice.target.accountId) ? choice : null}
         returnFocusTo={connection.opener}
+        scheduleInPlace={openSchedule !== undefined}
         on={{
           toggle: connection.toggle,
           confirm: () => {
@@ -272,8 +273,10 @@ export function AccountsTab({ accounts, workspaceId, isAdmin }: AccountsTabProps
               return;
             }
             connection.cancel();
-            if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey &&
-                openSchedule(RESOLVED_IN.schedule.href)) event.preventDefault();
+            if (openSchedule && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+              event.preventDefault();
+              openSchedule.open();
+            }
           },
         }}
       />

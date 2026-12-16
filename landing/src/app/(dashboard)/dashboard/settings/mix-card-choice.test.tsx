@@ -47,6 +47,7 @@ vi.mock("@/lib/session", async (importOriginal) => ({
 }));
 
 import SettingsPage from "./page";
+import { MixDrafts } from "@/components/dashboard/settings/mix-drafts";
 import { SettingsEditorReads } from "@/components/dashboard/settings/editor-read-state";
 import { CategoryWeightsCard } from "@/components/dashboard/settings/category-weights-card";
 import { ScrollToHash } from "@/components/dashboard/scroll-to-hash";
@@ -145,7 +146,10 @@ async function draw(read: unknown, role = "admin") {
   const tree = await SettingsPage({ searchParams: Promise.resolve({}) });
   // Match the initial render. The page also passes the editor subtree on
   // failed refreshes so that already mounted drafts can be held in place.
-  const reads = tree.props.children.props.children;
+  const mix = tree.props.children.props.children;
+  expect(mix.type).toBe(MixDrafts);
+  if (!viewer.statsAvailable) expect(mix.props).toMatchObject({ source: null, legacy: null });
+  const reads = mix.props.children;
   expect(reads.type).toBe(SettingsEditorReads);
   expect(reads.props.ready).toBe(viewer.statsAvailable);
   const elements = [...walk(reads.props.ready ? reads.props.children : reads.props.fallback)];
@@ -183,9 +187,6 @@ describe("a converted workspace (protocol 2)", () => {
     const seen = await draw(ok(CONVERTED));
     expect(seen.source).toHaveLength(1);
     expect(seen.source[0].key).toBeNull();
-    // The protocol-1 card IS keyed on its rows: a new read remounts it, which
-    // is the rule that card documents. Checked below, so this is a difference
-    // the page makes on purpose and not one both cards share.
   });
 
   it("still draws the source card, with nothing to show, when the read cannot be parsed", async () => {
@@ -218,7 +219,7 @@ describe("a workspace that has not converted (protocol 1)", () => {
   it.each([
     ["names protocol 1", { protocol_version: 1, rows: LEGACY_ROWS }],
     ["predates the field", { rows: LEGACY_ROWS }],
-  ])("keeps the protocol-1 card, its read untouched, for a read that %s", async (_label, data) => {
+  ])("supplies a complete legacy read without keying draft ownership when it %s", async (_label, data) => {
     const seen = await draw(ok(data));
     expect(seen.source).toHaveLength(0);
     expect(seen.legacy).toHaveLength(1);
@@ -226,11 +227,9 @@ describe("a workspace that has not converted (protocol 1)", () => {
     const card = seen.legacy[0];
     const props = card.props as { workspaceId: string; data: unknown; editable: boolean };
     expect(props.workspaceId).toBe("ws-1");
-    // The read itself, untouched: the card parses it.
-    expect(props.data).toBe(data);
+    expect(props.data).toEqual({ rows: LEGACY_ROWS });
     expect(props.editable).toBe(true);
-    // Keyed on the rows, so a new read remounts it and drops an edit in progress.
-    expect(card.key).toBe(JSON.stringify(LEGACY_ROWS));
+    expect(card.key).toBeNull();
   });
 
   it("is editable for an admin and read-only for a member", async () => {
@@ -245,16 +244,16 @@ describe("a workspace that has not converted (protocol 1)", () => {
   });
 
   it("says the mix could not be loaded when the read failed or its rows are not a list", async () => {
-    for (const [read, key] of [
-      [{ ok: false, status: 503, error: "target_router_unreachable" }, "unavailable"],
-      [ok({ protocol_version: 1, rows: "none" }), JSON.stringify("none")],
-      [ok({}), "null"],
+    for (const read of [
+      { ok: false, status: 503, error: "target_router_unreachable" },
+      ok({ protocol_version: 1, rows: "none" }),
+      ok({}),
     ] as const) {
       const seen = await draw(read);
       expect(seen.source).toHaveLength(0);
       expect(seen.legacy).toHaveLength(1);
       expect((seen.legacy[0].props as { data: unknown }).data).toBeNull();
-      expect(seen.legacy[0].key).toBe(key);
+      expect(seen.legacy[0].key).toBeNull();
     }
   });
 });
