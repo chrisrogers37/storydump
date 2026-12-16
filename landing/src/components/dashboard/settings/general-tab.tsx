@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -203,25 +203,23 @@ export function GeneralTab({
   const [name, setName] = useState(workspaceName);
   const [savingName, setSavingName] = useState(false);
   const schedule = useScheduleDraft();
-  const [savingSchedule, startSave] = useTransition();
-  const { current, fields, preview, review } = schedule;
+  const { current, fields, preview, review, saving: savingSchedule, startSave } = schedule;
   const held = savingSchedule || review || !schedule.allowed;
   const slots = preview
     ? slotLabels(preview.posting_hours_start, preview.posting_hours_end, preview.posts_per_day)
     : [];
   const [error, setError] = useState<string | null>(null);
-  // A successful save says so. The card re-reads the workspace after a write
-  // (`router.refresh()`), which leaves the boxes showing exactly what was
-  // typed — indistinguishable from a save that never happened. The mix card
-  // already confirms.
-  const [notice, setNotice] = useState<{
-    card: "name" | "schedule";
-    text: string;
-    // The schedule copy speaks of the workspace's clock as it was at save
-    // time; a Delete on this tab changes that, so the box shows only while
-    // the state it described still holds.
-    state: string;
-  } | null>(null);
+  const [notice, setNotice] = useState<
+    | { card: "name"; text: string }
+    | { card: "schedule"; text: string; state: string; key: string }
+    | null
+  >(null);
+  // Retire the confirmation as soon as the read, viewer or clock state
+  // differs. A later return to the same values is not another save.
+  if (notice?.card === "schedule" &&
+      (notice.key !== schedule.currentKey || notice.state !== workspaceState)) {
+    setNotice(null);
+  }
   // The child cards report through `onError`; a refusal there must not leave
   // a green "saved" standing above the red box it caused.
   const report = (message: string | null) => {
@@ -265,7 +263,6 @@ export function GeneralTab({
     setNotice({
       card: "name",
       text: "Workspace name saved.",
-      state: workspaceState,
     });
     // Re-read: the name is rendered in the header and the workspace switcher
     // too, and leaving those showing the old one would be the same half-written
@@ -277,19 +274,20 @@ export function GeneralTab({
   // latest observed schedule here as well as on the button. The API does
   // not guard against changes that this page has yet to observe.
   function saveSchedule() {
-    const change = schedule.submission();
-    if (!change || savingSchedule) return;
+    const submission = schedule.beginSave();
+    if (!submission) return;
     report(null);
     startSave(async () => {
-      const result = await submitSettingsChange(workspaceId, change);
+      const result = await submitSettingsChange(workspaceId, submission.change);
       if (!result.ok) {
         setError(settingsRefusalCopy(result.error, result.status));
         return;
       }
       startSave(() => {
-        schedule.reload();
+        schedule.accepted();
         setNotice({
           card: "schedule",
+          key: submission.key,
           text: scheduleSavedNotice(workspaceState),
           state: workspaceState,
         });
@@ -462,7 +460,7 @@ export function GeneralTab({
               ) : (
                 <Notice>Enter a whole number from 1 to 50 and choose both hours and a time zone.</Notice>
               )}
-              {notice?.card === "schedule" && notice.state === workspaceState && !schedule.dirty && schedule.allowed && (
+              {notice?.card === "schedule" && (
                 <Notice tone="success">{notice.text}</Notice>
               )}
             </>

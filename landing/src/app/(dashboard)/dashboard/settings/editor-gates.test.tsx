@@ -1,7 +1,7 @@
 /**
  * Exercise the Settings page's own reads, schedule owner and General tab.
  * Like approvals-card.test.ts, drive returned controls without a DOM. Keep
- * only the provider's state between reads, even when the whole tab disappears.
+ * the provider's state and pending transitions even when the tab disappears.
  * Calling Save directly also exercises its guard independently of disabled.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +15,10 @@ const env = vi.hoisted(() => ({
   inProvider: false,
   draft: null as unknown,
   latest: { current: null as unknown },
+  tab: [] as unknown[],
+  slot: 0,
+  restart: false,
+  providerPending: 0,
   transitions: [] as Promise<unknown>[],
 }));
 
@@ -29,12 +33,29 @@ vi.mock("react", async (importOriginal) => ({
   useRef: () => env.latest,
   useLayoutEffect: (commit: () => void) => commit(),
   useState: (initial: unknown) => {
-    if (!env.inProvider) return [typeof initial === "function" ? initial() : initial, vi.fn()];
+    if (!env.inProvider) {
+      const { tab } = env;
+      const slot = env.slot++;
+      if (!(slot in tab)) tab[slot] = typeof initial === "function" ? initial() : initial;
+      return [tab[slot], (next: unknown) => {
+        tab[slot] = typeof next === "function" ? next(tab[slot]) : next;
+        env.restart = true;
+      }];
+    }
     return [env.draft, (next: unknown) => {
       env.draft = typeof next === "function" ? next(env.draft) : next;
     }];
   },
-  useTransition: () => [false, (action: () => unknown) => env.transitions.push(Promise.resolve(action()))],
+  useTransition: () => {
+    // Only transitions started by the persistent owner survive a tab remount.
+    const owner = env.inProvider;
+    return [owner && env.providerPending > 0, (action: () => unknown) => {
+      if (owner) env.providerPending++;
+      env.transitions.push(Promise.resolve(action()).finally(() => {
+        if (owner) env.providerPending--;
+      }));
+    }];
+  },
 }));
 
 import SettingsPage from "./page";
@@ -51,6 +72,8 @@ const proxy = vi.fn();
 beforeEach(() => {
   env.draft = null;
   env.transitions.length = 0;
+  env.providerPending = 0;
+  env.tab = [];
   vi.clearAllMocks();
   vi.stubGlobal("fetch", proxy.mockImplementation(async () => Response.json({ outcome: "executed" })));
 });
@@ -111,15 +134,24 @@ async function page({
 
 async function card(read?: Read) {
   const general = (await page(read)).find((el) => el.type === GeneralTab)!;
-  const tree = GeneralTab(general.props as Parameters<typeof GeneralTab>[0]);
+  const draw = () => {
+    env.slot = 0;
+    env.restart = false;
+    return GeneralTab(general.props as Parameters<typeof GeneralTab>[0]);
+  };
+  const initial = draw();
+  const tree = env.restart ? draw() : initial;
   const nodes = [...walk(tree)];
   const frequency = nodes.find((el) => el.type === Input && el.props.id === "posts-per-day")?.props;
   const choices = nodes.filter((el) => el.type === Select).map((el) => el.props);
   const button = (label: string) => nodes.find((el) => el.type === Button && text(el) === label)!.props;
-  const click = async (label: string) => {
+  const invoke = (label: string) => {
     const { onClick, type } = button(label);
     expect(type).toBe("button");
     (onClick as () => void)();
+  };
+  const click = async (label: string) => {
+    invoke(label);
     await Promise.all(env.transitions);
   };
   return {
@@ -128,7 +160,8 @@ async function card(read?: Read) {
     editable: !!frequency && [frequency, ...choices].every((control) => !control.disabled),
     type: (value: string) => (frequency!.onChange as (e: unknown) => void)({ target: { value } }),
     choose: (index: number, value: string) => (choices[index].onValueChange as (v: string) => void)(value),
-    saveDisabled: button("Save Schedule").disabled,
+    saveDisabled: button(text(tree).includes("Saving...") ? "Saving..." : "Save Schedule").disabled,
+    invoke,
     click,
   };
 }
@@ -277,4 +310,62 @@ describe("Settings schedule drafts across refreshes", () => {
       expect((await card()).values[0]).toBe("3");
     },
   );
+});
+
+describe("Settings schedule saves", () => {
+  it("keeps the write locked after General unmounts, then unlocks on a refusal", async () => {
+    const write = Promise.withResolvers<Response>();
+    proxy.mockReturnValueOnce(write.promise);
+    (await card()).type("07");
+    const before = await card();
+    before.invoke("Save Schedule");
+    before.invoke("Save Schedule"); // Before the first pending render.
+    env.tab = [];
+    const remounted = await card();
+    expect(remounted.values[0]).toBe("07");
+    expect(remounted.editable).toBe(false);
+    expect(remounted.saveDisabled).toBe(true);
+    remounted.type("5");
+    remounted.invoke("Saving...");
+    expect(proxy).toHaveBeenCalledOnce();
+    expect((await card()).values[0]).toBe("07");
+    write.resolve(Response.json({ error: "refused" }, { status: 403 }));
+    await Promise.all(env.transitions);
+    expect((await card()).saveDisabled).toBe(false);
+    expect(env.refresh).not.toHaveBeenCalled();
+  });
+
+  it("retains a review hold if the read changes during a save", async () => {
+    const write = Promise.withResolvers<Response>();
+    proxy.mockReturnValueOnce(write.promise);
+    (await card()).type("07");
+    (await card()).invoke("Save Schedule");
+    const changed = { config: { tz: "Asia/Tokyo" } };
+    const pending = await card(changed);
+    pending.invoke("Keep my edits");
+    pending.invoke("Reload saved schedule");
+    write.resolve(Response.json({ outcome: "executed" }));
+    await Promise.all(env.transitions);
+    const recovered = await card(changed);
+    expect(recovered.values[0]).toBe("07");
+    expect(recovered.saveDisabled).toBe(true);
+    expect(recovered.text).not.toContain("Schedule saved.");
+    expect(proxy).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { config: { posts_per_day: 7 } },
+    { config: { tz: "Asia/Tokyo" } },
+    { workspace: "another" },
+    { actor: "another" },
+    { role: "member" },
+  ])("retires a saved confirmation when the next read changes %o", async (change: Read) => {
+    (await card()).type("04");
+    await (await card()).click("Save Schedule");
+    const confirmed = { config: { posts_per_day: 4 } };
+    expect((await card(confirmed)).text).toContain("Schedule saved.");
+    const next = { ...change, config: { ...confirmed.config, ...change.config } };
+    expect((await card(next)).text).not.toContain("Schedule saved.");
+    expect((await card(confirmed)).text).not.toContain("Schedule saved.");
+  });
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import type { WorkspaceConfig } from "@/lib/dashboard-payloads";
@@ -89,6 +89,9 @@ type Read = {
 
 function useEditor({ actorId, workspaceId, editable, read }: Read) {
   const [draft, setDraft] = useState<Draft | null>(null);
+  // Radix unmounts the tab on a switch. The write and its follow-up read
+  // must hold the remounted controls for the whole transition.
+  const [saving, startSave] = useTransition();
   const current = readFields(read);
   const allowed = editable === true && typeof actorId === "string" && !!actorId.trim();
   const sameEditor = draft && draft.actorId === actorId && draft.workspaceId === workspaceId;
@@ -103,32 +106,48 @@ function useEditor({ actorId, workspaceId, editable, read }: Read) {
   const visible = allowed && sameEditor && current ? draft : null;
   const fields = visible?.fields ?? current;
   const review = visible?.basedOn === null;
+
+  // Compare the normalized values on the wire, so a draft like "07" can
+  // match a saved 7. A matching tuple in another session has no receipt here.
+  function savedKey(value: ScheduleRead) {
+    return JSON.stringify([
+      actorId, workspaceId, value.posts_per_day, value.posting_hours_start,
+      value.posting_hours_end, value.tz,
+    ]);
+  }
+
   // A delayed activation of an old button must not forward its closed-over
   // values after a refresh. Only the committed render may submit.
   const latest = useRef<(() => unknown) | null>(null);
   useLayoutEffect(() => {
-    latest.current = submission;
+    latest.current = beginSave;
     return () => { latest.current = null; };
   });
 
-  function submission() {
-    if (latest.current !== submission || !allowed || !current) return null;
+  function beginSave() {
+    if (latest.current !== beginSave || saving || !allowed || !current) return null;
     if (draft && (!sameEditor || !draft.basedOn || !same(draft.basedOn, current))) return null;
-    return parseFields(fields);
+    const change = parseFields(fields);
+    if (!change) return null;
+    // Also close the gap before React commits the pending render.
+    latest.current = null;
+    return { change, key: savedKey(change) };
   }
 
   function edit(next: Fields) {
-    if (latest.current !== submission || !allowed || !current) return;
+    if (latest.current !== beginSave || saving || !allowed || !current) return;
     setDraft(same(next, current) ? null : { actorId, workspaceId, fields: next, basedOn: current });
   }
 
   return {
     current,
     fields,
-    dirty: !!visible,
     allowed,
     review,
-    submission,
+    saving,
+    startSave,
+    beginSave,
+    currentKey: allowed && !draft && current && read ? savedKey(read) : null,
     preview: parseFields(fields),
     change: (patch: Partial<Fields>) => {
       if (fields && !review) edit({ ...fields, ...patch });
@@ -136,7 +155,11 @@ function useEditor({ actorId, workspaceId, editable, read }: Read) {
     keep: () => {
       if (visible && review) edit(visible.fields);
     },
-    reload: () => setDraft((previous) => previous === draft ? null : previous),
+    reload: () => {
+      if (latest.current === beginSave && !saving && review) setDraft(null);
+    },
+    // Never discard a later edit or a review hold observed during the write.
+    accepted: () => setDraft((previous) => previous === draft ? null : previous),
   };
 }
 
