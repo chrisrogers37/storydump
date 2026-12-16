@@ -92,9 +92,9 @@ afterEach(async () => {
 
 describe("rendered waitlist form", () => {
   it.each([
-    { name: "busy reply", status: 429, reason: "busy", message: "The list is busy.", invalid: false },
-    { name: "failed reply", status: 500, reason: "server_error", message: "Please try again.", invalid: true },
-    { name: "network failure", status: null, reason: "", message: "Something went wrong. Please try again.", invalid: true },
+    { name: "busy reply", status: 429, message: "The list is busy.", invalid: false },
+    { name: "failed reply", status: 500, message: "Please try again.", invalid: true },
+    { name: "network failure", status: null, message: "Something went wrong. Please try again.", invalid: true },
   ])("shows a hint, sends as typed and retries immediately after a $name", async (failure) => {
     const pending = Promise.withResolvers<Response>();
     fetchWaitlist.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(success());
@@ -114,7 +114,9 @@ describe("rendered waitlist form", () => {
       if (failure.status === null) {
         pending.reject(new Error("Synthetic network failure"));
       } else {
-        pending.resolve(response(failure.status, { reason: failure.reason, message: failure.message }));
+        const body: Record<string, string> = { status: "error", message: failure.message };
+        if (failure.status === 429) body.reason = "busy";
+        pending.resolve(response(failure.status, body));
       }
     });
     expect(element("#waitlist [role=alert]").textContent).toBe(failure.message);
