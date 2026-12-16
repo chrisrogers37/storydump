@@ -150,7 +150,7 @@ export function pastPostsOf(
 /** Source evidence for the empty view, separate from the library read itself. */
 export type EmptyLibrarySource = PastPosts | "drive-only" | "unknown";
 
-export function emptyLibrary(source: EmptyLibrarySource = "unknown"): {
+export function emptyLibrary(source: EmptyLibrarySource): {
   title: string;
   description: string;
   action: { href: string; label: string };
