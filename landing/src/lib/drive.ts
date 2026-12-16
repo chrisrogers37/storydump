@@ -201,22 +201,26 @@ export async function fetchDriveFolders(
   if (!result.ok) {
     return { ok: false, error: result.error, status: result.status };
   }
-  const data = result.data;
-  if (!Array.isArray(data.folders)) {
-    return { ok: false, error: "malformed_response", status: result.status };
+  const page = parseDriveFolderPage(result.data, parent);
+  return page ? { ok: true, ...page } : { ok: false, error: "malformed_response", status: result.status };
+}
+
+/** A complete listing from the requested root. Reject malformed rows instead
+ * of making them look like an empty folder. Used at both web boundaries. */
+export function parseDriveFolderPage(data: unknown, parent: string | null) {
+  if (!data || typeof data !== "object") return null;
+  const { parent: listedParent, folders: rows, truncated } = data as Record<string, unknown>;
+  const expected = parent ?? "root";
+  if (listedParent !== expected || typeof truncated !== "boolean" || !Array.isArray(rows)) return null;
+
+  const folders: DriveFolder[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (typeof row?.id !== "string" || !row.id.trim() || typeof row.name !== "string" || !row.name.trim() || seen.has(row.id)) return null;
+    seen.add(row.id);
+    folders.push({ id: row.id, name: row.name });
   }
-  const folders = (data.folders as unknown[]).flatMap((f) => {
-    const row = f as { id?: unknown; name?: unknown };
-    return typeof row?.id === "string" && typeof row?.name === "string"
-      ? [{ id: row.id, name: row.name }]
-      : [];
-  });
-  return {
-    ok: true,
-    parent: typeof data.parent === "string" ? data.parent : "root",
-    folders,
-    truncated: data.truncated === true,
-  };
+  return { parent: expected, folders, truncated };
 }
 
 export function driveFoldersRefusalCopy(reason: unknown): string {
@@ -278,14 +282,14 @@ export async function addDriveFolder(
   if (!result.ok) {
     return { ok: false, error: result.error, status: result.status };
   }
-  if (typeof result.data.sourceId !== "string") {
+  if (typeof result.data.sourceId !== "string" || !result.data.sourceId.trim() || typeof result.data.created !== "boolean") {
     return { ok: false, error: "malformed_response", status: result.status };
   }
   const mix = mixRevision === null ? null : parseSourceMix(result.data.mix);
   return {
     ok: true,
     sourceId: result.data.sourceId,
-    created: result.data.created === true,
+    created: result.data.created,
     ...(mix ? { mix } : {}),
   };
 }
@@ -364,6 +368,9 @@ export async function removeDriveFolder(
   );
   if (!result.ok) {
     return { ok: false, error: result.error, status: result.status };
+  }
+  if (result.data.sourceId !== sourceId || result.data.state !== "paused") {
+    return { ok: false, error: "malformed_response", status: result.status };
   }
   const mix = mixRevision === null ? null : parseSourceMix(result.data.mix);
   return mix ? { ok: true, mix } : { ok: true };

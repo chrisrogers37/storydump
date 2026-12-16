@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deriveSettings } from "@/lib/dashboard-payloads";
@@ -10,8 +10,9 @@ import { WorkspaceContextBoundary, WorkspacePageScope } from "@/components/dashb
 import { AccountConnectionScope, AccountsTab } from "./accounts-tab";
 import { ConnectionResultBanner } from "./connection-result-banner";
 import { ScheduleDraftProvider } from "./schedule-draft";
+import { SettingsEditorReads } from "./editor-read-state";
 import { GeneralTab } from "./general-tab";
-import { SettingsTabs, SettingsTabSelection } from "./settings-tabs";
+import { GeneralSettingsPanel, SettingsTabs, SettingsTabSelection } from "./settings-tabs";
 import { TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
@@ -90,11 +91,23 @@ function button(label: string) {
   return match;
 }
 
+const scope = {
+  userId: "actor-example", workspaceId: WS, name: "Example studio", role: "owner", state: "active",
+} as const;
+
+function ConnectionFixture({ children, ready = true }: { children: ReactNode; ready?: boolean }) {
+  return (
+    <SettingsEditorReads scope={scope} ready={ready} revision="read" fallback={null}>
+      <AccountConnectionScope workspaceId={WS}>{children}</AccountConnectionScope>
+    </SettingsEditorReads>
+  );
+}
+
 function mount(accounts: Destination[] = []) {
   act(() => root.render(
-    <AccountConnectionScope workspaceId={WS}>
-      <AccountsTab workspaceId={WS} accounts={accounts} />
-    </AccountConnectionScope>,
+    <ConnectionFixture>
+      <AccountsTab isAdmin workspaceId={WS} accounts={accounts} />
+    </ConnectionFixture>,
   ));
 }
 
@@ -282,23 +295,20 @@ describe("Accounts connection consent", () => {
 });
 
 describe("connection while the dashboard rechecks access", () => {
-  const scope = {
-    userId: "actor-example", workspaceId: WS, name: "Example studio", role: "owner", state: "active",
-  } as const;
   const session = () => response({ user: {
     userId: scope.userId, activeWorkspaceId: WS,
     workspaces: [{ id: WS, name: scope.name, role: scope.role, state: scope.state }],
   } });
   const connected = () => preview({ rows: [{ ...named, credential_status: "active" }] });
 
-  function mountDashboard() {
+  function mountDashboard(ready = true) {
     vi.stubGlobal("BroadcastChannel", undefined);
     act(() => root.render(
       <WorkspaceContextBoundary scope={scope}>
         <WorkspacePageScope scope={scope}>
-          <AccountConnectionScope workspaceId={WS}>
-            <AccountsTab workspaceId={WS} accounts={[]} />
-          </AccountConnectionScope>
+          <ConnectionFixture ready={ready}>
+            <AccountsTab isAdmin={ready} workspaceId={WS} accounts={[]} />
+          </ConnectionFixture>
         </WorkspacePageScope>
       </WorkspaceContextBoundary>,
     ));
@@ -351,6 +361,27 @@ describe("connection while the dashboard rechecks access", () => {
       expect(assign).toHaveBeenCalledExactlyOnceWith(RETURN_URL);
     }
     expect(methods().filter((method) => method === "POST")).toHaveLength(1);
+  });
+
+  it("requires fresh choices after a Settings read fails and recovers during Continue", async () => {
+    const pending = Promise.withResolvers<Response>();
+    fetchMock.mockResolvedValueOnce(preview()).mockReturnValueOnce(pending.promise);
+    mountDashboard();
+    await press("Connect Instagram");
+    await press("Continue to Instagram");
+
+    mountDashboard(false);
+    expect(host.querySelector("[hidden][inert]")).not.toBeNull();
+    expect(dialog()).toBeNull();
+    mountDashboard();
+    await act(async () => pending.resolve(preview()));
+    expect(methods()).toEqual(["GET", "GET"]);
+    expect(assign).not.toHaveBeenCalled();
+    expect(dialog()).toBeNull();
+    fetchMock.mockResolvedValueOnce(preview());
+    await press("Retry choices");
+    expect(dialog()).not.toBeNull();
+    expect(methods()).toEqual(["GET", "GET", "GET"]);
   });
 
   it("keeps the return check after an actual handoff while the shell revalidates", async () => {
@@ -464,10 +495,7 @@ const settings = deriveSettings({
   defaults: { repost_ttl_days: 90, skip_ttl_days: 15 },
   created_at: "2026-12-01T12:00:00Z",
   updated_at: null,
-}, [], {
-  intents_by_state: {}, media_by_state: {}, media_never_posted: 0,
-  media_by_category: {}, posted_by_source: {}, posts_by_day: [], accounts: 0, sources: 0,
-});
+}, [], { media_by_state: {} });
 
 const scheduleField = () => host.querySelector<HTMLInputElement>("#posts-per-day");
 function editSchedule(value: string) {
@@ -478,10 +506,14 @@ function editSchedule(value: string) {
   });
 }
 
-function mountSettings(receipt = false, accounts: Destination[] = []) {
+function mountSettings(receipt = false, accounts: Destination[] = [], persistGeneral = false) {
+  const general = (
+    <GeneralTab settings={settings} workspaceId={WS} workspaceName="Example studio"
+      workspaceState="active" restorableUntil={null} isOwner={false} isAdmin />
+  );
   act(() => root.render(
     <ScheduleDraftProvider actorId="actor-example" workspaceId={WS} editable read={savedSchedule}>
-      <AccountConnectionScope workspaceId={WS}>
+      <ConnectionFixture>
         <SettingsTabSelection initialTab="general">
           {receipt && (
             <ConnectionResultBanner workspaceId={WS} result={{
@@ -493,14 +525,13 @@ function mountSettings(receipt = false, accounts: Destination[] = []) {
               <TabsTrigger value="general">General</TabsTrigger>
               <TabsTrigger value="accounts">Accounts</TabsTrigger>
             </TabsList>
-            <TabsContent value="general">
-              <GeneralTab settings={settings} workspaceId={WS} workspaceName="Example studio"
-                workspaceState="active" restorableUntil={null} isOwner={false} />
-            </TabsContent>
-            <TabsContent value="accounts"><AccountsTab workspaceId={WS} accounts={accounts} /></TabsContent>
+            {persistGeneral
+              ? <GeneralSettingsPanel>{general}</GeneralSettingsPanel>
+              : <TabsContent value="general">{general}</TabsContent>}
+            <TabsContent value="accounts"><AccountsTab isAdmin workspaceId={WS} accounts={accounts} /></TabsContent>
           </SettingsTabs>
         </SettingsTabSelection>
-      </AccountConnectionScope>
+      </ConnectionFixture>
     </ScheduleDraftProvider>,
   ));
 }
@@ -532,6 +563,21 @@ it.each(["consent", "receipt"])("opens General from %s without discarding the sc
   expect(methods()).toEqual(source === "consent" ? ["GET"] : []);
 });
 
+
+it("reveals and focuses the mounted General draft from a receipt on Accounts", async () => {
+  mountSettings(true, [], true);
+  editSchedule("4");
+  const input = scheduleField()!;
+  await switchTab("Accounts");
+  expect(input.closest("[hidden][inert]")).not.toBeNull();
+  await press("Check schedule");
+  expect(scheduleField()).toBe(input);
+  expect(input.closest("[hidden], [inert]")).toBeNull();
+  expect(input.value).toBe("4");
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Posting schedule"));
+  expect(scrollIntoView.mock.contexts).toContain(document.activeElement);
+  expect(methods()).toEqual([]);
+});
 
 it("focuses the schedule from a receipt when General is already selected, even if a draft is incomplete", async () => {
   mountSettings(true);

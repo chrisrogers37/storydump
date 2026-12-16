@@ -136,7 +136,7 @@ describe("the grant starts at its proxy", () => {
 
 describe("the folder browser", () => {
   it("reads the root when no parent is given, and names the parent otherwise", async () => {
-    stubFetch({ parent: "root", folders: [{ id: "f1", name: "Trips" }] });
+    stubFetch({ parent: "root", folders: [{ id: "f1", name: "Trips" }], truncated: false });
     const root = await fetchDriveFolders(WS, null);
     expect(root).toEqual({
       ok: true,
@@ -146,7 +146,7 @@ describe("the folder browser", () => {
     });
     expect(captured[0].url).toBe(`/api/workspaces/${WS}/drive/folders`);
 
-    stubFetch({ parent: "f1", folders: [] });
+    stubFetch({ parent: "f1", folders: [], truncated: false });
     await fetchDriveFolders(WS, "f1");
     expect(captured[0].url).toBe(
       `/api/workspaces/${WS}/drive/folders?parent=f1`,
@@ -161,6 +161,20 @@ describe("the folder browser", () => {
       status: 409,
     });
   });
+  it("preserves the grantor refusal without retaining a pickable list", async () => {
+    stubFetch({ error: "drive_not_yours" }, 403);
+    expect(await fetchDriveFolders(WS, null)).toEqual({ ok: false, error: "drive_not_yours", status: 403 });
+  });
+
+  it.each([
+    { parent: "another-folder", folders: [], truncated: false },
+    { parent: "root", folders: [{ id: "f1", name: "Real folder" }, {}], truncated: false },
+    { parent: "root", folders: [{ id: "f1", name: "A" }, { id: "f1", name: "B" }], truncated: false },
+  ])("refuses an incomplete or mismatched listing %o", async (data) => {
+    stubFetch(data);
+    expect(await fetchDriveFolders(WS, null)).toMatchObject({ ok: false, error: "malformed_response" });
+  });
+
   it("refuses a malformed listing rather than rendering it", async () => {
     stubFetch({ folders: "nope" });
     const result = await fetchDriveFolders(WS, null);
@@ -234,7 +248,7 @@ describe("picking and removing folders", () => {
     });
   });
   it("removes a folder with a DELETE on the source", async () => {
-    stubFetch({ source_id: SRC, state: "paused" });
+    stubFetch({ sourceId: SRC, state: "paused" });
     const result = await removeDriveFolder(WS, SRC);
     expect(result.ok).toBe(true);
     expect(captured[0].url).toBe(`/api/workspaces/${WS}/sources/${SRC}`);
@@ -258,7 +272,7 @@ describe("a protocol-1 workspace is written to without protocol 2's fields", () 
   });
 
   it("removes a folder with a bare DELETE: no body, no content type", async () => {
-    stubFetch({ source_id: SRC, state: "paused", mix: mixBody() });
+    stubFetch({ sourceId: SRC, state: "paused", mix: mixBody() });
     const result = await removeDriveFolder(WS, SRC, null);
     expect(captured[0].init).toEqual({ method: "DELETE" });
     expect(result).toEqual({ ok: true });
@@ -292,7 +306,7 @@ describe("a converted workspace (protocol 2) is written to against its revision"
       protocol_version: 2,
       expected_revision: 0,
     });
-    stubFetch({ source_id: SRC, state: "paused", mix: mixBody({ revision: 1 }) });
+    stubFetch({ sourceId: SRC, state: "paused", mix: mixBody({ revision: 1 }) });
     await removeDriveFolder(WS, SRC, 0);
     expect(JSON.parse(String(captured[0].init?.body))).toEqual({
       protocol_version: 2,
@@ -310,7 +324,7 @@ describe("a converted workspace (protocol 2) is written to against its revision"
   });
 
   it("removes a folder with a DELETE that carries the protocol and the revision, and hands back the mix answered", async () => {
-    stubFetch({ source_id: SRC, state: "paused", mix: mixBody({ revision: 9, ...FOLDER_OFF }) });
+    stubFetch({ sourceId: SRC, state: "paused", mix: mixBody({ revision: 9, ...FOLDER_OFF }) });
     const result = await removeDriveFolder(WS, SRC, 8);
     expect(captured[0].url).toBe(`/api/workspaces/${WS}/sources/${SRC}`);
     expect(captured[0].init?.method).toBe("DELETE");

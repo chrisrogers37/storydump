@@ -30,5 +30,9 @@ export async function DELETE(
     { method: "DELETE",body:JSON.stringify(parsed.raw),resourceMetadata:true },
   );
   if (!result.ok) return passThrough(result);
-  return NextResponse.json({ ...result.data,sourceId, state: result.data?.state ?? "paused" });
+  const state = result.data?.state;
+  if (result.data?.source_id !== sourceId || (state !== "paused" && state !== "removed")) {
+    return NextResponse.json({ error: "malformed_response" }, { status: 502 });
+  }
+  return NextResponse.json({ ...result.data, sourceId });
 }

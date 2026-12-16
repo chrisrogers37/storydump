@@ -1,137 +1,89 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { settingsRefusalCopy, submitSettingsChange } from "@/lib/command-client";
-import { settingField } from "@/lib/settings-defaults";
+import { readTtl } from "@/lib/settings-defaults";
+import { ReviewSetting, SettingWriteStatus, useSettingDraft, useSettingsWrite } from "./editor-read-state";
+import { Unavailable } from "./unavailable";
 
-interface Props {
+type TtlKey = "repost_ttl_days" | "skip_ttl_days";
+type Props = {
   workspaceId: string;
-  repostTtlDays: number | null;
-  skipTtlDays: number | null;
-  /** The deployment's fallbacks, served on the config payload — never typed
-   * here. A copy in this file is the defect. */
-  defaults: { repost_ttl_days: number; skip_ttl_days: number };
+  editable: boolean;
+  repostTtlDays: number | null | undefined;
+  skipTtlDays: number | null | undefined;
+  defaults: Record<TtlKey, number | undefined>;
   onError: (message: string | null) => void;
-}
+};
 
-/**
- * Per-workspace repost and skip lock TTLs.
- *
- * NULL means "no workspace value — the deployment's defaults apply"
- * (`DEFAULT_REPOST_TTL_DAYS`, `DEFAULT_SKIP_TTL_DAYS`), which is not the same
- * as zero and not the same as any particular number. The per-chat TTL columns
- * on `chat_settings` (chat lock TTL settings) are not read by this tier.
- *
- * The fields SHOW that fallback, marked as a default, and it arrives on the
- * payload rather than being written here. Both halves matter: a copy
- * in this file can drift — reading 30 while a worker publish locks for 7
- * — and as the baseline for change-detection it would make the
- * default, typed with nothing stored, read as "no change" and never save.
- */
-export function RepostCadenceCard({
-  repostTtlDays,
-  skipTtlDays,
-  defaults,
-  workspaceId,
-  onError,
-}: Props) {
-  const router = useRouter();
-  const repostField = settingField(repostTtlDays, defaults.repost_ttl_days);
-  const skipField = settingField(skipTtlDays, defaults.skip_ttl_days);
-  const [repost, setRepost] = useState<number>(repostField.value);
-  const [skip, setSkip] = useState<number>(skipField.value);
-  const [saving, setSaving] = useState<"repost" | "skip" | null>(null);
-
-  // Against what is STORED, so an unset field's default can be pinned.
-  const repostChanged = repostField.isChanged(repost);
-  const skipChanged = skipField.isChanged(skip);
-
-  /**
-   * The write goes through the command client. Both keys are
-   * `settings_change` columns, so the key name goes through unchanged and
-   * the port validates it.
-   *
-   * The two fields save INDEPENDENTLY, which is why each sends only its own
-   * key. Sending both would make saving one silently rewrite the other with
-   * whatever was in the box — a value the person never chose to submit.
-   */
-  async function save(key: "repost_ttl_days" | "skip_ttl_days", value: number) {
-    onError(null);
-    setSaving(key === "repost_ttl_days" ? "repost" : "skip");
-    const result = await submitSettingsChange(workspaceId, { [key]: value });
-    setSaving(null);
-
-    if (!result.ok) {
-      onError(settingsRefusalCopy(result.error, result.status));
-      return;
-    }
-    router.refresh();
-  }
-
+export function RepostCadenceCard({ workspaceId, editable, repostTtlDays, skipTtlDays, defaults, onError }: Props) {
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Repost cadence</CardTitle>
-      </CardHeader>
+      <CardHeader><CardTitle>Repost cadence</CardTitle></CardHeader>
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">
           How long a media item must wait before becoming eligible to post again,
           and how long a manual <span className="font-mono">Skip</span> defers an item.
         </p>
         <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-2">
-            <Label htmlFor="repost-ttl">Repost lock (days)</Label>
-            <div className="flex gap-2">
-              <Input
-                id="repost-ttl"
-                type="number"
-                min={1}
-                max={365}
-                value={repost}
-                onChange={(e) => setRepost(Number(e.target.value))}
-                className="max-w-[120px]"
-              />
-              <Button
-                onClick={() => save("repost_ttl_days", repost)}
-                disabled={!repostChanged || saving !== null}
-              >
-                {saving === "repost" ? "Saving…" : "Save"}
-              </Button>
-            </div>
-            {repostField.usingDefault && !repostChanged ? (
-              <p className="text-xs text-muted-foreground">Using the default</p>
-            ) : null}
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="skip-ttl">Skip lock (days)</Label>
-            <div className="flex gap-2">
-              <Input
-                id="skip-ttl"
-                type="number"
-                min={1}
-                max={365}
-                value={skip}
-                onChange={(e) => setSkip(Number(e.target.value))}
-                className="max-w-[120px]"
-              />
-              <Button
-                onClick={() => save("skip_ttl_days", skip)}
-                disabled={!skipChanged || saving !== null}
-              >
-                {saving === "skip" ? "Saving…" : "Save"}
-              </Button>
-            </div>
-            {skipField.usingDefault && !skipChanged ? (
-              <p className="text-xs text-muted-foreground">Using the default</p>
-            ) : null}
-          </div>
+          <CadenceField id="repost-ttl" label="Repost lock (days)" field="repost_ttl_days"
+            stored={repostTtlDays} fallback={defaults.repost_ttl_days} {...{ workspaceId, editable, onError }} />
+          <CadenceField id="skip-ttl" label="Skip lock (days)" field="skip_ttl_days"
+            stored={skipTtlDays} fallback={defaults.skip_ttl_days} {...{ workspaceId, editable, onError }} />
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+function CadenceField({ id, label, field, workspaceId, editable, stored, fallback, onError }: {
+  id: string;
+  label: string;
+  field: TtlKey;
+  workspaceId: string;
+  editable: boolean;
+  stored: number | null | undefined;
+  fallback: number | undefined;
+  onError: Props["onError"];
+}) {
+  const value = stored === null ? fallback : stored;
+  const saved = value === undefined ? undefined : String(value);
+  const write = useSettingsWrite(field, value === undefined ? undefined : stored);
+  // The inherited 30 and an explicit 30 are different baselines.
+  const baseline = saved === undefined ? undefined : JSON.stringify([stored, saved]);
+  const draft = useSettingDraft(saved, baseline, write);
+  const entered = /^\d+$/.test(draft.value) ? readTtl(Number(draft.value)) : undefined;
+  const disabled = !editable || write.blocked || draft.review;
+
+  async function save() {
+    if (disabled || entered === undefined || entered === stored) return;
+    onError(null);
+    const refusal = await write.submit(entered, () => submitSettingsChange(workspaceId, { [field]: entered }), draft.submission);
+    if (refusal && !refusal.ok) onError(settingsRefusalCopy(refusal.error, refusal.status));
+  }
+
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{label}</Label>
+      {saved === undefined ? <Unavailable /> : (
+        <>
+          <div className="flex gap-2">
+            <Input id={id} type="text" inputMode="numeric" value={draft.value} className="max-w-[120px]"
+              disabled={disabled} onChange={(event) => draft.edit(event.target.value)} />
+            {editable && (
+              <Button type="button" onClick={save} disabled={disabled || entered === undefined || entered === stored}>
+                {write.sending ? "Saving…" : "Save"}
+              </Button>
+            )}
+          </div>
+          {stored === null && draft.value === saved && <p className="text-xs text-muted-foreground">Using the default</p>}
+          {draft.review && <ReviewSetting saved={saved} disabled={!editable || write.blocked} review={draft.reviewAgainst} reload={draft.reload} />}
+        </>
+      )}
+      <SettingWriteStatus write={write} />
+    </div>
   );
 }

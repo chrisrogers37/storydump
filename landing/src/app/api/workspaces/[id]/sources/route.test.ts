@@ -222,3 +222,13 @@ describe("what it refuses itself, before the API is asked", () => {
     expect(await res.json()).toEqual({ error: "malformed_response" });
   });
 });
+
+it.each([{}, { source_id: SRC }, { source_id: SRC, created: "false" }])(
+  "does not invent a successful add from %j",
+  async (body) => {
+    upstream = { status: 201, body };
+    const response = await pick(PROTOCOL_1);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: "malformed_response" });
+  },
+);

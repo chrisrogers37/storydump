@@ -16,7 +16,8 @@ import { TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { GeneralTab } from "@/components/dashboard/settings/general-tab";
 import { RetrySettings, ScheduleDraftProvider } from "@/components/dashboard/settings/schedule-draft";
 import { ApprovalsCard } from "@/components/dashboard/settings/approvals-card";
-import { SettingsTabSelection, SettingsTabs } from "@/components/dashboard/settings/settings-tabs";
+import { SettingsEditorReads } from "@/components/dashboard/settings/editor-read-state";
+import { GeneralSettingsPanel, SettingsTabSelection, SettingsTabs } from "@/components/dashboard/settings/settings-tabs";
 import { AccountConnectionScope, AccountsTab } from "@/components/dashboard/settings/accounts-tab";
 import type { BindingsResponse, MembersResponse } from "@/lib/types";
 import { MembersCard } from "@/components/dashboard/settings/members-card";
@@ -40,45 +41,10 @@ import { ConnectionResultBanner } from "@/components/dashboard/settings/connecti
 import { parseConnectionResult } from "@/lib/connection-result";
 import { RESOLVED_IN } from "@/lib/conditions";
 import { WorkspaceReadActions } from "@/components/workspace/workspace-read-actions";
+import { settingsAccounts, settingsBindings, settingsDrive, settingsLegacyMix, settingsMembers, settingsSources, settingsStats, settingsWorkspace } from "@/lib/settings-reads";
 
-/**
- * Settings — every tab writes. General is the command client, Accounts
- * adds and removes destinations (and `disable_account`), Integrations
- * connects and disconnects Drive and mints Telegram links, API tokens mints
- * and revokes.
- *
- * ── No `editable` flag ─────────────────────────────────────────────────
- *
- * Every control on these tabs has its route: the General writes are on the
- * command client, `disconnect_account` is a built `COMMAND_SPECS` row and
- * Integrations calls it, `sync_now` is wired, Drive connects per workspace
- * against a per-workspace route (workspace Drive grant), and there is no switch-account
- * control. A permanently-true flag is the mirror image of a
- * permanently-false one, and neither survives a reader asking what it
- * would take to flip it.
- *
- * Individual controls including the schedule, posting mix and approvals
- * take their role floor from the session's membership.
- *
- * ── There is no page-level read-only banner, deliberately ──────────────────
- *
- * A banner would make a single claim about every tab, and no tab is
- * read-only. Where a single control is held off, the tab that owns it says
- * so at the control — which is where a reader meets it; a page-level
- * restatement could only ever be a coarser copy of that, and one more thing
- * to keep true.
- *
- * ── The bail is hard, and it is not the whole guard ─────────────────────────
- *
- * A partial render here is actively harmful: a toggle drawn from a default
- * rather than from the workspace shows the wrong current value, and someone
- * will change it to match what they see.
- *
- * But the bail catches only a fetch that FAILED. A field missing from a
- * response that SUCCEEDED walks straight past it, which is how `?? false`
- * would render "Auto-sync disabled" as a fact about a workspace from a column
- * that does not exist. `deriveSettings` is the other half of that guard: it
- * resolves every field once and leaves the unsourced ones `Unavailable`.
+/** Shared reads keep the current layout. Individual editors decide whether
+ * the saved value, positive role and operation-specific prerequisites are known.
  */
 export default async function SettingsPage({
   searchParams,
@@ -103,15 +69,9 @@ export default async function SettingsPage({
   }
   const { tab: initialTab, provider } = destination;
   const workspaceName = membership?.name ?? "";
-  // The Delete / Restore card is owner-only. An unknown role — the
-  // list was unreachable — hides it: a delete control whose refusal we cannot
-  // predict is worse than a missing one, and the port refuses non-owners anyway.
+  const hasMembership = membership?.role === "owner" || membership?.role === "admin" || membership?.role === "member";
   const isOwner = membership?.role === "owner";
-  // Service identities are minted, listed and revoked by admins and owners.
-  // A member is not shown that card at all: the API answers them 403, and a
-  // card whose every control is refused is worse than none. An unknown role —
-  // the list was unreachable — hides it too.
-  const isAdmin = membership?.role === "owner" || membership?.role === "admin";
+  const isAdmin = isOwner || membership?.role === "admin";
 
   const [
     configResult,
@@ -162,8 +122,7 @@ export default async function SettingsPage({
       : Promise.resolve(null),
   ]);
 
-  // Keep both the schedule draft and Instagram recovery above the tabs and
-  // the unavailable view. A tab remount must not re-enable an old account list.
+  // An unavailable read still reaches the mounted schedule draft for review.
   function withSettingsScope(children: React.ReactNode, config?: WorkspaceConfig) {
     const editor = (
       <ScheduleDraftProvider
@@ -177,9 +136,7 @@ export default async function SettingsPage({
           tz: config.tz,
         } : null}
       >
-        <AccountConnectionScope key={JSON.stringify([session.userId, workspaceId])} workspaceId={workspaceId}>
-          {children}
-        </AccountConnectionScope>
+        {children}
       </ScheduleDraftProvider>
     );
     return <WorkspacePageScope scope={context}>{editor}</WorkspacePageScope>;
@@ -197,67 +154,28 @@ export default async function SettingsPage({
     </Notice>
   );
 
-  // All four, for the reason above: every tab on this screen renders current
-  // state, so any one of them missing means some control shows a value that is
-  // not the workspace's.
-  if (
-    !configResult.ok || !configResult.data ||
-    !accountsResult.ok || !accountsResult.data ||
-    !sourcesResult.ok || !sourcesResult.data ||
-    !statsResult.ok || !statsResult.data
-  ) {
-    return withSettingsScope(
-      <div className="space-y-6">
-        <SettingsHeader />
-        {instagramRecovery}
-        {initialTab === "general" && (
-          <>
-            <ScrollToHash />
-            <a href="#approvals" className="text-sm font-medium underline underline-offset-4">Jump to Approvals</a>
-            <div className="space-y-4">
-              <section aria-labelledby={POSTING_MIX_ID}>
-                <h2 id={POSTING_MIX_ID} tabIndex={-1} className="scroll-mt-6 font-semibold">Posting mix</h2>
-                <p className="text-sm text-muted-foreground">Posting mix is temporarily unavailable.</p>
-              </section>
-              <section aria-labelledby={APPROVALS_ID}>
-                <h2 id={APPROVALS_ID} tabIndex={-1} className="scroll-mt-6 font-semibold">Approvals</h2>
-                <p className="text-sm text-muted-foreground">Approval settings are temporarily unavailable.</p>
-              </section>
-            </div>
-          </>
-        )}
-        <div className="text-center">
-          <RouterUnavailable what="Settings" detail="We couldn’t load all your settings. Try again to check the saved schedule." />
-          <RetrySettings />
-        </div>
-      </div>,
-    );
-  }
-
-  // The grant is one read; a failed read is a null the card names, not a
-  // redirect — every other tab stands without it.
-  const drive = driveResult.ok ? driveResult.data.drive : null;
-  const sources = sourcesResult.data.sources ?? [];
-  const settings = deriveSettings(configResult.data, sources, statsResult.data, drive);
-  const accounts = accountsResult.data.accounts ?? [];
-  // Read once for two cards: Integrations lists the bindings, and Members
-  // reminds that a removed person is still in a bound group. `null` = unread.
-  const bindings = bindingsResult.ok
-    ? (bindingsResult.data.bindings ?? [])
+  const config = configResult.ok
+    ? settingsWorkspace(configResult.data, workspaceId, context.state)
     : null;
-  // `tokenRowsFrom` is the same reshape the proxy applies, so the tab sees
-  // one row shape whether a list came from this read or from the browser.
-  // A list that is not a list is `null` — "could not be loaded" — not `[]`.
+  const accounts = accountsResult.ok ? settingsAccounts(accountsResult.data) : null;
+  const sources = sourcesResult.ok ? settingsSources(sourcesResult.data) : null;
+  const stats = statsResult.ok ? settingsStats(statsResult.data) : null;
+  const ready = config !== null && accounts !== null && sources !== null && stats !== null;
+  const drive = driveResult.ok ? settingsDrive(driveResult.data) : null;
+
+  const settings = deriveSettings(config, sources ?? [], stats, drive);
+  const bindings = bindingsResult.ok ? settingsBindings(bindingsResult.data) : null;
+  const members = membersResult.ok ? settingsMembers(membersResult.data) : null;
   const personalTokens = personalTokensResult.ok
-    ? tokenRowsFrom(personalTokensResult.data?.tokens)
+    ? completeList(personalTokensResult.data?.tokens, tokenRowsFrom)
     : null;
   const serviceTokens = serviceTokensResult?.ok
-    ? tokenRowsFrom(serviceTokensResult.data?.tokens)
+    ? completeList(serviceTokensResult.data?.tokens, tokenRowsFrom)
     : null;
   const invitations = invitationsResult?.ok
-    ? pendingInvitationsFrom(invitationsResult.data?.invitations)
+    ? completeList(invitationsResult.data?.invitations, pendingInvitationsFrom)
     : null;
-  const connectionResult = connectionResultRead?.ok
+  const connectionResult = ready && connectionResultRead?.ok
     ? parseConnectionResult(connectionResultRead.data)
     : null;
   // The read says which protocol the workspace's mix speaks; nothing here
@@ -272,152 +190,176 @@ export default async function SettingsPage({
   // removed moves the mix, and the API refuses a write that does not say which
   // revision it was made against.
   const sourceMix = parseSourceMix(mixData);
-  const legacyMix =
-    mixData &&
-    (mixProtocol === undefined || mixProtocol === 1) &&
-    Array.isArray(mixData.rows)
-      ? mixData
-      : null;
+  const legacyMix = settingsLegacyMix(mixData);
+
+  const fallback = !ready && (
+    <div className="space-y-6">
+      <SettingsHeader />
+      {instagramRecovery}
+      {initialTab === "general" && (
+        <>
+          <ScrollToHash />
+          <a href="#approvals" className="text-sm font-medium underline underline-offset-4">Jump to Approvals</a>
+          <div className="space-y-4">
+            <section aria-labelledby={POSTING_MIX_ID}>
+              <h2 id={POSTING_MIX_ID} tabIndex={-1} className="scroll-mt-6 font-semibold">Posting mix</h2>
+              <p className="text-sm text-muted-foreground">Posting mix is temporarily unavailable.</p>
+            </section>
+            <section aria-labelledby={APPROVALS_ID}>
+              <h2 id={APPROVALS_ID} tabIndex={-1} className="scroll-mt-6 font-semibold">Approvals</h2>
+              <p className="text-sm text-muted-foreground">Approval settings are temporarily unavailable.</p>
+            </section>
+          </div>
+        </>
+      )}
+      <div className="text-center">
+        <RouterUnavailable what="Settings" detail="We couldn’t load all your settings. Try again to check the saved values." />
+        <RetrySettings />
+      </div>
+    </div>
+  );
 
   return withSettingsScope(
-    <SettingsTabSelection initialTab={initialTab}>
-      <SettingsHeader />
-      {provider.kind === "none" && <ScrollToHash />}
+    <SettingsEditorReads scope={context} revision={crypto.randomUUID()} ready={ready} fallback={fallback}>
+      {/* Keep recovery across tab changes, inside the hold for unavailable reads. */}
+      <AccountConnectionScope key={JSON.stringify([session.userId, workspaceId])} workspaceId={workspaceId}>
+        <SettingsTabSelection initialTab={initialTab}>
+          <SettingsHeader />
+          {ready && provider.kind === "none" && <ScrollToHash />}
 
-      {!connectionResult && instagramRecovery}
+          {ready && !connectionResult && instagramRecovery}
 
-      {connectionResult && <ConnectionResultBanner result={connectionResult} workspaceId={workspaceId} />}
+          {connectionResult && <ConnectionResultBanner result={connectionResult} workspaceId={workspaceId} />}
 
-      {provider.kind === "drive" && (
-        <Notice tone="success">
-          <span className="font-medium">Google Drive access was granted.</span>{" "}
-          The grant completed, so an empty library is not a failed connection.
-          Its current state is shown on the Google Drive card under
-          Integrations.
-        </Notice>
-      )}
+          {ready && provider.kind === "drive" && drive?.status === "active" && (
+            <Notice tone="success">
+              <span className="font-medium">Google Drive access was granted.</span>{" "}
+              The grant completed, so an empty library is not a failed connection.
+              Its current state is shown on the Google Drive card under
+              Integrations.
+            </Notice>
+          )}
 
-      <SettingsTabs>
-        <TabsList>
-          <TabsTrigger value="general">General</TabsTrigger>
-          <TabsTrigger value="accounts">Accounts</TabsTrigger>
-          <TabsTrigger value="integrations">Integrations</TabsTrigger>
-          <TabsTrigger value="tokens">API tokens</TabsTrigger>
-        </TabsList>
+          <SettingsTabs>
+            <TabsList>
+              <TabsTrigger value="general">General</TabsTrigger>
+              <TabsTrigger value="accounts">Accounts</TabsTrigger>
+              <TabsTrigger value="integrations">Integrations</TabsTrigger>
+              <TabsTrigger value="tokens">API tokens</TabsTrigger>
+            </TabsList>
 
-        <TabsContent value="general">
-          <a href="#approvals" className="text-sm font-medium underline underline-offset-4">Jump to Approvals</a>
-          <GeneralTab
-            settings={settings}
-            workspaceId={workspaceId}
-            workspaceName={workspaceName}
-            workspaceState={configResult.data.state}
-            restorableUntil={configResult.data.restorable_until}
-            isOwner={isOwner}
-            categoryMix={
-              <section aria-labelledby={POSTING_MIX_ID} className="space-y-3">
-                <h2 id={POSTING_MIX_ID} tabIndex={-1} className="scroll-mt-6 font-semibold">Posting mix</h2>
-                {mixProtocol === 2 ? (
-                  // A conflict refresh updates the current read without remounting the draft.
-                  <SourceMixCard
-                    workspaceId={workspaceId}
-                    data={sourceMix}
-                    editable={isAdmin}
-                  />
-                ) : (
-                  // The legacy editor remounts when its saved rows change.
-                  <CategoryWeightsCard
-                    key={mixResult.ok ? JSON.stringify(mixResult.data?.rows ?? null) : "unavailable"}
-                    workspaceId={workspaceId}
-                    data={legacyMix}
-                    editable={isAdmin}
-                  />
-                )}
-              </section>
-            }
-            approvals={
-              <ApprovalsCard
-                // Not keyed on the positions, as the mix card is on its rows:
-                // a remount after each choice would take the focus off the
-                // control just used. The card takes the re-read in place.
+            <GeneralSettingsPanel>
+              <a href="#approvals" className="text-sm font-medium underline underline-offset-4">Jump to Approvals</a>
+              <GeneralTab
+                settings={settings}
                 workspaceId={workspaceId}
-                position={settings.approval_mode}
-                sources={sources}
-                apiPublishing={settings.enable_instagram_api}
-                // Positions are an admin's, held for a member like the
-                // mix card's weights.
-                editable={isAdmin}
-              />
-            }
-            members={
-              <MembersCard
-                workspaceId={workspaceId}
-                members={
-                  membersResult.ok ? (membersResult.data.members ?? []) : null
+                workspaceName={workspaceName}
+                workspaceState={config?.state ?? context.state}
+                restorableUntil={config?.restorable_until ?? null}
+                isOwner={isOwner && ready}
+                isAdmin={isAdmin && ready}
+                categoryMix={
+                  <section aria-labelledby={POSTING_MIX_ID} className="space-y-3">
+                    <h2 id={ready ? POSTING_MIX_ID : undefined} tabIndex={-1} className="scroll-mt-6 font-semibold">Posting mix</h2>
+                    {mixProtocol === 2 ? (
+                      // A conflict refresh updates the current read without remounting the draft.
+                      <SourceMixCard
+                        workspaceId={workspaceId}
+                        data={sourceMix}
+                        editable={isAdmin && ready}
+                      />
+                    ) : (
+                      // The legacy editor remounts when its saved rows change.
+                      <CategoryWeightsCard
+                        key={mixResult.ok ? JSON.stringify(mixResult.data?.rows ?? null) : "unavailable"}
+                        workspaceId={workspaceId}
+                        data={legacyMix}
+                        editable={isAdmin && ready}
+                      />
+                    )}
+                  </section>
                 }
-                currentUserId={session.userId}
-                canRemove={isAdmin}
-                telegramGroupLinked={hasActiveTelegramGroup(bindings)}
-              >
-                {isAdmin && (
-                  <InviteMember
+                approvals={
+                  <ApprovalsCard
+                    anchor={ready}
+                    // Not keyed on the positions, as the mix card is on its rows:
+                    // a remount after each choice would take the focus off the
+                    // control just used. The card takes the re-read in place.
                     workspaceId={workspaceId}
-                    invitations={invitations}
-                    tz={configResult.data.tz ?? "UTC"}
+                    position={settings.approval_mode}
+                    sources={sources ?? []}
+                    apiPublishing={settings.enable_instagram_api}
+                    // Positions are an admin's, held for a member like the
+                    // mix card's weights.
+                    editable={isAdmin && ready}
                   />
-                )}
-              </MembersCard>
-            }
-          />
-        </TabsContent>
+                }
+                members={
+                  <MembersCard
+                    workspaceId={workspaceId}
+                    members={members}
+                    currentUserId={session.userId}
+                    canRemove={isAdmin && ready}
+                    telegramGroupLinked={hasActiveTelegramGroup(bindings)}
+                  >
+                    {isAdmin && (
+                      <InviteMember
+                        workspaceId={workspaceId}
+                        invitations={invitations}
+                        tz={config?.tz ?? "UTC"}
+                      />
+                    )}
+                  </MembersCard>
+                }
+              />
+            </GeneralSettingsPanel>
 
-        {/*
-          No `editable` here: Connect and Remove are real and ungated inside
-          the tab (Remove = `disable_account`), so the tab has nothing that is
-          pending.
-        */}
-        <TabsContent value="accounts">
-          <AccountsTab key={workspaceId} accounts={accounts} workspaceId={workspaceId} />
-        </TabsContent>
+            <TabsContent value="accounts">
+              <AccountsTab key={workspaceId} accounts={accounts ?? []} workspaceId={workspaceId} isAdmin={isAdmin && ready} />
+            </TabsContent>
 
-        {/*
-          No `editable` here either: Connect, the folder picker, Sync Now,
-          Remove and Disconnect all call routes that exist (workspace Drive grant), and
-          gating them would be the reads-without-writes harm inverted, hiding
-          controls that work. `isAdmin` gates one control only: removing a
-          Telegram group, which the API refuses below the admin floor.
-        */}
-        <TabsContent value="integrations">
-          <IntegrationsTab
-            settings={settings}
-            sources={sources}
-            drive={drive}
-            mix={sourceMix}
-            bindings={bindings}
-            workspaceId={workspaceId}
-            telegramLinked={session.telegramLinked}
-            telegramDisplayName={session.telegramDisplayName}
-            isAdmin={isAdmin}
-          />
-        </TabsContent>
+            <TabsContent value="integrations">
+              <IntegrationsTab
+                settings={settings}
+                sources={sources ?? []}
+                drive={drive}
+                mix={sourceMix}
+                mixEstablished={sourceMix !== null || legacyMix !== null}
+                canSync={ready && hasMembership}
+                bindings={bindings}
+                workspaceId={workspaceId}
+                telegramLinked={session.telegramLinked}
+                telegramDisplayName={session.telegramDisplayName}
+                isAdmin={isAdmin && ready}
+              />
+            </TabsContent>
 
-        {/*
-          API tokens: the first step of the
-          first-time clock. Every write on this tab is REST at the proxy —
-          a token is a resource, not a command — and every read above is
-          non-critical, so the tab stands when a list could not be loaded
-          and says so on the card.
-        */}
-        <TabsContent value="tokens">
-          <ApiTokensTab
-            personalTokens={personalTokens}
-            serviceTokens={serviceTokens}
-            workspaceId={workspaceId}
-            isAdmin={isAdmin}
-          />
-        </TabsContent>
-      </SettingsTabs>
-    </SettingsTabSelection>,
-    configResult.data,
+            {/*
+              API tokens: the first step of the
+              first-time clock. Every write on this tab is REST at the proxy —
+              a token is a resource, not a command — and every read above is
+              non-critical, so the tab stands when a list could not be loaded
+              and says so on the card.
+            */}
+            <TabsContent value="tokens">
+              <ApiTokensTab
+                personalTokens={personalTokens}
+                serviceTokens={serviceTokens}
+                workspaceId={workspaceId}
+                isAdmin={isAdmin && ready}
+              />
+            </TabsContent>
+          </SettingsTabs>
+        </SettingsTabSelection>
+      </AccountConnectionScope>
+    </SettingsEditorReads>,
+    ready ? config : undefined,
   );
+}
+
+/** The shared parsers may omit invalid rows for other screens. Settings
+ * requires a complete list before treating it as a current editor read. */
+function completeList<T>(raw: unknown, parse: (raw: unknown) => T[] | null) {
+  const rows = parse(raw);
+  return Array.isArray(raw) && rows?.length === raw.length ? rows : null;
 }

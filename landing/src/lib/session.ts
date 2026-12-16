@@ -67,8 +67,8 @@ export interface SessionUser {
   workspaces: Array<{ id: string; name: string; role: string; state: string }> | null;
   /** Reasons the API named for anything it could not fully answer. */
   degraded: string[];
-  /** Whether a Telegram identity is attached (`/me` identities, provider `telegram`). */
-  telegramLinked: boolean;
+  /** Null when /me did not return a readable identity list. */
+  telegramLinked: boolean | null;
   /** That identity's display name, or null — linked-without-a-name is a real state. */
   telegramDisplayName: string | null;
   /**
@@ -107,7 +107,7 @@ type MeResponse = {
     display_name?: string;
     primary_email?: string;
     email_needs_verification?: boolean;
-    identities?: Array<{ provider: string; display_name?: string | null }>;
+    identities?: unknown;
   } | null;
   /**
    * NULL IS NOT AN EMPTY LIST, and the API is explicit about the difference:
@@ -140,6 +140,7 @@ export async function resolveSessionToken(
   if (result.ok) {
     const user = result.data.user;
     if (!user) return null;
+    const telegram = telegramIdentityFrom(user.identities);
     return {
       userId: user.id,
       displayName: user.display_name?.trim() || "",
@@ -148,8 +149,8 @@ export async function resolveSessionToken(
       activeWorkspaceId: null,
       workspaces: result.data.workspaces,
       degraded: result.data.degraded ?? [],
-      telegramLinked: telegramIdentityFrom(user.identities) !== null,
-      telegramDisplayName: telegramIdentityFrom(user.identities)?.displayName ?? null,
+      telegramLinked: telegram === undefined ? null : telegram !== null,
+      telegramDisplayName: telegram?.displayName ?? null,
       isOps: result.data.ops === true,
     };
   }

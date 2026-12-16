@@ -38,3 +38,9 @@ export function settingField(
     isChanged: (entered: number) => entered !== stored,
   };
 }
+
+export function readTtl(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 365
+    ? value
+    : undefined;
+}

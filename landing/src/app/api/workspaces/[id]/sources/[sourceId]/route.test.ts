@@ -196,3 +196,22 @@ describe("what it refuses itself, before the API is asked", () => {
     expect(sent).toHaveLength(0);
   });
 });
+
+describe("removal acknowledgment", () => {
+  it.each([{}, { source_id: SRC }, { source_id: OTHER_SRC, state: "paused" }])(
+    "does not invent a successful removal from %j",
+    async (body) => {
+      upstream = { status: 200, body };
+      const response = await remove();
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({ error: "malformed_response" });
+    },
+  );
+
+  it("continues to pass through a past-post source retirement", async () => {
+    upstream = { status: 200, body: { source_id: SRC, state: "removed", mix: MIX } };
+    const response = await remove(PROTOCOL_2);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ source_id: SRC, sourceId: SRC, state: "removed", mix: MIX });
+  });
+});

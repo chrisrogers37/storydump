@@ -14,7 +14,8 @@ import {
   driveConnectWarning,
   driveConnectedSince,
   driveStatusBadge,
-  folderRemoveOutcome,
+  mixAfterWrite,
+  removeFolderRefusalCopy,
   listedDriveSources,
   removeDriveFolder,
   removeFolderWarning,
@@ -26,6 +27,7 @@ import { onReturnAfterHandoff } from "@/lib/handoff-return";
 import type { SourceMix } from "@/lib/source-mix";
 import { settingsRefusalCopy, submitCommand } from "@/lib/command-client";
 import { DriveFolderPickerDialog } from "./drive-folder-picker";
+import { SettingWriteStatus, useSettingsWrite } from "./editor-read-state";
 
 /**
  * ── Google Drive is connected ONCE, per workspace ──────────────────────────
@@ -42,6 +44,9 @@ export function DriveCard({
   sources,
   drive,
   mix,
+  mixEstablished,
+  isAdmin,
+  canSync,
   workspaceId,
   onError,
   onNotice,
@@ -57,6 +62,9 @@ export function DriveCard({
    * resets the shares (`lib/drive.ts`).
    */
   mix: SourceMix | null;
+  mixEstablished: boolean;
+  isAdmin: boolean;
+  canSync: boolean;
   workspaceId: string;
   /** The tab owns the banner both cards speak through. */
   onError: (message: string | null) => void;
@@ -64,12 +72,10 @@ export function DriveCard({
 }) {
   const router = useRouter();
   const [syncingId, setSyncingId] = useState<string | null>(null);
-  const [disconnecting, setDisconnecting] = useState(false);
   const [connecting, setConnecting] = useState(false);
   /** Stops listening for the page to be shown again after the hand-off. */
   const stopListening = useRef<(() => void) | null>(null);
   useEffect(() => () => stopListening.current?.(), []);
-  const [removingId, setRemovingId] = useState<string | null>(null);
   // The folder whose removal is waiting on a confirmation: only where removing
   // it resets the shares (`removeFolderWarning`).
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
@@ -80,12 +86,17 @@ export function DriveCard({
   // keeping its synced media and approval position.
   const driveSources = listedDriveSources(sources);
   const grant = driveStatusBadge(drive?.status);
-  const connectControl = drive ? driveConnectControl(drive.status) : null;
-  const connectWarning = drive ? driveConnectWarning(drive.status) : null;
+  const connectControl = isAdmin && drive ? driveConnectControl(drive.status) : null;
+  const connectWarning = connectControl ? driveConnectWarning(drive?.status) : null;
   const driveActive = drive?.status === "active";
 
   /** Folders that are sources here already: the picker greys them. */
-  const connectedRefs = connectedFolderRefs(sources);
+  const connectedRefs = connectedFolderRefs(driveSources);
+  const grantWrite = useSettingsWrite("drive-grant", drive?.status);
+  const folderWrite = useSettingsWrite("drive-folders",
+    canSync && mixEstablished ? [...connectedRefs].sort().join(",") : undefined,
+  );
+  const canChangeFolders = isAdmin && mixEstablished && !folderWrite.blocked && !grantWrite.blocked;
 
   /** What removing this folder does to the shares, said first; null where it changes none. */
   const removalWarning = (source: SourceRow) =>
@@ -104,6 +115,7 @@ export function DriveCard({
    * page is shown again instead (`handoff-return.ts`).
    */
   async function connectDrive() {
+    if (!connectControl || connecting || grantWrite.blocked) return;
     onError(null);
     onNotice(null);
     setConnecting(true);
@@ -124,20 +136,20 @@ export function DriveCard({
    * refusal that says the page's mix is out of date reads it again.
    */
   async function removeFolder(sourceId: string) {
+    const source = driveSources.find((row) => row.id === sourceId);
+    if (!canChangeFolders || !source || !source.folder_ref) return;
     onError(null);
     onNotice(null);
     setConfirmingId(null);
-    setRemovingId(sourceId);
-    const result = await removeDriveFolder(workspaceId, sourceId, mix?.revision ?? null);
-    setRemovingId(null);
-    const outcome = folderRemoveOutcome(result);
-    if (outcome.kind === "stay") {
-      onError(outcome.error);
-      if (outcome.reload) router.refresh();
-      return;
+    const expected = [...connectedRefs].filter((ref) => ref !== source.folder_ref).sort().join(",");
+    const result = await folderWrite.submit(expected, async () => {
+      const response = await removeDriveFolder(workspaceId, sourceId, mix?.revision ?? null);
+      return response.ok ? { ok: true, data: { outcome: "executed" } } : response;
+    });
+    if (result && !result.ok) {
+      onError(removeFolderRefusalCopy(result.error));
+      if (result.error === "mix_conflict" || result.error === "mix_protocol_required") router.refresh();
     }
-    onNotice(outcome.message);
-    router.refresh();
   }
 
   /**
@@ -146,6 +158,7 @@ export function DriveCard({
    * a Confirm (`removeFolderWarning`).
    */
   function askRemove(source: SourceRow) {
+    if (!canChangeFolders || !source.folder_ref) return;
     if (removalWarning(source) === null) {
       void removeFolder(source.id);
       return;
@@ -157,20 +170,11 @@ export function DriveCard({
 
   /** Disconnect this workspace's Drive grant and pause its folders. */
   async function disconnectDrive() {
+    if (!isAdmin || !drive || drive.status === "none" || grantWrite.blocked) return;
     onError(null);
     onNotice(null);
-    setDisconnecting(true);
-    const result = await submitCommand(workspaceId, "disconnect_account", {});
-    setDisconnecting(false);
-
-    if (!result.ok) {
-      onError(settingsRefusalCopy(result.error, result.status));
-      return;
-    }
-    onNotice(
-      "Disconnected. This workspace has stopped using Google Drive and paused every folder. Already synced media stays available.",
-    );
-    router.refresh();
+    const refusal = await grantWrite.submit("revoked", () => submitCommand(workspaceId, "disconnect_account", {}));
+    if (refusal && !refusal.ok) onError(settingsRefusalCopy(refusal.error, refusal.status));
   }
 
   /**
@@ -180,13 +184,15 @@ export function DriveCard({
    * per-SOURCE — the executor reads `source_id` and refuses without it — so
    * the button carries its row's id, the same shape as Connect.
    *
-   * The port has THREE answers and only one of them means a sync started:
+   * The port has two positive acknowledgments:
    * `enqueued` with a job id, or `executed` carrying `sync: "already_pending"`
    * when one is already queued for that source (`unless_pending`). Both are
    * 2xx. Reporting the second as a fresh sync would tell someone their click
    * did something it did not, so the two are said differently.
    */
   async function syncSource(sourceId: string) {
+    if (!canSync || !driveActive || grantWrite.blocked || syncingId !== null ||
+        !driveSources.some((source) => source.id === sourceId)) return;
     onError(null);
     onNotice(null);
     setSyncingId(sourceId);
@@ -199,11 +205,15 @@ export function DriveCard({
       onError(settingsRefusalCopy(result.error, result.status));
       return;
     }
-    onNotice(
-      result.data?.sync === "already_pending"
-        ? "A sync is already queued for that folder."
-        : "Sync started.",
-    );
+    const { source_id: acknowledgedSource, outcome, job, job_id: jobId, sync } = result.data;
+    if (acknowledgedSource === sourceId && outcome === "enqueued" &&
+        job === "sync_media_source" && typeof jobId === "string" && jobId.trim() && sync === undefined) {
+      onNotice("Sync queued for that folder.");
+    } else if (acknowledgedSource === sourceId && outcome === "executed" && sync === "already_pending") {
+      onNotice("A sync is already queued for that folder.");
+    } else {
+      onError("We couldn’t confirm whether a sync was queued. Check the folder before trying again.");
+    }
     router.refresh();
   }
 
@@ -242,20 +252,20 @@ export function DriveCard({
                     size="sm"
                     variant={driveActive ? "outline" : "default"}
                     onClick={connectDrive}
-                    disabled={connecting}
+                    disabled={connecting || grantWrite.blocked}
                     aria-describedby={connectWarning ? hintId : undefined}
                   >
                     {connecting ? "Opening Google..." : connectControl.label}
                   </Button>
                 )}
-                {drive.status !== "none" && (
+                {isAdmin && drive.status !== "none" && (
                   <Button
                     variant="destructive"
                     size="sm"
                     onClick={disconnectDrive}
-                    disabled={disconnecting}
+                    disabled={grantWrite.blocked}
                   >
-                    {disconnecting ? "Disconnecting..." : "Disconnect"}
+                    {grantWrite.sending ? "Disconnecting..." : "Disconnect"}
                   </Button>
                 )}
               </div>
@@ -268,30 +278,36 @@ export function DriveCard({
           )}
         </div>
 
+        <SettingWriteStatus write={grantWrite} />
+
         <div className="space-y-2 border-t pt-4">
           <div className="flex items-center justify-between gap-3">
             <p className="text-sm font-medium">Folders</p>
             <DriveFolderPickerDialog
               workspaceId={workspaceId}
               connectedRefs={connectedRefs}
-              disabled={!driveActive}
+              disabled={!driveActive || !canChangeFolders}
+              write={folderWrite}
               mix={mix}
               onOpen={() => {
                 onError(null);
                 onNotice(null);
               }}
-              onPicked={(message) => {
-                onNotice(message);
-                router.refresh();
-              }}
               onStale={() => router.refresh()}
             />
           </div>
+          <SettingWriteStatus write={folderWrite} />
+          {folderWrite.confirmed && mix && <p className="text-sm text-muted-foreground">{mixAfterWrite(mix)}</p>}
+          {!mixEstablished && isAdmin && (
+            <p className="text-sm text-muted-foreground">Check the posting mix before adding or removing folders.</p>
+          )}
           {driveSources.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               {driveActive
                 ? "No folder is picked yet. Add one to start syncing."
-                : "Connect Google Drive to pick the folders to sync."}
+                : drive?.status === "none"
+                  ? "Connect Google Drive to pick the folders to sync."
+                  : "No connected folders were found. Check the Drive connection status above."}
             </p>
           ) : (
             <ul className="divide-y">
@@ -330,20 +346,22 @@ export function DriveCard({
                       variant="outline"
                       size="sm"
                       onClick={() => syncSource(source.id)}
-                      disabled={syncingId !== null || !driveActive}
+                      disabled={!canSync || syncingId !== null || !driveActive || grantWrite.blocked}
                     >
                       {syncingId === source.id ? "Syncing..." : "Sync Now"}
                     </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => askRemove(source)}
-                      disabled={removingId !== null || isConfirming(source)}
-                    >
-                      {removingId === source.id ? "Removing..." : "Remove"}
-                    </Button>
+                    {isAdmin && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => askRemove(source)}
+                        disabled={!canChangeFolders || !source.folder_ref || isConfirming(source)}
+                      >
+                        {folderWrite.sending ? "Changing folders..." : "Remove"}
+                      </Button>
+                    )}
                   </div>
-                  {isConfirming(source) && (
+                  {canChangeFolders && isConfirming(source) && (
                     <div
                       role="group"
                       aria-labelledby={`${confirmId}-${source.id}`}
@@ -356,7 +374,7 @@ export function DriveCard({
                         <Button
                           size="sm"
                           onClick={() => removeFolder(source.id)}
-                          disabled={removingId !== null}
+                          disabled={!canChangeFolders}
                         >
                           Confirm remove
                         </Button>
@@ -364,7 +382,7 @@ export function DriveCard({
                           size="sm"
                           variant="outline"
                           onClick={() => setConfirmingId(null)}
-                          disabled={removingId !== null}
+                          disabled={!canChangeFolders}
                         >
                           Cancel
                         </Button>

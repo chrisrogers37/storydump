@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -49,6 +48,8 @@ import { TONE_CLASS } from "@/components/dashboard/tone";
  * not made to leave it. The API revokes the binding and drops the cards still
  * queued for it; adding the group again brings it back.
  */
+import { SettingWriteStatus, useSettingsWrite } from "./editor-read-state";
+
 export function TelegramCard({
   workspaceId,
   telegramLinked,
@@ -59,9 +60,8 @@ export function TelegramCard({
   onNotice,
 }: {
   workspaceId: string;
-  /** Whether the signed-in USER has a Telegram identity attached — a fact
-   * about the person, not this workspace. */
-  telegramLinked: boolean;
+  /** Personal identity status, or null when the session could not read it. */
+  telegramLinked: boolean | null;
   /** Who that identity is, so a link tapped by the wrong person is visible. */
   telegramDisplayName: string | null;
   /** The Telegram chats this WORKSPACE's cards go to; null = could not be loaded. */
@@ -78,17 +78,19 @@ export function TelegramCard({
   } | null>(null);
   const [linkingTelegram, setLinkingTelegram] = useState(false);
   const [confirmingUnlink, setConfirmingUnlink] = useState(false);
-  const [unlinking, setUnlinking] = useState(false);
   const [groupLink, setGroupLink] = useState<{
     link: string;
     expiresInSeconds: number;
   } | null>(null);
   const [mintingGroupLink, setMintingGroupLink] = useState(false);
   const [groupLinkError, setGroupLinkError] = useState<string | null>(null);
-  const router = useRouter();
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
-  const [removingId, setRemovingId] = useState<string | null>(null);
   const boundGroups = (bindings ?? []).filter((b) => b.state === "active");
+  const bindingIds = boundGroups.map(({ id }) => id).sort();
+  const groupWrite = useSettingsWrite("telegram-bindings", bindings === null ? undefined : bindingIds.join(","));
+  const identityWrite = useSettingsWrite("telegram-identity", telegramLinked ?? undefined);
+  const groupStartHeld = confirmingUnlink || identityWrite.blocked || groupWrite.blocked;
+
 
   /**
    * Mint the Telegram deep link and SHOW it rather than navigate: the tap has
@@ -98,6 +100,7 @@ export function TelegramCard({
    * installed; the raw link is there to copy to a phone.
    */
   async function linkTelegram() {
+    if (telegramLinked !== false || identityWrite.blocked || linkingTelegram) return;
     onError(null);
     onNotice(null);
     setLinkingTelegram(true);
@@ -119,22 +122,28 @@ export function TelegramCard({
    * identity that is the account's only one and says so.
    */
   async function unlinkOwnTelegram() {
+    if (!confirmingUnlink || !telegramLinked || identityWrite.blocked || mintingGroupLink) return;
     onError(null);
     onNotice(null);
-    setUnlinking(true);
-    const result = await unlinkTelegram();
-    setUnlinking(false);
+    setTelegramLink(null);
+    setGroupLink(null);
+    setGroupLinkError(null);
+    const result = await identityWrite.submit(false, async () => {
+      const reply = await unlinkTelegram();
+      return reply.ok ? { ok: true, data: { outcome: "executed" } } : reply;
+    }, {
+      sessionValue(user) {
+        const linked = (user as { telegramLinked?: unknown } | null)?.telegramLinked;
+        return typeof linked === "boolean" ? linked : undefined;
+      },
+    });
     setConfirmingUnlink(false);
-    if (!result.ok) {
-      onError(telegramUnlinkRefusalCopy(result.error));
-      return;
-    }
-    onNotice("Telegram unlinked. Link it again here whenever you like.");
-    router.refresh();
+    if (result && !result.ok) onError(telegramUnlinkRefusalCopy(result.error));
   }
 
   /** Mint the group-picker link and SHOW it, like the identity link. */
   async function addTelegramGroup() {
+    if (!canRemoveGroups || !telegramLinked || groupStartHeld || mintingGroupLink) return;
     setGroupLinkError(null);
     setMintingGroupLink(true);
     const result = await requestTelegramGroupLink(workspaceId);
@@ -150,23 +159,17 @@ export function TelegramCard({
   }
 
   /** Revoke one bound chat, after the inline confirm. */
-  async function removeGroup(bindingId: string, direct: boolean) {
+  async function removeGroup(bindingId: string) {
+    if (!canRemoveGroups || groupWrite.blocked || !bindingIds.includes(bindingId)) return;
     onError(null);
     onNotice(null);
-    setRemovingId(bindingId);
-    const result = await removeTelegramGroup(workspaceId, bindingId);
-    setRemovingId(null);
     setConfirmingId(null);
-    if (!result.ok) {
-      onError(removeTelegramGroupRefusalCopy(result.error));
-      return;
-    }
-    onNotice(
-      direct
-        ? "Direct chat removed. New cards no longer go to it."
-        : "Group removed. New cards no longer go to it; the bot is still in the group until you remove it in Telegram.",
-    );
-    router.refresh();
+    const expected = bindingIds.filter((id) => id !== bindingId).join(",");
+    const result = await groupWrite.submit(expected, async () => {
+      const response = await removeTelegramGroup(workspaceId, bindingId);
+      return response.ok ? { ok: true, data: { outcome: "executed" } } : response;
+    });
+    if (result && !result.ok) onError(removeTelegramGroupRefusalCopy(result.error));
   }
 
   return (
@@ -175,7 +178,11 @@ export function TelegramCard({
         <CardTitle>Telegram</CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
-        {telegramLinked ? (
+        {telegramLinked == null ? (
+          <p className="text-sm text-muted-foreground">
+            Telegram link status is unavailable. Reload to check again.
+          </p>
+        ) : telegramLinked ? (
           <div className="space-y-2">
             <div className="flex items-center gap-2">
               <Badge variant="secondary" className={TONE_CLASS.active}>
@@ -202,15 +209,15 @@ export function TelegramCard({
                     variant="destructive"
                     size="sm"
                     onClick={unlinkOwnTelegram}
-                    disabled={unlinking}
+                    disabled={identityWrite.blocked || mintingGroupLink}
                   >
-                    {unlinking ? "Unlinking..." : "Unlink Telegram"}
+                    {identityWrite.sending ? "Unlinking..." : "Unlink Telegram"}
                   </Button>
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={() => setConfirmingUnlink(false)}
-                    disabled={unlinking}
+                    disabled={identityWrite.blocked || mintingGroupLink}
                   >
                     Keep it linked
                   </Button>
@@ -221,6 +228,7 @@ export function TelegramCard({
                 variant="outline"
                 size="sm"
                 onClick={() => setConfirmingUnlink(true)}
+                disabled={identityWrite.blocked || mintingGroupLink}
               >
                 Unlink
               </Button>
@@ -263,7 +271,7 @@ export function TelegramCard({
                   variant="ghost"
                   size="sm"
                   onClick={linkTelegram}
-                  disabled={linkingTelegram}
+                  disabled={linkingTelegram || identityWrite.blocked}
                 >
                   {linkingTelegram ? "Preparing link..." : "Get a new link"}
                 </Button>
@@ -272,13 +280,16 @@ export function TelegramCard({
               <Button
                 variant="outline"
                 onClick={linkTelegram}
-                disabled={linkingTelegram}
+                disabled={linkingTelegram || identityWrite.blocked}
               >
                 {linkingTelegram ? "Preparing link..." : "Link Telegram"}
               </Button>
             )}
           </>
         )}
+        {identityWrite.confirmed
+          ? <p role="status" className="text-sm">Telegram unlinked. Link it again here whenever you like.</p>
+          : <SettingWriteStatus write={identityWrite} />}
         <div className="border-t pt-3">
           <p className="text-sm font-medium">Telegram groups</p>
           <p className="mt-1 text-xs text-muted-foreground">
@@ -315,7 +326,7 @@ export function TelegramCard({
                           onError(null);
                           setConfirmingId(b.id);
                         }}
-                        disabled={removingId !== null}
+                        disabled={groupWrite.blocked}
                       >
                         Remove
                       </Button>
@@ -355,11 +366,11 @@ export function TelegramCard({
                           variant="destructive"
                           size="sm"
                           onClick={() =>
-                            removeGroup(b.id, b.channel === "telegram_dm")
+                            removeGroup(b.id)
                           }
-                          disabled={removingId !== null}
+                          disabled={groupWrite.blocked}
                         >
-                          {removingId === b.id
+                          {groupWrite.sending
                             ? "Removing..."
                             : b.channel === "telegram_dm"
                               ? "Remove chat"
@@ -369,7 +380,7 @@ export function TelegramCard({
                           variant="outline"
                           size="sm"
                           onClick={() => setConfirmingId(null)}
-                          disabled={removingId !== null}
+                          disabled={groupWrite.blocked}
                         >
                           Cancel
                         </Button>
@@ -384,10 +395,21 @@ export function TelegramCard({
               No Telegram group is bound yet.
             </p>
           )}
+          <SettingWriteStatus write={groupWrite} />
           {groupLinkError && (
             <p className="mt-2 text-sm text-red-700">{groupLinkError}</p>
           )}
-          {groupLink ? (
+          {!canRemoveGroups || !telegramLinked || bindings === null ? (
+            <p className="mt-3 text-sm text-muted-foreground">
+              {!canRemoveGroups
+                ? "Only an admin can add a Telegram group."
+                : telegramLinked == null
+                  ? "Check your Telegram link status before adding a group."
+                  : !telegramLinked
+                    ? "Link your Telegram account before adding a group."
+                    : "Check the current groups before adding another."}
+            </p>
+          ) : groupLink && !groupStartHeld ? (
             <div className="mt-3 space-y-2">
               <Button asChild>
                 <a
@@ -416,7 +438,7 @@ export function TelegramCard({
                 variant="ghost"
                 size="sm"
                 onClick={addTelegramGroup}
-                disabled={mintingGroupLink}
+                disabled={mintingGroupLink || groupStartHeld}
               >
                 {mintingGroupLink ? "Preparing link..." : "Get a new link"}
               </Button>
@@ -426,7 +448,7 @@ export function TelegramCard({
               variant="outline"
               className="mt-3"
               onClick={addTelegramGroup}
-              disabled={mintingGroupLink}
+              disabled={mintingGroupLink || groupStartHeld}
             >
               {mintingGroupLink ? "Preparing link..." : "Add a Telegram group"}
             </Button>

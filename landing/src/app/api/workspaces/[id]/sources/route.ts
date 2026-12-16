@@ -82,12 +82,12 @@ export async function POST(
   if (!result.ok) return passThrough(result);
 
   const sourceId = result.data?.source_id;
-  if (typeof sourceId !== "string") {
+  if (typeof sourceId !== "string" || !sourceId.trim() || typeof result.data?.created !== "boolean") {
     return NextResponse.json({ error: "malformed_response" }, { status: 502 });
   }
 
   // `created` distinguishes a new source from the same folder submitted twice.
   // Passed through rather than flattened: "added" and "you already had this
   // one" are different sentences, and only the caller can say them.
-  return NextResponse.json({ ...result.data, sourceId, created: result.data?.created === true });
+  return NextResponse.json({ ...result.data, sourceId, created: result.data.created });
 }
