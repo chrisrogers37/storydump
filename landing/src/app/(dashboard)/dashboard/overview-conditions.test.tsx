@@ -501,6 +501,8 @@ describe("a converted workspace's overview (protocol 2)", () => {
     scheduledOwner();
     const html = await rendered();
     expect(html).toContain("Next step for Example studio");
+    expect(html).toContain("Daily average unavailable");
+    expect(html).not.toContain("No posting window yet");
     expect(html).toContain("1 possible match from past posts.");
     expect(html).toContain("No files verified yet.");
     expect(html).toContain("Past-post coverage is partial.");

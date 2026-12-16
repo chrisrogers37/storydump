@@ -43,7 +43,7 @@ export function AnalyticsCards({ summary }: { summary: SummaryView }) {
       value: summary.posted,
       detail:
         summary.avg_per_day === null
-          ? "No posting window yet"
+          ? "Daily average unavailable"
           : `${summary.avg_per_day.toFixed(1)}/day avg`,
     },
     {
