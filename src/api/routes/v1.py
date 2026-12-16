@@ -724,7 +724,7 @@ async def list_media(
 
 
 LIBRARY_READ_SECONDS = 1.0
-# P1b should submit stored labels verbatim. Labels beyond this query budget
+# Clients should submit stored labels verbatim. Labels beyond this query budget
 # remain visible and browsable without an exact category filter.
 _LIBRARY_CATEGORY_MAX = 4096
 _LIBRARY_CURSOR_ERROR = "invalid_library_cursor"
