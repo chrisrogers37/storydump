@@ -43,6 +43,7 @@ export function MixDepartureGuard({ dirty, busy, scopeHeld, discard, children }:
 }) {
   const [departure, setDeparture] = useState<Departure | null>(null);
   const [withdrawn, setWithdrawn] = useState(false);
+  if (withdrawn && !dirty) setWithdrawn(false);
   const portal = useContext(PortalScope);
   const held = scopeHeld || portal?.held === true;
   const canKeep = departure?.keep && !held;

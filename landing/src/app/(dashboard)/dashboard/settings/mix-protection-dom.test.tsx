@@ -1108,6 +1108,9 @@ describe("scope and deliberate departure", () => {
     expect(request).not.toHaveBeenCalled();
     expect(field("Event photos")?.value).toBe("60.");
     expect(visibleStatus()).toContain("Your edits are still here");
+    await click(button("Cancel"));
+    await click(button("Edit percentages"));
+    expect(visibleStatus()).not.toContain("Your edits are still here");
   });
 
   it.each(["Sign out", "Sign out of all devices"])("guards %s before the sign-out POST", async (label) => {
