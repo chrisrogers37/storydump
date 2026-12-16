@@ -1,7 +1,8 @@
 /** Reading the setup journey requires neither a session nor a provider call. */
 import { readFileSync } from "node:fs"
 import { renderToStaticMarkup } from "react-dom/server"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+import { Sidebar } from "@/components/dashboard/sidebar"
 import Setup, { metadata as setupMetadata } from "@/app/(marketing)/setup/page"
 import Instagram from "@/app/(marketing)/setup/instagram/page"
 import Drive from "@/app/(marketing)/setup/media-organize/page"
@@ -11,6 +12,11 @@ import UseCase, { generateMetadata } from "@/app/(marketing)/use-cases/[slug]/pa
 import { setupSections } from "@/components/setup/setup-nav"
 import sitemap from "@/app/sitemap"
 import { pathForUseCase, useCases } from "@/lib/use-cases"
+
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  usePathname: () => "/dashboard/media",
+}))
 
 const text = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")
 
@@ -72,9 +78,11 @@ describe("reading the web setup journey", () => {
     expect(userGuide).toContain("Telegram review cards are optional")
     expectMemberPath(userGuide)
     expectConsentOrder(userGuide)
-    expect(userGuide).toContain("**Library**")
+    const label = "Media library"
+    expect(text(renderToStaticMarkup(<Sidebar />))).toContain(label)
+    expect(userGuide).toContain(`**${label}**`)
     expect(userGuide.replace(/\s+/g, " ")).toContain("**Post to Instagram for me**")
-    expect(guide.split("## Troubleshooting")[1]).toContain("**Library**")
+    expect(guide.split("## Troubleshooting")[1]).toContain(`**${label}**`)
     expect(guide).not.toContain("Media Library")
   })
   it("keeps the README's two connection explanations in the same order", () => {
