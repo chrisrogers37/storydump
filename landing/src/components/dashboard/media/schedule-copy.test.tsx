@@ -59,6 +59,7 @@ it("distinguishes a saved series and acknowledges Queue without Telegram", () =>
   expect(markup).toContain("Series saved");
   expect(markup).toContain("First occurrence March 9 at 18:00");
   expect(markup).toContain("Web Queue is available without a chat");
+  expect(markup).toContain('href="/dashboard/settings?tab=connections#telegram"');
   expect(markup).not.toContain("nothing is asked until");
 });
 it("keeps scheduling controls out of an unresolved account read", () => {

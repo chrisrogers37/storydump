@@ -18,7 +18,7 @@ type Issue =
   | { kind: "return_retry"; attempt: Prompt }
   | { kind: "workspace" };
 
-export const CHECK_CONNECTION_ACCOUNTS_COPY = "Check Accounts in the workspace where you started.";
+export const CHECK_CONNECTION_ACCOUNTS_COPY = "Check Instagram accounts under Settings › Connections in the workspace where you started.";
 const MODE_CHANGED = "Publishing settings changed. Review the current settings before continuing.";
 
 export function useAccountConnection(workspaceId: string) {
@@ -159,7 +159,7 @@ export function useAccountConnection(workspaceId: string) {
       setChoice(null);
       setIssue({
         kind: "retry", label: "Retry choices", target: asked.target, prior: asked,
-        message: "We paused to check workspace access. Review your connection choices again.",
+        message: "Connection paused. Review your connection choices again.",
       });
       return;
     }

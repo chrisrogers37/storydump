@@ -18,7 +18,7 @@ import { SourceMixCard } from "./source-mix-card";
 import { VisitedSettingsPanel, SettingsTabs, SettingsTabSelection } from "./settings-tabs";
 import { TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => null, useRouter: () => ({ refresh: vi.fn() }) }));
 
 const WS = "workspace-example";
 const RETURN_URL = "https://api.instagram.com/oauth/authorize?state=synthetic";
@@ -470,7 +470,7 @@ describe("scope and interruption", () => {
     await press("Continue to Instagram");
     await press("Retry status");
     expect(dialog()).toBeNull();
-    expect(document.body.textContent).toContain("Check Accounts in the workspace where you started");
+    expect(document.body.textContent).toContain("Check Instagram accounts under Settings › Connections in the workspace where you started");
     expect(host.textContent).not.toContain("Connect Instagram");
     expect(methods()).toEqual(["GET", "GET", "POST", "GET", "GET"]);
     expect(assign).not.toHaveBeenCalled();
@@ -689,7 +689,7 @@ it("keeps an in-flight return check and Retry status across Settings tabs withou
   await switchTab("Accounts");
   expect(host.textContent).not.toContain("Connect Instagram");
   await press("Retry status");
-  expect(host.textContent).toContain("Check Accounts in the workspace where you started");
+  expect(host.textContent).toContain("Check Instagram accounts under Settings › Connections in the workspace where you started");
   expect(host.textContent).not.toContain("Connect Instagram");
   expect(methods()).toEqual(["GET", "GET", "POST", "GET", "GET"]);
   expect(assign).toHaveBeenCalledExactlyOnceWith(RETURN_URL);

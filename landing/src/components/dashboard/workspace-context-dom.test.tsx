@@ -83,6 +83,25 @@ it("keeps Account open when WebKit blurs a summary before an inside click", asyn
 });
 
 describe("restoring the dashboard", () => {
+  it("withdraws all-device sign-out while checking a changed account", async () => {
+    const pending = Promise.withResolvers<Response>();
+    fetchSession.mockReturnValueOnce(pending.promise);
+    await render();
+    const menu = host.querySelector<HTMLDetailsElement>("header details")!;
+    menu.open = true;
+    menu.querySelector("details")!.open = true;
+    expect(menu.textContent).toContain("Sign out of all devices");
+    await act(async () => { focus(); });
+    expect(menu.textContent).not.toContain("Sign out of all devices");
+    await act(async () => pending.resolve(Response.json({ user: {
+      userId: "different", activeWorkspaceId: scope.workspaceId,
+      workspaces: [{ id: scope.workspaceId, name: scope.name, role: scope.role, state: scope.state }],
+    } })));
+    expect(host.textContent).toContain("Your workspace or role changed");
+    expect(menu.textContent).not.toContain("Sign out of all devices");
+    expect(menu.textContent).toContain("Sign out");
+  });
+
   it.each([
     ["focus", focus],
     ["visibility", () => document.dispatchEvent(new Event("visibilitychange"))],

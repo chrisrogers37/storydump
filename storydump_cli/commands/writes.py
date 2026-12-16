@@ -64,8 +64,7 @@ from storydump_cli.commands.reads import WORKSPACES_FIX, unwrap, workspace_targe
 from storydump_cli.output import Failure, emit
 
 SOURCES_FIX = (
-    "the connected folders are under Settings › Connections;"
-    " storydump story <story> shows a story's source"
+    "check the source id or use Sync Now under Settings › Connections › Google Drive"
 )
 
 #: verb → the command port's command.
@@ -497,8 +496,8 @@ resume = _workspace_verb(
 def sync(
     ctx: click.Context, workspace: str, idempotency_key: Optional[str], source: str
 ) -> None:
-    """Queue a sync of one connected media source (its id from the web's
-    Integrations tab, or `storydump story <id>`'s source).
+    """Queue a sync by source id. For a Drive folder without its id, use
+    Sync Now under Settings › Connections › Google Drive on the web.
 
     \b
     Example:

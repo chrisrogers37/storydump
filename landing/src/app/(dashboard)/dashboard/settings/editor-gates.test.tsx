@@ -26,7 +26,7 @@ vi.mock("@/lib/page-guards", () => ({ requireWorkspacePage: env.guard }));
 vi.mock("@/lib/workspaces", () => ({ workspaceFetch: env.workspaceFetch }));
 vi.mock("@/lib/target-api", () => ({ targetFetch: async () => ({ ok: true, data: { tokens: [] } }) }));
 vi.mock("@/lib/session", () => ({ isUuid: () => false, getSessionToken: async () => null }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: env.refresh }) }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => null, useRouter: () => ({ refresh: env.refresh }) }));
 vi.mock("react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react")>()),
   useContext: () => env.editor,

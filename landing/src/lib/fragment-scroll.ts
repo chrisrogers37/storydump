@@ -1,5 +1,6 @@
 /** Stable Settings fragments, including the one used by existing external links. */
 export const POSTING_MIX_ID = "posting-mix";
+export const TELEGRAM_ID = "telegram";
 export const APPROVALS_ID = "approvals";
 export const POSTING_MIX_HREF = `/dashboard/settings?tab=general#${POSTING_MIX_ID}`;
 

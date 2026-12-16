@@ -795,7 +795,7 @@ export default function PrivacyPolicy() {
             then drops out of our
             database backups as they roll forward. In the
             dashboard, a workspace owner can delete a workspace under Settings ›
-            General, and it is permanently deleted 30 days later. You can
+            Workspace, and it is permanently deleted 30 days later. You can
             unlink Telegram under Settings › Connections at any time.
           </p>
         </section>

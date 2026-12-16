@@ -23,7 +23,7 @@ vi.mock("@/lib/target-api", () => ({ targetFetch: async () => ({ ok: true, data:
 vi.mock("@/lib/session", async (actual) => ({
   ...(await actual<typeof import("@/lib/session")>()), getSessionToken: async () => null,
 }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh, push, replace }), usePathname: () => "/dashboard/settings" }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => null, useRouter: () => ({ refresh, push, replace }), usePathname: () => "/dashboard/settings" }));
 vi.mock("@/lib/workspace-context-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/workspace-context-client")>()),
   watchWorkspaceSession: (callback: typeof watcher.current) => {
@@ -139,7 +139,7 @@ async function draw(mix: unknown, { scope = A, failed, plain = false, fromAddres
       {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
       <a id="callback" href="/dashboard/settings?tab=general#posting-mix">Open current mix</a>
       <NavDrawer />
-      <DashboardHeader user={null} />
+      <DashboardHeader user={{ displayName: "Example", isOps: false }} />
       <MobileNavigation />
       {page}
     </WorkspaceContextBoundary>,
@@ -1095,8 +1095,11 @@ describe("scope and deliberate departure", () => {
     expect(request).not.toHaveBeenCalled();
     await click(button("Stay"));
     expect(field("Event photos")?.value).toBe("60.");
+    await vi.waitFor(() => expect(document.activeElement).toBe(button(label)));
+    expect(button(label).closest("details:not([open])")).toBeNull();
     await click(button(label));
     await click(button("Discard and continue"));
+    expect(button("Couldn't sign out. Try again").closest("details:not([open])")).toBeNull();
     expect(request).toHaveBeenCalledExactlyOnceWith(
       label === "Sign out" ? "/api/auth/logout" : "/api/auth/logout?everywhere=1",
       { method: "POST" },

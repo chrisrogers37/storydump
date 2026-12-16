@@ -259,7 +259,8 @@ def test_sync_of_an_unknown_source_says_source_not_story(tmp_path):
     assert result.exit_code == EXIT_NOT_FOUND, result.output
     assert "media source" in result.stderr
     assert "story" not in result.stderr.split("fix:")[0]
-    assert "Settings › Connections" in result.stderr
+    assert "Settings › Connections › Google Drive" in result.stderr
+    assert "Sync Now" in result.stderr
 
 
 def test_a_settled_story_answers_with_its_state(tmp_path):
@@ -459,6 +460,7 @@ def test_a_refusal_prints_the_reason_sentence_and_the_fixing_verb_exit_2(tmp_pat
     result = run(write_runtime(tmp_path, api), "approve", INTENT, "--workspace", WS)
     assert result.exit_code == EXIT_REFUSED, result.output
     assert REASON_SENTENCES["manual_mode"] in result.stderr
+    assert "Posted myself" in result.stderr and "Settings › Publishing" in result.stderr
     assert "the adapter's own words" not in result.stderr
     assert "fix:" in result.stderr
 

@@ -77,6 +77,10 @@ export function MixDepartureGuard({ dirty, busy, scopeHeld, discard, children }:
 
   function close(leave?: "discard" | "keep") {
     if (!departure || (leave === "discard" && busy) || (leave === "keep" && !canKeep)) return;
+    // Focusing the dialog dismisses Account. Reveal its action again for
+    // focus restoration or the result of a sign-out that fails.
+    const menu = departure.trigger?.closest<HTMLDetailsElement>("details:not([open])");
+    if (menu) menu.open = true;
     restore.current = leave ? departure.focusOnContinue ?? null : () => departure.trigger;
     setDeparture(null);
     if (leave === "discard") discard();

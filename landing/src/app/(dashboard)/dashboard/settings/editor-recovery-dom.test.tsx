@@ -17,7 +17,7 @@ vi.mock("@/lib/target-api", () => ({ targetFetch: async () => ({ ok: true, data:
 vi.mock("@/lib/session", async (actual) => ({
   ...(await actual<typeof import("@/lib/session")>()), getSessionToken: async () => null,
 }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => null, useRouter: () => ({ refresh }) }));
 
 const SCOPE: WorkspaceContext = { userId: "person", workspaceId: "workspace", name: "Example", role: "admin", state: "active" };
 const RESULT_ID = "77777777-7777-4777-8777-777777777777";
@@ -148,6 +148,54 @@ async function chooseTab(label: string) {
 }
 
 describe("Settings editors on the real tabs", () => {
+  it("restores a saved section URL when Back remounts a cached Settings page", async () => {
+    window.history.replaceState(null, "", "/dashboard/settings?tab=team");
+    try {
+      await draw();
+      expect(container.querySelector('[role="tab"][aria-selected=true]')?.textContent).toBe("Team");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it.each(["preview", "start"])("invalidates delayed Instagram %s on Back out of Connections", async (stage) => {
+    const pending = Promise.withResolvers<Response>();
+    const preview = () => Response.json({
+      past_posts_available: false, account_id: null, entry: "add", history: {},
+      connection_status: { workspace_id: SCOPE.workspaceId, api_publishing_enabled: true, dry_run_mode: false, accounts: [] },
+    });
+    const real = window;
+    vi.stubGlobal("window", Object.create(real, { location: { value: {
+      get hash() { return real.location.hash; }, get href() { return real.location.href; }, get pathname() { return real.location.pathname; }, assign,
+    } } }));
+    window.history.replaceState(null, "", "/dashboard/settings");
+    try {
+      command.mockResolvedValueOnce(preview());
+      if (stage === "start") command.mockResolvedValueOnce(preview());
+      command.mockReturnValueOnce(pending.promise);
+      await draw();
+      await chooseTab("Connections");
+      await click(button("Connect Instagram"));
+      await click(button("Continue to Instagram", document));
+      const count = stage === "start" ? 3 : 2;
+      expect(command).toHaveBeenCalledTimes(count);
+      await act(async () => {
+        window.history.replaceState(null, "", "/dashboard/settings");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+      expect(field("posts-per-day").closest("[hidden]")).toBeNull();
+      await act(async () => pending.resolve(stage === "start"
+        ? Response.json({ authorizationUrl: "https://api.instagram.com/oauth/authorize?state=synthetic" })
+        : preview()));
+      expect(command).toHaveBeenCalledTimes(count);
+      expect(assign).not.toHaveBeenCalled();
+      await chooseTab("Connections");
+      expect(button(stage === "start" ? "Retry status" : "Retry choices").disabled).toBe(false);
+    } finally {
+      real.history.replaceState(null, "", "/");
+    }
+  });
+
   it.each([
     ["general", "Publishing", "Posting schedule"],
     ["accounts", "Connections", "Instagram accounts"],

@@ -1,6 +1,7 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode, type RefCallback } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode, type RefCallback } from "react";
+import { useSearchParams } from "next/navigation";
 import { PortalScope } from "@/components/ui/portal-scope";
 import { Building2, Cable, KeyRound, Send, UsersRound, type LucideIcon } from "lucide-react";
 import { SETTINGS_SECTIONS, settingsSection, type SettingsSection } from "@/lib/settings-sections";
@@ -35,16 +36,20 @@ export function SettingsTabSelection({ initialTab, children }: { initialTab: str
     if (url.href !== window.location.href) window.history.pushState(null, "", url);
   }
 
-  useEffect(() => {
+  // Next can restore a cached page after popstate or reuse this one when
+  // the primary Settings link clears the query. Read the actual address.
+  const search = useSearchParams()?.toString();
+  useLayoutEffect(() => {
     function restore() {
       const url = settingsUrl();
       if (!url) return;
       const tabs = url.searchParams.getAll("tab");
       setTab(settingsSection(tabs.length === 1 ? tabs[0] : null));
     }
+    restore();
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, []);
+  }, [search]);
 
   const [scheduleRequest, requestSchedule] = useState(0);
   const handledRequest = useRef(0);

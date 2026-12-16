@@ -42,7 +42,7 @@ export function DashboardHeader({ user, workspace }: {
                 {Array.from(workspace.name.trim())[0]?.toUpperCase()}
               </span>
               <span className="min-w-0">
-                <span className="line-clamp-2 wrap-anywhere leading-tight">{workspace.name}</span>
+                <span className="block wrap-anywhere leading-tight">{workspace.name}</span>
                 <span className="block text-xs font-normal text-muted-foreground">{workspaceRoleLabels[workspace.role]}</span>
               </span>
               <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -69,7 +69,7 @@ export function DashboardHeader({ user, workspace }: {
         <div className="absolute right-0 z-20 mt-2 flex max-h-[75dvh] w-72 max-w-[90vw] flex-col gap-4 overflow-y-auto rounded-xl border bg-card p-4 text-sm shadow-md">
           {user && <span className="wrap-anywhere text-muted-foreground">{user.displayName || user.email}</span>}
           {user?.isOps && <Link href="/ops" className="font-medium hover:underline">Operator area</Link>}
-          <SignInSessions />
+          {user && <SignInSessions />}
           <SignOutButton className="text-left text-muted-foreground hover:text-foreground" />
         </div>
       </details>

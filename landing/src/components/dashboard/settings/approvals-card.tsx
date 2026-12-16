@@ -262,7 +262,9 @@ export function ApprovalsCard({
           </p>
           {folders.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No folder is connected yet. Connect one under Connections.
+              No folder is connected yet. {editable
+                ? "Connect one under Settings › Connections."
+                : "Ask an owner or admin to connect one."}
             </p>
           ) : (
             <ul className="divide-y">

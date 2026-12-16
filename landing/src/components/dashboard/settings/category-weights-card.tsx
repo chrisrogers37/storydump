@@ -63,8 +63,9 @@ export function CategoryWeightsCard({ data, editable }: {
             onDiscard={owner.discard} disabled={!editable || owner.busy} />
         ) : rows.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            No folders connected yet. Connect a Google Drive folder under
-            Integrations; it appears here right away.
+            No folders connected yet. {editable
+              ? "Connect a Google Drive folder under Settings › Connections."
+              : "Ask an owner or admin to connect a Google Drive folder."}
           </p>
         ) : (
           <>

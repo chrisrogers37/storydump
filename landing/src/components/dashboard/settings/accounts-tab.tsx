@@ -36,7 +36,7 @@ import { CHECK_CONNECTION_ACCOUNTS_COPY, useAccountConnection } from "./use-acco
 
 const AccountConnectionContext = createContext<ReturnType<typeof useAccountConnection> | null>(null);
 
-/** Radix unmounts inactive panels. Keep pending grants and return checks at Settings scope. */
+/** Keep recovery mounted inside Connections so leaving the panel pauses handoffs. */
 export function AccountConnectionScope({ workspaceId, children }: {
   workspaceId: string;
   children: ReactNode;

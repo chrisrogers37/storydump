@@ -251,138 +251,138 @@ export default async function SettingsPage({
       fromReceipt={provider.kind === "result"}
       fallback={fallback}
     >
-      {/* Keep recovery across tab changes, inside the hold for unavailable reads. */}
-      <AccountConnectionScope key={JSON.stringify([session.userId, workspaceId])} workspaceId={workspaceId}>
-        <SettingsTabSelection initialTab={settingsSection(initialTab)}>
-          <SettingsHeader />
-          {ready && !connectionResult && (
-            <ScrollToHash target={initialTab === "accounts" ? PROVIDER_SETTINGS.instagram.id
-              : initialTab === "integrations" ? PROVIDER_SETTINGS.drive.id : undefined} />
-          )}
+      <SettingsTabSelection initialTab={settingsSection(initialTab)}>
+        <SettingsHeader />
+        {ready && !connectionResult && (
+          <ScrollToHash target={initialTab === "accounts" ? PROVIDER_SETTINGS.instagram.id
+            : initialTab === "integrations" ? PROVIDER_SETTINGS.drive.id : undefined} />
+        )}
 
-          {ready && connectionResult && (
-            <section aria-labelledby="instagram-connection-result" className="space-y-2">
-              <h2 id="instagram-connection-result" tabIndex={-1} className="scroll-mt-6 font-semibold">Instagram connection result</h2>
-              <ScrollToHash target="instagram-connection-result" />
-              <ConnectionResultBanner result={connectionResult} workspaceId={workspaceId} />
-            </section>
-          )}
+        {ready && connectionResult && (
+          <section aria-labelledby="instagram-connection-result" className="space-y-2">
+            <h2 id="instagram-connection-result" tabIndex={-1} className="scroll-mt-6 font-semibold">Instagram connection result</h2>
+            <ScrollToHash target="instagram-connection-result" />
+            <ConnectionResultBanner result={connectionResult} workspaceId={workspaceId} />
+          </section>
+        )}
 
-          <SettingsTabs>
-            <SettingsNavigation />
+        <SettingsTabs>
+          <SettingsNavigation />
 
-            <VisitedSettingsPanel value="general">
-              <GeneralTab
-                settings={settings}
-                accounts={ready ? accounts ?? [] : []}
-                workspaceId={workspaceId}
-                workspaceState={config?.state ?? context.state}
-                isOwner={isOwner && ready}
-                isAdmin={isAdmin && ready}
-                categoryMix={
-                  <section aria-labelledby={POSTING_MIX_ID} className="rounded-2xl border bg-card pt-4 sm:pt-6 [&>[data-slot=card]]:border-0">
-                    <h2 id={ready ? POSTING_MIX_ID : undefined} tabIndex={-1}
-                      className="page-title flex scroll-mt-6 items-center gap-2 px-4 text-lg sm:px-6 sm:text-xl">
-                      <Blend className="size-5" aria-hidden />Posting mix
-                    </h2>
-                    {mixProtocol === 2 ? (
-                      // A conflict refresh updates the current read without remounting the draft.
-                      <SourceMixCard
-                        workspaceId={workspaceId}
-                        data={ready ? sourceMix : null}
-                        editable={isAdmin && ready}
-                      />
-                    ) : (
-                      <CategoryWeightsCard
-                        workspaceId={workspaceId}
-                        data={ready ? legacyMix : null}
-                        editable={isAdmin && ready}
-                      />
-                    )}
-                  </section>
-                }
-                approvals={
-                  <ApprovalsCard
-                    anchor={ready}
-                    // Not keyed on the positions, as the mix card is on its rows:
-                    // a remount after each choice would take the focus off the
-                    // control just used. The card takes the re-read in place.
-                    workspaceId={workspaceId}
-                    position={settings.approval_mode}
-                    sources={sources ?? []}
-                    apiPublishing={settings.enable_instagram_api}
-                    // Positions are an admin's, held for a member like the
-                    // mix card's weights.
-                    editable={isAdmin && ready}
-                  />
-                }
-              />
-            </VisitedSettingsPanel>
+          <VisitedSettingsPanel value="general">
+            <GeneralTab
+              settings={settings}
+              accounts={ready ? accounts ?? [] : []}
+              workspaceId={workspaceId}
+              workspaceState={config?.state ?? context.state}
+              isOwner={isOwner && ready}
+              isAdmin={isAdmin && ready}
+              categoryMix={
+                <section aria-labelledby={POSTING_MIX_ID} className="rounded-2xl border bg-card pt-4 sm:pt-6 [&>[data-slot=card]]:border-0">
+                  <h2 id={ready ? POSTING_MIX_ID : undefined} tabIndex={-1}
+                    className="page-title flex scroll-mt-6 items-center gap-2 px-4 text-lg sm:px-6 sm:text-xl">
+                    <Blend className="size-5" aria-hidden />Posting mix
+                  </h2>
+                  {mixProtocol === 2 ? (
+                    // A conflict refresh updates the current read without remounting the draft.
+                    <SourceMixCard
+                      workspaceId={workspaceId}
+                      data={ready ? sourceMix : null}
+                      editable={isAdmin && ready}
+                    />
+                  ) : (
+                    <CategoryWeightsCard
+                      workspaceId={workspaceId}
+                      data={ready ? legacyMix : null}
+                      editable={isAdmin && ready}
+                    />
+                  )}
+                </section>
+              }
+              approvals={
+                <ApprovalsCard
+                  anchor={ready}
+                  // Not keyed on the positions, as the mix card is on its rows:
+                  // a remount after each choice would take the focus off the
+                  // control just used. The card takes the re-read in place.
+                  workspaceId={workspaceId}
+                  position={settings.approval_mode}
+                  sources={sources ?? []}
+                  apiPublishing={settings.enable_instagram_api}
+                  // Positions are an admin's, held for a member like the
+                  // mix card's weights.
+                  editable={isAdmin && ready}
+                />
+              }
+            />
+          </VisitedSettingsPanel>
 
-            <VisitedSettingsPanel value="connections">
-              <AccountsTab key={workspaceId} accounts={accounts ?? []} workspaceId={workspaceId} isAdmin={isAdmin && ready} />
-              <IntegrationsTab
-                settings={settings}
-                sources={sources ?? []}
-                drive={drive}
-                mix={sourceMix}
-                mixEstablished={sourceMix !== null || legacyMix !== null}
-                canSync={ready && hasMembership}
-                bindings={bindings}
-                workspaceId={workspaceId}
-                telegramLinked={session.telegramLinked}
-                telegramDisplayName={session.telegramDisplayName}
-                isAdmin={isAdmin && ready}
-              />
-            </VisitedSettingsPanel>
+          <VisitedSettingsPanel value="connections">
+            {/* Keep recovery mounted, but invalidate a pending handoff on leaving this panel. */}
+            <AccountConnectionScope key={JSON.stringify([session.userId, workspaceId])} workspaceId={workspaceId}>
+              <AccountsTab accounts={accounts ?? []} workspaceId={workspaceId} isAdmin={isAdmin && ready} />
+            </AccountConnectionScope>
+            <IntegrationsTab
+              settings={settings}
+              sources={sources ?? []}
+              drive={drive}
+              mix={sourceMix}
+              mixEstablished={sourceMix !== null || legacyMix !== null}
+              canSync={ready && hasMembership}
+              bindings={bindings}
+              workspaceId={workspaceId}
+              telegramLinked={session.telegramLinked}
+              telegramDisplayName={session.telegramDisplayName}
+              isAdmin={isAdmin && ready}
+            />
+          </VisitedSettingsPanel>
 
-            <VisitedSettingsPanel value="team">
-              <MembersCard
-                workspaceId={workspaceId}
-                members={members}
-                currentUserId={session.userId}
-                canRemove={isAdmin && ready}
-                telegramGroupLinked={hasActiveTelegramGroup(bindings)}
-              >
-                {isAdmin && (
-                  <InviteMember
-                    workspaceId={workspaceId}
-                    invitations={invitations}
-                    tz={config?.tz ?? "UTC"}
-                  />
-                )}
-              </MembersCard>
-            </VisitedSettingsPanel>
+          <VisitedSettingsPanel value="team">
+            <MembersCard
+              workspaceId={workspaceId}
+              members={members}
+              currentUserId={session.userId}
+              canRemove={isAdmin && ready}
+              telegramGroupLinked={hasActiveTelegramGroup(bindings)}
+            >
+              {isAdmin && (
+                <InviteMember
+                  workspaceId={workspaceId}
+                  invitations={invitations}
+                  tz={config?.tz ?? "UTC"}
+                />
+              )}
+            </MembersCard>
+          </VisitedSettingsPanel>
 
-            <VisitedSettingsPanel value="workspace">
-              <WorkspaceSettings
-                workspaceId={workspaceId}
-                workspaceName={workspaceName}
-                workspaceState={config?.state ?? context.state}
-                restorableUntil={config?.restorable_until ?? null}
-                isOwner={isOwner && ready}
-                isAdmin={isAdmin && ready}
-              />
-            </VisitedSettingsPanel>
+          <VisitedSettingsPanel value="workspace">
+            <WorkspaceSettings
+              workspaceId={workspaceId}
+              workspaceName={workspaceName}
+              workspaceState={config?.state ?? context.state}
+              restorableUntil={config?.restorable_until ?? null}
+              isOwner={isOwner && ready}
+              isAdmin={isAdmin && ready}
+            />
+          </VisitedSettingsPanel>
 
-            {/*
-              API tokens: the first step of the
-              first-time clock. Every write on this tab is REST at the proxy —
-              a token is a resource, not a command — and every read above is
-              non-critical, so the tab stands when a list could not be loaded
-              and says so on the card.
-            */}
-            <TabsContent value="tokens">
-              <ApiTokensTab
-                personalTokens={personalTokens}
-                serviceTokens={serviceTokens}
-                workspaceId={workspaceId}
-                isAdmin={isAdmin && ready}
-              />
-            </TabsContent>
-          </SettingsTabs>
-        </SettingsTabSelection>
-      </AccountConnectionScope>
+          {/*
+            API tokens: the first step of the
+            first-time clock. Every write on this tab is REST at the proxy —
+            a token is a resource, not a command — and every read above is
+            non-critical, so the tab stands when a list could not be loaded
+            and says so on the card.
+          */}
+          <TabsContent value="tokens">
+            <ApiTokensTab
+              personalTokens={personalTokens}
+              serviceTokens={serviceTokens}
+              workspaceId={workspaceId}
+              isAdmin={isAdmin && ready}
+            />
+          </TabsContent>
+        </SettingsTabs>
+      </SettingsTabSelection>
     </SettingsEditorReads>,
     ready ? config : undefined,
   );

@@ -2,7 +2,7 @@
 
 import { useContext, useEffect, useRef } from "react";
 import { PortalScope } from "@/components/ui/portal-scope";
-import { APPROVALS_ID, focusSettingsHeading, fragmentTarget, POSTING_MIX_ID } from "@/lib/fragment-scroll";
+import { APPROVALS_ID, focusSettingsHeading, fragmentTarget, POSTING_MIX_ID, TELEGRAM_ID } from "@/lib/fragment-scroll";
 
 /** Handles the Settings landmarks on arrival and hash-only Back/Forward. */
 export function ScrollToHash({ target }: { target?: string }) {
@@ -17,7 +17,7 @@ export function ScrollToHash({ target }: { target?: string }) {
     if (target) return;
     const focusHash = () => {
       const id = fragmentTarget(window.location.hash);
-      if (id === POSTING_MIX_ID || id === APPROVALS_ID) focusSettingsHeading(id, document);
+      if (id === POSTING_MIX_ID || id === APPROVALS_ID || id === TELEGRAM_ID) focusSettingsHeading(id, document);
     };
 
     focusHash();
