@@ -11,7 +11,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactElement, ReactNode } from "react";
+import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const { workspaceFetch, viewer } = vi.hoisted(() => ({
@@ -36,7 +36,6 @@ import { RunwayCard } from "@/components/dashboard/runway-card";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
 import type { Condition, SetupStep } from "@/lib/conditions";
 import type { FolderMix, SourceShares } from "@/lib/dashboard-payloads";
-import type { ReadinessView } from "@/lib/readiness";
 import type { RunwayRow } from "@/lib/runway";
 
 /** Depth-first walk of a returned tree, children flattened. */
@@ -378,7 +377,7 @@ describe("a converted workspace's overview (protocol 2)", () => {
 
   const panelOf = async () => {
     const panel = [...walk(await DashboardPage())].find((el) => el.type === ConditionsPanel);
-    return panel!.props as { setupStep: SetupStep | null; readiness: ReadinessView | null };
+    return panel!.props as ComponentProps<typeof ConditionsPanel>;
   };
 
   it("guides setup by the server's readiness, with no Drive step", async () => {
@@ -486,6 +485,17 @@ describe("a converted workspace's overview (protocol 2)", () => {
   }
 
   const CHECK = "Next scheduled check is Wednesday, Dec 16 at 9:00 AM EST. A check may find nothing to review.";
+
+  it("routes the owner to the matching workspace controls", async () => {
+    scheduledOwner({ destinations: { state: "needs_connection", remedy: "connect", candidates: 0 } });
+    const { nextCheck } = await panelOf();
+    expect(nextCheck?.workspaceId).toBe("ws-1");
+    expect(nextCheck?.actions).toEqual(expect.arrayContaining([
+      { label: "Open Queue", href: "/dashboard/queue" },
+      { label: "Check schedule", href: "/dashboard/settings?tab=general" },
+      { label: "Connect @example_handle", href: "/dashboard/settings?tab=accounts" },
+    ]));
+  });
 
   it("shows possible and verified supply once, with a conditional local check", async () => {
     scheduledOwner();
