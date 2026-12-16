@@ -189,3 +189,27 @@ describe("deriveSettings keeps the unsourced fields unsourced", () => {
     expect(deriveSettings(CONFIG, [], STATS).media_count).toBe(12);
   });
 });
+
+
+it("does not turn malformed or absent workspace settings into actionable values", () => {
+  const malformed = {
+    ...CONFIG, is_paused: "false", dry_run_mode: 0, api_publishing_enabled: undefined,
+  } as unknown as WorkspaceConfig;
+  const read = deriveSettings(malformed, [], STATS);
+  expect([read.is_paused, read.dry_run_mode, read.enable_instagram_api]).toEqual([null, null, null]);
+});
+
+it("distinguishes confirmed Off, inherited cadence, unknown defaults and a confirmed empty pool", () => {
+  const view = deriveSettings({
+    ...CONFIG,
+    api_publishing_enabled: false,
+    repost_ttl_days: null,
+    defaults: { repost_ttl_days: 8, skip_ttl_days: Number.NaN },
+  }, [], { media_by_state: {} });
+  expect(view.enable_instagram_api).toBe(false);
+  expect(view.repost_ttl_days).toBeNull();
+  expect(view.defaults.repost_ttl_days).toBe(8);
+  expect(view.defaults.skip_ttl_days).toBeUndefined();
+  expect(view.media_count).toBe(0);
+  expect(deriveSettings(null, [], null).media_count).toBeNull();
+});

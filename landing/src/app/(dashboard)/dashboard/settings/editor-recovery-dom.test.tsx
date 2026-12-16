@@ -1,0 +1,374 @@
+// @vitest-environment jsdom
+
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WorkspaceContextBoundary } from "@/components/dashboard/workspace-context-boundary";
+import type { WorkspaceContext } from "@/lib/workspace-context";
+import SettingsPage from "./page";
+
+const { requirePage, workspaceFetch, refresh } = vi.hoisted(() => ({
+  requirePage: vi.fn(), workspaceFetch: vi.fn(), refresh: vi.fn(),
+}));
+vi.mock("@/lib/page-guards", () => ({ requireWorkspacePage: requirePage }));
+vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
+vi.mock("@/lib/target-api", () => ({ targetFetch: async () => ({ ok: true, data: { tokens: [] } }) }));
+vi.mock("@/lib/session", () => ({ isUuid: () => false, getSessionToken: async () => null }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
+
+const SCOPE: WorkspaceContext = { userId: "person", workspaceId: "workspace", name: "Example", role: "admin", state: "active" };
+const command = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
+let container: HTMLDivElement;
+let root: Root;
+let sessionLinked: boolean | null | undefined;
+let sessionRole: WorkspaceContext["role"];
+let sessionUnavailable: boolean;
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  sessionLinked = true;
+  sessionRole = "admin";
+  sessionUnavailable = false;
+  command.mockImplementation(async () => Response.json({ outcome: "executed" }));
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (url === "/api/auth/session") {
+      if (sessionUnavailable) return Response.json({ error: "session_unavailable" }, { status: 503 });
+      return Response.json({ user: {
+        userId: SCOPE.userId, activeWorkspaceId: SCOPE.workspaceId,
+        workspaces: [{ ...SCOPE, id: SCOPE.workspaceId, role: sessionRole }], telegramLinked: sessionLinked,
+      } });
+    }
+    return command(url, init);
+  });
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+async function draw({
+  name = SCOPE.name, ttl = 30, failed = false, tab, linked = true, role = SCOPE.role, drive = "none",
+  bound = false, state = SCOPE.state, restorableUntil = null,
+}: {
+  name?: string; ttl?: number; failed?: boolean; tab?: string; linked?: boolean | null; role?: WorkspaceContext["role"];
+  drive?: "none" | "empty" | "connected";
+  bound?: boolean; state?: WorkspaceContext["state"]; restorableUntil?: unknown;
+} = {}) {
+  const scope = { ...SCOPE, role, name, state };
+  requirePage.mockResolvedValue({
+    context: scope, workspaceId: scope.workspaceId,
+    session: {
+      userId: scope.userId, telegramLinked: linked, telegramDisplayName: null,
+      workspaces: [{ id: scope.workspaceId, name, role, state: scope.state }],
+    },
+  });
+  const responses: Record<string, unknown> = {
+    "": { id: scope.workspaceId, state: scope.state, restorable_until: restorableUntil,
+      posts_per_day: 3, posting_hours_start: 0, posting_hours_end: 6,
+      tz: "UTC", repost_ttl_days: ttl, skip_ttl_days: 7, api_publishing_enabled: true, approval_mode: "manual" },
+    accounts: { accounts: [] },
+    sources: { sources: drive === "connected" ? [{
+      id: "source-fixture", provider: "gdrive", state: "active", folder_ref: "folder-fixture",
+      folder_name: "Example folder", last_sync_success_at: null,
+    }] : [] },
+    stats: { media_by_state: {} },
+    drive: { drive: { status: drive === "none" ? "none" : "active", connected_at: null } },
+    bindings: { bindings: bound ? [{
+      id: "binding-fixture", channel: "telegram_group", state: "active", external_ref: "fixture",
+    }] : [] },
+    members: { members: [] },
+    "category-mix": { protocol_version: 1, rows: [] },
+    tokens: { tokens: [] },
+    invitations: { invitations: [] },
+  };
+  workspaceFetch.mockImplementation(async (path: string) =>
+    failed && path === "stats" ? { ok: false, status: 503 } : { ok: true, data: responses[path] });
+  const page = await SettingsPage({ searchParams: Promise.resolve({ tab }) });
+  await act(async () => root.render(<WorkspaceContextBoundary scope={scope}>{page}</WorkspaceContextBoundary>));
+}
+
+function field(id: string) {
+  const input = container.querySelector<HTMLInputElement>(`#${id}`);
+  if (!input) throw new Error(`No field ${id}`);
+  return input;
+}
+function button(label: string, parent: ParentNode = container) {
+  const found = Array.from(parent.querySelectorAll<HTMLButtonElement>("button"))
+    .find((el) => el.textContent?.trim() === label && !el.closest("[hidden]"));
+  if (!found) throw new Error(`No visible ${label} button`);
+  return found;
+}
+function cadence() {
+  return field("repost-ttl").parentElement!;
+}
+function visibleStatus() {
+  return Array.from(container.querySelectorAll('[role="status"]'))
+    .filter((node) => !node.closest("[hidden]"))
+    .map((node) => node.textContent?.trim());
+}
+async function enter(id: string, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(id), value);
+    field(id).dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function click(el: HTMLElement) {
+  await act(async () => el.click());
+}
+async function chooseTab(label: string) {
+  const tab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+    .find((node) => node.textContent === label)!;
+  await act(async () => tab.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  expect(tab.getAttribute("aria-selected")).toBe("true");
+}
+
+describe("Settings editors on the real tabs", () => {
+  it("shows the grace period fallback when an offboarding deadline is malformed", async () => {
+    await draw({ role: "owner", state: "offboarding", restorableUntil: 42 });
+    expect(container.textContent).toContain("You can restore it until the grace period ends.");
+    expect(button("Restore workspace")).toBeDefined();
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it("keeps name, cadence and approvals drafts and a pending refusal across a keyboard tab round trip", async () => {
+    const response = Promise.withResolvers<Response>();
+    command.mockReturnValueOnce(response.promise);
+    await draw();
+    await enter("workspace-name", "Renamed by me");
+    await enter("repost-ttl", "45");
+    await click(field("approval-position-returning"));
+    expect(field("approval-position-returning").checked).toBe(true);
+    await click(button("Save Name"));
+    await chooseTab("Accounts");
+    expect(field("workspace-name").closest('[role="tabpanel"]')?.hasAttribute("hidden")).toBe(true);
+    expect(field("workspace-name").closest("[inert]")).not.toBeNull();
+    await act(async () => response.resolve(Response.json({ error: "invalid_name" }, { status: 400 })));
+    await chooseTab("General");
+    expect(field("workspace-name").value).toBe("Renamed by me");
+    expect(field("repost-ttl").value).toBe("45");
+    expect(field("approval-position-returning").checked).toBe(true);
+    expect(button("Save Name").disabled).toBe(false);
+    expect(container.textContent).toContain("Give the workspace a name.");
+    expect(command).toHaveBeenCalledOnce();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("keeps drafts while a failed read takes over the General fragment targets", async () => {
+    function checkTargets() {
+      for (const id of ["posting-mix", "approvals"]) {
+        const targets = container.querySelectorAll("#" + id);
+        expect(targets).toHaveLength(1);
+        expect(targets[0].matches("h2[tabindex='-1']")).toBe(true);
+        expect(targets[0].closest("[hidden], [inert]")).toBeNull();
+      }
+    }
+    await draw();
+    checkTargets();
+    await enter("workspace-name", "Draft name");
+    await click(field("approval-position-returning"));
+    await draw({ failed: true });
+    checkTargets();
+    expect(field("approval-position-returning").closest("[hidden][inert]")).not.toBeNull();
+    expect(container.textContent).toContain("Approval settings are temporarily unavailable.");
+    await draw();
+    checkTargets();
+    expect(field("workspace-name").value).toBe("Draft name");
+    expect(field("approval-position-returning").checked).toBe(true);
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it("normalizes a confirmed name and removes its success as soon as another edit begins", async () => {
+    await draw();
+    await enter("workspace-name", "  New name  ");
+    await click(button("Save Name"));
+    expect(JSON.parse(String(command.mock.calls[0][1]?.body))).toMatchObject({ name: "New name" });
+    await draw({ name: "New name" });
+    expect(field("workspace-name").value).toBe("New name");
+    expect(visibleStatus()).toContain("Saved.");
+    await enter("workspace-name", "Another name");
+    expect(visibleStatus()).not.toContain("Saved.");
+    expect(field("workspace-name").value).toBe("Another name");
+  });
+
+  it("never revives a receipt after an observed saved name drifts and then returns", async () => {
+    await draw();
+    await enter("workspace-name", "First edit");
+    await click(button("Save Name"));
+    await draw({ name: "First edit" });
+    expect(visibleStatus()).toContain("Saved.");
+    await draw({ name: "Other editor" });
+    expect(visibleStatus()).not.toContain("Saved.");
+    await draw({ name: "First edit" });
+    expect(visibleStatus()).not.toContain("Saved.");
+  });
+
+  it("normalizes a confirmed numeric draft and retires its success on a new edit", async () => {
+    await draw();
+    await enter("repost-ttl", "07");
+    await click(button("Save", cadence()));
+    expect(JSON.parse(String(command.mock.calls[0][1]?.body))).toMatchObject({ settings: { repost_ttl_days: 7 } });
+    await draw({ ttl: 7 });
+    expect(field("repost-ttl").value).toBe("7");
+    expect(visibleStatus()).toContain("Saved.");
+    await enter("repost-ttl", "8");
+    expect(visibleStatus()).not.toContain("Saved.");
+  });
+
+  it.each(["acknowledged", "lost"])("keeps a %s result visible through failed reads and requires draft review on the old TTL", async (outcome) => {
+    if (outcome === "lost") command.mockRejectedValueOnce(new Error("synthetic lost response"));
+    await draw();
+    await enter("repost-ttl", "07");
+    await click(button("Save", cadence()));
+    await draw({ failed: true });
+    expect(visibleStatus()).toContain(outcome === "lost"
+      ? "We couldn’t confirm whether the change went through."
+      : "The change was accepted but the saved value isn’t confirmed yet.");
+    expect(field("repost-ttl").closest("[inert]")).not.toBeNull();
+    await draw();
+    expect(field("repost-ttl").value).toBe("07");
+    expect(visibleStatus()).toContain("Current saved value: 30. Review your draft before saving.");
+    await click(button("Save", cadence()));
+    expect(command).toHaveBeenCalledOnce();
+    await click(button("Keep my edits"));
+    expect(field("repost-ttl").value).toBe("07");
+    expect(button("Save", cadence()).disabled).toBe(false);
+    expect(command).toHaveBeenCalledOnce();
+  });
+
+  it("reviews an unchanged base after a lost TTL reply even when the page stayed available", async () => {
+    command.mockRejectedValueOnce(new Error("synthetic lost response"));
+    await draw();
+    await enter("repost-ttl", "9");
+    await click(button("Save", cadence()));
+    await draw();
+    expect(visibleStatus()).toContain("Current saved value: 30. Review your draft before saving.");
+    expect(button("Save", cadence()).disabled).toBe(true);
+    await click(button("Use saved value"));
+    expect(field("repost-ttl").value).toBe("30");
+    expect(command).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Telegram identity and group actions", () => {
+  it("withholds identity controls and group starts when the identity list is unreadable", async () => {
+    await draw({ tab: "integrations", linked: null });
+    expect(container.textContent).toContain("Telegram link status is unavailable.");
+    expect(container.textContent).not.toMatch(/Link Telegram|Unlink|Add a Telegram group|Link your Telegram account/);
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it("keeps an uncertain group removal on hold and never confirms it from a later empty list", async () => {
+    command.mockResolvedValueOnce(Response.json({ bindingId: "binding-fixture", state: "active" }));
+    await draw({ tab: "integrations", bound: true });
+    await click(button("Remove"));
+    await click(button("Remove group"));
+    expect(visibleStatus()).toContain("We couldn’t confirm whether the change went through.");
+    expect(button("Remove").disabled).toBe(true);
+    expect(button("Add a Telegram group").disabled).toBe(true);
+    await draw();
+    expect(visibleStatus()).not.toContain("Saved.");
+    expect(button("Add a Telegram group").disabled).toBe(false);
+    expect(command).toHaveBeenCalledExactlyOnceWith(
+      "/api/workspaces/workspace/bindings/binding-fixture", { method: "DELETE" },
+    );
+  });
+
+  it("holds group mint while unlink is sending, while fresh session is unavailable, and after actual unlink", async () => {
+    const response = Promise.withResolvers<Response>();
+    command.mockReturnValueOnce(response.promise);
+    await draw({ tab: "integrations" });
+    expect(button("Add a Telegram group").disabled).toBe(false);
+    await click(button("Unlink"));
+    await click(button("Unlink Telegram"));
+    expect(button("Add a Telegram group").disabled).toBe(true);
+    await click(button("Add a Telegram group"));
+    expect(command).toHaveBeenCalledOnce();
+
+    sessionUnavailable = true;
+    await act(async () => response.resolve(Response.json({ outcome: "unlinked" })));
+    expect(button("Add a Telegram group").disabled).toBe(true);
+    expect(visibleStatus()).toContain("The change was accepted but the saved value isn’t confirmed yet.");
+    expect(refresh).not.toHaveBeenCalled();
+    sessionUnavailable = false;
+    sessionLinked = undefined;
+    await click(button("Check saved value"));
+    expect(refresh).not.toHaveBeenCalled();
+    expect(button("Add a Telegram group").disabled).toBe(true);
+
+    sessionLinked = null;
+    await click(button("Check saved value"));
+    expect(refresh).not.toHaveBeenCalled();
+    await draw({ linked: null });
+    expect(visibleStatus()).toContain("The change was accepted but the saved value isn’t confirmed yet.");
+    expect(container.textContent).not.toContain("Link Telegram");
+
+    sessionLinked = false;
+    await click(button("Check saved value"));
+    expect(refresh).toHaveBeenCalledOnce();
+    await draw({ linked: null });
+    expect(visibleStatus()).toContain("The change was accepted but the saved value isn’t confirmed yet.");
+    await draw({ linked: true });
+    expect(button("Add a Telegram group").disabled).toBe(true);
+    expect(visibleStatus()).not.toContain("Telegram unlinked. Link it again here whenever you like.");
+    await draw({ linked: false });
+    expect(visibleStatus()).toContain("Telegram unlinked. Link it again here whenever you like.");
+    expect(container.textContent).not.toContain("Add a Telegram group");
+    expect(button("Link Telegram").disabled).toBe(false);
+    expect(command).toHaveBeenCalledExactlyOnceWith("/api/me/telegram", { method: "DELETE" });
+  });
+
+  it("keeps a member's personal unlink available and verifies a malformed acknowledgment as uncertain", async () => {
+    const role = "member";
+    command.mockResolvedValueOnce(Response.json({}));
+    sessionRole = role;
+    await draw({ tab: "integrations", role });
+    await click(button("Unlink"));
+    await click(button("Unlink Telegram"));
+    expect(visibleStatus()).toContain("We couldn’t confirm whether the change went through.");
+    expect(refresh).toHaveBeenCalledOnce();
+    await draw({ role });
+    expect(button("Unlink").disabled).toBe(false);
+    expect(visibleStatus()).not.toContain("Telegram unlinked. Link it again here whenever you like.");
+    expect(container.textContent).not.toContain("Add a Telegram group");
+    expect(command).toHaveBeenCalledExactlyOnceWith("/api/me/telegram", { method: "DELETE" });
+  });
+});
+
+describe("Drive writes with missing successful response bodies", () => {
+  it("holds another add until actual source data returns", async () => {
+    command.mockResolvedValueOnce(Response.json({
+      parent: "root", truncated: false, folders: [{ id: "folder-fixture", name: "Example folder" }],
+    })).mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await draw({ tab: "integrations", drive: "empty" });
+    await click(button("Add folder"));
+    await click(button("Use this folder", document.body));
+    expect(visibleStatus()).toContain("We couldn’t confirm whether the change went through.");
+    expect(container.textContent).not.toContain("Nothing was added");
+    expect(button("Add folder").disabled).toBe(true);
+    expect(command).toHaveBeenCalledTimes(2);
+    await draw({ drive: "connected" });
+    expect(button("Add folder").disabled).toBe(false);
+    expect(visibleStatus()).not.toContain("Saved.");
+    expect(command).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not claim removal from a bare 2xx and holds until a source reread", async () => {
+    command.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await draw({ tab: "integrations", drive: "connected" });
+    await click(button("Remove"));
+    expect(visibleStatus()).toContain("We couldn’t confirm whether the change went through.");
+    expect(button("Remove").disabled).toBe(true);
+    await draw({ drive: "empty" });
+    expect(container.textContent).not.toContain("Example folder");
+    expect(button("Add folder").disabled).toBe(false);
+    expect(visibleStatus()).not.toContain("Saved.");
+    expect(command).toHaveBeenCalledExactlyOnceWith(
+      "/api/workspaces/workspace/sources/source-fixture", { method: "DELETE" },
+    );
+  });
+});

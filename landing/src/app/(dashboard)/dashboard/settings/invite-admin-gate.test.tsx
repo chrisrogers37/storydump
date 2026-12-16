@@ -26,6 +26,7 @@ const { workspaceFetch, viewer } = vi.hoisted(() => ({
 vi.mock("@/lib/page-guards", () => ({
   requireWorkspacePage: async () => ({
     workspaceId: "ws-1",
+    context: { userId: "u-1", workspaceId: "ws-1", name: "WS", role: viewer.role, state: "active" },
     session: {
       userId: "u-1",
       workspaces: [{ id: "ws-1", name: "WS", role: viewer.role, state: "active" }],

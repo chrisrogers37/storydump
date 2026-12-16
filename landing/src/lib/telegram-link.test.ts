@@ -122,9 +122,9 @@ describe("telegramIdentityFrom", () => {
     expect(telegramIdentityFrom([{ provider: "telegram" }])).toEqual({ displayName: null });
   });
 
-  it("is null without a telegram identity or an unreadable list", () => {
+  it("distinguishes an absent identity from an unreadable list", () => {
     expect(telegramIdentityFrom([{ provider: "google" }])).toBeNull();
-    expect(telegramIdentityFrom(undefined)).toBeNull();
+    expect(telegramIdentityFrom(undefined)).toBeUndefined();
   });
 });
 
@@ -191,6 +191,17 @@ describe("removeTelegramGroup", () => {
     expect(await removeTelegramGroup(WS, BINDING)).toEqual({ ok: true });
     expect(captured[0].url).toBe(`/api/workspaces/${WS}/bindings/${BINDING}`);
     expect(captured[0].init.method).toBe("DELETE");
+  });
+  it.each([
+    { body: undefined, status: 204 },
+    { body: {}, status: 200 },
+    { body: { bindingId: BINDING }, status: 200 },
+    { body: { bindingId: WS, state: "revoked" }, status: 200 },
+    { body: { bindingId: BINDING, state: "active" }, status: 200 },
+    { body: { error: "malformed_response" }, status: 502 },
+  ])("requires a matching revocation from the proxy ($status, $body)", async ({ body, status }) => {
+    stubFetch(body, status);
+    expect(await removeTelegramGroup(WS, BINDING)).toEqual({ ok: false, error: "malformed_response", status });
   });
   it("carries the proxy's refusal by name", async () => {
     stubFetch({ error: "http_404" }, 404);

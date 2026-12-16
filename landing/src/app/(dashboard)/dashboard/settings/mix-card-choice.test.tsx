@@ -32,6 +32,7 @@ const { workspaceFetch, viewer, mixRead } = vi.hoisted(() => ({
 vi.mock("@/lib/page-guards", () => ({
   requireWorkspacePage: async () => ({
     workspaceId: "ws-1",
+    context: { userId: "u-1", workspaceId: "ws-1", name: "WS", role: viewer.role, state: "active" },
     session: {
       userId: "u-1",
       workspaces: [{ id: "ws-1", name: "WS", role: viewer.role, state: "active" }],
@@ -46,6 +47,7 @@ vi.mock("@/lib/session", async (importOriginal) => ({
 }));
 
 import SettingsPage from "./page";
+import { SettingsEditorReads } from "@/components/dashboard/settings/editor-read-state";
 import { CategoryWeightsCard } from "@/components/dashboard/settings/category-weights-card";
 import { ScrollToHash } from "@/components/dashboard/scroll-to-hash";
 import { IntegrationsTab } from "@/components/dashboard/settings/integrations-tab";
@@ -141,7 +143,12 @@ async function draw(read: unknown, role = "admin") {
   viewer.role = role;
   mixRead.current = read;
   const tree = await SettingsPage({ searchParams: Promise.resolve({}) });
-  const elements = [...walk(tree)];
+  // Match the initial render. The page also passes the editor subtree on
+  // failed refreshes so that already mounted drafts can be held in place.
+  const reads = tree.props.children.props.children;
+  expect(reads.type).toBe(SettingsEditorReads);
+  expect(reads.props.ready).toBe(viewer.statsAvailable);
+  const elements = [...walk(reads.props.ready ? reads.props.children : reads.props.fallback)];
   return {
     elements,
     source: elements.filter((el) => el.type === SourceMixCard),

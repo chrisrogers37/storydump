@@ -1,7 +1,6 @@
 "use client";
 
-import { useOptimistic, useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -46,6 +45,7 @@ import {
 import type { SourceRow } from "@/lib/dashboard-payloads";
 import { listedDriveSources, sourceFolderName } from "@/lib/drive";
 import { Unavailable } from "./unavailable";
+import { ReviewSetting, SettingWriteStatus, useSettingDraft, useSettingsWrite } from "./editor-read-state";
 
 /**
  * Settings › General › Approvals (#1477): who approves a story when
@@ -117,7 +117,10 @@ export function ApprovalsCard({
   sources,
   apiPublishing,
   editable,
+  anchor = true,
 }: {
+  /** The unavailable page owns this fragment while the editor is held. */
+  anchor?: boolean;
   workspaceId: string;
   /** The workspace's position as the server holds it; null when it could not be read. */
   position: ApprovalPosition | null;
@@ -128,54 +131,27 @@ export function ApprovalsCard({
   /** Admin or owner: positions are an admin's. */
   editable: boolean;
 }) {
-  const router = useRouter();
   const folders = listedDriveSources(sources);
-  // The radios' choice, saved or not.
-  const [chosen, setChosen] = useState<ApprovalPosition | null>(position);
-  // The workspace's position as the server last had it: a re-read that moves
-  // it puts the radios on it, in place, so the control just used keeps focus.
-  const [seenPosition, setSeenPosition] = useState(position);
-  if (position !== seenPosition) {
-    setSeenPosition(position);
-    setChosen(position);
-  }
-  // The workspace's position as shown: the server's, or the one Save is sending.
-  const [shownPosition, showPosition] = useOptimistic(position);
-  // Save's command and the re-read after it, as one transition.
-  const [saving, startSave] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  // The position Save last saved, for the line that says so.
-  const [savedTo, setSavedTo] = useState<ApprovalPosition | null>(null);
   const [asking, setAsking] = useState<Asking | null>(null);
-
+  const publishing = useSettingsWrite("enable_instagram_api", apiPublishing ?? undefined);
+  const write = useSettingsWrite("workspace-approval", position ?? undefined);
+  const draft = useSettingDraft(position ?? undefined, position ?? undefined, write);
+  const chosen = asApprovalPosition(draft.value);
   const held = approvalsHeldBy(apiPublishing, editable);
-  const locked = held.length > 0;
+  const locked = held.length > 0 || publishing.blocked;
   const describedBy = locked ? HELD_ID : undefined;
-  const canSave = !locked && !saving && chosen !== null && chosen !== shownPosition;
-  // Said while the workspace is on the saved position, as shown or as read, so
-  // another admin's change, read later, does not leave it standing.
-  const savedNotice =
-    savedTo !== null && savedTo === shownPosition ? positionSavedNotice(savedTo) : null;
+  const canSave = !locked && !write.blocked && !draft.review && chosen !== null && chosen !== position;
 
   function ask(yolo: YoloAsk) {
     setAsking({ ...yolo, open: true });
   }
 
-  function savePosition(next: ApprovalPosition) {
+  async function savePosition(next: ApprovalPosition) {
+    if (!canSave || next !== chosen) return;
     setError(null);
-    setSavedTo(null);
-    startSave(async () => {
-      showPosition(next);
-      const result = await submitSettingsChange(workspaceId, { approval_mode: next });
-      if (!result.ok) {
-        // The radios keep the choice, and Save stays live: it is shown as
-        // unsaved, beside the reason, not as the workspace's position.
-        setError(settingsRefusalCopy(result.error, result.status));
-        return;
-      }
-      setSavedTo(next);
-      router.refresh();
-    });
+    const refusal = await write.submit(next, () => submitSettingsChange(workspaceId, { approval_mode: next }), draft.submission);
+    if (refusal && !refusal.ok) setError(settingsRefusalCopy(refusal.error, refusal.status));
   }
 
   function save() {
@@ -187,7 +163,7 @@ export function ApprovalsCard({
         confirm: () => savePosition("auto"),
         // Kept: the radios go back to the position the workspace is on,
         // rather than leave Approve everything chosen and Save live.
-        keep: () => setChosen(position),
+        keep: draft.reload,
       });
     } else savePosition(chosen);
   }
@@ -203,7 +179,7 @@ export function ApprovalsCard({
     <Card>
       <CardHeader>
         <CardTitle>
-          <h2 id={APPROVALS_ID} tabIndex={-1} className="scroll-mt-6">Approvals</h2>
+          <h2 id={anchor ? APPROVALS_ID : undefined} tabIndex={-1} className="scroll-mt-6">Approvals</h2>
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -213,12 +189,12 @@ export function ApprovalsCard({
         </p>
         {locked && (
           <p id={HELD_ID} className="text-sm text-muted-foreground">
-            {held.join(" ")}
+            {held.join(" ") || "Check the saved publishing setting before changing approvals."}
           </p>
         )}
         {error && <Notice tone="error">{error}</Notice>}
 
-        <fieldset className="space-y-2" disabled={locked} aria-describedby={describedBy}>
+        <fieldset className="space-y-2" disabled={locked || draft.review} aria-describedby={describedBy}>
           <legend className="mb-2 text-sm font-medium">Workspace</legend>
           {position === null ? (
             <Unavailable />
@@ -238,10 +214,7 @@ export function ApprovalsCard({
                     name="approval-position"
                     value={p}
                     checked={chosen === p}
-                    onChange={() => {
-                      setSavedTo(null);
-                      setChosen(p);
-                    }}
+                    onChange={() => { if (!write.blocked) draft.edit(p); }}
                     aria-labelledby={`${positionControlId(p)}-name`}
                     aria-describedby={`${positionControlId(p)}-description`}
                     className="mt-1 accent-primary"
@@ -259,7 +232,7 @@ export function ApprovalsCard({
                   </span>
                 </label>
               ))}
-              {savedNotice && <Notice tone="success">{savedNotice}</Notice>}
+
               <Button
                 id={SAVE_ID}
                 size="sm"
@@ -268,11 +241,17 @@ export function ApprovalsCard({
                 aria-disabled={!canSave}
                 onClick={save}
               >
-                {saving ? "Saving..." : "Save"}
+                {write.sending ? "Saving..." : "Save"}
               </Button>
             </>
           )}
         </fieldset>
+        {draft.review && position !== null && (
+          <ReviewSetting saved={POSITION_LABELS[position]} disabled={locked || write.blocked} review={draft.reviewAgainst} reload={draft.reload} />
+        )}
+        {write.confirmed && position !== null
+          ? <Notice tone="success">{positionSavedNotice(position)}</Notice>
+          : <SettingWriteStatus write={write} />}
 
         <div className="space-y-2 border-t pt-4">
           <p className="text-sm font-medium">Folders</p>
@@ -292,12 +271,8 @@ export function ApprovalsCard({
                   key={source.id}
                   workspaceId={workspaceId}
                   source={source}
-                  // On Approve everything as read or as a save in flight would
-                  // leave it: Workspace default posts without a tap either
-                  // way, and a refused save away from Approve everything
-                  // leaves the folder on it.
-                  workspaceOnYolo={position === "auto" || shownPosition === "auto"}
-                  locked={locked}
+                  workspaceOnYolo={position === "auto"}
+                  locked={locked || write.blocked}
                   describedBy={describedBy}
                   onAsk={ask}
                 />
@@ -357,7 +332,7 @@ export function FolderApprovalRow({
 }: {
   workspaceId: string;
   source: SourceRow;
-  /** Whether the workspace is on Approve everything, as read or as a save in flight would leave it. */
+  /** Whether the saved workspace position is Approve everything. */
   workspaceOnYolo: boolean;
   /** Held by the card: API posting off, or a member. */
   locked: boolean;
@@ -366,11 +341,8 @@ export function FolderApprovalRow({
   /** Asks the card's Approve everything question before a pick that posts without a tap. */
   onAsk: (yolo: YoloAsk) => void;
 }) {
-  const router = useRouter();
-  // The folder's position as shown: the server's, or the pick being sent.
-  const [shown, show] = useOptimistic(folderPositionOf(source.approval_mode));
-  // This folder's command and the re-read after it, as one transition.
-  const [pending, startTransition] = useTransition();
+  const shown = folderPositionOf(source.approval_mode);
+  const write = useSettingsWrite(`folder-approval-${source.id}`, shown);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const name = sourceFolderName(source);
@@ -386,23 +358,16 @@ export function FolderApprovalRow({
     </span>
   );
 
-  function send(next: ApprovalPosition | null) {
+  async function send(next: ApprovalPosition | null) {
+    if (locked || write.blocked || next === shown) return;
     setRefusal(null);
-    startTransition(async () => {
-      show(next);
-      const result = await submitSetSourceApproval(workspaceId, source.id, next);
-      if (!result.ok) {
-        // No undo: the shown position falls back to the server's when this ends.
-        setRefusal(sourceApprovalRefusalCopy(result.error, result.status));
-        return;
-      }
-      router.refresh();
-    });
+    const result = await write.submit(next, () => submitSetSourceApproval(workspaceId, source.id, next));
+    if (result && !result.ok) setRefusal(sourceApprovalRefusalCopy(result.error, result.status));
   }
 
   function choose(next: ApprovalPosition | null) {
     // Holds itself alone: a pick while its own command or re-read is in flight does nothing.
-    if (locked || pending || next === shown) return;
+    if (locked || write.blocked || next === shown) return;
     // Workspace default is Approve everything too while the workspace is on Approve everything.
     if (next === "auto" || (next === null && workspaceOnYolo)) {
       onAsk({
@@ -428,15 +393,18 @@ export function FolderApprovalRow({
             {nameAndState}
           </Label>
           <Select
-            open={open}
+            open={open && !locked && !write.blocked}
             onOpenChange={(next) => {
               // Held: it does not open while its own command or re-read is in
               // flight, so it never takes a pick it would drop.
-              if (next && pending) return;
+              if (next && (locked || write.blocked)) return;
               setOpen(next);
             }}
             value={shown ?? WORKSPACE_DEFAULT}
-            onValueChange={(choice) => choose(asApprovalPosition(choice))}
+            onValueChange={(choice) => {
+              const position = asApprovalPosition(choice);
+              if (position !== null || choice === WORKSPACE_DEFAULT) choose(position);
+            }}
             disabled={locked}
           >
             <SelectTrigger
@@ -444,11 +412,11 @@ export function FolderApprovalRow({
               className="w-48"
               aria-describedby={describedBy}
               // Held with `aria-disabled`, not `disabled`, so it keeps focus.
-              aria-disabled={pending}
+              aria-disabled={write.blocked}
               // Nor does a closed trigger's typeahead pick while held: Radix
               // skips its own key handler once this one prevents the default.
               onKeyDown={(event) => {
-                if (pending && event.key.length === 1) event.preventDefault();
+                if (write.blocked && event.key.length === 1) event.preventDefault();
               }}
             >
               <SelectValue />
@@ -464,6 +432,7 @@ export function FolderApprovalRow({
           </Select>
         </>
       )}
+      <SettingWriteStatus write={write} />
       {refusal && (
         <p role="alert" className="w-full text-sm text-destructive">
           {refusal}

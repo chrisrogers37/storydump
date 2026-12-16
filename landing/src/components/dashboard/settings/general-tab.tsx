@@ -31,6 +31,7 @@ import { SignInSessionsCard } from "./sign-in-sessions-card";
 import { Unavailable } from "./unavailable";
 import { RetrySettings, useScheduleDraft } from "./schedule-draft";
 import { useScheduleHeading } from "./settings-tabs";
+import { ReviewSetting, SettingWriteStatus, useSettingDraft, useSettingsWrite } from "./editor-read-state";
 
 /**
  * ── The writes here reach the port ─────────────────────────────────────
@@ -175,6 +176,7 @@ export function GeneralTab({
   workspaceState,
   restorableUntil,
   isOwner,
+  isAdmin,
   members,
   categoryMix,
   approvals,
@@ -188,6 +190,7 @@ export function GeneralTab({
   restorableUntil: string | null;
   /** The card is owner-only; the page decides from the session's role. */
   isOwner: boolean;
+  isAdmin: boolean;
   /** The Members card, rendered ABOVE the danger zone: deleting the workspace
    * is the last thing on the page, not something people scroll past. */
   members?: React.ReactNode;
@@ -201,8 +204,6 @@ export function GeneralTab({
   approvals?: React.ReactNode;
 }) {
   const router = useRouter();
-  const [name, setName] = useState(workspaceName);
-  const [savingName, setSavingName] = useState(false);
   const schedule = useScheduleDraft();
   const { current, fields, hasDraft, preview, review, saving: savingSchedule, startSave } = schedule;
   const scheduleHeading = useScheduleHeading();
@@ -215,7 +216,6 @@ export function GeneralTab({
     : [];
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<
-    | { card: "name"; text: string }
     | { card: "schedule"; text: string; state: string; key: string }
     | null
   >(null);
@@ -231,49 +231,6 @@ export function GeneralTab({
     setNotice(null);
     setError(message);
   };
-
-  /**
-   * The switch positions, which move optimistically and are put back if the
-   * port refuses. Seeded from the server values; only the toggles that have a
-   * value at all are ever read from here.
-   */
-  const [toggleState, setToggleState] = useState<Partial<Record<ToggleKey, boolean>>>(
-    () =>
-      Object.fromEntries(
-        TOGGLES.map((t) => [t.key, settings[t.key]]).filter(
-          ([, v]) => typeof v === "boolean",
-        ),
-      ),
-  );
-  const [togglingKey, setTogglingKey] = useState<ToggleKey | null>(null);
-
-  /**
-   * The workspace's own name.
-   *
-   * Its own card and its own command — NOT folded into the schedule save. A
-   * rename is identity, the schedule is posting behaviour, and the port takes
-   * them as different commands. Saving either must leave the other alone.
-   */
-  async function saveName() {
-    setError(null);
-    setNotice(null);
-    setSavingName(true);
-    const result = await submitRenameWorkspace(workspaceId, name);
-    setSavingName(false);
-
-    if (!result.ok) {
-      setError(settingsRefusalCopy(result.error, result.status));
-      return;
-    }
-    setNotice({
-      card: "name",
-      text: "Workspace name saved.",
-    });
-    // Re-read: the name is rendered in the header and the workspace switcher
-    // too, and leaving those showing the old one would be the same half-written
-    // screen the schedule save avoids.
-    router.refresh();
-  }
 
   // The command replaces the whole tuple. Check the draft against the
   // latest observed schedule here as well as on the button. The API does
@@ -301,37 +258,6 @@ export function GeneralTab({
     });
   }
 
-  /**
-   * A toggle sends the value it is moving TO, never a bare `setting_name` for
-   * the server to flip whatever it finds: that is not expressible as a
-   * `settings_change` and is a worse contract anyway, since two clicks racing
-   * would flip twice from a state neither of them read.
-   */
-  async function toggle(row: ToggleRow, next: boolean) {
-    const key = row.key;
-    setError(null);
-    setNotice(null);
-    setTogglingKey(key);
-    const previous = toggleState[key];
-    setToggleState((prev) => ({ ...prev, [key]: next }));
-
-    // A command-backed row submits whichever direction it moves in; the
-    // others are one `settings_change` carrying the value they move TO.
-    const result = row.command
-      ? await submitCommand(workspaceId, next ? row.command.on : row.command.off)
-      : await submitSettingsChange(workspaceId, { [row.settingsKey!]: next });
-    setTogglingKey(null);
-
-    if (!result.ok) {
-      // Put the switch back where it was. Leaving it on the new position
-      // beside an error message shows a state the workspace is not in.
-      setToggleState((prev) => ({ ...prev, [key]: previous }));
-      setError(settingsRefusalCopy(result.error, result.status));
-      return;
-    }
-    router.refresh();
-  }
-
   return (
     <div className="space-y-6 pt-4">
       {error && (
@@ -340,34 +266,12 @@ export function GeneralTab({
         </Notice>
       )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Workspace</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="workspace-name">Workspace name</Label>
-            <Input
-              id="workspace-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              maxLength={WORKSPACE_NAME_MAX}
-              placeholder="e.g. Northside Coffee"
-            />
-          </div>
-          {notice?.card === "name" && (
-            <Notice tone="success">{notice.text}</Notice>
-          )}
-          <Button
-            onClick={saveName}
-            disabled={
-              savingName || name.trim().length === 0 || name.trim() === workspaceName
-            }
-          >
-            {savingName ? "Saving..." : "Save Name"}
-          </Button>
-        </CardContent>
-      </Card>
+      <WorkspaceNameEditor
+        workspaceId={workspaceId}
+        savedName={workspaceName}
+        editable={isAdmin}
+        onError={report}
+      />
 
       <Card>
         <CardHeader>
@@ -504,6 +408,7 @@ export function GeneralTab({
       */}
 
       <RepostCadenceCard
+        editable={isAdmin}
         repostTtlDays={settings.repost_ttl_days}
         skipTtlDays={settings.skip_ttl_days}
         defaults={settings.defaults}
@@ -516,56 +421,19 @@ export function GeneralTab({
           <CardTitle>Toggles</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          {TOGGLES.map((row, i) => {
-            const value = settings[row.key];
-            const position = toggleState[row.key] ?? value;
-            // Reasons a switch does not move, and they are not the same
-            // fact: this setting has no command behind it, or the command
-            // works and nothing reads what it writes (#1155).
-            const wired = isLiveToggle(row);
-            return (
-              <div key={row.key}>
-                {i > 0 && <Separator className="mb-4" />}
-                <div className="flex items-center justify-between gap-4">
-                  <div className="space-y-0.5">
-                    <Label>{row.label}</Label>
-                    <p className="text-sm text-muted-foreground">
-                      {row.description}
-                    </p>
-                  </div>
-                  {/*
-                    A null here is a MISSING COLUMN, not an off switch. Drawing
-                    it as unchecked would state that the feature is off for this
-                    workspace, which nothing establishes.
-                  */}
-                  {value === null || typeof position !== "boolean" ? (
-                    <Unavailable />
-                  ) : (
-                    <div className="flex items-center gap-3">
-                      {/*
-                        Said only where it is the ACTIVE reason: `wired` is
-                        the only thing that makes a switch inert — and that is
-                        exactly when the reason is true.
-                      */}
-                      {!wired && row.inertReason && (
-                        <span className="text-sm text-muted-foreground">
-                          {row.inertReason}
-                        </span>
-                      )}
-                      <Switch
-                        checked={position}
-                        disabled={!wired || togglingKey !== null}
-                        aria-label={row.label}
-                        onCheckedChange={
-                          wired ? (next) => toggle(row, next) : undefined
-                        }
-                      />
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+          {!isAdmin && <p className="text-sm text-muted-foreground">Only an admin can change posting controls.</p>}
+          {TOGGLES.map((row, index) => (
+            <div key={row.key}>
+              {index > 0 && <Separator className="mb-4" />}
+              <PostingToggle
+                row={row}
+                saved={settings[row.key]}
+                workspaceId={workspaceId}
+                editable={isAdmin}
+                onError={report}
+              />
+            </div>
+          ))}
         </CardContent>
       </Card>
 
@@ -588,6 +456,85 @@ export function GeneralTab({
           restorableUntil={restorableUntil}
         />
       )}
+    </div>
+  );
+}
+
+function WorkspaceNameEditor({ workspaceId, savedName, editable, onError }: {
+  workspaceId: string;
+  savedName: string;
+  editable: boolean;
+  onError: (message: string | null) => void;
+}) {
+  const saved = savedName.trim() || undefined;
+  const write = useSettingsWrite("workspace-name", saved);
+  const draft = useSettingDraft(saved, saved, write);
+  const name = draft.value.trim();
+  const disabled = !editable || write.blocked || draft.review || !name || name === saved || name.length > WORKSPACE_NAME_MAX;
+
+  async function save() {
+    if (disabled) return;
+    onError(null);
+    const refusal = await write.submit(name, () => submitRenameWorkspace(workspaceId, name), draft.submission);
+    if (refusal && !refusal.ok) onError(settingsRefusalCopy(refusal.error, refusal.status));
+  }
+
+  return (
+    <Card>
+      <CardHeader><CardTitle>Workspace</CardTitle></CardHeader>
+      <CardContent className="space-y-3">
+        <Label htmlFor="workspace-name">Workspace name</Label>
+        {saved === undefined ? <Unavailable /> : (
+          <Input id="workspace-name" value={draft.value} maxLength={WORKSPACE_NAME_MAX}
+            disabled={!editable || write.blocked || draft.review}
+            onChange={(event) => draft.edit(event.target.value)} />
+        )}
+        {draft.review && saved !== undefined && (
+          <ReviewSetting saved={saved} review={draft.reviewAgainst} reload={draft.reload} disabled={write.blocked || !editable} />
+        )}
+        {editable && <Button type="button" disabled={disabled} onClick={save}>{write.sending ? "Saving..." : "Save Name"}</Button>}
+        <SettingWriteStatus write={write} />
+      </CardContent>
+    </Card>
+  );
+}
+
+function PostingToggle({ row, saved, workspaceId, editable, onError }: {
+  row: ToggleRow;
+  saved: boolean | null;
+  workspaceId: string;
+  editable: boolean;
+  onError: (message: string | null) => void;
+}) {
+  const write = useSettingsWrite(row.key, saved ?? undefined);
+  const disabled = !editable || write.blocked || !isLiveToggle(row);
+
+  async function change(next: boolean) {
+    if (disabled || next === saved) return;
+    const command = row.command;
+    const key = row.settingsKey;
+    const send = command
+      ? () => submitCommand(workspaceId, next ? command.on : command.off)
+      : key !== null ? () => submitSettingsChange(workspaceId, { [key]: next }) : null;
+    if (!send) return;
+    onError(null);
+    const refusal = await write.submit(next, send);
+    if (refusal && !refusal.ok) onError(settingsRefusalCopy(refusal.error, refusal.status));
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-4">
+        <div className="space-y-0.5">
+          <Label>{row.label}</Label>
+          <p className="text-sm text-muted-foreground">{row.description}</p>
+        </div>
+        {saved === null ? <Unavailable /> : (
+          <Switch checked={saved} disabled={disabled} aria-label={row.label} onCheckedChange={change} />
+        )}
+      </div>
+      {!isLiveToggle(row) && row.inertReason && <p className="text-sm text-muted-foreground">{row.inertReason}</p>}
+      <SettingWriteStatus write={write} />
     </div>
   );
 }

@@ -55,6 +55,9 @@ vi.mock("react", async (importOriginal) => ({
 
 import SettingsPage from "./page";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
+import { SettingsEditorReads } from "@/components/dashboard/settings/editor-read-state";
+import { AccountsTab } from "@/components/dashboard/settings/accounts-tab";
+import { IntegrationsTab } from "@/components/dashboard/settings/integrations-tab";
 import { GeneralTab } from "@/components/dashboard/settings/general-tab";
 import { RetrySettings, ScheduleDraftProvider } from "@/components/dashboard/settings/schedule-draft";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
@@ -123,7 +126,8 @@ async function page({
   });
   env.workspaceFetch.mockImplementation(async (path: string) => {
     if (path === failed) return { ok: false, status: 503 };
-    const data = path === "" ? { id: workspace, state: "active", ...saved, ...config } : {};
+    const lists = { accounts: { accounts: [] }, sources: { sources: [] }, stats: { media_by_state: {} } };
+    const data = path === "" ? { id: workspace, state: "active", ...saved, ...config } : lists[path as keyof typeof lists] ?? {};
     return { ok: true, data };
   });
 
@@ -136,7 +140,9 @@ async function page({
   env.inProvider = true;
   env.editor = render(() => ScheduleDraftProvider(root.props).props.value);
   env.inProvider = false;
-  return [...walk(root.props.children)];
+  const settings = root.props.children;
+  expect(settings.type).toBe(SettingsEditorReads);
+  return [...walk(failed !== undefined ? settings.props.fallback : settings.props.children)];
 }
 
 async function card(read?: Read) {
@@ -190,6 +196,18 @@ describe("Settings schedule eligibility", () => {
     await view.click("Save Schedule");
     expect(proxy).toHaveBeenCalledTimes(allowed ? 1 : 0);
   });
+
+  it.each([["owner", true], ["admin", true], ["member", false], [null, false]] as const)(
+    "offers Settings account and grant management only to an authorized %s",
+    async (role, isAdmin) => {
+      const view = await page({ role });
+      expect(view.find((node) => node.type === AccountsTab)?.props.isAdmin).toBe(isAdmin);
+      const integrations = view.find((node) => node.type === IntegrationsTab)?.props;
+      expect(integrations?.isAdmin).toBe(isAdmin);
+      // A known member retains the read eligibility used by Sync Now.
+      expect(integrations?.canSync).toBe(role !== null);
+    },
+  );
 
   it("requires a known actor, a membership here and the right config", async () => {
     await blocked({ actor: " " });

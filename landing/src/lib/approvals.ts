@@ -93,7 +93,8 @@ const ADMIN_ONLY_REASON = "Only an admin can change approvals.";
  */
 export function approvalsHeldBy(apiPublishing: boolean | null, editable: boolean): string[] {
   return [
-    ...(apiPublishing === true ? [] : [API_OFF_REASON]),
+    ...(apiPublishing === null ? ["Publishing status couldn’t be read. Check the saved setting before changing approvals."]
+      : apiPublishing === false ? [API_OFF_REASON] : []),
     ...(editable ? [] : [ADMIN_ONLY_REASON]),
   ];
 }

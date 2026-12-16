@@ -122,7 +122,7 @@ describe("the Add folder button", () => {
         disabled,
         mix: null,
         onOpen: () => {},
-        onPicked: () => {},
+        write: { submit: async () => null },
         onStale: () => {},
       }),
     ).match(/<button[^>]*>Add folder<\/button>/)?.[0] ?? "";

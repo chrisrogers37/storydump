@@ -87,6 +87,22 @@ describe("DELETE /api/workspaces/[id]/bindings/[bindingId]", () => {
     expect(await res.json()).toEqual({ bindingId: BINDING, state: "revoked" });
   });
 
+  it.each([
+    { ok: true, data: undefined },
+    { ok: true, data: {} },
+    { ok: true, data: { state: "revoked" } },
+    { ok: true, data: { binding_id: BINDING } },
+    { ok: true, data: { binding_id: WS, state: "revoked" } },
+    { ok: true, data: { binding_id: BINDING, state: "active" } },
+    { ok: false, status: 200, error: "malformed_response" },
+  ])("does not invent a revocation for %o", async (upstream) => {
+    state.upstream = upstream;
+    const res = await del(BINDING);
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "malformed_response" });
+    expect(captured).toHaveLength(1);
+  });
+
   it("reduces a refusal to its reason and status", async () => {
     for (const [status, error] of [
       [404, "http_404"],

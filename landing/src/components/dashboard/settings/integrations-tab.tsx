@@ -45,9 +45,11 @@ export function IntegrationsTab({
   sources,
   drive,
   mix,
+  mixEstablished,
+  canSync,
   workspaceId,
   telegramLinked,
-  bindings = [],
+  bindings = null,
   telegramDisplayName,
   isAdmin,
 }: {
@@ -62,10 +64,11 @@ export function IntegrationsTab({
    * the Drive card writes against its revision.
    */
   mix: SourceMix | null;
+  mixEstablished: boolean;
+  canSync: boolean;
   workspaceId: string;
-  /** Whether the signed-in USER has a Telegram identity attached — a fact
-   * about the person, not this workspace. */
-  telegramLinked: boolean;
+  /** Personal identity status, or null when the session could not read it. */
+  telegramLinked: boolean | null;
   /** The Telegram chats this WORKSPACE's cards go to; null = could not be loaded. */
   bindings?: ChannelBinding[] | null;
   /** Who that identity is, so a link tapped by the wrong person is visible. */
@@ -104,6 +107,9 @@ export function IntegrationsTab({
         sources={sources}
         drive={drive}
         mix={mix}
+        mixEstablished={mixEstablished}
+        isAdmin={isAdmin}
+        canSync={canSync}
         workspaceId={workspaceId}
         onError={setError}
         onNotice={setNotice}
@@ -115,7 +121,7 @@ export function IntegrationsTab({
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-0.5">
-            <p className="font-medium">{settings.media_count} media files</p>
+            <p className="font-medium">{settings.media_count === null ? "Media count unavailable" : `${settings.media_count} media files`}</p>
           </div>
         </CardContent>
       </Card>

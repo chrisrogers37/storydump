@@ -29,6 +29,10 @@ export async function DELETE(
     token,
     { method: "DELETE" },
   );
-  if (!result.ok) return passThrough(result);
-  return NextResponse.json({ bindingId, state: result.data?.state ?? "revoked" });
+  // targetFetch preserves the upstream 2xx status even if JSON parsing failed.
+  if (!result.ok && result.status >= 300) return passThrough(result);
+  if (!result.ok || result.data?.binding_id !== bindingId || result.data.state !== "revoked") {
+    return NextResponse.json({ error: "malformed_response" }, { status: 502 });
+  }
+  return NextResponse.json({ bindingId: result.data.binding_id, state: result.data.state });
 }

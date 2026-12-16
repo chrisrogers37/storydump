@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronRight } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -22,6 +22,8 @@ import {
 } from "@/lib/drive";
 import type { DriveFolder } from "@/lib/drive";
 import type { SourceMix } from "@/lib/source-mix";
+
+import type { useSettingsWrite } from "./editor-read-state";
 
 /**
  * The Drive folder browser: its trigger, its dialog, and the eight pieces of
@@ -106,7 +108,7 @@ export function DriveFolderPickerDialog({
   disabled,
   mix,
   onOpen,
-  onPicked,
+  write,
   onStale,
 }: {
   workspaceId: string;
@@ -122,8 +124,7 @@ export function DriveFolderPickerDialog({
   mix: SourceMix | null;
   /** Opening clears the tab's banners, as every other action on it does. */
   onOpen: () => void;
-  /** A pick is the tab's news to report and its reason to re-read. */
-  onPicked: (message: string) => void;
+  write: Pick<ReturnType<typeof useSettingsWrite>, "submit">;
   /** The pick was refused because the page's mix is out of date: read it again, and keep the dialog. */
   onStale: () => void;
 }) {
@@ -137,17 +138,21 @@ export function DriveFolderPickerDialog({
   const [pickingId, setPickingId] = useState<string | null>(null);
   const [root, setRoot] = useState<DriveRoot>("mine");
   const [truncated, setTruncated] = useState(false);
+  const readSequence = useRef(0);
 
   const current = pickerCurrentFolder(stack);
 
   /** The folder browser: one listing per level, read through the grant. */
   async function loadFolders(nextStack: DriveFolder[], nextRoot: DriveRoot) {
+    if (disabled) return;
+    const sequence = ++readSequence.current;
     setLoading(true);
     setError(null);
     setFolders(null);
     setTruncated(false);
     const parent = pickerParentRef(nextStack, nextRoot);
     const result = await fetchDriveFolders(workspaceId, parent);
+    if (sequence !== readSequence.current) return;
     setLoading(false);
     if (!result.ok) {
       setError(driveFoldersRefusalCopy(result.error));
@@ -158,6 +163,7 @@ export function DriveFolderPickerDialog({
   }
 
   function openPicker() {
+    if (disabled) return;
     onOpen();
     setOpen(true);
     setStack([]);
@@ -166,6 +172,7 @@ export function DriveFolderPickerDialog({
   }
 
   function closePicker() {
+    readSequence.current++;
     setOpen(false);
     setFolders(null);
     setError(null);
@@ -202,23 +209,30 @@ export function DriveFolderPickerDialog({
    * and the folder is one press from being picked on the new revision.
    */
   async function pickFolder(folder: DriveFolder) {
+    if (!open || disabled || loading || folders === null || pickingId !== null || connectedRefs.has(folder.id)) return;
+    if (folder.id !== current?.id && !folders.some((listed) => listed.id === folder.id)) return;
     setError(null);
     setPickingId(folder.id);
-    const result = await addDriveFolder(workspaceId, folder, mix?.revision ?? null);
+    const expected = [...connectedRefs, folder.id].sort().join(",");
+    const result = await write.submit(expected, async () => {
+      const response = await addDriveFolder(workspaceId, folder, mix?.revision ?? null);
+      return response.ok ? { ok: true, data: { outcome: "executed" } } : response;
+    });
     setPickingId(null);
-    const outcome = folderPickOutcome(result, folder);
-    if (outcome.kind === "stay") {
-      setError(outcome.error);
-      if (outcome.reload) onStale();
+    if (result && !result.ok) {
+      const outcome = folderPickOutcome(result, folder);
+      if (outcome.kind === "stay") {
+        setError(outcome.error);
+        if (outcome.reload) onStale();
+      }
       return;
     }
     closePicker();
-    onPicked(outcome.message);
   }
 
   return (
     <Dialog
-      open={open}
+      open={open && !disabled}
       onOpenChange={(next) => (next ? openPicker() : closePicker())}
     >
       <DialogTrigger asChild>
@@ -335,7 +349,7 @@ export function DriveFolderPickerDialog({
           )}
         </div>
         <DialogFooter>
-          {current && (
+          {current && folders !== null && !loading && !folderAlreadyConnected(connectedRefs, current) && (
             <Button
               onClick={() => pickFolder(current)}
               disabled={pickingId !== null}

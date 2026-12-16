@@ -100,6 +100,9 @@ export async function unlinkTelegram(): Promise<TelegramUnlinkResult> {
   if (!result.ok) {
     return { ok: false, error: result.error, status: result.status };
   }
+  if (result.data.outcome !== "unlinked" && result.data.outcome !== "not_linked") {
+    return { ok: false, error: "malformed_response", status: result.status };
+  }
   return { ok: true };
 }
 
@@ -120,21 +123,24 @@ export function telegramUnlinkRefusalCopy(reason: unknown): string {
 }
 
 /**
- * The attached Telegram identity's display name, or null. Shown beside
- * "Linked" so a person can tell WHOSE Telegram is on their account — the one
- * check that makes a link tapped by the wrong person visible.
+ * Only a complete list can establish absence (null). An unreadable list
+ * (undefined) cannot confirm an unlink. A linked identity can be nameless.
  */
 export function telegramIdentityFrom(
-  identities:
-    | ReadonlyArray<{ provider: string; display_name?: string | null }>
-    | null
-    | undefined,
-): { displayName: string | null } | null {
-  if (!Array.isArray(identities)) return null;
-  const found = identities.find((i) => i.provider === "telegram");
-  if (!found) return null;
-  const name = typeof found.display_name === "string" ? found.display_name.trim() : "";
-  return { displayName: name || null };
+  identities: unknown,
+): { displayName: string | null } | null | undefined {
+  if (!Array.isArray(identities)) return undefined;
+  const providers = new Set<string>();
+  let telegram = null;
+  for (const row of identities) {
+    const provider = row?.provider;
+    if ((provider !== "google" && provider !== "telegram") || providers.has(provider)) return undefined;
+    providers.add(provider);
+    const name = row.display_name;
+    if (name != null && typeof name !== "string") return undefined;
+    if (provider === "telegram") telegram = { displayName: name?.trim() || null };
+  }
+  return telegram;
 }
 
 // --- Telegram groups: the workspace-level bind link --------------------------
@@ -218,6 +224,9 @@ export async function removeTelegramGroup(
   );
   if (!result.ok) {
     return { ok: false, error: result.error, status: result.status };
+  }
+  if (result.data.bindingId !== bindingId || result.data.state !== "revoked") {
+    return { ok: false, error: "malformed_response", status: result.status };
   }
   return { ok: true };
 }

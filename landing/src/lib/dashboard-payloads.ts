@@ -1,3 +1,4 @@
+import { readTtl } from "./settings-defaults";
 /**
  * The shapes the dashboard screens read from the target router.
  *
@@ -525,20 +526,20 @@ export type SettingsView = {
    */
   approval_mode: ApprovalPosition | null;
   enable_ai_captions: boolean | null;
-  repost_ttl_days: number | null;
-  skip_ttl_days: number | null;
+  repost_ttl_days: number | null | undefined;
+  skip_ttl_days: number | null | undefined;
   /** Carried but NOT rendered: no code in the tier reads `caption_style`, so
    * its card is not shown. */
   caption_style: string | null;
   /** The deployment's fallbacks for the two NULL-on-purpose TTL columns.
    * Served, never retyped here. */
-  defaults: { repost_ttl_days: number; skip_ttl_days: number };
+  defaults: { repost_ttl_days: number | undefined; skip_ttl_days: number | undefined };
 
   // ── From `sources` and `stats` ───────────────────────────────────────────
   gdrive_connected: boolean;
   media_source_type: string | null;
   media_source_state: string | null;
-  media_count: number;
+  media_count: number | null;
 
   // ── NO SOURCE ON THE TARGET TIER. `Unavailable`, never a default. ────────
   //
@@ -559,32 +560,39 @@ export type SettingsView = {
  * and `_SOURCE_COLUMNS` does not return `config`. Reading the provider and
  * guessing the folder from it would be the defaulting this type exists to stop.
  */
+function fieldBoolean(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
+}
+
 export function deriveSettings(
-  config: WorkspaceConfig,
+  config: WorkspaceConfig | null,
   sources: SourceRow[],
-  stats: StatsResponse,
+  stats: Pick<StatsResponse, "media_by_state"> | null,
   drive: DriveStatus | null = null,
 ): SettingsView {
   // The first Drive source, whatever its state. State is carried rather than
   // flattened into the boolean: "connected but erroring" and "not connected"
   // are different facts with different remedies.
   const firstSource = sources.find((s) => s.provider === "gdrive") ?? null;
-  const byState = stats.media_by_state ?? {};
+  const byState = stats?.media_by_state;
 
   return {
-    posts_per_day: config.posts_per_day,
-    posting_hours_start: config.posting_hours_start,
-    posting_hours_end: config.posting_hours_end,
-    tz: config.tz,
-    is_paused: config.is_paused,
-    dry_run_mode: config.dry_run_mode,
-    enable_instagram_api: config.api_publishing_enabled,
-    approval_mode: asApprovalPosition(config.approval_mode),
-    enable_ai_captions: config.enable_ai_captions,
-    repost_ttl_days: config.repost_ttl_days,
-    skip_ttl_days: config.skip_ttl_days,
-    caption_style: config.caption_style,
-    defaults: config.defaults,
+    posts_per_day: config?.posts_per_day ?? null,
+    posting_hours_start: config?.posting_hours_start ?? null,
+    posting_hours_end: config?.posting_hours_end ?? null,
+    tz: config?.tz ?? null,
+    is_paused: fieldBoolean(config?.is_paused),
+    dry_run_mode: fieldBoolean(config?.dry_run_mode),
+    enable_instagram_api: fieldBoolean(config?.api_publishing_enabled),
+    approval_mode: asApprovalPosition(config?.approval_mode),
+    enable_ai_captions: fieldBoolean(config?.enable_ai_captions),
+    repost_ttl_days: config?.repost_ttl_days === null ? null : readTtl(config?.repost_ttl_days),
+    skip_ttl_days: config?.skip_ttl_days === null ? null : readTtl(config?.skip_ttl_days),
+    caption_style: config?.caption_style ?? null,
+    defaults: {
+      repost_ttl_days: readTtl(config?.defaults?.repost_ttl_days),
+      skip_ttl_days: readTtl(config?.defaults?.skip_ttl_days),
+    },
 
     /*
      * This is the CREDENTIAL's answer rather than the source row's: a
@@ -604,7 +612,7 @@ export function deriveSettings(
     // What is connected: a removed folder's rows are retired (`removed`) and
     // out of the library until the folder, or another one listing the same
     // bytes, brings them back.
-    media_count: byState.available ?? 0,
+    media_count: byState ? byState.available ?? 0 : null,
 
     show_verbose_notifications: null,
     send_lifecycle_notifications: null,

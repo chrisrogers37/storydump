@@ -114,6 +114,36 @@ describe("resolveSessionToken separates 'nobody' from 'could not ask'", () => {
   });
 
   it.each([
+    { identities: undefined },
+    { identities: null },
+    { identities: {} },
+    { identities: [null] },
+    { identities: [{}] },
+    { identities: [{ provider: "unknown" }] },
+    { identities: [{ provider: "google" }, { provider: "google" }] },
+    { identities: [{ provider: "telegram" }, { display_name: "Missing provider" }] },
+    { identities: [{ provider: "google", display_name: 1 }] },
+  ])("keeps an unread Telegram status for malformed /me identities $identities", async ({ identities }) => {
+    respond(200, { user: { id: "person", identities }, workspaces: [] });
+    expect(await resolveSessionToken("good")).toMatchObject({
+      userId: "person", telegramLinked: null, telegramDisplayName: null,
+    });
+  });
+
+  it.each([
+    { identities: [], telegramLinked: false, telegramDisplayName: null },
+    { identities: [{ provider: "google" }], telegramLinked: false, telegramDisplayName: null },
+    { identities: [{ provider: "telegram" }], telegramLinked: true, telegramDisplayName: null },
+    {
+      identities: [{ provider: "google" }, { provider: "telegram", display_name: " Sam " }],
+      telegramLinked: true, telegramDisplayName: "Sam",
+    },
+  ])("reads Telegram status from a complete /me list $identities", async ({ identities, ...expected }) => {
+    respond(200, { user: { id: "person", identities }, workspaces: [] });
+    expect(await resolveSessionToken("good")).toMatchObject(expected);
+  });
+
+  it.each([
     [true, true],
     [false, false],
     [undefined, false],

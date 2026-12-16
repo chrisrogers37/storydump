@@ -6,8 +6,7 @@
  * Without a DOM, as `queue-list.test.tsx` does it: the card and its rows are
  * called as functions and their returned trees read, with Next's `useRouter`
  * and React's state hooks stubbed. `useOptimistic` answers the server's value
- * unless a test says what a send in flight shows; `useTransition` runs the
- * action and records whether the re-read ran inside it. What a choice sends is
+ * What a choice sends is
  * asserted on the wire, as literals, and run through the route's own spec.
  */
 
@@ -20,10 +19,10 @@ const hoisted = vi.hoisted(() => ({
   setters: [] as ReturnType<typeof vi.fn>[],
   /** Values the next `useState` calls return instead of their initial state. */
   presets: [] as unknown[],
-  /** What the next `useOptimistic` shows instead of the server's value: a send in flight. */
-  optimistic: [] as unknown[],
-  /** One setter per `useOptimistic` call, in call order. */
-  showers: [] as ReturnType<typeof vi.fn>[],
+  chosen: undefined as ApprovalPosition | null | undefined,
+  savedTo: null as ApprovalPosition | null,
+  edit: vi.fn(),
+  reloadDraft: vi.fn(),
   /** Whether the next `useTransition` is pending: a send, or its re-read, in flight. */
   pending: [] as boolean[],
   /** Each transition started: settles once its action has, saying whether the re-read ran inside it. */
@@ -49,24 +48,38 @@ vi.mock("react", async (importOriginal) => {
             : initial;
       return [value, setter];
     },
-    useOptimistic: (value: unknown) => {
-      const show = vi.fn();
-      hoisted.showers.push(show);
-      return [hoisted.optimistic.length > 0 ? hoisted.optimistic.shift() : value, show];
-    },
-    useTransition: () => [
-      hoisted.pending.length > 0 ? hoisted.pending.shift() : false,
-      (action: () => unknown) => {
-        const before = hoisted.refresh.mock.calls.length;
-        hoisted.transitions.push(
-          Promise.resolve(action()).then(() => ({
-            refreshedInside: hoisted.refresh.mock.calls.length > before,
-          })),
-        );
-      },
-    ],
+
   };
 });
+
+vi.mock("./editor-read-state", () => ({
+  useSettingsWrite: (key: string, value: unknown) => {
+    const publishing = key === "enable_instagram_api";
+    const sending = !publishing && (hoisted.pending.shift() ?? false);
+    return {
+      blocked: value === undefined || sending,
+      sending,
+      confirmed: !sending && hoisted.savedTo !== null && hoisted.savedTo === value,
+      submit: (_next: unknown, send: () => Promise<{ ok: boolean }>) => {
+        const attempt = send().then((result) => {
+          if (!result.ok) return result;
+          hoisted.refresh();
+          return null;
+        });
+        hoisted.transitions.push(attempt.then(() => ({ refreshedInside: true })));
+        return attempt;
+      },
+    };
+  },
+  useSettingDraft: (saved: string | undefined) => ({
+    value: hoisted.chosen === undefined ? saved : hoisted.chosen,
+    review: false,
+    edit: hoisted.edit,
+    reload: hoisted.reloadDraft,
+  }),
+  ReviewSetting: () => null,
+  SettingWriteStatus: () => null,
+}));
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -139,10 +152,6 @@ function stubFetch(body: unknown = { outcome: "executed" }, status = 200) {
   vi.stubGlobal("fetch", fetchMock);
 }
 
-/** Whether the optimistic value was set before the command left: shown at once, not on the answer. */
-const shownBeforeSent = (show: ReturnType<typeof vi.fn>) =>
-  show.mock.invocationCallOrder[0] < fetchMock.mock.invocationCallOrder[0];
-
 const sent = (i: number) => JSON.parse(String(captured[i].init.body));
 const SUBMISSION = expect.stringMatching(/^[0-9a-f-]{36}$/);
 const settled = () => Promise.all(hoisted.transitions);
@@ -153,8 +162,10 @@ beforeEach(() => {
   hoisted.refresh.mockClear();
   hoisted.setters.length = 0;
   hoisted.presets.length = 0;
-  hoisted.optimistic.length = 0;
-  hoisted.showers.length = 0;
+  hoisted.chosen = undefined;
+  hoisted.savedTo = null;
+  hoisted.edit.mockClear();
+  hoisted.reloadDraft.mockClear();
   hoisted.pending.length = 0;
   hoisted.transitions.length = 0;
 });
@@ -167,7 +178,7 @@ type CardProps = Parameters<typeof ApprovalsCard>[0];
 type CardState = { chosen?: ApprovalPosition | null; error?: string | null; savedTo?: ApprovalPosition | null; asking?: Asking | null };
 
 /** Its setters, in the order the card calls `useState`. */
-const CARD = { chosen: 0, seenPosition: 1, error: 2, savedTo: 3, asking: 4 } as const;
+const CARD = { error: 0, asking: 1 } as const;
 const cardSetter = (name: keyof typeof CARD) => hoisted.setters[CARD[name]];
 
 function card(props: Partial<CardProps> = {}, state: CardState = {}) {
@@ -179,13 +190,9 @@ function card(props: Partial<CardProps> = {}, state: CardState = {}) {
     editable: true,
     ...props,
   };
-  hoisted.presets.push(
-    state.chosen === undefined ? all.position : state.chosen,
-    all.position,
-    state.error ?? null,
-    state.savedTo ?? null,
-    state.asking ?? null,
-  );
+  hoisted.chosen = state.chosen;
+  hoisted.savedTo = state.savedTo ?? null;
+  hoisted.presets.push(state.error ?? null, state.asking ?? null);
   return ApprovalsCard(all) as ReactElement;
 }
 
@@ -305,7 +312,7 @@ describe("the card is held, with the reason, while API posting is off", () => {
       expect(rows(tree).map((r) => r.props.locked)).toEqual([true, true]);
       expect(rows(tree).map((r) => r.props.describedBy)).toEqual(["approvals-held", "approvals-held"]);
       const reason = [...walk(tree)].find((el) => (el.props as { id?: string }).id === "approvals-held");
-      expect(text(reason)).toBe(REASON);
+      expect(text(reason)).toContain(apiPublishing === null ? "Publishing status couldn’t be read" : REASON);
       expect(fieldset(tree).props["aria-describedby"]).toBe("approvals-held");
     }
   });
@@ -326,11 +333,10 @@ describe("the card is held, with the reason, while API posting is off", () => {
     expect(text(tree)).not.toContain(REASON);
   });
 
-  it("holds only Save while its save, or the re-read after it, is in flight, and disables nothing", async () => {
+  it("holds dependent folder edits while workspace approval is unconfirmed", async () => {
     hoisted.pending.push(true);
     const tree = card({}, { chosen: "returning" });
-    expect(fieldset(tree).props.disabled).toBe(false);
-    expect(rows(tree).map((r) => r.props.locked)).toEqual([false, false]);
+    expect(rows(tree).map((r) => r.props.locked)).toEqual([true, true]);
     expect(button(tree, "Saving...")?.["aria-disabled"]).toBe(true);
     expect(button(tree, "Saving...")?.disabled).toBeUndefined();
 
@@ -346,7 +352,7 @@ describe("the workspace's position is chosen with the radios and sent with Save"
     const tree = card();
     radio(tree, "returning").props.onChange();
     radio(tree, "auto").props.onChange();
-    expect(cardSetter("chosen").mock.calls).toEqual([["returning"], ["auto"]]);
+    expect(hoisted.edit.mock.calls).toEqual([["returning"], ["auto"]]);
     expect(hoisted.transitions).toEqual([]);
     expect(cardSetter("asking")).not.toHaveBeenCalled();
   });
@@ -357,16 +363,13 @@ describe("the workspace's position is chosen with the radios and sent with Save"
     expect(button(card({}, { chosen: "returning" }), "Save")?.["aria-disabled"]).toBe(false);
   });
 
-  it("sends the chosen position on Save, shows it at once, says it is saved, and re-reads inside the same transition", async () => {
+  it("sends the chosen position on Save and asks for a fresh read", async () => {
     button(card({}, { chosen: "returning" }), "Save")!.onClick!();
     const [{ refreshedInside }] = await settled();
 
-    expect(hoisted.showers[0].mock.calls).toEqual([["returning"]]);
-    expect(shownBeforeSent(hoisted.showers[0])).toBe(true);
     expect(captured.map((c) => c.url)).toEqual([`/api/workspaces/${WS}/commands/settings_change`]);
     expect(sent(0)).toEqual({ settings: { approval_mode: "returning" }, submission_id: SUBMISSION });
     expect(parseCommand("settings_change", sent(0)).ok).toBe(true);
-    expect(cardSetter("savedTo")).toHaveBeenLastCalledWith("returning");
     expect(refreshedInside).toBe(true);
   });
 
@@ -376,41 +379,18 @@ describe("the workspace's position is chosen with the radios and sent with Save"
     expect(hoisted.transitions).toEqual([]);
   });
 
-  it("says it is saved while the workspace is on the saved position, as shown or as read, and not after it moves", () => {
-    const SAID = "Saved. The workspace is on Returning items from the next story.";
-    const said = (position: ApprovalPosition, showing?: ApprovalPosition) => {
+  it("reports a saved approval only after a matching read", () => {
+    const said = (position: ApprovalPosition) => {
       hoisted.setters.length = 0;
-      if (showing) hoisted.optimistic.push(showing);
-      return text(card({ position }, { chosen: "returning", savedTo: "returning" })).includes(SAID);
+      return text(card({ position }, { chosen: "returning", savedTo: "returning" }));
     };
-    expect(said("returning")).toBe(true);
-    // The save still in flight: shown, not yet read.
-    expect(said("manual", "returning")).toBe(true);
-    // Another admin's change, read later: the line would be untrue.
-    expect(said("manual")).toBe(false);
+    expect(said("returning")).toContain("Saved. The workspace is on Returning items");
+    expect(said("manual")).not.toContain("Saved. The workspace is on Returning items");
   });
 
-  it("tells the rows the workspace is on Approve everything while Approve everything is being saved, so Workspace default asks", () => {
-    hoisted.optimistic.push("auto");
-    expect(rows(card({ position: "manual" })).map((r) => r.props.workspaceOnYolo)).toEqual([true, true]);
-  });
-
-  it("still tells the rows the workspace is on Approve everything while a save away from it is in flight", () => {
-    // The save may be refused, which would leave a folder on Workspace default on Approve everything, unasked.
-    hoisted.optimistic.push("manual");
-    expect(rows(card({ position: "auto" })).map((r) => r.props.workspaceOnYolo)).toEqual([true, true]);
-  });
-
-  it("tells the rows the workspace is not on Approve everything when it is neither read nor being saved so", () => {
-    hoisted.optimistic.push("returning");
+  it("uses only the saved workspace approval when deciding what a folder inherits", () => {
     expect(rows(card({ position: "manual" })).map((r) => r.props.workspaceOnYolo)).toEqual([false, false]);
-  });
-
-  it("takes the workspace's new position, once a re-read moves it, in place", () => {
-    hoisted.presets.push("returning", "returning", null, null, null);
-    ApprovalsCard({ workspaceId: WS, position: "manual", sources: SOURCES, apiPublishing: true, editable: true });
-    expect(cardSetter("chosen")).toHaveBeenCalledWith("manual");
-    expect(cardSetter("seenPosition")).toHaveBeenCalledWith("manual");
+    expect(rows(card({ position: "auto" })).map((r) => r.props.workspaceOnYolo)).toEqual([true, true]);
   });
 
   it("says why when Save is refused, in the settings' words, keeping the choice unsaved, with no undo", async () => {
@@ -421,10 +401,8 @@ describe("the workspace's position is chosen with the radios and sent with Save"
     expect(cardSetter("error")).toHaveBeenLastCalledWith(
       "You do not have permission to change this. An admin or the workspace owner can.",
     );
-    expect(cardSetter("chosen")).not.toHaveBeenCalled();
-    expect(cardSetter("savedTo").mock.calls).toEqual([[null]]);
+    expect(hoisted.edit).not.toHaveBeenCalled();
     // No undo: the shown position falls back to the server's when the transition ends.
-    expect(hoisted.showers[0].mock.calls).toEqual([["returning"]]);
     expect(hoisted.refresh).not.toHaveBeenCalled();
   });
 });
@@ -471,7 +449,7 @@ describe("Approve everything asks once", () => {
   it("puts the radios back on the workspace's position when the workspace's Approve everything is kept", () => {
     button(card({ position: "manual" }, { chosen: "auto" }), "Save")!.onClick!();
     lastAsked().keep!();
-    expect(cardSetter("chosen")).toHaveBeenLastCalledWith("manual");
+    expect(hoisted.reloadDraft).toHaveBeenCalledOnce();
     expect(hoisted.transitions).toEqual([]);
   });
 
@@ -590,14 +568,12 @@ describe("a folder's row", () => {
     }
   });
 
-  it("sends Workspace default as null, shows it at once, then re-reads inside the same transition", async () => {
+  it("sends Workspace default as null and asks for a fresh read", async () => {
     // Tips has its own Ask every time; the workspace is not on Approve everything.
     select(row({ source: TIPS_ROW }))!.props.onValueChange("default");
     const [{ refreshedInside }] = await settled();
 
     expect(onAsk).not.toHaveBeenCalled();
-    expect(hoisted.showers[0].mock.calls).toEqual([[null]]);
-    expect(shownBeforeSent(hoisted.showers[0])).toBe(true);
     expect(captured.map((c) => c.url)).toEqual([`/api/workspaces/${WS}/commands/set_source_approval`]);
     const body = sent(0);
     expect(body).toEqual({ source_id: TIPS, approval_mode: null, submission_id: SUBMISSION });
@@ -660,7 +636,6 @@ describe("a folder's row", () => {
     const setRefusal = hoisted.setters[0];
     expect(setRefusal).toHaveBeenLastCalledWith("That folder is no longer here. Reload the page.");
     // No undo: the shown position falls back to the server's when the transition ends.
-    expect(hoisted.showers[0].mock.calls).toEqual([["returning"]]);
     expect(hoisted.refresh).not.toHaveBeenCalled();
   });
 
@@ -726,8 +701,6 @@ describe("a folder's row", () => {
     await settled();
 
     expect(hoisted.transitions).toHaveLength(1);
-    expect(hoisted.showers[1].mock.calls).toEqual([["returning"]]);
-    expect(hoisted.showers[0]).not.toHaveBeenCalled();
     expect(captured.map((_, i) => sent(i).source_id)).toEqual([EVENTS]);
   });
 

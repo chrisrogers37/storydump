@@ -1,7 +1,8 @@
 "use client";
 
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode, type RefCallback } from "react";
-import { Tabs } from "@/components/ui/tabs";
+import { PortalScope } from "@/components/ui/portal-scope";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { RESOLVED_IN } from "@/lib/conditions";
 
 const Selection = createContext<{
@@ -58,4 +59,20 @@ export function useCheckSchedule() {
 
 export function useScheduleHeading() {
   return useContext(Selection)?.scheduleHeading;
+}
+
+/** Keep the current workspace's General editors mounted after first entry.
+ * Hidden panels and their portals stay outside the interactive surface. */
+export function GeneralSettingsPanel({ children }: { children: ReactNode }) {
+  const active = useContext(Selection)?.tab === "general";
+  const portal = useContext(PortalScope);
+  const [visited, setVisited] = useState(active);
+  if (active && !visited) setVisited(true);
+  return (
+    <TabsContent value="general" forceMount hidden={!active} inert={!active}>
+      <PortalScope.Provider value={portal ? { ...portal, held: portal.held || !active } : null}>
+        {visited && children}
+      </PortalScope.Provider>
+    </TabsContent>
+  );
 }

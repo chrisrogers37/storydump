@@ -1,7 +1,6 @@
 "use client";
 
 import { createContext, useContext, useState, type ReactNode } from "react";
-import { useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -27,6 +26,7 @@ import {
 } from "@/lib/destination";
 import { RESOLVED_IN } from "@/lib/conditions";
 import type { Destination } from "@/lib/types";
+import { SettingWriteStatus, useSettingsWrite } from "./editor-read-state";
 import { useCheckSchedule } from "./settings-tabs";
 import { ConnectChoiceDialog } from "./connect-choice-dialog";
 import { CHECK_CONNECTION_ACCOUNTS_COPY, useAccountConnection } from "./use-account-connection";
@@ -46,18 +46,27 @@ export function AccountConnectionScope({ workspaceId, children }: {
 interface AccountsTabProps {
   accounts: Destination[];
   workspaceId: string;
+  isAdmin: boolean;
 }
 
-export function AccountsTab({ accounts, workspaceId }: AccountsTabProps) {
-  const router = useRouter();
-  const [loadingAction, setLoadingAction] = useState<string | null>(null);
+export function AccountsTab({ accounts, workspaceId, isAdmin }: AccountsTabProps) {
+  const accountIds = accounts.map(({ id }) => id).sort();
+  const removal = useSettingsWrite("instagram-removal", accountIds.join(","));
   const [error, setError] = useState<string | null>(null);
   const [removingDialogOpen, setRemovingDialogOpen] = useState<string | null>(null);
   const connection = useContext(AccountConnectionContext);
   const openSchedule = useCheckSchedule();
   if (!connection) throw new Error("Missing Settings account connection scope");
   const { choice, issue } = connection;
-  const connectHeld = loadingAction !== null || connection.loadingAction !== null || issue !== null;
+  const canConnect = (accountId: string | null) =>
+    isAdmin && !removal.blocked && (accountId === null || accountIds.includes(accountId));
+  const connectHeld = !canConnect(null) || connection.loadingAction !== null || issue !== null;
+  const retryHeld = issue?.kind === "retry" && (!canConnect(issue.target.accountId) || connection.loadingAction !== null);
+  const openConnection = (accountId: string | null, button: HTMLElement) => {
+    if (connectHeld || !canConnect(accountId)) return;
+    setError(null);
+    void connection.open({ workspaceId, accountId }, button);
+  };
   const showAccounts = issue === null || issue.kind === "retry";
 
   /**
@@ -65,22 +74,12 @@ export function AccountsTab({ accounts, workspaceId }: AccountsTabProps) {
    * leaves the list; connecting the same account again brings it back.
    */
   async function removeAccount(accountId: string) {
+    if (connectHeld || choice || !accountIds.includes(accountId)) return;
     setError(null);
-    setLoadingAction(`remove-${accountId}`);
-    try {
-      const result = await submitDisableAccount(workspaceId, accountId);
-      if (!result.ok) {
-        // The banner lives outside the dialog; close the dialog first so the
-        // refusal is what the person sees, not a spinner that stopped.
-        setRemovingDialogOpen(null);
-        setError(disableAccountRefusalCopy(result.error, result.status));
-        return;
-      }
-      setRemovingDialogOpen(null);
-      router.refresh();
-    } finally {
-      setLoadingAction(null);
-    }
+    const next = accountIds.filter((id) => id !== accountId).join(",");
+    const result = await removal.submit(next, () => submitDisableAccount(workspaceId, accountId));
+    setRemovingDialogOpen(null);
+    if (result && !result.ok) setError(disableAccountRefusalCopy(result.error, result.status));
   }
 
   return (
@@ -96,7 +95,7 @@ export function AccountsTab({ accounts, workspaceId }: AccountsTabProps) {
             {issue.kind === "retry" ? (
               <>
                 <p>{issue.message}</p>
-                <Button type="button" size="sm" onClick={connection.retry} disabled={connection.loadingAction !== null}>
+                <Button type="button" size="sm" onClick={() => { if (!retryHeld) connection.retry(); }} disabled={retryHeld}>
                   {issue.label}
                 </Button>
                 <Button type="button" size="sm" variant="outline" onClick={connection.cancelRetry} disabled={connection.loadingAction !== null}>
@@ -138,21 +137,25 @@ export function AccountsTab({ accounts, workspaceId }: AccountsTabProps) {
             callback lands it on the row it already has here or on a new,
             scheduled one — one source of truth for the handle.
           */}
-          <Button
-            type="button"
-            size="sm"
-            ref={connection.retryOpenerRef(null)}
-            onClick={(event) => connection.open({ workspaceId, accountId: null }, event.currentTarget)}
-            disabled={connectHeld}
-          >
-            {connection.loadingAction === "connect-new" ? "Checking choices..." : "Connect Instagram"}
-          </Button>
+          {isAdmin && (
+            <Button
+              type="button"
+              size="sm"
+              ref={connection.retryOpenerRef(null)}
+              onClick={(event) => openConnection(null, event.currentTarget)}
+              disabled={connectHeld}
+            >
+              {connection.loadingAction === "connect-new" ? "Checking choices..." : "Connect Instagram"}
+            </Button>
+          )}
         </CardHeader>
         <CardContent>
+          <SettingWriteStatus write={removal} />
           {accounts.length === 0 ? (
             <p className="text-sm text-muted-foreground py-4 text-center">
-              No Instagram account connected yet. Use Connect Instagram to review
-              the permissions and source choices for this workspace.
+              No Instagram account connected yet. {isAdmin
+                ? "Use Connect Instagram to review the permissions and source choices for this workspace."
+                : "Ask an admin to connect an account."}
             </p>
           ) : (
             <div className="space-y-3">
@@ -191,13 +194,13 @@ export function AccountsTab({ accounts, workspaceId }: AccountsTabProps) {
                       {destinationConnectionCaption(account.credential_status)}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  {isAdmin && <div className="flex items-center gap-2">
                     {connectControl && (
                       <Button
                         variant={connectControl.kind === "reconnect" ? "default" : "outline"}
                         size="sm"
                         ref={connection.retryOpenerRef(account.id)}
-                        onClick={(event) => connection.open({ workspaceId, accountId: account.id }, event.currentTarget)}
+                        onClick={(event) => openConnection(account.id, event.currentTarget)}
                         disabled={connectHeld}
                       >
                         {connection.loadingAction === `connect-${account.id}`
@@ -236,16 +239,16 @@ export function AccountsTab({ accounts, workspaceId }: AccountsTabProps) {
                             <Button
                               variant="destructive"
                               onClick={() => removeAccount(account.id)}
-                              disabled={loadingAction === `remove-${account.id}`}
+                              disabled={connectHeld || choice !== null}
                             >
-                              {loadingAction === `remove-${account.id}`
+                              {removal.sending
                                 ? "Removing..."
                                 : "Remove"}
                             </Button>
                           </DialogFooter>
                         </DialogContent>
                       </Dialog>
-                  </div>
+                  </div>}
                 </div>
                 );
               })}
@@ -255,11 +258,13 @@ export function AccountsTab({ accounts, workspaceId }: AccountsTabProps) {
         </CardContent>
       </Card>}
       <ConnectChoiceDialog
-        state={choice}
+        state={choice && canConnect(choice.target.accountId) ? choice : null}
         returnFocusTo={connection.opener}
         on={{
           toggle: connection.toggle,
-          confirm: connection.continueToInstagram,
+          confirm: () => {
+            if (choice && canConnect(choice.target.accountId)) void connection.continueToInstagram();
+          },
           cancel: connection.cancel,
           checkSchedule: (event) => {
             if (!connection.checkScope()) {
