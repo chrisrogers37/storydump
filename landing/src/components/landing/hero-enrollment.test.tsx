@@ -21,8 +21,9 @@ describe("homepage hero enrollment", () => {
   })
 
   it("renders a labeled email field and the current offer before interaction", () => {
-    expect(hero).toContain('for="waitlist-email-hero"')
-    expect(hero).toContain('id="waitlist-email-hero"')
+    expect(hero).toMatch(/<label\b[^>]*for="waitlist-email-hero"[^>]*>Email address<\/label>/)
+    const email = hero.match(/<input\b[^>]*id="waitlist-email-hero"[^>]*>/)?.[0]
+    expect(email).toContain('type="email"')
     expect(hero).toContain("Join the waitlist")
     expect(hero).toContain("Free during beta · No credit card required")
     expect(hero).toContain('href="/demo"')
