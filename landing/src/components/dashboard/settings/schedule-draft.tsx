@@ -161,6 +161,7 @@ function useEditor({ actorId, workspaceId, editable, read }: Read) {
     beginSave,
     refusal: allowed && attempt && sameEditor(attempt) ? attempt.refusal : null,
     currentKey: allowed && !draft && current && read ? savedKey(read) : null,
+    hasDraft: visible !== null,
     preview: parseFields(fields),
     change: (patch: Partial<Fields>) => {
       if (fields && !review) edit({ ...fields, ...patch });

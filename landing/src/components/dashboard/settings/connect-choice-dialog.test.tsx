@@ -61,7 +61,7 @@ const RECONNECT = {
   reset: null,
 };
 
-const on: ConnectChoiceHandlers = { toggle: () => {}, confirm: () => {}, cancel: () => {} };
+const on: ConnectChoiceHandlers = { toggle: () => {}, confirm: () => {}, cancel: () => {}, checkSchedule: () => {} };
 
 function draw(state: Partial<ConnectChoiceState> & { preview: ConnectPreview }): string {
   return renderToStaticMarkup(
@@ -74,6 +74,7 @@ function draw(state: Partial<ConnectChoiceState> & { preview: ConnectPreview }):
           notice: null,
           error: null,
           busy: false,
+          current: { mode: "manual" },
           ...state,
         },
         ids: "ID",
@@ -151,7 +152,7 @@ describe("the header's Add", () => {
   });
 
   it("shows no reset when the server says nothing would reset", () => {
-    const none = preview({ reset: null });
+    const none = preview({ reset: { applies: false } });
     expect(text(draw({ preview: none }))).not.toContain(RESET_TO_EQUAL_COPY);
   });
 });
@@ -206,7 +207,7 @@ describe("a reconnect", () => {
 describe("what the dialog says while it works", () => {
   it("announces why it asks again politely, and a refusal assertively", () => {
     const html = draw({ preview: preview(), notice: "The posting mix changed.", error: "Refused." });
-    expect(html).toMatch(/role="status"[^>]*>The posting mix changed\./);
+    expect(html).toMatch(/role="status"[^>]*><div[^>]*><p>The posting mix changed\./);
     expect(html).toMatch(/role="alert"[^>]*>Refused\./);
   });
 
@@ -222,4 +223,13 @@ describe("what the dialog says while it works", () => {
     expect(idle).toMatch(/<button[^>]*>Continue to Instagram<\/button>/);
     expect(idle).not.toContain('disabled=""');
   });
+});
+
+it("discloses both permissions, mode, and the schedule route when history is unavailable", () => {
+  const html = draw({ preview: preview({ past_posts_available: false }), current: { mode: "simulation" } });
+  const prose = text(html);
+  expect(prose).toMatch(/account access and content publishing permissions.+New API approvals simulate publishing.+Past-posts reuse is unavailable.+Continue to Instagram/);
+  expect(html).not.toContain('role="switch"');
+  expect(prose).not.toContain("A new account uses this choice.");
+  expect(html).toContain('href="/dashboard/settings?tab=general"');
 });

@@ -287,7 +287,7 @@ describe("the wire spellings are the vocabulary's", () => {
   });
   it("the version of the preview a connect says it was shown", () => {
     // A page that knows another version reads every preview as unreadable, and
-    // every connect then starts with no choice.
+    // the user must retry before continuing.
     const version = Number(apiFile("services/target/connect_choice.py").match(/^PREVIEW_VERSION\s*=\s*(\d+)\s*$/m)?.[1]);
     expect(Number.isInteger(version), "no PREVIEW_VERSION in connect_choice.py").toBe(true);
     const preview = parseConnectPreview({
@@ -297,7 +297,11 @@ describe("the wire spellings are the vocabulary's", () => {
       history: { editable: true, default: true, saved_enabled: null },
       expected_mix_revision: 8,
       preview_version: version,
-      reset: null,
+      reset: {
+        applies: true,
+        mode_after: "equal",
+        rows_after: [{ source_id: null, provider: "instagram_past_posts", name: null, target_share: "1" }],
+      },
     });
     expect(preview, `a preview at the API's version ${version}`).not.toBeNull();
     expect(startBody(preview!, true)).toEqual({

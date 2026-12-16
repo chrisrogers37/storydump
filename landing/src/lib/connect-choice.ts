@@ -7,34 +7,7 @@ import {
 import { bareHandle, isDecimalString } from "./source-mix";
 import { SOURCE_REFUSAL_COPY, sourceRefusalCopy } from "./source-refusals";
 
-/**
- * The past-posts choice an Instagram connect makes BEFORE it leaves for
- * Instagram (the API's Connect preview and Start resources, #1644).
- *
- * Every connect asks the API first (`connect-preview`). Where past posts are
- * not a choice (`past_posts_available` false, which is every workspace by
- * default), the start goes ahead at once: no dialog, and the
- * body `{}`. Where they are, the Accounts tab opens a dialog over the preview,
- * and the start carries the choice and the revision the preview was made at.
- * A start the mix has moved past is refused (409 `mix_conflict`) before any
- * OAuth state exists, so the dialog fetches a fresh preview and asks again:
- * the person never leaves on a preview that is no longer true.
- *
- * A preview that cannot be had at all is the first case, not a refusal. This
- * tier and the API deploy independently, so a web that is ahead of its API asks
- * for a route that is not there yet (a 404), and a connect that refused to start
- * on that would break connecting Instagram in production. Whatever the failure
- * (a 404, a 5xx, an answer that is not a preview, a dropped connection), the
- * start goes ahead at once: no dialog, and the body `{}`. That is
- * always valid: where past posts are live, a new account then lands with them
- * Off and the banner after the connect says so. It is only the first preview
- * that falls back; see `confirmConnect` for the refresh after a 409.
- *
- * Nothing here decides what a choice does. The entry, the default, the saved
- * setting a reconnect keeps and the shares an On choice would leave are all
- * the server's; this only reads them, says them, and sends the choice back.
- */
-
+/** Reads the API's Instagram history choice and starts only after explicit confirmation. */
 export type ConnectEntry = "add" | "first_connect" | "reconnect";
 
 /** One row of the mix an On choice would leave. */
@@ -73,16 +46,38 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function readResetRow(raw: unknown): ResetRow | null {
-  if (!isRecord(raw) || typeof raw.provider !== "string" || !isDecimalString(raw.target_share)) {
-    return null;
-  }
-  if (raw.source_id !== null && typeof raw.source_id !== "string") return null;
+  if (!isRecord(raw) || typeof raw.provider !== "string" || !raw.provider.trim() ||
+      !isDecimalString(raw.target_share) || Number(raw.target_share) > 1) return null;
+  if (raw.source_id !== null && (typeof raw.source_id !== "string" || !raw.source_id.trim())) return null;
   return {
     sourceId: raw.source_id,
     provider: raw.provider,
     name: typeof raw.name === "string" && raw.name.trim() ? raw.name : null,
     targetShare: raw.target_share,
   };
+}
+
+function readEqualReset(raw: Record<string, unknown>): ResetRow[] | null {
+  if (raw.mode_after !== "equal" || !Array.isArray(raw.rows_after)) return null;
+  const rows: ResetRow[] = [];
+  const sourceIds = new Set<string | null>();
+  for (const entry of raw.rows_after) {
+    const row = readResetRow(entry);
+    if (!row || sourceIds.has(row.sourceId)) return null;
+    sourceIds.add(row.sourceId);
+    rows.push(row);
+  }
+  const prospective = rows.find((row) => row.sourceId === null);
+  if (prospective?.provider !== "instagram_past_posts") return null;
+  const expected = Number(prospective.targetShare);
+  if (expected <= 0) return null;
+
+  // Check that the disclosed percentages form an equal mix. The server
+  // supplies the shares, including sources that remain Off.
+  const shares = rows.map((row) => Number(row.targetShare));
+  if (shares.some((share) => share !== 0 && Math.abs(share - expected) > Number.EPSILON) ||
+      Math.abs(shares.reduce((sum, share) => sum + share, 0) - 1) > Number.EPSILON * rows.length) return null;
+  return rows;
 }
 
 /**
@@ -114,11 +109,12 @@ export function parseConnectPreview(data: unknown): ConnectPreview | null {
     return null;
   }
   let reset: ResetRow[] | null = null;
-  if (choosing && isRecord(data.reset) && data.reset.applies === true) {
-    if (!Array.isArray(data.reset.rows_after)) return null;
-    const rows = data.reset.rows_after.map(readResetRow);
-    if (rows.some((row) => row === null)) return null;
-    reset = rows as ResetRow[];
+  if (choosing) {
+    if (!isRecord(data.reset) || typeof data.reset.applies !== "boolean") return null;
+    if (data.reset.applies) {
+      reset = readEqualReset(data.reset);
+      if (!reset) return null;
+    }
   }
   return {
     pastPostsAvailable,
@@ -155,39 +151,89 @@ export function startBody(preview: ConnectPreview, useHistory: boolean): Record<
 /** The connect a person pressed: the header's Add, or one row's. */
 export type ConnectTarget = { workspaceId: string; accountId: string | null };
 
-/**
- * The refusal for a preview this page could not read, which only the dialog's
- * refresh after a 409 can end in: the first preview that cannot be read starts
- * the connect with no choice (`beginConnect`).
- */
 export const UNREADABLE_PREVIEW = "unreadable_preview";
 
-type PreviewRead =
-  | { ok: true; preview: ConnectPreview }
-  | { ok: false; error: string; status: number };
+export type ConnectMode = "manual" | "api" | "simulation";
 
-async function readPreview({ workspaceId, accountId }: ConnectTarget): Promise<PreviewRead> {
-  const query = accountId === null ? "" : `?account_id=${encodeURIComponent(accountId)}`;
-  const result = await callBff(`/api/workspaces/${workspaceId}/accounts/connect-preview${query}`);
-  if (!result.ok) return { ok: false, error: result.error, status: result.status };
-  const preview = parseConnectPreview(result.data);
-  return preview
-    ? { ok: true, preview }
-    : { ok: false, error: UNREADABLE_PREVIEW, status: result.status };
+type AccountStatus = { id: string; credential: string; connectedAt: string | null };
+
+export type ConnectStatus = {
+  mode: ConnectMode;
+  accounts: AccountStatus[];
+};
+
+function readStatus(data: unknown, workspaceId: string): ConnectStatus | null {
+  if (!isRecord(data) || data.workspace_id !== workspaceId || !Array.isArray(data.accounts)) {
+    return null;
+  }
+  const api = data.api_publishing_enabled;
+  const dryRun = data.dry_run_mode;
+  const mode = api === false ? "manual" :
+    api === true && typeof dryRun === "boolean" ? dryRun ? "simulation" : "api" : null;
+  if (!mode) return null;
+
+  const accounts: AccountStatus[] = [];
+  const seen = new Set<string>();
+  for (const row of data.accounts) {
+    if (!isRecord(row) || typeof row.id !== "string" || !row.id || seen.has(row.id) ||
+        typeof row.credential_status !== "string") return null;
+    seen.add(row.id);
+    accounts.push({
+      id: row.id,
+      credential: row.credential_status,
+      connectedAt: typeof row.credential_connected_at === "string" &&
+        Number.isFinite(Date.parse(row.credential_connected_at)) ? row.credential_connected_at : null,
+    });
+  }
+  return { mode, accounts };
 }
 
-/** What the Accounts tab does next. */
-export type ConnectStep =
-  /** Leave for Instagram: the URL passed the authorize-host guard. */
-  | { kind: "redirect"; url: string }
-  /** Open (or keep open) the dialog over this preview, with a notice to say first. */
-  | { kind: "ask"; preview: ConnectPreview; notice: string | null }
-  | { kind: "refused"; error: string; status: number };
+export const CONNECT_MODE_COPY: Record<ConnectMode, string> = {
+  manual: "Direct publishing is off for new approvals. If a Story needs your decision and you choose to post it, you post it yourself in Instagram.",
+  api: "Under current settings, rules can approve and publish eligible new Stories without another tap.",
+  simulation: "New API approvals simulate publishing. Rules can approve a Story for simulation.",
+};
+
+/** Account evidence can confirm a change in Accounts, but cannot attribute it to this attempt. */
+export function hasConnectionChange(before: ConnectStatus, after: ConnectStatus, accountId: string | null) {
+  return after.accounts.some((row) => {
+    if (row.credential !== "active" || (accountId !== null && row.id !== accountId)) return false;
+    const prior = before.accounts.find(({ id }) => id === row.id);
+    return prior?.credential !== "active" ||
+      (row.connectedAt !== null && prior.connectedAt !== row.connectedAt);
+  });
+}
+
+type Refusal = { kind: "refused"; error: string; status: number };
+type ChoiceRefresh = { kind: "ask"; preview: ConnectPreview; current: ConnectStatus | null; notice: string | null };
+export type ConnectStep = { kind: "redirect"; url: string } | ChoiceRefresh | Refusal |
+  { kind: "refresh_failed"; refusal: Refusal };
+export type ConnectRead = ChoiceRefresh | Refusal;
+
+/** Reads history and scoped Settings facts. An unavailable history feature is still a preview. */
+export async function beginConnect({ workspaceId, accountId }: ConnectTarget): Promise<ConnectRead> {
+  const query = new URLSearchParams({ status: "1" });
+  if (accountId !== null) query.set("account_id", accountId);
+  const result = await callBff(`/api/workspaces/${workspaceId}/accounts/connect-preview?${query}`, { cache: "no-store" });
+  if (!result.ok) return { kind: "refused", error: result.error, status: result.status };
+  const preview = parseConnectPreview(result.data);
+  if (!preview || result.data.account_id !== accountId ||
+      (accountId === null ? preview.entry !== "add" : preview.entry === "add")) {
+    return { kind: "refused", error: UNREADABLE_PREVIEW, status: result.status };
+  }
+  const current = readStatus(result.data.connection_status, workspaceId);
+  return {
+    kind: "ask",
+    preview,
+    current: accountId === null || current?.accounts.some(({ id }) => id === accountId) ? current : null,
+    notice: null,
+  };
+}
 
 async function start(
   { workspaceId, accountId }: ConnectTarget,
   body: Record<string, unknown>,
-): Promise<ConnectStep> {
+): Promise<{ kind: "redirect"; url: string } | Refusal> {
   const result =
     accountId === null
       ? await requestWorkspaceConnect(workspaceId, body)
@@ -197,29 +243,7 @@ async function start(
     : { kind: "refused", error: result.error, status: result.status };
 }
 
-/**
- * The header's Add or a row's Connect: preview first, then either ask (past
- * posts are a choice here) or start with no choice: where they are not, and
- * where the preview cannot be had, for whatever reason. The start then says
- * what is wrong with the connect, if anything is.
- */
-export async function beginConnect(target: ConnectTarget): Promise<ConnectStep> {
-  const read = await readPreview(target);
-  if (read.ok && read.preview.pastPostsAvailable) {
-    return { kind: "ask", preview: read.preview, notice: null };
-  }
-  return start(target, {});
-}
-
-/**
- * The dialog's Continue: start with the choice. A stale preview's 409 is
- * answered with a fresh preview and the conflict said in the dialog, never a
- * redirect. A fresh preview that no longer offers the choice ends the dialog
- * with the refusal that says so, and the next press starts with no choice. A
- * refresh that cannot be had refuses and keeps the dialog: unlike the first
- * preview, it follows a choice the person made, and the API has just shown it
- * has the feature, so a start with no choice would not be what they asked for.
- */
+/** Send the existing grant body. A conflict can only return a fresh question. */
 export async function confirmConnect(
   target: ConnectTarget,
   preview: ConnectPreview,
@@ -227,16 +251,11 @@ export async function confirmConnect(
 ): Promise<ConnectStep> {
   const step = await start(target, startBody(preview, useHistory));
   if (step.kind !== "refused" || step.error !== "mix_conflict") return step;
-  const fresh = await readPreview(target);
-  if (!fresh.ok) return { kind: "refused", error: fresh.error, status: fresh.status };
-  if (!fresh.preview.pastPostsAvailable) {
-    return { kind: "refused", error: "past_posts_not_activated", status: 503 };
-  }
-  return {
-    kind: "ask",
-    preview: fresh.preview,
+  const fresh = await beginConnect(target);
+  return fresh.kind === "ask" ? {
+    ...fresh,
     notice: sourceRefusalCopy("mix_conflict", 409, { surface: "connect" }),
-  };
+  } : { kind: "refresh_failed", refusal: fresh };
 }
 
 /**
@@ -245,7 +264,7 @@ export async function confirmConnect(
  */
 export function connectRefusalCopy(error: string, status: number): string {
   if (error === UNREADABLE_PREVIEW) {
-    return "Storydump could not read what connecting would do, so nothing was started. Reload the page and try again; if it repeats, this one is on us.";
+    return "We couldn’t read your connection choices. Retry to see them before continuing to Instagram.";
   }
   if (Object.hasOwn(SOURCE_REFUSAL_COPY, error)) {
     return sourceRefusalCopy(error, status, { surface: "connect" });
@@ -260,7 +279,7 @@ export const HISTORY_INDEXING_COPY =
 export const ADD_EXISTING_COPY =
   "A new account uses this choice. An existing account keeps its source settings.";
 export const PUBLISHING_ONLY_COPY =
-  "Connect for publishing only: past posts stay Off, and you can turn them on later in Posting mix.";
+  "For a new account, past posts stay Off. You can turn them on later in Posting mix.";
 export const RECONNECT_KEEPS_COPY = "Reconnect keeps this setting.";
 export const RESET_TO_EQUAL_COPY =
   "Turning past posts on resets every share to equal, custom percentages included:";

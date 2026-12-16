@@ -83,12 +83,14 @@ function textOf(node: ReactNode): string {
 
 const ok = (data: unknown) => ({ ok: true, data });
 let resultRead: unknown = ok(applied());
+let missingConfig = false;
 
 function answer(path: string) {
   if (path.startsWith("connection-results/")) return resultRead;
   switch (path) {
     case "":
-      return ok({ id: "ws-1", name: "WS", state: "active", tz: "UTC" });
+      return missingConfig ? { ok: false, status: 503 } :
+        ok({ id: "ws-1", name: "WS", state: "active", tz: "UTC" });
     case "accounts":
       return ok({ accounts: [] });
     case "sources":
@@ -136,6 +138,7 @@ beforeEach(() => {
   resultRead = ok(applied());
   viewer.role = "admin";
   viewer.hasMembership = true;
+  missingConfig = false;
   workspaceFetch.mockReset();
   workspaceFetch.mockImplementation(async (path: string) => answer(path));
 });
@@ -169,16 +172,23 @@ describe("the page reads the result the callback names", () => {
     expect(workspaceFetch.mock.calls.some(([path]) => String(path).startsWith("connection-results"))).toBe(false);
   });
 
-  it("shows nothing extra for a result the API will not give: expired, or another session's", async () => {
+  it("shows only neutral recovery for an expired or inaccessible result", async () => {
     resultRead = { ok: false, status: 404, error: "http_404" };
     const { banners, notices } = await page({ connection: RESULT_ID });
     expect(banners).toHaveLength(0);
-    expect(notices).toEqual([]);
+    expect(notices).toEqual(["Check Accounts in the workspace where you started.Choose workspace"]);
   });
 
   it("shows nothing for an answer that is not a result", async () => {
     resultRead = ok(applied({ outcome: "connected_everything" }));
     expect((await page({ connection: RESULT_ID })).banners).toHaveLength(0);
+  });
+
+  it("keeps return recovery neutral when current Settings could not be read", async () => {
+    missingConfig = true;
+    const { banners, notices } = await page({ connection: RESULT_ID });
+    expect(banners).toHaveLength(0);
+    expect(notices).toContain("Check Accounts in the workspace where you started.Choose workspace");
   });
 
   it("gives the query-only return neutral recovery options", async () => {
@@ -242,12 +252,12 @@ describe("the banner says the outcome", () => {
     [
       "connected_history_on",
       true,
-      "Instagram connected. Your past posts are now a content source — indexing has started.",
+      "Instagram connected. Past posts were turned on and indexing started.",
     ],
     [
       "connected_history_off",
       false,
-      "Instagram connected for publishing. Past posts are Off; you can turn them on in Posting mix.",
+      "Instagram connected. Past posts were left Off. You can turn them on in Posting mix.",
     ],
     [
       "connected_history_off_mix_conflict",
@@ -283,6 +293,7 @@ describe("the banner says the outcome", () => {
     expect(conflict).not.toContain("See current status");
     expect(bannerText(parsed())).toContain("See current status");
     expect(bannerText(parsed())).toContain("Open Posting mix");
+    expect(bannerText(parsed())).toContain("Check schedule");
     expect(bannerText(parsed({ outcome: "reconnected_preserved" }))).toContain("See current status");
     expect(bannerText(parsed({ outcome: "reconnected_preserved", history_enabled: false }))).not.toContain("See current status");
     expect(bannerText(parsed({ current_mix_revision: 11 }))).not.toContain("See current status");

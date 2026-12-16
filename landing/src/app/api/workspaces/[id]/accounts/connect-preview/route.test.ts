@@ -122,3 +122,54 @@ describe("the connect preview's forwarder", () => {
     expect(await res.json()).toEqual({ error: "target_router_unreachable" });
   });
 });
+
+
+describe("the optional connection status preview", () => {
+  const prefix = `/api/v1/workspaces/${WS}`;
+
+  function reads(config: unknown, accounts: unknown) {
+    const paths: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (url) => {
+      const path = new URL(String(url)).pathname;
+      paths.push(path);
+      const data = path.endsWith("/connect-preview") ? PREVIEW :
+        path === prefix ? config : path === `${prefix}/accounts` ? accounts : null;
+      if (!data) throw Error("unexpected fixture request");
+      return Response.json(data);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return { paths, fetchMock };
+  }
+
+  it("returns only scoped config and account status after the authorized preview read", async () => {
+    const { paths, fetchMock } = reads(
+      { id: WS, api_publishing_enabled: true, dry_run_mode: false, tz: "UTC" },
+      { accounts: [{
+        id: ACCOUNT, credential_status: "expired", credential_connected_at: null, handle: "example_handle",
+      }] },
+    );
+    const result = await ask(`?status=1&account_id=${ACCOUNT}`);
+    expect(result.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await result.json()).toEqual({
+      ...PREVIEW,
+      connection_status: {
+        workspace_id: WS, api_publishing_enabled: true, dry_run_mode: false,
+        accounts: [{ id: ACCOUNT, credential_status: "expired", credential_connected_at: null }],
+      },
+    });
+    expect(paths).toEqual([`${prefix}/accounts/connect-preview`, prefix, `${prefix}/accounts`]);
+    expect(new URL(String(fetchMock.mock.calls[0][0])).search).toBe(`?account_id=${ACCOUNT}`);
+    expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+  });
+
+  it("does not read status behind a refused preview", async () => {
+    upstream = { status: 403, body: { detail: "admin required", reason: "insufficient_role" } };
+    expect((await ask("?status=1")).status).toBe(403);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("drops a config returned for another workspace", async () => {
+    reads({ id: ACCOUNT, api_publishing_enabled: false }, { accounts: [] });
+    expect(await (await ask("?status=1")).json()).toEqual({ ...PREVIEW, connection_status: null });
+  });
+});

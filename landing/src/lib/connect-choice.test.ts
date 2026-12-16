@@ -1,10 +1,8 @@
 /**
  * The past-posts choice before an Instagram connect (#1644): the
  * preview read, the body each entry sends, and the two-step flow over the
- * BFF — ask only where past posts are a choice, start with no choice
- * everywhere else (a preview that cannot be had included: the web and the API
- * deploy independently, so a web ahead of its API must still connect), and
- * answer a stale preview's 409 with a fresh preview, never a redirect.
+ * BFF — prepare before every grant, and answer a stale preview's 409 with a
+ * fresh question, never a redirect.
  *
  * The flow runs against a stubbed `fetch`, so what is pinned is what the
  * browser actually sends and where: the preview's path and query, the start's
@@ -183,6 +181,20 @@ describe("reading the preview", () => {
     expect(parseConnectPreview(addPreview())).not.toBeNull();
   });
 
+  it.each([
+    ["missing reset", undefined],
+    ["null reset", null],
+    ["unknown applicability", {}],
+    ["empty reset", { applies: true, mode_after: "equal", rows_after: [] }],
+    ["no prospective source", { applies: true, mode_after: "equal", rows_after: addPreview().reset.rows_after.slice(1) }],
+    ["duplicate source", { applies: true, mode_after: "equal", rows_after: [addPreview().reset.rows_after[0], ...addPreview().reset.rows_after] }],
+    ["incomplete shares", { applies: true, mode_after: "equal", rows_after: addPreview().reset.rows_after.slice(0, 1) }],
+    ["non-equal shares", { applies: true, mode_after: "equal", rows_after: addPreview().reset.rows_after.map((row, i) => ({ ...row, target_share: i === 0 ? "0.75" : "0.25" })) }],
+  ])("refuses an editable preview with %s", (_description, reset) => {
+    expect(parseConnectPreview(addPreview({ reset }))).toBeNull();
+    expect(parseConnectPreview({ ...FIRST_CONNECT, reset })).toBeNull();
+  });
+
   it("drops a reset the server says does not apply", () => {
     const none = addPreview({ reset: { applies: false, mode_after: "equal", rows_after: [] } });
     expect(parsed(none).reset).toBeNull();
@@ -209,48 +221,55 @@ describe("the body each entry sends", () => {
 });
 
 describe("pressing Connect", () => {
-  it("starts at once, with no dialog, where past posts are no choice", async () => {
-    serve(ok(UNAVAILABLE), granted);
-    const step = await beginConnect({ workspaceId: WS, accountId: null });
-    expect(step).toEqual({ kind: "redirect", url: AUTHORIZE });
+  const add = { workspaceId: WS, accountId: null };
+  const readConfig = {
+    workspace_id: WS,
+    api_publishing_enabled: false,
+    dry_run_mode: false,
+    accounts: [],
+  };
+
+  it("asks explicitly even where history is unavailable, then sends the empty body", async () => {
+    serve(ok({ ...UNAVAILABLE, connection_status: readConfig }), granted);
+    const step = await beginConnect(add);
+    expect(step).toMatchObject({ kind: "ask", preview: { pastPostsAvailable: false }, current: { mode: "manual" } });
+    expect(calls.map((call) => call.method)).toEqual(["GET"]);
+    if (step.kind !== "ask") throw Error("fixture did not open");
+    expect(await confirmConnect(add, step.preview, false)).toMatchObject({ kind: "redirect" });
     expect(calls).toEqual([
-      { url: `/api/workspaces/${WS}/accounts/connect-preview`, method: "GET", body: undefined },
+      { url: `/api/workspaces/${WS}/accounts/connect-preview?status=1`, method: "GET", body: undefined },
       { url: `/api/workspaces/${WS}/accounts/connect`, method: "POST", body: {} },
     ]);
   });
 
-  it("previews a row's connect by its account and starts it on its own path", async () => {
-    serve(ok({ ...UNAVAILABLE, entry: "first_connect", account_id: ACCOUNT }), granted);
-    await beginConnect({ workspaceId: WS, accountId: ACCOUNT });
-    expect(calls.map((c) => [c.method, c.url])).toEqual([
-      ["GET", `/api/workspaces/${WS}/accounts/connect-preview?account_id=${ACCOUNT}`],
-      ["POST", `/api/workspaces/${WS}/accounts/${ACCOUNT}/connect`],
-    ]);
+  it.each([
+    ["the header’s Add", null, addPreview()],
+    ["a handle-only row’s first connect", ACCOUNT, FIRST_CONNECT],
+    ["a row’s reconnect", ACCOUNT, RECONNECT],
+  ])("asks before %s, and starts nothing yet", async (_label, accountId, preview) => {
+    serve(ok(preview));
+    const step = await beginConnect({ workspaceId: WS, accountId });
+    expect(step).toMatchObject({ kind: "ask", preview: parsed(preview), current: null });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(`/api/workspaces/${WS}/accounts/connect-preview?status=1${accountId ? `&account_id=${ACCOUNT}` : ""}`);
   });
 
   it.each([
-    ["the header's Add", null, addPreview()],
-    ["a handle-only row's first connect", ACCOUNT, FIRST_CONNECT],
-    ["a row's reconnect", ACCOUNT, RECONNECT],
-  ])("asks before %s where past posts are a choice, and starts nothing yet", async (_label, accountId, preview) => {
-    serve(ok(preview));
-    const step = await beginConnect({ workspaceId: WS, accountId });
-    expect(step).toEqual({ kind: "ask", preview: parsed(preview), notice: null });
-    expect(calls).toHaveLength(1);
+    { ...readConfig, workspace_id: "another-workspace" },
+    { ...readConfig, api_publishing_enabled: true, dry_run_mode: null },
+    { ...readConfig, accounts: null },
+    { ...readConfig, accounts: [null] },
+  ])("keeps unread or mismatched Settings status unknown", async (status) => {
+    serve(ok({ ...UNAVAILABLE, connection_status: status }));
+    expect(await beginConnect(add)).toMatchObject({ kind: "ask", current: null });
+    expect(calls.map((call) => call.method)).toEqual(["GET"]);
   });
 
-});
-
-describe("a preview that cannot be had does not stop a connect", () => {
-  // The web is on Vercel and the API on Railway, and they deploy on their own:
-  // a web that is ahead asks for a route that is not there yet, and connecting
-  // Instagram must go on with the plain start. With past posts live the
-  // account then lands with them Off, and the banner says so.
-  const add = { workspaceId: WS, accountId: null };
-  const PLAIN_START = [
-    { url: `/api/workspaces/${WS}/accounts/connect-preview`, method: "GET", body: undefined },
-    { url: `/api/workspaces/${WS}/accounts/connect`, method: "POST", body: {} },
-  ];
+  it("refuses a preview for a different target before any grant", async () => {
+    serve(ok({ ...FIRST_CONNECT, account_id: DRIVE }));
+    expect(await beginConnect({ workspaceId: WS, accountId: ACCOUNT })).toMatchObject({ kind: "refused", error: UNREADABLE_PREVIEW });
+    expect(calls.map((call) => call.method)).toEqual(["GET"]);
+  });
 
   it.each<[string, Answer]>([
     ["a 404, the API without the route yet", { status: 404, body: { error: "http_404" } }],
@@ -264,49 +283,17 @@ describe("a preview that cannot be had does not stop a connect", () => {
     ["a 200 with no revision to send back", ok(addPreview({ expected_mix_revision: null }))],
     ["a 200 with a malformed reset row", ok(addPreview({ reset: { applies: true, rows_after: [{ source_id: null, provider: "gdrive", target_share: 0.5 }] } }))],
     ["a dropped connection", { network: true }],
-  ])("starts at once after %s: no dialog and no choice", async (_label, answer) => {
-    serve(answer, granted);
-    expect(await beginConnect(add)).toEqual({ kind: "redirect", url: AUTHORIZE });
-    expect(calls).toEqual(PLAIN_START);
-    // Not `past_posts_choice: null` either: exactly the plain start's request.
-    expect(Object.keys(calls[1].body as object)).toEqual([]);
+  ])("refuses after %s without issuing a grant", async (_label, answer) => {
+    serve(answer);
+    expect(await beginConnect(add)).toMatchObject({ kind: "refused" });
+    expect(calls.map((call) => call.method)).toEqual(["GET"]);
   });
 
-  it("starts a row's connect on its own path, with the same empty body", async () => {
-    serve({ status: 404, body: { error: "http_404" } }, granted);
-    expect(await beginConnect({ workspaceId: WS, accountId: ACCOUNT })).toEqual({
-      kind: "redirect",
-      url: AUTHORIZE,
-    });
-    expect(calls).toEqual([
-      {
-        url: `/api/workspaces/${WS}/accounts/connect-preview?account_id=${ACCOUNT}`,
-        method: "GET",
-        body: undefined,
-      },
-      { url: `/api/workspaces/${WS}/accounts/${ACCOUNT}/connect`, method: "POST", body: {} },
-    ]);
-  });
-
-  it("leaves what is wrong with the connect to the start", async () => {
-    // The preview and the start are refused alike: the person reads the start's own
-    // refusal.
-    serve({ status: 403, body: { error: "insufficient_role" } }, { status: 403, body: { error: "insufficient_role" } });
+  it("keeps access refusals named without issuing a grant", async () => {
+    serve({ status: 403, body: { error: "insufficient_role" } });
     expect(await beginConnect(add)).toEqual({ kind: "refused", error: "insufficient_role", status: 403 });
-    expect(calls.map((c) => c.method)).toEqual(["GET", "POST"]);
+    expect(calls.map((call) => call.method)).toEqual(["GET"]);
     expect(connectRefusalCopy("insufficient_role", 403)).toMatch(/admin/i);
-  });
-
-  it("is still a refusal when the start refuses after a failed preview", async () => {
-    serve({ status: 404, body: { error: "http_404" } }, { status: 503, body: { error: "http_503" } });
-    expect(await beginConnect(add)).toEqual({ kind: "refused", error: "http_503", status: 503 });
-  });
-
-  it("still opens the dialog over a preview it can read, and starts nothing yet", async () => {
-    // The positive control: the fallback is for a preview that cannot be had, not for a choice.
-    serve(ok(addPreview()));
-    expect(await beginConnect(add)).toEqual({ kind: "ask", preview: parsed(addPreview()), notice: null });
-    expect(calls).toEqual([PLAIN_START[0]]);
   });
 });
 
@@ -325,6 +312,15 @@ describe("the dialog's Continue", () => {
         method: "POST",
         body: { past_posts_choice: { use_history: true, expected_mix_revision: 8, preview_version: 1 } },
       },
+    ]);
+  });
+
+  it("sends the existing empty body to the named destination when history is unavailable", async () => {
+    serve(granted);
+    const row = parsed({ ...UNAVAILABLE, entry: "first_connect", account_id: ACCOUNT });
+    await confirmConnect({ workspaceId: WS, accountId: ACCOUNT }, row, false);
+    expect(calls).toEqual([
+      { url: `/api/workspaces/${WS}/accounts/${ACCOUNT}/connect`, method: "POST", body: {} },
     ]);
   });
 
@@ -347,18 +343,26 @@ describe("the dialog's Continue", () => {
   });
 
   it("answers a stale preview with a fresh one and asks again, never redirecting", async () => {
-    const fresh = addPreview({ expected_mix_revision: 9 });
+    const fresh = addPreview({
+      expected_mix_revision: 9,
+      reset: {
+        applies: true,
+        mode_after: "equal",
+        rows_after: [{ source_id: null, provider: "instagram_past_posts", name: null, target_share: "1" }],
+      },
+    });
     serve({ status: 409, body: { error: "mix_conflict", current_revision: 9 } }, ok(fresh));
     const step = await confirmConnect(add, parsed(addPreview()), true);
     expect(step).toEqual({
       kind: "ask",
       preview: parsed(fresh),
+      current: null,
       notice:
         "The posting mix changed after this preview was shown. Look at the new preview, then connect again. Nothing changed.",
     });
     expect(calls.map((c) => [c.method, c.url])).toEqual([
       ["POST", `/api/workspaces/${WS}/accounts/connect`],
-      ["GET", `/api/workspaces/${WS}/accounts/connect-preview`],
+      ["GET", `/api/workspaces/${WS}/accounts/connect-preview?status=1`],
     ]);
 
     // Asked again, the start carries the fresh revision, and goes.
@@ -374,28 +378,25 @@ describe("the dialog's Continue", () => {
     // API has just answered a start that carried it: a plain start would drop the choice.
     serve({ status: 409, body: { error: "mix_conflict", current_revision: 9 } }, { status: 503, body: { error: "target_router_unreachable" } });
     expect(await confirmConnect(add, parsed(addPreview()), true)).toEqual({
-      kind: "refused",
-      error: "target_router_unreachable",
-      status: 503,
+      kind: "refresh_failed",
+      refusal: { kind: "refused", error: "target_router_unreachable", status: 503 },
     });
     serve({ status: 409, body: { error: "mix_conflict", current_revision: 9 } }, ok({ past_posts_available: true, entry: "add" }));
     expect(await confirmConnect(add, parsed(addPreview()), true)).toEqual({
-      kind: "refused",
-      error: UNREADABLE_PREVIEW,
-      status: 200,
+      kind: "refresh_failed",
+      refusal: { kind: "refused", error: UNREADABLE_PREVIEW, status: 200 },
     });
     // Each time: the refused start, then the refresh. No second start.
     expect(calls.map((c) => c.method)).toEqual(["POST", "GET", "POST", "GET"]);
     expect(calls.filter((c) => c.method === "POST").every((c) => "past_posts_choice" in (c.body as object))).toBe(true);
   });
 
-  it("ends the dialog when the fresh preview no longer offers the choice", async () => {
+  it("requires another explicit Continue when the fresh preview no longer offers history", async () => {
     serve({ status: 409, body: { error: "mix_conflict", current_revision: 9 } }, ok(UNAVAILABLE));
-    expect(await confirmConnect(add, parsed(addPreview()), true)).toEqual({
-      kind: "refused",
-      error: "past_posts_not_activated",
-      status: 503,
+    expect(await confirmConnect(add, parsed(addPreview()), true)).toMatchObject({
+      kind: "ask", preview: { pastPostsAvailable: false },
     });
+    expect(calls.map((call) => call.method)).toEqual(["POST", "GET"]);
   });
 
   it("keeps the authorize-host guard: a 200 pointing elsewhere is a refusal, not a navigation", async () => {
@@ -423,7 +424,7 @@ describe("connectRefusalCopy", () => {
     expect(connectRefusalCopy("past_posts_not_activated", 503)).toBe(SOURCE_REFUSAL_COPY.past_posts_not_activated);
     expect(connectRefusalCopy("invalid_past_posts_choice", 400)).toBe(SOURCE_REFUSAL_COPY.invalid_past_posts_choice);
     expect(connectRefusalCopy("mix_conflict", 409)).toMatch(/after this preview was shown/);
-    expect(connectRefusalCopy(UNREADABLE_PREVIEW, 200)).toMatch(/nothing was started/i);
+    expect(connectRefusalCopy(UNREADABLE_PREVIEW, 200)).toMatch(/retry to see them before continuing/i);
     expect(connectRefusalCopy("http_403", 403)).toMatch(/admin/i);
     expect(connectRefusalCopy("malformed_authorization_url", 200)).toMatch(/could not start/i);
   });

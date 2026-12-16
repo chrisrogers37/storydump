@@ -12,11 +12,12 @@ import {
   type WorkspaceConfig,
 } from "@/lib/dashboard-payloads";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { GeneralTab } from "@/components/dashboard/settings/general-tab";
 import { RetrySettings, ScheduleDraftProvider } from "@/components/dashboard/settings/schedule-draft";
 import { ApprovalsCard } from "@/components/dashboard/settings/approvals-card";
-import { AccountsTab } from "@/components/dashboard/settings/accounts-tab";
+import { SettingsTabSelection, SettingsTabs } from "@/components/dashboard/settings/settings-tabs";
+import { AccountConnectionScope, AccountsTab } from "@/components/dashboard/settings/accounts-tab";
 import type { BindingsResponse, MembersResponse } from "@/lib/types";
 import { MembersCard } from "@/components/dashboard/settings/members-card";
 import { hasActiveTelegramGroup } from "@/lib/members";
@@ -161,9 +162,9 @@ export default async function SettingsPage({
       : Promise.resolve(null),
   ]);
 
-  // The same client owner wraps both outcomes. A failed refresh can unmount
-  // the tab, but must not throw away an edit or leave it ready to send.
-  function withSchedule(children: React.ReactNode, config?: WorkspaceConfig) {
+  // Keep both the schedule draft and Instagram recovery above the tabs and
+  // the unavailable view. A tab remount must not re-enable an old account list.
+  function withSettingsScope(children: React.ReactNode, config?: WorkspaceConfig) {
     const editor = (
       <ScheduleDraftProvider
         actorId={session.userId}
@@ -176,11 +177,25 @@ export default async function SettingsPage({
           tz: config.tz,
         } : null}
       >
-        {children}
+        <AccountConnectionScope key={JSON.stringify([session.userId, workspaceId])} workspaceId={workspaceId}>
+          {children}
+        </AccountConnectionScope>
       </ScheduleDraftProvider>
     );
     return <WorkspacePageScope scope={context}>{editor}</WorkspacePageScope>;
   }
+
+  const instagramRecovery = (provider.kind === "instagram" || provider.kind === "result") && (
+    <Notice>
+      <WorkspaceReadActions
+        workspaceId={workspaceId}
+        actions={[{ href: RESOLVED_IN.accounts.href, label: "Open Accounts" }]}
+      >
+        <p>Check Accounts in the workspace where you started.</p>
+        <a href="/workspaces" className="underline underline-offset-2">Choose workspace</a>
+      </WorkspaceReadActions>
+    </Notice>
+  );
 
   // All four, for the reason above: every tab on this screen renders current
   // state, so any one of them missing means some control shows a value that is
@@ -191,9 +206,10 @@ export default async function SettingsPage({
     !sourcesResult.ok || !sourcesResult.data ||
     !statsResult.ok || !statsResult.data
   ) {
-    return withSchedule(
+    return withSettingsScope(
       <div className="space-y-6">
         <SettingsHeader />
+        {instagramRecovery}
         {initialTab === "general" && (
           <>
             <ScrollToHash />
@@ -263,22 +279,12 @@ export default async function SettingsPage({
       ? mixData
       : null;
 
-  return withSchedule(
-    <div className="space-y-6">
+  return withSettingsScope(
+    <SettingsTabSelection initialTab={initialTab}>
       <SettingsHeader />
       {provider.kind === "none" && <ScrollToHash />}
 
-      {provider.kind === "instagram" && (
-        <Notice>
-          <WorkspaceReadActions
-            workspaceId={workspaceId}
-            actions={[{ href: RESOLVED_IN.accounts.href, label: "Open Accounts" }]}
-          >
-            <p>Check Accounts in the workspace where you started.</p>
-            <a href="/workspaces" className="underline underline-offset-2">Choose workspace</a>
-          </WorkspaceReadActions>
-        </Notice>
-      )}
+      {!connectionResult && instagramRecovery}
 
       {connectionResult && <ConnectionResultBanner result={connectionResult} workspaceId={workspaceId} />}
 
@@ -291,7 +297,7 @@ export default async function SettingsPage({
         </Notice>
       )}
 
-      <Tabs defaultValue={initialTab}>
+      <SettingsTabs>
         <TabsList>
           <TabsTrigger value="general">General</TabsTrigger>
           <TabsTrigger value="accounts">Accounts</TabsTrigger>
@@ -371,7 +377,7 @@ export default async function SettingsPage({
           pending.
         */}
         <TabsContent value="accounts">
-          <AccountsTab accounts={accounts} workspaceId={workspaceId} />
+          <AccountsTab key={workspaceId} accounts={accounts} workspaceId={workspaceId} />
         </TabsContent>
 
         {/*
@@ -410,8 +416,8 @@ export default async function SettingsPage({
             isAdmin={isAdmin}
           />
         </TabsContent>
-      </Tabs>
-    </div>,
+      </SettingsTabs>
+    </SettingsTabSelection>,
     configResult.data,
   );
 }
