@@ -24,7 +24,7 @@ type VisibilityTarget = EventTarget & Pick<Document, "visibilityState">;
 
 /**
  * Calls *reset* once, the first time the page is shown again, then stops
- * listening. Arm it right after the hand-off's `window.location.assign`;
+ * listening. Arm it before the hand-off's `window.location.assign`;
  * the returned function stops listening sooner, as when the component that
  * armed it unmounts.
  */

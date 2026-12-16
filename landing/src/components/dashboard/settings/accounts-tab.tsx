@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -19,40 +19,30 @@ import {
 } from "@/components/ui/dialog";
 import { disableAccountRefusalCopy, submitDisableAccount } from "@/lib/command-client";
 import {
-  beginConnect,
-  confirmConnect,
-  connectRefusalCopy,
-  type ConnectTarget,
-} from "@/lib/connect-choice";
-import {
   connectControlFor,
   destinationConnectionCaption,
   destinationHandle,
   destinationName,
   destinationStateBadge,
 } from "@/lib/destination";
-import { onReturnAfterHandoff } from "@/lib/handoff-return";
+import { RESOLVED_IN } from "@/lib/conditions";
 import type { Destination } from "@/lib/types";
-import { ConnectChoiceDialog, type ConnectChoiceState } from "./connect-choice-dialog";
+import { useCheckSchedule } from "./settings-tabs";
+import { ConnectChoiceDialog } from "./connect-choice-dialog";
+import { CHECK_CONNECTION_ACCOUNTS_COPY, useAccountConnection } from "./use-account-connection";
 
-/**
- * Connect is real and ungated: the header's *Connect Instagram* ADDS a
- * destination through the Instagram Login grant,
- * each row's Connect/Reconnect acts on the account it names, and Remove is
- * the port's `disable_account`.
- *
- * THIS SCREEN HAS NO SWITCHING. `COMMAND_SPECS` has no entry for it, and a
- * control that cannot be pressed is not a promise, it is furniture.
- * Switching needs a `switch_account` row in `lib/commands.ts` and a button
- * that calls `submitCommand`, like every other write on this tab.
- *
- * EVERY CONNECT ASKS FIRST (#1644). Add and a row's Connect read the
- * connect preview; where past posts are a choice they open the dialog over
- * it, and everywhere else — past posts no choice, or a preview that cannot be
- * had, as when this tier is deployed ahead of its API — the start goes ahead
- * without the dialog (`connect-choice.ts`).
- */
+const AccountConnectionContext = createContext<ReturnType<typeof useAccountConnection> | null>(null);
 
+/** Radix unmounts inactive panels. Keep pending grants and return checks at Settings scope. */
+export function AccountConnectionScope({ workspaceId, children }: {
+  workspaceId: string;
+  children: ReactNode;
+}) {
+  const connection = useAccountConnection(workspaceId);
+  return <AccountConnectionContext.Provider value={connection}>{children}</AccountConnectionContext.Provider>;
+}
+
+/** The existing Add and per-row connection and removal controls. */
 interface AccountsTabProps {
   accounts: Destination[];
   workspaceId: string;
@@ -63,94 +53,12 @@ export function AccountsTab({ accounts, workspaceId }: AccountsTabProps) {
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [removingDialogOpen, setRemovingDialogOpen] = useState<string | null>(null);
-  /** The past-posts dialog, open while there is one, and the connect it is for. */
-  const [choice, setChoice] = useState<(ConnectChoiceState & { target: ConnectTarget }) | null>(
-    null,
-  );
-  /** The button that asked for the dialog: focus goes back to it on close. */
-  const opener = useRef<HTMLElement | null>(null);
-  /** Stops listening for the page to be shown again after a hand-off. */
-  const stopListening = useRef<(() => void) | null>(null);
-  useEffect(() => () => stopListening.current?.(), []);
-
-  /**
-   * Leave for Instagram in this tab, the connect's controls still busy. If the
-   * page is shown again instead, they return to rest: the dialog, when it is
-   * open, on the person's choice.
-   */
-  function handOff(url: string) {
-    window.location.assign(url);
-    stopListening.current?.();
-    stopListening.current = onReturnAfterHandoff(() => {
-      setLoadingAction(null);
-      setChoice((open) => (open ? { ...open, busy: false } : open));
-    });
-  }
-
-  /**
-   * Start an Instagram Login grant: preview, then ask or start. Busy state
-   * rides the same `loadingAction` tag the other row controls use. A start
-   * that hands off keeps it while the page navigates away — a re-enabled
-   * button on a page that is leaving invites a second click, which starts the
-   * connect again — and `handOff` clears it if the page is shown again.
-   */
-  async function startGrant(tag: string, target: ConnectTarget, button: HTMLElement) {
-    opener.current = button;
-    setError(null);
-    setLoadingAction(tag);
-    const step = await beginConnect(target);
-    if (step.kind === "redirect") {
-      handOff(step.url);
-      return;
-    }
-    setLoadingAction(null);
-    if (step.kind === "refused") {
-      setError(connectRefusalCopy(step.error, step.status));
-      return;
-    }
-    setChoice({
-      target,
-      preview: step.preview,
-      useHistory: step.preview.defaultOn,
-      notice: null,
-      error: null,
-      busy: false,
-    });
-  }
-
-  /** The dialog's Continue: the choice goes with the start, or the dialog asks again. */
-  async function confirmChoice() {
-    if (!choice || choice.busy) return;
-    const asked = { ...choice, notice: null, error: null };
-    setChoice({ ...asked, busy: true });
-    const step = await confirmConnect(asked.target, asked.preview, asked.useHistory);
-    if (step.kind === "redirect") {
-      handOff(step.url);
-      return;
-    }
-    if (step.kind === "ask") {
-      // A fresh preview after a conflict: the person's choice stands, the
-      // shares it would leave are the new ones, and they are asked again.
-      setChoice({ ...asked, preview: step.preview, notice: step.notice });
-      return;
-    }
-    if (step.error === "past_posts_not_activated") {
-      setChoice(null);
-      setError(connectRefusalCopy(step.error, step.status));
-      return;
-    }
-    setChoice({ ...asked, error: connectRefusalCopy(step.error, step.status) });
-  }
-
-  /** ADD a destination: no account named — Instagram says which signed in. */
-  function connectNewAccount(button: HTMLElement) {
-    return startGrant("connect-new", { workspaceId, accountId: null }, button);
-  }
-
-  /** Connect or reconnect ONE existing destination (#1220). */
-  function connectDestination(accountId: string, button: HTMLElement) {
-    return startGrant(`connect-${accountId}`, { workspaceId, accountId }, button);
-  }
+  const connection = useContext(AccountConnectionContext);
+  const openSchedule = useCheckSchedule();
+  if (!connection) throw new Error("Missing Settings account connection scope");
+  const { choice, issue } = connection;
+  const connectHeld = loadingAction !== null || connection.loadingAction !== null || issue !== null;
+  const showAccounts = issue === null || issue.kind === "retry";
 
   /**
    * Remove = the port's `disable_account`. The row
@@ -182,7 +90,46 @@ export function AccountsTab({ accounts, workspaceId }: AccountsTabProps) {
           {error}
         </Notice>
       )}
-      <Card>
+      {issue && (
+        <Notice tone={issue.kind === "retry" || issue.kind === "return_retry" ? "error" : "info"}>
+          <div className="space-y-2">
+            {issue.kind === "retry" ? (
+              <>
+                <p>{issue.message}</p>
+                <Button type="button" size="sm" onClick={connection.retry} disabled={connection.loadingAction !== null}>
+                  {issue.label}
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={connection.cancelRetry} disabled={connection.loadingAction !== null}>
+                  Cancel
+                </Button>
+              </>
+            ) : issue.kind === "checking" ? (
+              <p role="status">Checking Accounts and publishing settings…</p>
+            ) : issue.kind === "workspace" ? (
+              <>
+                <p>We can’t confirm the selected workspace. {CHECK_CONNECTION_ACCOUNTS_COPY}</p>
+                <a href="/workspaces" className="underline underline-offset-2">Choose workspace</a>
+              </>
+            ) : (
+              <>
+                <p>{issue.kind === "returned" && issue.changed
+                  ? "Instagram access is now active in this workspace. Open Accounts to see the current account."
+                  : CHECK_CONNECTION_ACCOUNTS_COPY}</p>
+                <div className="flex flex-wrap gap-3">
+                  {issue.kind === "return_retry" ? (
+                    <Button type="button" size="sm" onClick={connection.retry}>Retry status</Button>
+                  ) : (
+                    <a href={RESOLVED_IN.accounts.href} className="underline underline-offset-2"
+                      onClick={(event) => { if (!connection.checkScope()) event.preventDefault(); }}>Open Accounts</a>
+                  )}
+                  <a href="/workspaces" className="underline underline-offset-2">Choose workspace</a>
+                </div>
+              </>
+            )}
+          </div>
+        </Notice>
+      )}
+      {showAccounts && <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-4">
           <CardTitle>Instagram accounts</CardTitle>
           {/*
@@ -194,18 +141,18 @@ export function AccountsTab({ accounts, workspaceId }: AccountsTabProps) {
           <Button
             type="button"
             size="sm"
-            onClick={(event) => connectNewAccount(event.currentTarget)}
-            disabled={loadingAction !== null}
+            ref={connection.retryOpenerRef(null)}
+            onClick={(event) => connection.open({ workspaceId, accountId: null }, event.currentTarget)}
+            disabled={connectHeld}
           >
-            {loadingAction === "connect-new" ? "Opening Instagram..." : "Connect Instagram"}
+            {connection.loadingAction === "connect-new" ? "Checking choices..." : "Connect Instagram"}
           </Button>
         </CardHeader>
         <CardContent>
           {accounts.length === 0 ? (
             <p className="text-sm text-muted-foreground py-4 text-center">
-              No Instagram account connected yet. Use Connect Instagram to add the
-              account this workspace posts to; what it produces is posts waiting for
-              your approval.
+              No Instagram account connected yet. Use Connect Instagram to review
+              the permissions and source choices for this workspace.
             </p>
           ) : (
             <div className="space-y-3">
@@ -249,11 +196,12 @@ export function AccountsTab({ accounts, workspaceId }: AccountsTabProps) {
                       <Button
                         variant={connectControl.kind === "reconnect" ? "default" : "outline"}
                         size="sm"
-                        onClick={(event) => connectDestination(account.id, event.currentTarget)}
-                        disabled={loadingAction !== null}
+                        ref={connection.retryOpenerRef(account.id)}
+                        onClick={(event) => connection.open({ workspaceId, accountId: account.id }, event.currentTarget)}
+                        disabled={connectHeld}
                       >
-                        {loadingAction === `connect-${account.id}`
-                          ? "Opening Instagram..."
+                        {connection.loadingAction === `connect-${account.id}`
+                          ? "Checking choices..."
                           : connectControl.label}
                         {/* The row's handle, for a list of identical buttons. */}
                         {handleText && <span className="sr-only"> @{handleText}</span>}
@@ -264,7 +212,7 @@ export function AccountsTab({ accounts, workspaceId }: AccountsTabProps) {
                           <Button
                             variant="destructive"
                             size="sm"
-                            disabled={loadingAction !== null}
+                            disabled={connectHeld || choice !== null}
                           >
                             Remove
                           </Button>
@@ -305,14 +253,23 @@ export function AccountsTab({ accounts, workspaceId }: AccountsTabProps) {
           )}
 
         </CardContent>
-      </Card>
+      </Card>}
       <ConnectChoiceDialog
         state={choice}
-        returnFocusTo={opener}
+        returnFocusTo={connection.opener}
         on={{
-          toggle: (on) => setChoice((open) => (open && !open.busy ? { ...open, useHistory: on } : open)),
-          confirm: confirmChoice,
-          cancel: () => setChoice(null),
+          toggle: connection.toggle,
+          confirm: connection.continueToInstagram,
+          cancel: connection.cancel,
+          checkSchedule: (event) => {
+            if (!connection.checkScope()) {
+              event.preventDefault();
+              return;
+            }
+            connection.cancel();
+            if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey &&
+                openSchedule(RESOLVED_IN.schedule.href)) event.preventDefault();
+          },
         }}
       />
     </div>

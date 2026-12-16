@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 
 import { callBff, postJson } from "@/lib/bff";
@@ -29,14 +29,17 @@ export function CreateWorkspaceForm({ autoFocus = false }: { autoFocus?: boolean
   const [name, setName] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [checkWorkspaces, setCheckWorkspaces] = useState(false);
+  const submitting = useRef(false);
 
   const trimmed = name.trim();
   const tooLong = trimmed.length > WORKSPACE_NAME_MAX;
-  const canSubmit = trimmed.length > 0 && !tooLong && !pending;
+  const canSubmit = trimmed.length > 0 && !tooLong && !pending && !checkWorkspaces;
 
   async function onSubmit(event: React.FormEvent) {
     event.preventDefault();
-    if (!canSubmit) return;
+    if (!canSubmit || submitting.current) return;
+    submitting.current = true;
 
     setPending(true);
     setError(null);
@@ -50,15 +53,13 @@ export function CreateWorkspaceForm({ autoFocus = false }: { autoFocus?: boolean
     const createResult = await callBff("/api/workspaces", postJson({ name: trimmed }));
 
     if (!createResult.ok) {
-      // Status 0 is the browser's own `fetch` throwing, and
-      // `createWorkspaceRefusalCopy` has no arm for it — its default reads
-      // "That did not work. This one is on us.", which blames the person for
-      // an outage — so the sentence is here.
-      setError(
-        createResult.status === 0
-          ? "We could not reach Storydump. This one is on us."
-          : createWorkspaceRefusalCopy(createResult.error, createResult.status),
-      );
+      if (createResult.status === 0 || createResult.status >= 500) {
+        setError("We couldn’t confirm whether your workspace was created. Check your workspaces before trying again.");
+        setCheckWorkspaces(true);
+      } else {
+        setError(createWorkspaceRefusalCopy(createResult.error, createResult.status));
+        submitting.current = false;
+      }
       setPending(false);
       return;
     }
@@ -78,7 +79,13 @@ export function CreateWorkspaceForm({ autoFocus = false }: { autoFocus?: boolean
     // `200 {"outcome": "replayed"}` and nothing else. That is not an error — the
     // workspace is real — so it needs a destination rather than a failure, and
     // the id it would need cannot be recovered from the response.
-    const workspaceId = created.workspace_id;
+    const workspaceId = typeof created.workspace_id === "string" ? created.workspace_id : null;
+    if (!workspaceId && created.outcome !== "replayed") {
+      setError("We couldn’t confirm whether your workspace was created. Check your workspaces before trying again.");
+      setCheckWorkspaces(true);
+      setPending(false);
+      return;
+    }
     let selected = false;
 
     if (workspaceId) {
@@ -127,10 +134,16 @@ export function CreateWorkspaceForm({ autoFocus = false }: { autoFocus?: boolean
         )}
       </div>
 
-      <Button type="submit" size="lg" className="w-full" disabled={!canSubmit}>
-        {pending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
-        {pending ? "Creating…" : "Create workspace"}
-      </Button>
+      {checkWorkspaces ? (
+        <Button asChild size="lg" className="w-full">
+          <a href="/workspaces">Check workspaces</a>
+        </Button>
+      ) : (
+        <Button type="submit" size="lg" className="w-full" disabled={!canSubmit}>
+          {pending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
+          {pending ? "Creating…" : "Create workspace"}
+        </Button>
+      )}
     </form>
   );
 }

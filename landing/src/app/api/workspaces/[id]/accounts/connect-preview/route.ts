@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isUuid } from "@/lib/session";
 import { passThrough, requireWorkspace } from "@/lib/route-guards";
+import type { AccountsResponse, WorkspaceConfig } from "@/lib/dashboard-payloads";
 import { targetFetch } from "@/lib/target-api";
 
 /**
@@ -31,5 +32,30 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
     { resourceMetadata: true },
   );
   if (!result.ok) return passThrough(result);
-  return NextResponse.json(result.data);
+  if (request.nextUrl.searchParams.get("status") !== "1") {
+    return NextResponse.json(result.data);
+  }
+
+  // Only the existing guarded preview can reach these reads. Project the
+  // facts needed by this workspace's consent and return UI.
+  const [config, accounts] = await Promise.all([
+    targetFetch<WorkspaceConfig>(`/workspaces/${id}`, token),
+    targetFetch<AccountsResponse>(`/workspaces/${id}/accounts`, token),
+  ]);
+  const current = config.ok && config.data?.id === id && accounts.ok &&
+    Array.isArray(accounts.data?.accounts)
+    ? {
+        workspace_id: id,
+        api_publishing_enabled: config.data.api_publishing_enabled,
+        dry_run_mode: config.data.dry_run_mode,
+        accounts: accounts.data.accounts.map((account) => ({
+          id: account?.id,
+          credential_status: account?.credential_status,
+          credential_connected_at: account?.credential_connected_at,
+        })),
+      }
+    : null;
+  return NextResponse.json({ ...result.data, connection_status: current }, {
+    headers: { "Cache-Control": "private, no-store" },
+  });
 }

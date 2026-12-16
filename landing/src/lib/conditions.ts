@@ -28,6 +28,7 @@ import type { Destination } from "./types";
 /** Where each kind of condition is resolved: the tab, and the label that says so. */
 export const RESOLVED_IN = {
   accounts: { href: "/dashboard/settings?tab=accounts", action: "Open Accounts" },
+  schedule: { href: "/dashboard/settings?tab=general", action: "Check schedule" },
   integrations: { href: "/dashboard/settings?tab=integrations", action: "Open Integrations" },
   queue: { href: "/dashboard/queue", action: "Open Queue" },
   /** The Posting mix card, on General: sources, their On/Off and past-posts settings. */

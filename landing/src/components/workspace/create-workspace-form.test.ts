@@ -9,7 +9,7 @@
  *   2. a deduped create answers `200 {"outcome": "replayed"}` with NO id, which
  *      is not an error and has no destination at all;
  *   3. a throw from a post-create select or `router.push` inside the create's
- *      `try` would render "We could not reach Storydump" over a created
+ *      `try` would render "We couldn’t confirm whether your workspace was created" over a created
  *      workspace — the worst outcome this flow can produce.
  */
 
@@ -55,15 +55,15 @@ describe("the outage message is scoped to the CREATE only", () => {
 
   it("returns immediately after reporting an unreachable create", () => {
     // Without the return, control would fall through into the success path.
-    const i = src.indexOf("We could not reach Storydump");
+    const i = src.indexOf("We couldn’t confirm whether your workspace was created");
     expect(i).toBeGreaterThan(-1);
-    expect(src.slice(i, i + 220)).toContain("return;");
+    expect(src.slice(i, i + 425)).toContain("return;");
   });
 
   it("does not perform the select inside the block that reports an outage", () => {
     // The select must sit AFTER the create's catch. If it moves inside, a
     // post-create throw reports failure over a created workspace.
-    const catchAt = src.indexOf("We could not reach Storydump");
+    const catchAt = src.indexOf("We couldn’t confirm whether your workspace was created");
     const selectAt = src.indexOf("/select");
     expect(selectAt).toBeGreaterThan(catchAt);
   });

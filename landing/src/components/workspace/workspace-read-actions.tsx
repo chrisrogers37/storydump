@@ -13,11 +13,12 @@ function selectionIsCurrent(workspaceId: string) {
 }
 
 export function WorkspaceReadActions({
-  workspaceId, actions, children,
+  workspaceId, actions, children, navigateInPlace,
 }: {
   workspaceId: string;
   actions: readonly { href: string; label: string }[];
   children: ReactNode;
+  navigateInPlace?: (href: string) => boolean;
 }) {
   const [stale, setStale] = useState(false);
 
@@ -58,8 +59,8 @@ export function WorkspaceReadActions({
             variant={index === 0 ? "default" : "outline"}
             // Same-tab activation checks the selection again, including after Back.
             onClick={() => {
-              if (selectionIsCurrent(workspaceId)) window.location.assign(href);
-              else setStale(true);
+              if (!selectionIsCurrent(workspaceId)) setStale(true);
+              else if (!navigateInPlace?.(href)) window.location.assign(href);
             }}
             className="h-auto max-w-full whitespace-normal py-1.5 text-left"
           >

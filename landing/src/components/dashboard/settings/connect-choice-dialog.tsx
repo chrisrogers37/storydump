@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, type RefObject } from "react";
+import { useId, useLayoutEffect, useRef, type MouseEvent, type RefObject } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -15,6 +15,8 @@ import { Notice } from "@/components/ui/notice";
 import { Switch } from "@/components/ui/switch";
 import {
   ADD_EXISTING_COPY,
+  CONNECT_MODE_COPY,
+  type ConnectMode,
   HISTORY_INDEXING_COPY,
   PUBLISHING_ONLY_COPY,
   RECONNECT_KEEPS_COPY,
@@ -23,28 +25,14 @@ import {
   resetRowName,
   type ConnectPreview,
 } from "@/lib/connect-choice";
+import { RESOLVED_IN } from "@/lib/conditions";
 import { TURN_ON_PAST_POSTS_COPY } from "@/lib/connection-result";
 import { sharePercents, targetLabel } from "@/lib/source-mix";
 
-/**
- * Use my past posts as a content source — asked before an Instagram connect
- * leaves for Instagram. The Accounts tab opens it only where the connect
- * preview says past posts are a choice; everywhere else a connect starts
- * without it (`connect-choice.ts`).
- *
- * Three entries, from the preview and never from which button was pressed:
- * the header's Add and a handle-only row's first connect get the editable
- * switch, default from the server, with the equal shares an On choice would
- * leave; a reconnect shows the saved setting it keeps, read-only.
- *
- * A real modal: Radix traps focus, closes on Escape and labels the dialog by
- * its title and description. It opens from state, after the preview answers,
- * so it has no trigger to return focus to; `returnFocusTo` is the button that
- * asked for it (`dialog-focus-contract.test.ts`).
- */
-
+/** The grant question stays in Accounts until the person continues. */
 export type ConnectChoiceState = {
   preview: ConnectPreview;
+  current: { mode: ConnectMode };
   useHistory: boolean;
   /** Said first, politely: why the dialog is asking again. */
   notice: string | null;
@@ -58,6 +46,7 @@ export type ConnectChoiceHandlers = {
   toggle: (on: boolean) => void;
   confirm: () => void;
   cancel: () => void;
+  checkSchedule: (event: MouseEvent<HTMLAnchorElement>) => void;
 };
 
 function named(preview: ConnectPreview): string | null {
@@ -74,8 +63,9 @@ function title(preview: ConnectPreview): string {
 function description(preview: ConnectPreview): string {
   const handle = named(preview);
   if (preview.entry === "reconnect") {
-    return `Reconnecting renews Storydump's access to ${handle ?? "this account"}. It changes no source setting.`;
+    return `Reconnecting renews Storydump's access to ${handle ?? "this account"}. It keeps the account’s source settings.`;
   }
+  if (!preview.pastPostsAvailable) return "Review what connecting will do before continuing to Instagram.";
   return `Choose whether ${handle ? `${handle}'s` : "this account's"} past posts become a content source before you continue to Instagram.`;
 }
 
@@ -91,36 +81,65 @@ export function historySwitchLabel(preview: ConnectPreview): string {
 export function ConnectChoiceView({
   state,
   ids,
+  titleRef,
+  reviewRef,
   on,
 }: {
   state: ConnectChoiceState;
   ids: string;
+  titleRef?: RefObject<HTMLHeadingElement | null>;
+  reviewRef?: RefObject<HTMLDivElement | null>;
   on: ConnectChoiceHandlers;
 }) {
   const { preview, useHistory, notice, error, busy } = state;
   const reset = useHistory ? preview.reset : null;
   const percents = reset ? sharePercents(reset.map((row) => row.targetShare)) : [];
+  const modeCopy = `${CONNECT_MODE_COPY[state.current.mode]} These settings can change.`;
   return (
     <>
       <DialogHeader>
-        <DialogTitle className="break-words">{title(preview)}</DialogTitle>
+        <DialogTitle ref={titleRef} tabIndex={-1} className="break-words focus:outline-none">{title(preview)}</DialogTitle>
         <DialogDescription>{description(preview)}</DialogDescription>
       </DialogHeader>
 
-      {notice && <Notice tone="info">{notice}</Notice>}
+      {notice && (
+        <Notice tone="info">
+          <div ref={reviewRef} tabIndex={-1} className="space-y-2">
+            <p>{notice}</p>
+            <p>{modeCopy}</p>
+          </div>
+        </Notice>
+      )}
       {error && <Notice tone="error">{error}</Notice>}
 
-      {preview.entry === "reconnect" ? (
+      <div className="space-y-2 text-sm text-muted-foreground">
+        <p>On Instagram, you’ll review account access and content publishing permissions.</p>
+        <p>{preview.entry === "reconnect"
+          ? "Renewing access can resume regular checks under this workspace’s saved schedule and pause setting."
+          : "A new connection can start regular checks under this workspace’s saved schedule and pause setting."} Eligibility is checked when Storydump acts.</p>
+        {!notice && <p>{modeCopy}</p>}
+        {busy ? <span className="opacity-50">Check schedule</span> : (
+          <a href={RESOLVED_IN.schedule.href} onClick={on.checkSchedule} className="inline-block underline underline-offset-2">
+            Check schedule
+          </a>
+        )}
+      </div>
+
+      {!preview.pastPostsAvailable && (
+        <p className="text-sm text-muted-foreground">Past-posts reuse is unavailable in this workspace right now.</p>
+      )}
+
+      {preview.entry === "reconnect" && preview.savedEnabled !== null ? (
         <div className="space-y-1 text-sm">
           <p className="font-medium">
             Past posts: {preview.savedEnabled ? "On" : "Off"}
           </p>
           <p className="text-muted-foreground">
             {RECONNECT_KEEPS_COPY}
-            {preview.savedEnabled ? "" : ` ${TURN_ON_PAST_POSTS_COPY}`}
+            {preview.savedEnabled || !preview.pastPostsAvailable ? "" : ` ${TURN_ON_PAST_POSTS_COPY}`}
           </p>
         </div>
-      ) : (
+      ) : preview.pastPostsAvailable && preview.entry !== "reconnect" ? (
         <div className="min-w-0 space-y-3 text-sm">
           <div className="flex items-start justify-between gap-3">
             <Label htmlFor={`${ids}-history`} className="break-words leading-snug">
@@ -137,7 +156,6 @@ export function ConnectChoiceView({
           <p id={`${ids}-history-detail`} className="text-muted-foreground">
             {HISTORY_INDEXING_COPY}
           </p>
-          {preview.entry === "add" && <p className="text-muted-foreground">{ADD_EXISTING_COPY}</p>}
           {!useHistory && <p className="text-muted-foreground">{PUBLISHING_ONLY_COPY}</p>}
           {reset && (
             <div className="space-y-2 rounded-md border p-3">
@@ -160,6 +178,11 @@ export function ConnectChoiceView({
             </div>
           )}
         </div>
+      ) : null}
+      {preview.entry === "add" && (
+        <p className="text-sm text-muted-foreground">
+          {preview.pastPostsAvailable ? ADD_EXISTING_COPY : "An existing account keeps its saved source settings."}
+        </p>
       )}
 
       <DialogFooter>
@@ -174,6 +197,11 @@ export function ConnectChoiceView({
   );
 }
 
+function focusReview(review: HTMLDivElement) {
+  review.focus({ preventScroll: true });
+  review.scrollIntoView?.({ block: "start" });
+}
+
 export function ConnectChoiceDialog({
   state,
   on,
@@ -186,6 +214,16 @@ export function ConnectChoiceDialog({
   returnFocusTo: RefObject<HTMLElement | null>;
 }) {
   const ids = useId();
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const reviewRef = useRef<HTMLDivElement>(null);
+  const notice = state?.notice;
+  const preview = state?.preview;
+  const mode = state?.current.mode;
+
+  useLayoutEffect(() => {
+    if (notice && reviewRef.current) focusReview(reviewRef.current);
+  }, [notice, preview, mode]);
+
   return (
     <Dialog
       open={state !== null}
@@ -197,14 +235,23 @@ export function ConnectChoiceDialog({
     >
       <DialogContent
         className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+        onOpenAutoFocus={(event) => {
+          if (reviewRef.current) {
+            event.preventDefault();
+            focusReview(reviewRef.current);
+          } else if (titleRef.current) {
+            event.preventDefault();
+            titleRef.current.focus();
+          }
+        }}
         onCloseAutoFocus={(event) => {
           const opener = returnFocusTo.current;
           if (!opener) return;
           event.preventDefault();
-          opener.focus();
+          if (opener.isConnected) opener.focus();
         }}
       >
-        {state && <ConnectChoiceView state={state} ids={ids} on={on} />}
+        {state && <ConnectChoiceView state={state} ids={ids} titleRef={titleRef} reviewRef={reviewRef} on={on} />}
       </DialogContent>
     </Dialog>
   );

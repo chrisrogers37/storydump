@@ -30,6 +30,7 @@ import { RepostCadenceCard } from "./repost-cadence-card";
 import { SignInSessionsCard } from "./sign-in-sessions-card";
 import { Unavailable } from "./unavailable";
 import { RetrySettings, useScheduleDraft } from "./schedule-draft";
+import { useScheduleHeading } from "./settings-tabs";
 
 /**
  * ── The writes here reach the port ─────────────────────────────────────
@@ -203,10 +204,14 @@ export function GeneralTab({
   const [name, setName] = useState(workspaceName);
   const [savingName, setSavingName] = useState(false);
   const schedule = useScheduleDraft();
-  const { current, fields, preview, review, saving: savingSchedule, startSave } = schedule;
+  const { current, fields, hasDraft, preview, review, saving: savingSchedule, startSave } = schedule;
+  const scheduleHeading = useScheduleHeading();
   const held = savingSchedule || review || !schedule.allowed;
-  const slots = preview
+  const draftSlots = hasDraft && preview
     ? slotLabels(preview.posting_hours_start, preview.posting_hours_end, preview.posts_per_day)
+    : [];
+  const savedSlots = current
+    ? slotLabels(Number(current.posting_hours_start), Number(current.posting_hours_end), Number(current.posts_per_day))
     : [];
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<
@@ -366,7 +371,9 @@ export function GeneralTab({
 
       <Card>
         <CardHeader>
-          <CardTitle>Posting schedule</CardTitle>
+          <CardTitle ref={scheduleHeading} role="heading" aria-level={2} tabIndex={-1}>
+            Posting schedule
+          </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           {!current || !fields ? (
@@ -453,11 +460,15 @@ export function GeneralTab({
                   </Select>
                 </div>
               </div>
-              {preview ? (
+              <p className="text-sm text-muted-foreground">
+                Saved schedule times are {savedSlots.join(", ")} ({current.tz}).
+              </p>
+              {hasDraft && preview && (
                 <p className="text-sm text-muted-foreground">
-                  {review ? "Draft times" : "Posts go out at"} {slots.join(", ")} ({preview.tz}).
+                  Unsaved draft times are {draftSlots.join(", ")} ({preview.tz}).
                 </p>
-              ) : (
+              )}
+              {!preview && (
                 <Notice>Enter a whole number from 1 to 50 and choose both hours and a time zone.</Notice>
               )}
               {schedule.refusal && <Notice tone="error">{schedule.refusal}</Notice>}

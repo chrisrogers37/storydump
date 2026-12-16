@@ -1,5 +1,8 @@
+"use client";
+
 import { Notice } from "@/components/ui/notice";
 import { WorkspaceReadActions } from "@/components/workspace/workspace-read-actions";
+import { useCheckSchedule } from "./settings-tabs";
 import { RESOLVED_IN } from "@/lib/conditions";
 import {
   SUPERSEDED_COPY,
@@ -14,6 +17,7 @@ export function ConnectionResultBanner({
   result: ConnectionResult;
   workspaceId: string;
 }) {
+  const openSchedule = useCheckSchedule();
   const superseded = isSuperseded(result);
   const review = result.outcome === "connected_history_off_mix_conflict";
   // A document navigation opens General. ScrollToHash then reveals the mix
@@ -22,6 +26,7 @@ export function ConnectionResultBanner({
     href: RESOLVED_IN.mix.href,
     label: review ? "Review posting mix" : RESOLVED_IN.mix.action,
   };
+  const schedule = { href: RESOLVED_IN.schedule.href, label: RESOLVED_IN.schedule.action };
   const currentOn = (result.outcome === "connected_history_on" || result.outcome === "reconnected_preserved") &&
     result.historyEnabled &&
     result.currentMixRevision === result.mixRevision;
@@ -29,7 +34,8 @@ export function ConnectionResultBanner({
     <Notice tone="success">
       <WorkspaceReadActions
         workspaceId={workspaceId}
-        actions={currentOn ? [{ href: "/dashboard", label: "See current status" }, mix] : [mix]}
+        navigateInPlace={openSchedule}
+        actions={currentOn ? [{ href: "/dashboard", label: "See current status" }, mix, schedule] : [mix, schedule]}
       >
         <p className="break-words">
           <span className="font-medium">{connectionOutcomeCopy(result)}</span>

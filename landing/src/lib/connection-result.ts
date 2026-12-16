@@ -6,7 +6,7 @@
  * the page reads the result it names from the API, which answers only for the
  * person and session that started the connect, for fifteen minutes. Nothing
  * here trusts the query beyond its shape: a result that cannot be read, has
- * expired or is someone else's is no banner at all.
+ * expired or is someone else's can only offer neutral recovery.
  *
  * A result is history. It says what the callback committed at revision
  * `mix_revision`; when the mix has moved on since (`current_mix_revision`),
@@ -64,9 +64,9 @@ export const TURN_ON_PAST_POSTS_COPY = "Turn past posts on in Posting mix.";
 export function connectionOutcomeCopy(result: ConnectionResult): string {
   switch (result.outcome) {
     case "connected_history_on":
-      return "Instagram connected. Your past posts are now a content source — indexing has started.";
+      return "Instagram connected. Past posts were turned on and indexing started.";
     case "connected_history_off":
-      return "Instagram connected for publishing. Past posts are Off; you can turn them on in Posting mix.";
+      return "Instagram connected. Past posts were left Off. You can turn them on in Posting mix.";
     case "connected_history_off_mix_conflict":
       return "Instagram connected. Past posts were left Off because the posting mix changed while you were connecting.";
     case "reconnected_preserved":

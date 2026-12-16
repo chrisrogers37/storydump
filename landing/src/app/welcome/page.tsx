@@ -16,22 +16,6 @@ export const metadata = {
   ...noindexMetadata,
 };
 
-/**
- * First run: name a workspace.
- *
- * ── Why this asks ──────────────────────────────────────────────────────────
- *
- * A workspace has a NAME and no chat id, so there is exactly one thing only
- * the person can supply, and tenant minting is an explicit act at a
- * provisioning door, never a side effect. Asking is the door.
- *
- * ── It is also the single decision on the screen ───────────────────────────
- *
- * Instagram and Drive belong to a workspace, so they cannot be offered before
- * one exists, and a disabled connect row is a dead control that teaches a new
- * user their first act here is to be refused. They live in the workspace, on
- * /dashboard/settings — the Accounts and Integrations tabs.
- */
 export default async function WelcomePage() {
   const entry = await resolveEntrySession();
   if (entry.kind === "signed_out") redirect("/login");
@@ -69,24 +53,34 @@ export default async function WelcomePage() {
   const invitations = session.emailNeedsVerification ? null : await listMyInvitations();
 
   const name = session.displayName?.trim();
+  const leadWithInvitation = session.emailNeedsVerification ||
+    invitations === null || invitations.invitations.length > 0;
 
   return (
     <Screen width="md" className="space-y-8">
       <PageHeader
         size="lg"
         title={name ? `Welcome, ${name}.` : "Welcome."}
-        description="Storydump posts your Instagram Stories on a schedule, from a media library you control. Start by naming a workspace — one brand, one account, one schedule."
+        description={leadWithInvitation
+          ? "Here to join a team? Use your invitation to open their workspace."
+          : "Create a workspace to connect Instagram, choose sources, and review waiting Stories in Queue."}
       />
 
       <InvitationsForYou mine={invitations} email={session.email ?? null} needsVerification={session.emailNeedsVerification} />
 
-      <Card className="p-6">
-        <CreateWorkspaceForm autoFocus />
-      </Card>
-      <p className="text-xs text-muted-foreground">
-        You can rename it later, and add Instagram, Drive and Telegram
-        once it exists.
-      </p>
+      {leadWithInvitation ? (
+        <Card className="p-6">
+          <details className="space-y-3">
+            <summary className="cursor-pointer font-medium">Create your own workspace</summary>
+            <CreateWorkspaceForm />
+          </details>
+        </Card>
+      ) : (
+        <Card className="space-y-3 p-6">
+          <h2 className="font-medium">Create your own workspace</h2>
+          <CreateWorkspaceForm autoFocus />
+        </Card>
+      )}
 
       <SignOutButton className="inline-block text-sm text-muted-foreground transition-colors hover:text-foreground" />
     </Screen>
