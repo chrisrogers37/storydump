@@ -34,6 +34,8 @@ import { ScrollToHash } from "@/components/dashboard/scroll-to-hash";
 import { POSTING_MIX_ID } from "@/lib/fragment-scroll";
 import { ConnectionResultBanner } from "@/components/dashboard/settings/connection-result-banner";
 import { parseConnectionResult } from "@/lib/connection-result";
+import { RESOLVED_IN } from "@/lib/conditions";
+import { WorkspaceReadActions } from "@/components/workspace/workspace-read-actions";
 
 /**
  * Settings — every tab writes. General is the command client, Accounts
@@ -257,33 +259,19 @@ export default async function SettingsPage({
           lands here and this scrolls the card into view (`fragment-scroll.ts`). */}
       <ScrollToHash />
 
-      {/*
-        SAYS ONLY WHAT THE REDIRECT SUBSTANTIATES, which is less than it is
-        tempting to write.
-
-        Reaching this parameter means `store_credential` committed — the
-        callback redirects to /auth/error otherwise — so "the grant completed"
-        is a fact. What is NOT a fact is that media will arrive: the callback
-        re-arms a sync only when the state row carried a `reconnect_target`,
-        and this parameter cannot say whether it did. A banner that promised
-        "media will appear as it syncs, which can take a few minutes" would be
-        a confident wrong statement for every connect without a target — the
-        same defect as the error page's, in the other direction.
-
-        So it resolves the ambiguity it CAN resolve. During the sync window a
-        successful grant and a failed one both show an empty library; this says
-        the grant is not the problem, and points at the source's own state,
-        which is the signal that actually tracks syncing.
-      */}
-      {connected === "instagram" && (
-        <Notice tone="success">
-          <span className="font-medium">Instagram account connected.</span>{" "}
-          Storydump will keep its access fresh. Publishing through Instagram
-          directly is not switched on yet; approvals still post by hand.
+      {connected === "instagram" && !connectionResult && (
+        <Notice>
+          <WorkspaceReadActions
+            workspaceId={workspaceId}
+            actions={[{ href: RESOLVED_IN.accounts.href, label: "Open Accounts" }]}
+          >
+            <p>Check Accounts in the workspace where you started.</p>
+            <a href="/workspaces" className="underline underline-offset-2">Choose workspace</a>
+          </WorkspaceReadActions>
         </Notice>
       )}
 
-      {connectionResult && <ConnectionResultBanner result={connectionResult} />}
+      {connectionResult && <ConnectionResultBanner result={connectionResult} workspaceId={workspaceId} />}
 
       {connected === "gdrive" && (
         <Notice tone="success">

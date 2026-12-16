@@ -18,6 +18,9 @@ export interface RunwayAccount
   posts_per_day: number;
   /** The files the planner could pick for this account now. */
   eligible: number;
+  /** Metadata candidates and strict verification as served by the source-aware API. */
+  candidates?: number;
+  verified_ready?: number;
   /**
    * Whole days: `eligible` over `posts_per_day`, rounded down on the server.
    * Null when the account is not posting.

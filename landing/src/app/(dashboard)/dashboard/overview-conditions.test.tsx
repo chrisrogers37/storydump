@@ -12,6 +12,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 const { workspaceFetch, viewer } = vi.hoisted(() => ({
   workspaceFetch: vi.fn(),
@@ -136,6 +137,7 @@ function answer(overrides: Partial<Record<Read, unknown>> = {}) {
 
 beforeEach(() => {
   workspaceFetch.mockReset();
+  viewer.role = "admin";
 });
 
 describe("the overview's condition panel", () => {
@@ -425,4 +427,236 @@ describe("a converted workspace's overview (protocol 2)", () => {
       "Indexing @example_handle's past posts. Matching posts appear as indexing continues.",
     );
   });
+
+  function scheduledOwner({
+    config = {},
+    destinations = {},
+    account = {},
+    runway = {},
+    stats = {},
+    mix = {},
+  }: {
+    config?: Record<string, unknown>;
+    destinations?: Record<string, unknown>;
+    account?: Record<string, unknown>;
+    runway?: Record<string, unknown>;
+    stats?: Record<string, number>;
+    mix?: Record<string, unknown>;
+  } = {}) {
+    viewer.role = "owner";
+    answer({
+      stats: ok({ ...STATS, intents_by_state: stats }),
+      config: ok({
+        id: "ws-1", name: "Example studio", state: "active", tz: "America/New_York",
+        is_paused: false, api_publishing_enabled: false, dry_run_mode: false, ...config,
+      }),
+      accounts: ok({
+        accounts: [{
+          id: "a1", handle: "example_handle", state: "active", credential_status: "active", tz: null,
+          next_slot_at: "2026-12-16T14:00:00+00:00", ...account,
+        }],
+      }),
+      runway: ok({
+        ...RUNWAY,
+        accounts: [{ ...RUNWAY.accounts[0], eligible: 0, candidates: 1, verified_ready: 0, ...runway }],
+      }),
+      "category-mix": ok({
+        ...CONVERTED,
+        destinations: [{
+          ...CONVERTED.destinations[0], state: "ready", tone: "active", partial_coverage: true,
+          candidates: 1,
+          sources: [{ source_id: IG, assignable: true, candidates: 1, oldest_observed_at: "2020-10-01T00:00:00Z" }],
+          ...destinations,
+        }],
+        guidance: { active: 1, ready: 1, intentional: null, incomplete: [] },
+        ...mix,
+      }),
+    });
+  }
+
+  async function rendered() {
+    // Set Date only. The clock for this snapshot is entirely synthetic.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T14:00:00Z"));
+    try {
+      return renderToStaticMarkup(await DashboardPage()).replaceAll("&#x27;", "'");
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  const CHECK = "Next scheduled check is Wednesday, Dec 16 at 9:00 AM EST. A check may find nothing to review.";
+
+  it("shows possible and verified supply once, with a conditional local check", async () => {
+    scheduledOwner();
+    const html = await rendered();
+    expect(html).toContain("Next step for Example studio");
+    expect(html).toContain("1 possible match from past posts.");
+    expect(html).toContain("No files verified yet.");
+    expect(html).toContain("Past-post coverage is partial.");
+    expect(html).toContain("Oldest post indexed so far: October 1, 2020.");
+    expect(html).toContain(CHECK);
+    expect(html).toContain("Direct publishing is off for new approvals.");
+    expect(html).toContain(">Open Queue</button>");
+    expect(html).not.toMatch(/No content left|matching post|accounts? ready|Content left/);
+    expect(workspaceFetch.mock.calls.map(([path, workspace]) =>
+      [path.split(/[?/]/)[0] || "config", workspace],
+    ).sort()).toEqual(READS.map((path) => [path, "ws-1"]).sort());
+  });
+
+  it("shows a verified file without promising selection or days", async () => {
+    scheduledOwner({ destinations: { eligible: 1 }, runway: { eligible: 1, verified_ready: 1 } });
+    const html = await rendered();
+    expect(html).toContain("1 file verified for selection.");
+    expect(html).toContain(CHECK);
+    expect(html).not.toMatch(/About 4 days|No files verified yet/);
+  });
+
+  it("shows timing and the remedy while zero candidates qualify", async () => {
+    scheduledOwner({
+      destinations: { state: "zero_eligible", candidates: 0, remedy: "review_policy",
+        leading_exclusion: { reason: "too_recent", count: 2 } },
+      runway: { candidates: 0 },
+    });
+    const html = await rendered();
+    expect(html).toContain("No matches found so far.");
+    expect(html).toContain("2 posts are left out because");
+    expect(html).toContain("Review @example_handle's past-posts settings");
+    expect(html).toContain(CHECK);
+  });
+
+  it.each([
+    ["a larger Runway count", { runway: { candidates: 2 } }],
+    ["an absent Runway count", { runway: { candidates: undefined } }],
+    ["a missing count on a Ready row", { destinations: { candidates: undefined } }],
+    ["a different destination", { destinations: { account_id: "a2" } }],
+    ["an unreadable v2 mix", { mix: { guidance: undefined } }],
+    ["an invalid extra destination", { mix: { destinations: [CONVERTED.destinations[0], null] } }],
+  ] as const)("doesn't guess from %s, or hide an independently confirmed check", async (_case, opts) => {
+    scheduledOwner(opts);
+    const html = await rendered();
+    expect(html).toContain("We can’t confirm your matches right now.");
+    expect(html).toContain(">Refresh status</button>");
+    expect(html).toContain(CHECK);
+    expect(html).not.toMatch(/possible match|files verified|account ready|matching post|No content left|Connect Google Drive/);
+  });
+
+  it.each([
+    { eligible: 1, verified_ready: 1 },
+    { eligible: 1, verified_ready: 0 },
+    { eligible: 0, verified_ready: undefined },
+  ])("keeps a matching candidate count but qualifies conflicting strict data %j", async (runway) => {
+    scheduledOwner({ runway });
+    const html = await rendered();
+    expect(html).toContain("1 possible match from past posts.");
+    expect(html).toContain("We can’t confirm how many files are verified.");
+    expect(html).toContain(CHECK);
+    expect(html).not.toMatch(/No files verified yet|file verified for selection|No content left|About 4 days/);
+  });
+
+  it.each([
+    { account: { next_slot_at: null } },
+    { account: { next_slot_at: "2026-12-15T14:00:00Z" } },
+    { account: { next_slot_at: "2026-12-16T14:00:00" } },
+    { account: { next_slot_at: "2028-02-30T14:00:00Z" } },
+    { account: { tz: undefined } },
+    { account: { tz: "Not/Azone" } },
+    { account: { tz: "+03:00" } },
+    { account: { credential_status: "expired" } },
+    { config: { is_paused: null } },
+    { runway: { posting: false } },
+    { runway: { id: "another" } },
+  ])("omits a date when timing or connection cannot support it %j", async (opts) => {
+    scheduledOwner(opts);
+    const html = await rendered();
+    expect(html).toContain("We can’t confirm the next scheduled check.");
+    expect(html).toContain("Direct publishing is off for new approvals.");
+    expect(html).not.toContain("Wednesday, Dec 16");
+  });
+
+  it("uses account-local date and time even when it is the preceding day", async () => {
+    scheduledOwner({ account: { tz: "America/Los_Angeles", next_slot_at: "2026-12-16T01:00:00Z" } });
+    expect(await rendered()).toContain("Tuesday, Dec 15 at 5:00 PM PST");
+  });
+
+  it.each([
+    ["2027-11-07T05:30:00Z", "EDT"],
+    ["2027-11-07T06:30:00Z", "EST"],
+  ])("distinguishes the repeated fall-back hour for %s", async (next_slot_at, zone) => {
+    scheduledOwner({ account: { next_slot_at } });
+    expect(await rendered()).toContain(`Sunday, Nov 7, 2027 at 1:30 AM ${zone}`);
+  });
+
+  it("keeps Queue prominent while paused with work, without promising a new slot", async () => {
+    scheduledOwner({ config: { is_paused: true }, stats: { review_required: 1, approved: 1 } });
+    const html = await rendered();
+    expect(html).toContain("Check current Story activity in Queue.");
+    expect(html).toContain("1 post needs attention");
+    expect(html).toContain("New scheduled checks are on hold.");
+    expect(html).not.toContain("Wednesday, Dec 16");
+    expect(html).not.toContain("you post it yourself");
+    expect(html).toContain(">Open Queue</button>");
+  });
+
+  it("keeps a confirmed date secondary to current Queue activity", async () => {
+    scheduledOwner({ stats: { scheduled: 1, failed: 1 }, destinations: { candidates: 0, state: "zero_eligible" }, runway: { candidates: 0 } });
+    const html = await rendered();
+    expect(html.indexOf("Check current Story activity in Queue.")).toBeLessThan(html.indexOf(CHECK));
+    expect(html).toContain(CHECK);
+    expect(html).not.toMatch(/starts publishing|was posted|you post it yourself/);
+  });
+
+  it("preserves a source remedy even if the next clock check can be confirmed", async () => {
+    scheduledOwner({ destinations: { state: "stalled", candidates: 0, remedy: "retry" }, runway: { candidates: 0 } });
+    const html = await rendered();
+    expect(html).toContain("past posts has stalled");
+    expect(html).toContain(">Check @example_handle's past posts</button>");
+    expect(html).toContain(CHECK);
+  });
+
+  it.each([
+    [{ api_publishing_enabled: true, dry_run_mode: false }, "rules can approve and publish eligible new Stories without another tap."],
+    [{ api_publishing_enabled: true, dry_run_mode: true }, "New API approvals simulate publishing."],
+    [{ api_publishing_enabled: true, dry_run_mode: null }, "We can’t confirm the publishing settings."],
+    [{ api_publishing_enabled: null }, "We can’t confirm the publishing settings."],
+  ] as const)("discloses current mode independently of timing %j", async (config, copy) => {
+    scheduledOwner({ config, account: { next_slot_at: null }, stats: { approved: 1 } });
+    const html = await rendered();
+    expect(html).toContain(copy);
+    expect(html).toContain("Check current Story activity in Queue.");
+    expect(html).toContain("We can’t confirm the next scheduled check.");
+    expect(html).not.toMatch(/you post it yourself|was cancelled|has stopped publishing/);
+  });
+
+  it("keeps a corroborated schedule with unreadable mode and earlier failed work", async () => {
+    scheduledOwner({ config: { api_publishing_enabled: null }, stats: { failed: 1 } });
+    const html = await rendered();
+    expect(html).toContain(CHECK);
+    expect(html).toContain("We can’t confirm the publishing settings.");
+    expect(html).not.toContain("Check current Story activity");
+  });
+
+  it.each(["member", "admin", "unknown"])("preserves existing %s rendering", async (role) => {
+    scheduledOwner();
+    viewer.role = role;
+    expect(await rendered()).not.toContain("Next step for Example studio");
+  });
+
+  it("drops scoped status for a config from a different workspace", async () => {
+    scheduledOwner({ config: { id: "ws-b", name: "Another workspace" } });
+    const html = await rendered();
+    expect(html).toContain("We can’t confirm this workspace’s status.");
+    expect(html).not.toMatch(/Another workspace|possible match|Wednesday, Dec 16|Direct publishing is off/);
+  });
+
+  it("leaves a multi-account owner's existing panel alone", async () => {
+    scheduledOwner();
+    // Synthetic rows suffice here: the next-action gate is exact cardinality.
+    const mocked = workspaceFetch.getMockImplementation()!;
+    workspaceFetch.mockImplementation(async (path: string) => path === "accounts"
+      ? ok({ accounts: [{ id: "a1", state: "active" }, { id: "a2", state: "active" }] })
+      : mocked(path));
+    expect(await rendered()).not.toContain("Next step for Example studio");
+  });
+
 });
