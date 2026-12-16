@@ -184,6 +184,8 @@ function WorkspaceContextNotice({ heading, detail, label, href, retry }: {
   href: string;
   retry?: () => void;
 }) {
+  // Match the header switcher. Back must recheck a restored dashboard.
+  const Destination = href === "/workspaces" ? "a" : Link;
   return (
     <section className="space-y-3 rounded-lg border bg-card p-4">
       <div role="status">
@@ -194,7 +196,7 @@ function WorkspaceContextNotice({ heading, detail, label, href, retry }: {
         {retry && (
           <button type="button" onClick={retry} className="font-medium underline">Try again</button>
         )}
-        <Link href={href} className="font-medium underline">{label}</Link>
+        <Destination href={href} className="font-medium underline">{label}</Destination>
       </div>
     </section>
   );

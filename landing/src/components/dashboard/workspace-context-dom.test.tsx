@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DashboardLayout from "@/app/(dashboard)/layout";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { WorkspaceList } from "@/components/workspace/workspace-list";
 import type { WorkspaceContext } from "@/lib/workspace-context";
 import { NavDrawer } from "./nav-drawer";
 import { LinkDialog } from "./media/link-dialog";
@@ -82,6 +83,44 @@ describe("restoring the dashboard", () => {
     await act(async () => last.resolve(session("b")));
     expect(host.textContent).toContain("Your workspace or role changed");
     expect(draft()).toBeNull();
+  });
+
+  it("checks Back after selection succeeds and its verification fails, without focus or a broadcast", async () => {
+    const restored = Promise.withResolvers<Response>();
+    fetchSession.mockResolvedValueOnce(session())
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockReturnValueOnce(restored.promise);
+    await render();
+    // Model a separate chooser document while the dashboard is in the
+    // back/forward cache. No channel or focus event reaches the dashboard.
+    const chooser = document.createElement("div");
+    const chooserRoot = createRoot(chooser);
+    try {
+      await act(async () => chooserRoot.render(
+        <WorkspaceList userId={scope.userId} activeId="a" workspaces={[
+          { id: "a", name: scope.name, role: scope.role, state: scope.state },
+          { id: "b", name: "Sample Studio B", role: "member", state: "active" },
+        ]} />,
+      ));
+      await act(async () => chooser.querySelectorAll("button")[1].click());
+      expect(chooser.querySelector("[role=alert]")).toBeTruthy();
+      expect(fetchSession).toHaveBeenCalledTimes(3);
+    } finally {
+      await act(async () => chooserRoot.unmount());
+    }
+
+    await act(async () => {
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    expect(draft().closest("[hidden][inert]")).toBeTruthy();
+    await act(async () => restored.resolve(session("b")));
+    expect(draft()).toBeNull();
+    expect(host.textContent).toContain("Your workspace or role changed");
+    expect(fetchSession.mock.calls.map(([path, init]) => [path, init?.method ?? "GET"])).toEqual([
+      ["/api/auth/session", "GET"], ["/api/workspaces/b/select", "POST"],
+      ["/api/auth/session", "GET"], ["/api/auth/session", "GET"],
+    ]);
   });
 
   it("keeps a pending check across fresh server props with equal facts", async () => {

@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { WorkspaceContext } from "@/lib/workspace-context";
 
+// Make a client-router link distinguishable from a document navigation.
+vi.mock("next/link", () => ({ default: () => <span data-next-link /> }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
 import { WorkspaceContextBoundary, WorkspacePageScope } from "./workspace-context-boundary";
@@ -31,6 +33,7 @@ describe("dashboard shell and page scope", () => {
   ])("withholds the editor on a scope mismatch %#", (changed) => {
     const tree = render({ ...shell, ...changed });
     expect(tree).toContain("Your workspace or role changed");
+    expect(tree).toContain('<a href="/workspaces"');
     expect(tree).not.toContain("Fixture edit");
     expect(tree).not.toContain("Sample B");
   });

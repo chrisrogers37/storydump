@@ -23,10 +23,20 @@ function* walk(node: ReactNode): Generator<ReactElement<{ href?: string; childre
 
 const links = (user: Partial<SessionUser>) =>
   [...walk(DashboardHeader({ user: { displayName: "Owner", ...user } as SessionUser }))]
-    .filter((el) => el.type === Link)
+    .filter((el) => el.type === Link || el.type === "a")
     .map((el) => [el.props.href, el.props.children]);
 
 describe("the dashboard header", () => {
+  it("opens the chooser as a document so Back cannot reuse a cached dashboard route", () => {
+    const tree = DashboardHeader({
+      user: { displayName: "Creator" } as SessionUser,
+      workspace: { workspaceId: "a", userId: "creator", name: "Sample A", role: "owner", state: "active" },
+    });
+    // A Next Link also renders an anchor. Inspect the original element type.
+    const switcher = [...walk(tree)].find((el) => el.props.href === "/workspaces");
+    expect(switcher?.type).toBe("a");
+  });
+
   it("links an operator to the owner area", () => {
     expect(links({ isOps: true })).toEqual([
       ["/workspaces", "Switch workspace"],

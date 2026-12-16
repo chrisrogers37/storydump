@@ -15,7 +15,9 @@ export function DashboardHeader({ user, workspace }: {
     <header className="relative z-10 flex min-h-14 shrink-0 items-center justify-between gap-2 border-b bg-card px-3 py-2 sm:px-4 lg:px-6">
       <div className="flex min-w-0 items-center gap-2">
         <NavDrawer workspace={workspace ?? undefined} />
-        <Link
+        {/* Leave the document so Back runs the page guards or the persisted
+            pageshow check, even if the chooser missed its final session read. */}
+        <a
           href="/workspaces"
           aria-label={workspace ? `Switch workspace, current workspace ${workspace.name}, role ${workspaceRoleLabels[workspace.role]}` : undefined}
           className="min-w-0 rounded-md text-sm font-medium hover:underline focus-visible:ring-2 focus-visible:ring-ring"
@@ -26,7 +28,7 @@ export function DashboardHeader({ user, workspace }: {
               <span className="block text-xs text-muted-foreground">{workspaceRoleLabels[workspace.role]}</span>
             </>
           ) : "Switch workspace"}
-        </Link>
+        </a>
       </div>
 
       <details
