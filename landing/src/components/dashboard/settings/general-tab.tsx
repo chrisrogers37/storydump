@@ -280,7 +280,7 @@ export function GeneralTab({
     startSave(async () => {
       const result = await submitSettingsChange(workspaceId, submission.change);
       if (!result.ok) {
-        setError(settingsRefusalCopy(result.error, result.status));
+        submission.refuse(settingsRefusalCopy(result.error, result.status));
         return;
       }
       startSave(() => {
@@ -460,6 +460,7 @@ export function GeneralTab({
               ) : (
                 <Notice>Enter a whole number from 1 to 50 and choose both hours and a time zone.</Notice>
               )}
+              {schedule.refusal && <Notice tone="error">{schedule.refusal}</Notice>}
               {notice?.card === "schedule" && (
                 <Notice tone="success">{notice.text}</Notice>
               )}

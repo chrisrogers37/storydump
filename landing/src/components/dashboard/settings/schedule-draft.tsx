@@ -71,39 +71,41 @@ function same(a: Fields, b: Fields) {
     a.tz === b.tz;
 }
 
-type Draft = {
-  actorId: string;
-  workspaceId: string;
+type Editor = { actorId: string; workspaceId: string };
+type Attempt = Editor & { refusal: string | null };
+
+type Draft = Editor & {
   fields: Fields;
   // Once lost, only explicit review can establish another baseline. Even
   // seeing the original tuple again doesn't undo an intervening change.
   basedOn: Fields | null;
 };
 
-type Read = {
-  actorId: string;
-  workspaceId: string;
+type Read = Editor & {
   editable: boolean | null;
   read: ScheduleRead | null;
 };
 
 function useEditor({ actorId, workspaceId, editable, read }: Read) {
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [attempt, setAttempt] = useState<Attempt | null>(null);
   // Radix unmounts the tab on a switch. The write and its follow-up read
   // must hold the remounted controls for the whole transition.
   const [saving, startSave] = useTransition();
   const current = readFields(read);
   const allowed = editable === true && typeof actorId === "string" && !!actorId.trim();
-  const sameEditor = draft && draft.actorId === actorId && draft.workspaceId === workspaceId;
+  const sameEditor = (editor: Editor) =>
+    editor.actorId === actorId && editor.workspaceId === workspaceId;
   // Reconcile during render, before the old fields or handlers can reach
   // the screen. A missing role hides the draft; a known loss of access drops it.
-  if (draft && (!sameEditor || editable === false)) {
+  if (attempt && (!sameEditor(attempt) || editable === false)) setAttempt(null);
+  if (draft && (!sameEditor(draft) || editable === false)) {
     setDraft(null);
   } else if (draft?.basedOn && (!allowed || !current || !same(draft.basedOn, current))) {
     setDraft({ ...draft, basedOn: null });
   }
 
-  const visible = allowed && sameEditor && current ? draft : null;
+  const visible = allowed && draft && sameEditor(draft) && current ? draft : null;
   const fields = visible?.fields ?? current;
   const review = visible?.basedOn === null;
 
@@ -126,16 +128,26 @@ function useEditor({ actorId, workspaceId, editable, read }: Read) {
 
   function beginSave() {
     if (latest.current !== beginSave || saving || !allowed || !current) return null;
-    if (draft && (!sameEditor || !draft.basedOn || !same(draft.basedOn, current))) return null;
+    if (draft && (!sameEditor(draft) || !draft.basedOn || !same(draft.basedOn, current))) return null;
     const change = parseFields(fields);
     if (!change) return null;
     // Also close the gap before React commits the pending render.
     latest.current = null;
-    return { change, key: savedKey(change) };
+    // A refusal can arrive while the tab is unmounted. Only the attempt
+    // that sent the command may receive it, even if the editor changes back.
+    const pending = { actorId, workspaceId, refusal: null };
+    setAttempt(pending);
+    return {
+      change,
+      key: savedKey(change),
+      refuse: (refusal: string) =>
+        setAttempt((active) => active === pending ? { ...pending, refusal } : active),
+    };
   }
 
   function edit(next: Fields) {
     if (latest.current !== beginSave || saving || !allowed || !current) return;
+    setAttempt(null);
     setDraft(same(next, current) ? null : { actorId, workspaceId, fields: next, basedOn: current });
   }
 
@@ -147,6 +159,7 @@ function useEditor({ actorId, workspaceId, editable, read }: Read) {
     saving,
     startSave,
     beginSave,
+    refusal: allowed && attempt && sameEditor(attempt) ? attempt.refusal : null,
     currentKey: allowed && !draft && current && read ? savedKey(read) : null,
     preview: parseFields(fields),
     change: (patch: Partial<Fields>) => {
@@ -156,10 +169,15 @@ function useEditor({ actorId, workspaceId, editable, read }: Read) {
       if (visible && review) edit(visible.fields);
     },
     reload: () => {
-      if (latest.current === beginSave && !saving && review) setDraft(null);
+      if (latest.current !== beginSave || saving || !review) return;
+      setAttempt(null);
+      setDraft(null);
     },
     // Never discard a later edit or a review hold observed during the write.
-    accepted: () => setDraft((previous) => previous === draft ? null : previous),
+    accepted: () => {
+      setAttempt(null);
+      setDraft((previous) => previous === draft ? null : previous);
+    },
   };
 }
 

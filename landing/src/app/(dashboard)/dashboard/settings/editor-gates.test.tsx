@@ -13,7 +13,7 @@ const env = vi.hoisted(() => ({
   refresh: vi.fn(),
   editor: undefined as unknown,
   inProvider: false,
-  draft: null as unknown,
+  provider: [] as unknown[],
   latest: { current: null as unknown },
   tab: [] as unknown[],
   slot: 0,
@@ -33,17 +33,12 @@ vi.mock("react", async (importOriginal) => ({
   useRef: () => env.latest,
   useLayoutEffect: (commit: () => void) => commit(),
   useState: (initial: unknown) => {
-    if (!env.inProvider) {
-      const { tab } = env;
-      const slot = env.slot++;
-      if (!(slot in tab)) tab[slot] = typeof initial === "function" ? initial() : initial;
-      return [tab[slot], (next: unknown) => {
-        tab[slot] = typeof next === "function" ? next(tab[slot]) : next;
-        env.restart = true;
-      }];
-    }
-    return [env.draft, (next: unknown) => {
-      env.draft = typeof next === "function" ? next(env.draft) : next;
+    const slots = env.inProvider ? env.provider : env.tab;
+    const slot = env.slot++;
+    if (!(slot in slots)) slots[slot] = typeof initial === "function" ? initial() : initial;
+    return [slots[slot], (next: unknown) => {
+      slots[slot] = typeof next === "function" ? next(slots[slot]) : next;
+      env.restart = true;
     }];
   },
   useTransition: () => {
@@ -70,7 +65,7 @@ const saved = { posts_per_day: 3, posting_hours_start: 0, posting_hours_end: 6, 
 const proxy = vi.fn();
 
 beforeEach(() => {
-  env.draft = null;
+  env.provider = [];
   env.transitions.length = 0;
   env.providerPending = 0;
   env.tab = [];
@@ -103,6 +98,17 @@ type Read = {
   membership?: string;
 };
 
+// Match React's render-time state adjustment before exposing children.
+function render<T>(component: () => T): T {
+  const draw = () => {
+    env.slot = 0;
+    env.restart = false;
+    return component();
+  };
+  const initial = draw();
+  return env.restart ? draw() : initial;
+}
+
 async function page({
   config, failed, actor = "person", workspace = "ws", role = "admin", membership = workspace,
 }: Read = {}) {
@@ -123,24 +129,14 @@ async function page({
   expect(root.type).toBe(ScheduleDraftProvider);
   expect(root.key).toBeNull();
   env.inProvider = true;
-  // A render-time state adjustment restarts the provider before its children render.
-  const previous = env.draft;
-  const draw = () => ScheduleDraftProvider(root.props).props.value;
-  env.editor = draw();
-  if (previous !== env.draft) env.editor = draw();
+  env.editor = render(() => ScheduleDraftProvider(root.props).props.value);
   env.inProvider = false;
   return [...walk(root.props.children)];
 }
 
 async function card(read?: Read) {
   const general = (await page(read)).find((el) => el.type === GeneralTab)!;
-  const draw = () => {
-    env.slot = 0;
-    env.restart = false;
-    return GeneralTab(general.props as Parameters<typeof GeneralTab>[0]);
-  };
-  const initial = draw();
-  const tree = env.restart ? draw() : initial;
+  const tree = render(() => GeneralTab(general.props as Parameters<typeof GeneralTab>[0]));
   const nodes = [...walk(tree)];
   const frequency = nodes.find((el) => el.type === Input && el.props.id === "posts-per-day")?.props;
   const choices = nodes.filter((el) => el.type === Select).map((el) => el.props);
@@ -313,7 +309,10 @@ describe("Settings schedule drafts across refreshes", () => {
 });
 
 describe("Settings schedule saves", () => {
-  it("keeps the write locked after General unmounts, then unlocks on a refusal", async () => {
+  const refusal = "You do not have permission to change this.";
+  const forbidden = () => Response.json({ detail: "forbidden" }, { status: 403 });
+
+  it("keeps the write locked after General unmounts, then shows the refusal on the returning tab", async () => {
     const write = Promise.withResolvers<Response>();
     proxy.mockReturnValueOnce(write.promise);
     (await card()).type("07");
@@ -329,11 +328,35 @@ describe("Settings schedule saves", () => {
     remounted.invoke("Saving...");
     expect(proxy).toHaveBeenCalledOnce();
     expect((await card()).values[0]).toBe("07");
-    write.resolve(Response.json({ error: "refused" }, { status: 403 }));
+    write.resolve(forbidden());
     await Promise.all(env.transitions);
-    expect((await card()).saveDisabled).toBe(false);
+    const rejected = await card();
+    expect(rejected.saveDisabled).toBe(false);
+    expect(rejected.text).toContain(refusal);
     expect(env.refresh).not.toHaveBeenCalled();
+    rejected.type("08");
+    expect((await card()).text).not.toContain(refusal);
   });
+
+  it.each([{ actor: "another" }, { workspace: "another" }, { role: "member" }])(
+    "drops both visible and delayed refusals on context change %o", async (change) => {
+      proxy.mockResolvedValueOnce(forbidden());
+      await (await card()).click("Save Schedule");
+      expect((await card()).text).toContain(refusal);
+      expect((await card(change)).text).not.toContain(refusal);
+      expect((await card()).text).not.toContain(refusal);
+
+      const write = Promise.withResolvers<Response>();
+      proxy.mockReturnValueOnce(write.promise);
+      (await card()).type("07");
+      (await card()).invoke("Save Schedule");
+      await card(change);
+      write.resolve(forbidden());
+      await Promise.all(env.transitions);
+      expect((await card(change)).text).not.toContain(refusal);
+      expect((await card()).text).not.toContain(refusal);
+    },
+  );
 
   it("retains a review hold if the read changes during a save", async () => {
     const write = Promise.withResolvers<Response>();
