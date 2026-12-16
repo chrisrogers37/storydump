@@ -162,28 +162,26 @@ class TestPastPostsSlideRead:
 
 class TestLibraryCursor:
     def test_microseconds_and_native_uuid_survive_round_trip(self):
-        library = workspaces
         item = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
         now = datetime(2026, 4, 1, 0, 0, 1, 999999, tzinfo=UTC)
         at = now - timedelta(microseconds=1)
-        opaque = library._library_cursor("scope", now, (at, item))
-        assert library._read_library_cursor(opaque, scope="scope", now=now) == (
+        opaque = workspaces._library_cursor("scope", now, (at, item))
+        assert workspaces._read_library_cursor(opaque, scope="scope", now=now) == (
             now,
             (at, item),
         )
 
     def test_cutoff_boundaries_and_changed_scope_are_rejected(self):
-        library = workspaces
         now = datetime(2026, 4, 1, tzinfo=UTC)
         future = now + timedelta(microseconds=1)
         item = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
         for opaque in (
-            library._library_cursor("old scope", now),
-            library._library_cursor("scope", future),
-            library._library_cursor("scope", now, (future, item)),
+            workspaces._library_cursor("old scope", now),
+            workspaces._library_cursor("scope", future),
+            workspaces._library_cursor("scope", now, (future, item)),
             "!",
-            "a" * (library.LIBRARY_CURSOR_MAX + 1),
-            library._library_cursor("scope", now) + "=",
+            "a" * (workspaces.LIBRARY_CURSOR_MAX + 1),
+            workspaces._library_cursor("scope", now) + "=",
         ):
-            with pytest.raises(library.InvalidLibraryCursor):
-                library._read_library_cursor(opaque, scope="scope", now=now)
+            with pytest.raises(workspaces.InvalidLibraryCursor):
+                workspaces._read_library_cursor(opaque, scope="scope", now=now)

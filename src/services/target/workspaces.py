@@ -32,7 +32,6 @@ free-form keys — and whose validation is a floor: the database's CHECKs
 from __future__ import annotations
 
 import base64
-import binascii
 import hashlib
 import json
 import uuid
@@ -1062,14 +1061,7 @@ def _read_library_cursor(
                 raise ValueError("boundary beyond cutoff")
         if _library_cursor(scope, as_of, boundary) != cursor:
             raise ValueError("noncanonical cursor")
-    except (
-        ValueError,
-        TypeError,
-        AttributeError,
-        OverflowError,
-        binascii.Error,
-        RecursionError,
-    ):
+    except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
         raise InvalidLibraryCursor("invalid library cursor") from None
     return as_of, boundary
 
