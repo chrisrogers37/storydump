@@ -753,19 +753,22 @@ async def library_page(
     to: Optional[str] = Query(None, pattern=_LIBRARY_DATE_PATTERN),
     use: Optional[Literal["workspace_unused", "workspace_used"]] = Query(None),
     limit: int = Query(24, ge=1, le=24),
-    cursor: Optional[str] = Query(
+    cursors: Optional[list[str]] = Query(
         None,
+        alias="cursor",
         description="One opaque Library cursor. A rejected cursor requires a reset.",
     ),
 ):
     """Search available, indexed media with session membership and keyset paging."""
-    # Scalar query binding takes the last repeated value. Check the original
-    # query and keep all cursor failures on the same reset contract.
-    if cursor is not None and (
-        not 1 <= len(cursor) <= workspaces.LIBRARY_CURSOR_MAX
-        or len(request.query_params.getlist("cursor")) != 1
-    ):
-        raise HTTPException(status_code=422, detail=_LIBRARY_CURSOR_ERROR)
+    # Bind every occurrence. A scalar would silently accept the last of two.
+    cursor = None
+    if cursors is not None:
+        if (
+            len(cursors) != 1
+            or not 1 <= len(cursors[0]) <= workspaces.LIBRARY_CURSOR_MAX
+        ):
+            raise HTTPException(status_code=422, detail=_LIBRARY_CURSOR_ERROR)
+        cursor = cursors[0]
     # An empty category is invalid. Whitespace in a stored category remains
     # significant, so preserve the original string for matching and cursor scope.
     if category is not None and (not category.strip() or "\x00" in category):
