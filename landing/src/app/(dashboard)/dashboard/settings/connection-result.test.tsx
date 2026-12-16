@@ -16,14 +16,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-const { workspaceFetch } = vi.hoisted(() => ({ workspaceFetch: vi.fn() }));
+const { workspaceFetch, viewer } = vi.hoisted(() => ({
+  workspaceFetch: vi.fn(),
+  viewer: { role: "admin", hasMembership: true },
+}));
 
 vi.mock("@/lib/page-guards", () => ({
   requireWorkspacePage: async () => ({
     workspaceId: "ws-1",
+    context: { userId: "u-1", workspaceId: "ws-1", name: "Example Workspace", role: viewer.role, state: "active" },
     session: {
       userId: "u-1",
-      workspaces: [{ id: "ws-1", name: "WS", role: "admin", state: "active" }],
+      workspaces: viewer.hasMembership ? [{ id: "ws-1", name: "Example Workspace", role: viewer.role, state: "active" }] : [],
     },
   }),
 }));
@@ -35,6 +39,7 @@ vi.mock("@/lib/session", async (importOriginal) => ({
 }));
 
 import SettingsPage from "./page";
+import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { Notice } from "@/components/ui/notice";
 import { ConnectionResultBanner } from "@/components/dashboard/settings/connection-result-banner";
 import { SUPERSEDED_COPY, parseConnectionResult, type ConnectionResult } from "@/lib/connection-result";
@@ -98,10 +103,16 @@ function answer(path: string) {
   return ok({});
 }
 
-async function page(params: Record<string, string>) {
-  const tree = await SettingsPage({ searchParams: Promise.resolve(params) });
+import type { SettingsSearch } from "@/lib/dashboard-links";
+
+async function page(params: SettingsSearch) {
+  const scoped = await SettingsPage({ searchParams: Promise.resolve(params) });
+  expect(scoped.type).toBe(WorkspacePageScope);
+  expect(scoped.props.scope.workspaceId).toBe("ws-1");
+  const tree = scoped.props.children;
   const elements = [...walk(tree)];
   return {
+    tree,
     banners: elements.filter((el) => el.type === ConnectionResultBanner),
     notices: elements.filter((el) => el.type === Notice).map((el) => textOf(el)),
   };
@@ -123,6 +134,8 @@ function parsed(over: Record<string, unknown> = {}): ConnectionResult {
 
 beforeEach(() => {
   resultRead = ok(applied());
+  viewer.role = "admin";
+  viewer.hasMembership = true;
   workspaceFetch.mockReset();
   workspaceFetch.mockImplementation(async (path: string) => answer(path));
 });
@@ -149,6 +162,13 @@ describe("the page reads the result the callback names", () => {
     expect(workspaceFetch.mock.calls.some(([path]) => String(path).startsWith("connection-results"))).toBe(false);
   });
 
+  it("does not look up a result when both provider return markers are present", async () => {
+    const seen = await page({ connection: RESULT_ID, connected: "gdrive" });
+    expect(seen.banners).toHaveLength(0);
+    expect(seen.notices.join(" ")).not.toContain("access was granted");
+    expect(workspaceFetch.mock.calls.some(([path]) => String(path).startsWith("connection-results"))).toBe(false);
+  });
+
   it("shows nothing extra for a result the API will not give: expired, or another session's", async () => {
     resultRead = { ok: false, status: 404, error: "http_404" };
     const { banners, notices } = await page({ connection: RESULT_ID });
@@ -167,6 +187,53 @@ describe("the page reads the result the callback names", () => {
     expect(notices).toEqual([
       "Check Accounts in the workspace where you started.Choose workspace",
     ]);
+  });
+});
+
+describe("passive Settings task entry", () => {
+  it.each(["mix", "instagram", "drive", "invite", "personal-tokens", "service-tokens"])(
+    "renders %s without tabs, edit controls, provider starts or extra workspace reads",
+    async (task) => {
+      const { tree } = await page({ task });
+      const markup = renderToStaticMarkup(tree);
+      expect(markup).toContain("Read-only task view");
+      expect(markup).toContain("Example Workspace");
+      expect(markup).not.toMatch(/<form|<input|<button|<a |role="tab|\/auth\//);
+      expect(workspaceFetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not introduce an editor or lookup on a mixed task and result URL", async () => {
+    const { tree } = await page({ task: "mix", connection: RESULT_ID });
+    const markup = renderToStaticMarkup(tree);
+    expect(markup).toContain("Instagram accounts");
+    expect(markup).toContain("could not verify a connection result");
+    expect(markup).not.toMatch(/<form|<button|<a /);
+    expect(workspaceFetch).not.toHaveBeenCalled();
+  });
+
+  it("remains neutral for repeat or ambiguous provider parameters", async () => {
+    const { tree } = await page({ connected: ["instagram", "gdrive"] });
+    const markup = renderToStaticMarkup(tree);
+    expect(markup).toContain("could not verify a connection result");
+    expect(markup).not.toMatch(/connected\.|granted\.|<button|\/auth\//);
+    expect(workspaceFetch).not.toHaveBeenCalled();
+  });
+
+  it("shows the service-token role restriction without reading tokens", async () => {
+    viewer.role = "member";
+    const { tree } = await page({ task: "service-tokens" });
+    expect(renderToStaticMarkup(tree)).toContain("A workspace owner or admin manages this task.");
+    expect(workspaceFetch).not.toHaveBeenCalled();
+  });
+
+  it("gives reopen guidance when the selected membership cannot be verified", async () => {
+    viewer.hasMembership = false;
+    const { tree } = await page({ task: "invite" });
+    const markup = renderToStaticMarkup(tree);
+    expect(markup).toContain("Choose a workspace and reopen this link.");
+    expect(markup).not.toMatch(/<form|<button|Example Workspace/);
+    expect(workspaceFetch).not.toHaveBeenCalled();
   });
 });
 

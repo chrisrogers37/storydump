@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 import type {
@@ -115,9 +115,6 @@ export function CategoryWeightsCard({
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Posting mix</CardTitle>
-      </CardHeader>
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">
           Each connected folder is a group. Give folders a share of posts, or

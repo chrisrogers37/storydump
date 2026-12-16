@@ -14,6 +14,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { APPROVALS_ID } from "@/lib/fragment-scroll";
 import { Label } from "@/components/ui/label";
 import { Notice } from "@/components/ui/notice";
 import {
@@ -201,7 +202,9 @@ export function ApprovalsCard({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Approvals</CardTitle>
+        <CardTitle>
+          <h2 id={APPROVALS_ID} tabIndex={-1} className="scroll-mt-6">Approvals</h2>
+        </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">

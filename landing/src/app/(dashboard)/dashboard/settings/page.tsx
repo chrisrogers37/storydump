@@ -1,4 +1,4 @@
-import { getSessionToken, isUuid } from "@/lib/session";
+import { getSessionToken } from "@/lib/session";
 import { requireWorkspacePage } from "@/lib/page-guards";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { targetFetch } from "@/lib/target-api";
@@ -32,7 +32,9 @@ import { InviteMember } from "@/components/dashboard/settings/invite-member";
 import { pendingInvitationsFrom } from "@/lib/invitations";
 import { SettingsHeader } from "@/components/dashboard/page-headers";
 import { ScrollToHash } from "@/components/dashboard/scroll-to-hash";
-import { POSTING_MIX_ID } from "@/lib/fragment-scroll";
+import { APPROVALS_ID, POSTING_MIX_ID } from "@/lib/fragment-scroll";
+import { resolveSettingsDestination, type SettingsSearch } from "@/lib/dashboard-links";
+import { PassiveSettingsTask } from "@/components/dashboard/settings/passive-task";
 import { ConnectionResultBanner } from "@/components/dashboard/settings/connection-result-banner";
 import { parseConnectionResult } from "@/lib/connection-result";
 import { RESOLVED_IN } from "@/lib/conditions";
@@ -80,25 +82,25 @@ import { WorkspaceReadActions } from "@/components/workspace/workspace-read-acti
 export default async function SettingsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string; connected?: string; connection?: string }>;
+  searchParams: Promise<SettingsSearch>;
 }) {
-  // `auth.py:364` redirects here with `?connected=gdrive` on a successful
-  // Drive grant, and this page reads it, so the grant does not complete in
-  // silence.
-  //
-  // `?connection=<id>` is the Instagram callback's, where past posts are a
-  // choice: an opaque id, and only its shape is trusted. The
-  // banner says what the API answers for it, never what the query says.
-  const { connected, connection } = await searchParams;
+  const destination = resolveSettingsDestination(await searchParams);
   const { session, workspaceId, context } = await requireWorkspacePage();
 
-  // The name comes from the session's own workspace list rather than a fresh
-  // read: the switcher and header already render from it, so a second source
-  // here could disagree with them on the same screen. `workspaces` is nullable
-  // when the router could not be reached (`session.ts` keeps that distinct from
-  // "you have none"), and the empty string is a safe seed — the Save button is
-  // disabled on a blank name, so an unreachable read cannot submit one.
+  // Use the selected workspace from the same session read as the dashboard.
   const membership = session.workspaces?.find((w) => w.id === workspaceId);
+  if (destination.kind === "passive") {
+    return (
+      <WorkspacePageScope scope={context}>
+        <PassiveSettingsTask
+          task={destination.task}
+          issue={destination.issue}
+          membership={membership ?? null}
+        />
+      </WorkspacePageScope>
+    );
+  }
+  const { tab: initialTab, provider } = destination;
   const workspaceName = membership?.name ?? "";
   // The Delete / Restore card is owner-only. An unknown role — the
   // list was unreachable — hides it: a delete control whose refusal we cannot
@@ -154,8 +156,8 @@ export default async function SettingsPage({
       : Promise.resolve(null),
     // Non-critical, like `drive`: a result that is not there, expired or is
     // not this session's is a 404, and no banner.
-    isUuid(connection)
-      ? workspaceFetch<unknown>(`connection-results/${connection}`, workspaceId)
+    provider.kind === "result"
+      ? workspaceFetch<unknown>(`connection-results/${provider.id}`, workspaceId)
       : Promise.resolve(null),
   ]);
 
@@ -190,9 +192,28 @@ export default async function SettingsPage({
     !statsResult.ok || !statsResult.data
   ) {
     return withSchedule(
-      <div className="text-center">
-        <RouterUnavailable what="Settings" detail="We couldn’t load all your settings. Try again to check the saved schedule." />
-        <RetrySettings />
+      <div className="space-y-6">
+        <SettingsHeader />
+        {initialTab === "general" && (
+          <>
+            <ScrollToHash />
+            <a href="#approvals" className="text-sm font-medium underline underline-offset-4">Jump to Approvals</a>
+            <div className="space-y-4">
+              <section aria-labelledby={POSTING_MIX_ID}>
+                <h2 id={POSTING_MIX_ID} tabIndex={-1} className="scroll-mt-6 font-semibold">Posting mix</h2>
+                <p className="text-sm text-muted-foreground">Posting mix is temporarily unavailable.</p>
+              </section>
+              <section aria-labelledby={APPROVALS_ID}>
+                <h2 id={APPROVALS_ID} tabIndex={-1} className="scroll-mt-6 font-semibold">Approvals</h2>
+                <p className="text-sm text-muted-foreground">Approval settings are temporarily unavailable.</p>
+              </section>
+            </div>
+          </>
+        )}
+        <div className="text-center">
+          <RouterUnavailable what="Settings" detail="We couldn’t load all your settings. Try again to check the saved schedule." />
+          <RetrySettings />
+        </div>
       </div>,
     );
   }
@@ -200,17 +221,6 @@ export default async function SettingsPage({
   // The grant is one read; a failed read is a null the card names, not a
   // redirect — every other tab stands without it.
   const drive = driveResult.ok ? driveResult.data.drive : null;
-  // `?tab=` opens a tab directly (the Media page links to Integrations), and
-  // the Drive callback's `?connected=gdrive` lands where the grant is shown.
-  const params = await searchParams;
-  const initialTab =
-    params.tab === "integrations" || params.connected === "gdrive"
-      ? "integrations"
-      : params.tab === "accounts"
-        ? "accounts"
-        : params.tab === "tokens"
-          ? "tokens"
-          : "general";
   const sources = sourcesResult.data.sources ?? [];
   const settings = deriveSettings(configResult.data, sources, statsResult.data, drive);
   const accounts = accountsResult.data.accounts ?? [];
@@ -256,12 +266,9 @@ export default async function SettingsPage({
   return withSchedule(
     <div className="space-y-6">
       <SettingsHeader />
-      {/* The dashboard scrolls inside <main>, where the browser's own fragment
-          scroll does not reach on a document load: a link to `#posting-mix`
-          lands here and this scrolls the card into view (`fragment-scroll.ts`). */}
-      <ScrollToHash />
+      {provider.kind === "none" && <ScrollToHash />}
 
-      {connected === "instagram" && !connectionResult && (
+      {provider.kind === "instagram" && (
         <Notice>
           <WorkspaceReadActions
             workspaceId={workspaceId}
@@ -275,7 +282,7 @@ export default async function SettingsPage({
 
       {connectionResult && <ConnectionResultBanner result={connectionResult} workspaceId={workspaceId} />}
 
-      {connected === "gdrive" && (
+      {provider.kind === "drive" && (
         <Notice tone="success">
           <span className="font-medium">Google Drive access was granted.</span>{" "}
           The grant completed, so an empty library is not a failed connection.
@@ -293,6 +300,7 @@ export default async function SettingsPage({
         </TabsList>
 
         <TabsContent value="general">
+          <a href="#approvals" className="text-sm font-medium underline underline-offset-4">Jump to Approvals</a>
           <GeneralTab
             settings={settings}
             workspaceId={workspaceId}
@@ -301,39 +309,25 @@ export default async function SettingsPage({
             restorableUntil={configResult.data.restorable_until}
             isOwner={isOwner}
             categoryMix={
-              mixProtocol === 2 ? (
-                // A converted workspace (protocol 2). NOT keyed, unlike the
-                // card below: a refresh after a conflict must hand this card
-                // the new read WITHOUT remounting it, or the unsaved draft
-                // the conflict kept would be thrown away
-                // (`source-mix-card.tsx` says how it keeps one).
-                // `id`: the anchor the connection banner, the overview's
-                // past-posts remedies and the empty library open at
-                // (`POSTING_MIX_HREF`, `RESOLVED_IN.mix`).
-                <div id={POSTING_MIX_ID} className="scroll-mt-24">
+              <section aria-labelledby={POSTING_MIX_ID} className="space-y-3">
+                <h2 id={POSTING_MIX_ID} tabIndex={-1} className="scroll-mt-6 font-semibold">Posting mix</h2>
+                {mixProtocol === 2 ? (
+                  // A conflict refresh updates the current read without remounting the draft.
                   <SourceMixCard
                     workspaceId={workspaceId}
                     data={sourceMix}
                     editable={isAdmin}
                   />
-                </div>
-              ) : (
-                <CategoryWeightsCard
-                  // Keyed on the server's rows so a refreshed mix REMOUNTS the
-                  // card rather than being written into its state by an effect.
-                  // Changing this key discards an in-progress edit, which is the
-                  // rule the card documents: after a save or a newly connected
-                  // folder, the numbers on screen are the server's again.
-                  key={
-                    mixResult.ok
-                      ? JSON.stringify(mixResult.data?.rows ?? null)
-                      : "unavailable"
-                  }
-                  workspaceId={workspaceId}
-                  data={legacyMix}
-                  editable={isAdmin}
-                />
-              )
+                ) : (
+                  // The legacy editor remounts when its saved rows change.
+                  <CategoryWeightsCard
+                    key={mixResult.ok ? JSON.stringify(mixResult.data?.rows ?? null) : "unavailable"}
+                    workspaceId={workspaceId}
+                    data={legacyMix}
+                    editable={isAdmin}
+                  />
+                )}
+              </section>
             }
             approvals={
               <ApprovalsCard
