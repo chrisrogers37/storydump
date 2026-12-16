@@ -285,7 +285,7 @@ describe("the Approvals card renders the three positions and the folders", () =>
   it("says an item's own Auto-approve wins over its folder, except for an item with a link to add", () => {
     // A story with a link to add is never approved automatically.
     expect(text(card())).toContain(
-      "An item's own Auto-approve, set in the Media library, approves it whatever its folder says, unless it has a link to add.",
+      "An item's own Auto-approve, set in the Library, approves it whatever its folder says, unless it has a link to add.",
     );
   });
 

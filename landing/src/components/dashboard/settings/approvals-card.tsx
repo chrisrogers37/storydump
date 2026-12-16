@@ -257,7 +257,7 @@ export function ApprovalsCard({
           <p className="text-sm font-medium">Folders</p>
           <p className="text-sm text-muted-foreground">
             Each folder follows the workspace unless it has a position of its own.
-            An item&apos;s own Auto-approve, set in the Media library, approves it
+            An item&apos;s own Auto-approve, set in the Library, approves it
             whatever its folder says, unless it has a link to add.
           </p>
           {folders.length === 0 ? (
