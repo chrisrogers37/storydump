@@ -2,6 +2,7 @@ import { RESOLVED_IN, type Condition } from "./conditions";
 import type { WorkspaceConfig } from "./dashboard-payloads";
 import { NON_TERMINAL_STATES } from "./intents";
 import {
+  count,
   coverageLine,
   exclusionSentence,
   readinessDetail,
@@ -24,10 +25,6 @@ export type NextCheck = {
   details: string[];
   actions: ReadinessLink[];
 };
-
-function count(value: number | null | undefined) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
-}
 
 function nextCheckTime(
   config: WorkspaceConfig,
@@ -165,9 +162,8 @@ export function describeNextCheck({
 
   const mode = publishingCopy(config, hasOpenWork);
   details.push(mode ?? "We can’t confirm the publishing settings.");
-  if (!actions.some((action) => action.href === QUEUE.href)) actions.push(QUEUE);
-  if (mode === null) actions.push({ href: SCHEDULE, label: "Check publishing settings" });
-  else actions.push(CHECK_SCHEDULE);
+  // Repeated destinations are dropped below; the first label wins.
+  actions.push(QUEUE, mode === null ? { href: SCHEDULE, label: "Check publishing settings" } : CHECK_SCHEDULE);
 
   return {
     title: config.name?.trim() ? `Next step for ${config.name}` : "Next step",

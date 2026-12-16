@@ -16,6 +16,8 @@ export function ConnectionResultBanner({
 }) {
   const superseded = isSuperseded(result);
   const review = result.outcome === "connected_history_off_mix_conflict";
+  // A document navigation opens General. ScrollToHash then reveals the mix
+  // card inside the dashboard's scroll container after it mounts.
   const mix = {
     href: RESOLVED_IN.mix.href,
     label: review ? "Review posting mix" : RESOLVED_IN.mix.action,
