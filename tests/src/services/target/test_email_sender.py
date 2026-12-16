@@ -170,6 +170,7 @@ class TestTheActivationNudge:
         assert body.count("the only reminder") == 1
         assert "unsafe" not in body
         assert "Google Drive" not in body
+        assert "scheduled check" not in body
         assert "it goes out" not in body
 
     def test_a_step_with_no_copy_is_refused_by_name(self):

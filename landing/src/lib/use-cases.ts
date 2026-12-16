@@ -37,7 +37,7 @@ export const useCases = [
     title: "Use Google Drive as a source for Instagram Stories",
     navLabel: "Google Drive",
     closing: "Use the media you already keep in Drive.",
-    lastModified: "2026-10-07",
+    lastModified: "2026-12-15",
   },
   {
     slug: "evergreen-instagram-stories",
@@ -50,7 +50,7 @@ export const useCases = [
     title: "Recycle your evergreen content into Instagram Stories",
     navLabel: "Evergreen content",
     closing: "Put your archive back on your Story.",
-    lastModified: "2026-10-07",
+    lastModified: "2026-12-15",
   },
   {
     slug: "approve-instagram-stories-in-telegram",
@@ -63,7 +63,7 @@ export const useCases = [
     title: "Approve Instagram Stories in your team’s Telegram group",
     navLabel: "Team approvals",
     closing: "Give your team a place to review Stories.",
-    lastModified: "2026-10-07",
+    lastModified: "2026-12-15",
   },
   {
     slug: "instagram-stories-for-online-stores",
@@ -76,7 +76,7 @@ export const useCases = [
     title: "Instagram Stories for your online store",
     navLabel: "Online stores",
     closing: "Put your shop’s media to work in Stories.",
-    lastModified: "2026-10-20",
+    lastModified: "2026-12-15",
   },
 ] as const satisfies readonly UseCase[]
 

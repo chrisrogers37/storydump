@@ -9,9 +9,22 @@ import Telegram from "@/app/(marketing)/setup/connect/page"
 import UseCases, { metadata as hubMetadata } from "@/app/(marketing)/use-cases/page"
 import UseCase, { generateMetadata } from "@/app/(marketing)/use-cases/[slug]/page"
 import { setupSections } from "@/components/setup/setup-nav"
-import { useCases } from "@/lib/use-cases"
+import sitemap from "@/app/sitemap"
+import { pathForUseCase, useCases } from "@/lib/use-cases"
 
 const text = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")
+
+function expectConsentOrder(prose: string) {
+  expect(prose.replace(/\*\*/g, "").replace(/\s+/g, " ")).toMatch(
+    /Use my past posts as a content source.+On for a new connection.+Continue to Instagram.+account access and content publishing permissions/,
+  )
+}
+
+function expectMemberPath(prose: string) {
+  expect(prose.replace(/\*\*/g, "").replace(/\s+/g, " ")).toMatch(
+    /joined.+as a member.+straight to Queue.+waiting Stories.+workspace owner or admin to connect Instagram or change the posting schedule/i,
+  )
+}
 
 describe("reading the web setup journey", () => {
   it("keeps access gated and presents a path from Google to web Queue", () => {
@@ -19,8 +32,9 @@ describe("reading the web setup journey", () => {
     expect(setupMetadata.description).toContain("Google Drive and Telegram are optional")
     expect(html).toContain('href="/#waitlist"')
     expect(text(html)).toMatch(/open it, sign in with Google, and verify your email if asked/)
-    expect(text(html)).toMatch(/Name a new workspace or choose the one you joined/)
-    expect(text(html)).toContain("account access and permission to publish content")
+    expectMemberPath(text(html))
+    expect(text(html)).toMatch(/If you.+setting up a workspace, choose it or create a new one/)
+    expectConsentOrder(text(html))
     expect(text(html)).toContain("your own past feed posts")
     expect(text(html)).toContain("It may find nothing to review")
     expect(text(html)).toContain("Post to Instagram for me")
@@ -39,7 +53,9 @@ describe("reading the web setup journey", () => {
     const instagram = renderToStaticMarkup(<Instagram />)
     expect(instagram).toContain('href="/setup"')
     expect(instagram).not.toContain('href="/setup/media-organize"')
-    expect(text(instagram)).toContain("account access and content publishing permissions")
+    expectMemberPath(text(instagram))
+    expectConsentOrder(text(instagram))
+    expect(text(instagram)).toContain("Reconnecting keeps your saved past-posts setting")
     expect(text(instagram)).not.toContain("same API access")
     const drive = renderToStaticMarkup(<Drive />)
     expect(text(drive)).toContain("Google Drive is an optional source")
@@ -54,10 +70,41 @@ describe("reading the web setup journey", () => {
     const guide = readFileSync(new URL("../../documentation/guides/quickstart.md", import.meta.url), "utf8")
     const userGuide = guide.split("## I want to work on Storydump")[0]
     expect(userGuide).toContain("Telegram review cards are optional")
+    expectMemberPath(userGuide)
+    expectConsentOrder(userGuide)
     expect(userGuide).toContain("**Library**")
     expect(userGuide.replace(/\s+/g, " ")).toContain("**Post to Instagram for me**")
     expect(guide.split("## Troubleshooting")[1]).toContain("**Library**")
     expect(guide).not.toContain("Media Library")
+  })
+  it("keeps the README's two connection explanations in the same order", () => {
+    const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8")
+    const workflow = readme.split("## How it works")[1].split("2. The worker")[0]
+    expect(workflow.replace(/\s+/g, " ")).toMatch(
+      /past-posts choice.+On for a new connection.+Continue to Instagram.+account access and content publishing permissions/,
+    )
+    const setup = readme.split("### 5. Connect media and set the schedule on the web")[1].split("## The")[0]
+    expectConsentOrder(setup)
+    expect(setup).toMatch(/joined a workspace as a member, open Queue to review waiting Stories/)
+    expect(setup.replace(/\s+/g, " ")).toContain(
+      "Ask a workspace owner or admin to connect Instagram or change the posting schedule.",
+    )
+  })
+
+  it("dates the updated search pages and keeps the optional Telegram guide out of the sitemap", () => {
+    const pages = [
+      "/setup",
+      "/setup/instagram",
+      "/setup/media-organize",
+      "/use-cases",
+      ...useCases.map(({ slug }) => pathForUseCase(slug)),
+    ]
+    const sitemapEntries = sitemap()
+    for (const path of pages) {
+      const entry = sitemapEntries.find(({ url }) => new URL(url).pathname === path)
+      expect(entry?.lastModified, path).toBe("2026-12-15")
+    }
+    expect(sitemapEntries.some(({ url }) => new URL(url).pathname === "/setup/connect")).toBe(false)
   })
 })
 
@@ -79,6 +126,8 @@ describe("use-case pages", () => {
     expect(section).toContain('href="/setup/instagram"')
     expect(section).toContain('href="/setup"')
     expect(section).toContain('href="/setup/connect"')
+    expectMemberPath(text(section))
+    expect(text(section)).toMatch(/choose whether to reuse your own past feed posts before selecting Continue to Instagram/)
     expect(text(section)).toContain("Google Drive is another optional source.")
     expect(text(section)).toContain("open Queue on the web for any Story waiting for a decision")
     expect(text(section)).toContain("Telegram review is optional")

@@ -13,19 +13,28 @@ Pick the path that matches why you are here.
 Setup and Story review are available on the web. Start in **Queue** when a
 Story is waiting for your decision. Telegram review cards are optional.
 
-1. **Get access at [storydump.app](https://storydump.app)**. Join the waitlist
-   if you need access. Open your invitation or the link to claim your spot,
-   sign in with Google, and verify your email if asked. Name a new workspace
-   or choose the one you joined.
-2. In **Settings › Accounts**, choose **Connect Instagram** for a supported
-   professional account. Instagram asks for account access and content
-   publishing permission. If offered, choose whether to reuse eligible media
-   from your own past feed posts.
-3. Under **Settings › General**, check **Posting mix** and the **Posting
+Join the waitlist at [storydump.app](https://storydump.app) if you need
+access. Open your invitation or the link to claim your spot, sign in with
+Google, and verify your email if asked.
+
+If you joined as a member, choose the workspace you joined and go straight
+to **Queue** to review waiting Stories. Ask a workspace owner or admin to
+connect Instagram or change the posting schedule.
+
+If you're setting up a workspace, choose it or create a new one, then
+follow these steps.
+
+1. In **Settings › Accounts**, choose **Connect Instagram** for a supported
+   professional account. If Storydump offers **Use my past posts as a content
+   source**, it starts On for a new connection. Choose whether to reuse
+   eligible media from your own past feed posts, then select **Continue to
+   Instagram**. On Instagram's screen, review the account access and content
+   publishing permissions. Reconnecting keeps your saved past-posts setting.
+2. Under **Settings › General**, check **Posting mix** and the **Posting
    Schedule**. A scheduled check may find no eligible media. To add other
    media, optionally connect Google Drive read-only under **Integrations**
    and choose **Add folder**. You can also link a Telegram group there.
-4. Check **Queue** for Stories awaiting a decision. With **Post to Instagram
+3. Check **Queue** for Stories awaiting a decision. With **Post to Instagram
    for me** off, post it in Instagram yourself and choose **Posted myself**
    afterward. With direct publishing on, **Approve** requests publication
    when offered. Approval rules can also decide without a tap. **Dry Run

@@ -27,6 +27,11 @@ export default function InstagramSetup() {
         Storydump connects supported professional Instagram accounts. This guide
         shows how to check your account type before connecting.
       </p>
+      <p className="mt-2 text-muted-foreground">
+        If you joined a workspace as a member, you can go straight to{" "}
+        <UiTerm>Queue</UiTerm> to review waiting Stories. Ask a workspace owner
+        or admin to connect Instagram or change the posting schedule.
+      </p>
 
       <div className="mt-10 space-y-10">
         <StepCard number={1} title="Why Business or Creator?">
@@ -88,11 +93,18 @@ export default function InstagramSetup() {
           <p>
             On the web, open{" "}
             <UiTerm>Settings &rarr; Accounts</UiTerm>, tap{" "}
-            <UiTerm>Connect Instagram</UiTerm>{" "}
-            and log in on Instagram&apos;s screen. Review the account access and
-            content publishing permissions. If offered, choose whether to use
-            eligible media from your own past feed posts. Your workspace
-            settings govern whether Storydump publishes through the API.
+            <UiTerm>Connect Instagram</UiTerm>. If Storydump offers{" "}
+            <UiTerm>Use my past posts as a content source</UiTerm>, it starts
+            On for a new connection. Choose whether to reuse eligible media
+            from your own past feed posts, then select{" "}
+            <UiTerm>Continue to Instagram</UiTerm>. On Instagram&apos;s screen,
+            sign in and review the account access and content publishing
+            permissions. Your workspace settings govern whether Storydump
+            publishes through the API.
+          </p>
+          <p className="mt-2">
+            Reconnecting keeps your saved past-posts setting. To change it,
+            open <UiTerm>Posting mix</UiTerm> in Settings.
           </p>
         </StepCard>
       </div>

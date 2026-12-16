@@ -220,9 +220,9 @@ def _invitation(params: Mapping[str, Any]) -> tuple[str, str]:
 #: They all use the same reminder because current setup can differ at open time.
 _NUDGE_STEPS = frozenset({"instagram", "folder", "approval"})
 _NUDGE_BODY = (
-    "Choose your workspace in Storydump and open Overview to check Instagram,"
-    " your sources and the next scheduled check. If a Story is waiting for"
-    " your decision, review it in Queue.\n\nOpen Storydump:\n{link}\n"
+    "Choose your workspace in Storydump and open Overview to check Instagram"
+    " and your sources. If a Story is waiting for your decision, review it"
+    " in Queue.\n\nOpen Storydump:\n{link}\n"
 )
 
 _NUDGE_FOOTER = (

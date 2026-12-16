@@ -17,7 +17,7 @@ export const metadata: Metadata = pageMetadata({
 const prerequisites = [
   { label: "A Google account to sign in" },
   { label: "Access through the waitlist or a workspace invitation" },
-  { label: "A supported professional Instagram account (Business or Creator)" },
+  { label: "For workspace setup, a supported professional Instagram account (Business or Creator)" },
 ]
 
 export default function SetupOverview() {
@@ -43,16 +43,28 @@ export default function SetupOverview() {
         <p className="mt-2 text-muted-foreground">
           Join the <Link href="/#waitlist" className="underline underline-offset-4">waitlist</Link>{" "}
           if you need access. If you have an invitation or a link to claim your spot,
-          open it, sign in with Google, and verify your email if asked. Name a new
-          workspace or choose the one you joined.
+          open it, sign in with Google, and verify your email if asked.
+        </p>
+        <p className="mt-2 text-muted-foreground">
+          If you joined as a member, choose the workspace you joined and go
+          straight to <UiTerm>Queue</UiTerm> to review any waiting Stories. Ask a
+          workspace owner or admin to connect Instagram or change the posting
+          schedule.
+        </p>
+        <p className="mt-2 text-muted-foreground">
+          If you&apos;re setting up a workspace, choose it or create a new one,
+          then follow these steps.
         </p>
         <div className="mt-6 space-y-8">
           <StepCard number={1} title="Connect Instagram">
             <p>
               In <UiTerm>Settings &rarr; Accounts</UiTerm>, choose{" "}
-              <UiTerm>Connect Instagram</UiTerm>. Instagram asks for account
-              access and permission to publish content. If the option is available,
-              choose whether to reuse eligible media from your own past feed posts.{" "}
+              <UiTerm>Connect Instagram</UiTerm>. If Storydump offers{" "}
+              <UiTerm>Use my past posts as a content source</UiTerm>, it starts
+              On for a new connection. Choose whether to reuse eligible media
+              from your own past feed posts, then select{" "}
+              <UiTerm>Continue to Instagram</UiTerm>. On Instagram&apos;s screen,
+              review the account access and content publishing permissions.{" "}
               <Link href="/setup/instagram" className="underline underline-offset-4 hover:text-foreground">
                 Instagram account guide
               </Link>

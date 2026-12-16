@@ -7,9 +7,8 @@
  * The posting mix is read for one thing: whether the workspace has its past
  * posts as a source, on or Off, so an empty library does not tell it to connect
  * Google Drive. So it is read for an empty library alone, after the reads the
- * page stands on. A workspace whose mix is protocol 1, a mix that cannot be read
- * and one with no past posts all tell the grid nothing, so the library says to
- * connect Google Drive.
+ * page stands on. A confirmed folder-only mix can suggest Drive. Missing or
+ * conflicting source facts send readers to Overview.
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -86,6 +85,23 @@ const LEGACY = {
   weights: {},
 };
 
+const LEGACY_DRIVE_ROW = {
+  source_id: "src-0",
+  provider: "gdrive",
+  name: "Event photos",
+  state: "error",
+  media_count: 0,
+  ratio: null,
+  effective: 0,
+};
+
+const PENDING = {
+  protocol_version: 1,
+  conversion: { state: "pending" },
+  supported_actions: ["legacy_save"],
+  rows: [],
+};
+
 function answer(over: Partial<Record<Read, unknown>> = {}) {
   const table: Record<Read, unknown> = {
     media: ok({ media: [], limit: 100 }),
@@ -159,27 +175,46 @@ describe("the media library page's one read of the posting mix", () => {
     expect(gridProps(await page()).emptySource).toBe("off");
   });
 
-  it("recognizes a folder-only mix with or without a legacy protocol number", async () => {
-    answer({ mix: ok(LEGACY) });
-    expect(gridProps(await page()).emptySource).toBe("drive-only");
-    answer({ mix: ok({ protocol_version: 1, rows: [] }) });
+  it.each([
+    LEGACY,
+    { rows: [LEGACY_DRIVE_ROW] },
+    PENDING,
+    { ...PENDING, rows: [LEGACY_DRIVE_ROW] },
+  ])("recognizes a confirmed folder-only legacy mix", async (mix) => {
+    answer({ mix: ok(mix) });
     expect(gridProps(await page()).emptySource).toBe("drive-only");
   });
 
-  it("offers Drive when a readable mix confirms that past posts are unavailable", async () => {
-    answer({ mix: ok({ ...converted([]), past_posts_available: false }) });
+  it("offers Drive when a readable converted mix confirms that past posts are unavailable", async () => {
+    answer({
+      mix: ok({
+        ...converted([{ provider: "gdrive", enabled: true }]),
+        past_posts_available: false,
+      }),
+    });
     expect(gridProps(await page()).emptySource).toBe("drive-only");
   });
 
   it.each([
-    converted([{ provider: "gdrive", enabled: true }]),
-    { ...converted([]), past_posts_available: undefined },
-    { ...converted([]), past_posts_available: false, revision: "8" },
-    { protocol_version: 3, rows: [] },
-    { protocol_version: 1 },
-    { rows: [] },
-    { rows: [{ provider: "instagram_past_posts", source_id: "src-1" }] },
-  ])("leaves missing or unreadable setup facts unknown", async (mix) => {
+    ["converted Drive rows while history is available", converted([{ provider: "gdrive", enabled: true }])],
+    ["converted Drive rows with no version", { ...converted([{ provider: "gdrive", enabled: true }]), protocol_version: undefined }],
+    ["converted mix with no capability", { ...converted([]), past_posts_available: undefined }],
+    ["converted mix with an unreadable revision", { ...converted([]), past_posts_available: false, revision: "8" }],
+    ["converted mix still pending", { ...converted([]), past_posts_available: false, conversion: { state: "pending" } }],
+    ["converted mix with a legacy action", { ...converted([]), past_posts_available: false, supported_actions: ["legacy_save"] }],
+    ["unsupported protocol", { protocol_version: 3, rows: [] }],
+    ["protocol number alone", { protocol_version: 1, rows: [] }],
+    ["pending protocol with history available", { ...PENDING, past_posts_available: true }],
+    ["legacy rows with history available", { ...LEGACY, past_posts_available: true }],
+    ["pending protocol with complete conversion", { ...PENDING, conversion: { state: "complete" } }],
+    ["legacy rows with complete conversion", { rows: [LEGACY_DRIVE_ROW], conversion: { state: "complete" } }],
+    ["legacy rows with an unknown conversion", { ...LEGACY, conversion: { state: "blocked" } }],
+    ["legacy rows with a versioned action", { ...LEGACY, supported_actions: ["set_enabled"] }],
+    ["legacy protocol with a versioned row", { ...PENDING, rows: converted([{ provider: "gdrive", enabled: true }]).rows }],
+    ["blank unversioned list", { rows: [] }],
+    ["unversioned Drive row without legacy fields", { rows: [{ provider: "gdrive", source_id: "src-1" }] }],
+    ["unversioned past-posts row", { rows: [{ provider: "instagram_past_posts", source_id: "src-1" }] }],
+  ])("leaves source facts unknown for %s", async (_case, mix) => {
     answer({ mix: ok(mix) });
     expect(gridProps(await page()).emptySource).toBe("unknown");
   });
