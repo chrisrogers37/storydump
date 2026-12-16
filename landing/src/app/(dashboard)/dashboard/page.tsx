@@ -16,6 +16,7 @@ import type { IntentsResponse } from "@/lib/intents";
 import { overviewSetup, parseReadiness, runwayNotes } from "@/lib/readiness";
 import { deriveRunway, type RunwayResponse } from "@/lib/runway";
 import { parseSourceMix } from "@/lib/source-mix";
+import { describeNextCheck } from "@/lib/next-check";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
 import { ConditionsPanel } from "@/components/dashboard/conditions-panel";
 import { AnalyticsCards } from "@/components/dashboard/analytics-cards";
@@ -70,7 +71,7 @@ export default async function DashboardPage() {
       // The mix card's plan per connected folder; what each posted is `stats`.
       // A converted workspace's answer (protocol 2) also carries each
       // account's readiness, which guides setup instead of row existence.
-      workspaceFetch<CategoryMixResponse & { protocol_version?: unknown }>(
+      workspaceFetch<CategoryMixResponse & { protocol_version?: unknown; destinations?: unknown }>(
         "category-mix",
         workspaceId,
       ),
@@ -91,7 +92,13 @@ export default async function DashboardPage() {
     !mixResult.ok ||
     !configResult.ok
   ) {
-    return <RouterUnavailable what="Your dashboard" />;
+    return (
+      <RouterUnavailable
+        what="Your dashboard"
+        detail="We couldn’t load Overview. Try again."
+        retryHref="/dashboard"
+      />
+    );
   }
 
   const stats = statsResult.data;
@@ -109,26 +116,39 @@ export default async function DashboardPage() {
     sources: sourcesResult.data.sources,
     intentsByState: stats.intents_by_state,
   });
-  // A converted workspace's read carries each account's readiness (null for
-  // protocol 1). It says why an account is not ready beside its runway; every
-  // other row, and every protocol-1 row, is exactly `deriveRunway`'s.
   const readinessRead = parseReadiness(mixResult.data);
-  const notes = runwayNotes(readinessRead);
-  const runway = deriveRunway(runwayResult.data).map((row) =>
-    notes[row.key] ? { ...row, note: notes[row.key] } : row,
-  );
-  // A member is told an admin connects things; an unknown role (the list
-  // was unreachable) gets the button, which the API refuses if it must.
   const role = session.workspaces?.find((w) => w.id === workspaceId)?.role;
-  // Row existence for protocol 1; the server's readiness for protocol 2.
-  const { setupStep, readiness } = overviewSetup(
-    readinessRead,
-    {
-      accounts: accountsResult.data.accounts,
-      sources: sourcesResult.data.sources,
-    },
-    { isAdmin: role !== "member" },
-  );
+  const accounts = accountsResult.data.accounts;
+  const [account] = accounts;
+  const matchingRunway = runwayResult.data.accounts.filter((row) => row.id === account?.id);
+  // Preserve the existing multi-account, other-role and legacy surfaces.
+  const nextCheck = role === "owner" && mixProtocol === 2 && accounts.length === 1 && account.id
+    ? describeNextCheck({
+        workspaceId,
+        config: configResult.data,
+        account,
+        runway: matchingRunway.length === 1 ? matchingRunway[0] : undefined,
+        readiness: Array.isArray(mixResult.data.destinations) && mixResult.data.destinations.length === 1
+          ? readinessRead : null,
+        mix: sourceMix,
+        conditions,
+        intentsByState: stats.intents_by_state,
+        now: new Date(),
+      })
+    : null;
+  const { setupStep, readiness } = nextCheck
+    ? { setupStep: null, readiness: null }
+    : overviewSetup(
+        readinessRead,
+        { accounts, sources: sourcesResult.data.sources },
+        { isAdmin: role !== "member" },
+      );
+  // The panel already explains supply for this account. Avoid a duplicate
+  // Ready badge or mixing candidate-based days with verified-file counts.
+  const notes = runwayNotes(readinessRead);
+  const runway = deriveRunway(runwayResult.data)
+    .filter((row) => !nextCheck || row.key !== account.id)
+    .map((row) => notes[row.key] ? { ...row, note: notes[row.key] } : row);
 
   return (
     <div className="space-y-6">
@@ -137,11 +157,18 @@ export default async function DashboardPage() {
         description="Last 30 days of posting activity."
       />
 
-      <ConditionsPanel conditions={conditions} setupStep={setupStep} readiness={readiness} />
+      <ConditionsPanel
+        conditions={conditions}
+        setupStep={setupStep}
+        readiness={readiness}
+        nextCheck={nextCheck ? { workspaceId, ...nextCheck } : null}
+      />
 
       <AnalyticsCards summary={summary} />
 
-      <RunwayCard rows={runway} belowDays={runwayResult.data.below_days} />
+      {(!nextCheck || runway.length > 0) && (
+        <RunwayCard rows={runway} belowDays={runwayResult.data.below_days} />
+      )}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <PostingChart data={stats.posts_by_day ?? []} />

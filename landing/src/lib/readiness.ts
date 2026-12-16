@@ -41,6 +41,8 @@ export type ReadinessDestination = {
   partialCoverage: boolean;
   /** Metadata-matching posts for this account, never verified media. */
   candidates: number | null;
+  /** Current strict eligibility from the server. */
+  eligible?: number | null;
   leadingExclusion: { reason: string; count: number } | null;
   /** The oldest post indexed from a past-posts source it draws on: coverage evidence only. */
   oldestObservedAt: string | null;
@@ -103,7 +105,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function count(value: unknown): number | null {
+export function count(value: unknown): number | null {
   return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : null;
 }
 
@@ -138,6 +140,7 @@ function readDestination(raw: unknown, rows: Map<string, RowFacts>): ReadinessDe
     remedy: typeof raw.remedy === "string" ? raw.remedy : null,
     partialCoverage: raw.partial_coverage === true,
     candidates: count(raw.candidates),
+    eligible: count(raw.eligible),
     leadingExclusion:
       isRecord(leading) && typeof leading.reason === "string" && count(leading.count) !== null
         ? { reason: leading.reason, count: leading.count as number }

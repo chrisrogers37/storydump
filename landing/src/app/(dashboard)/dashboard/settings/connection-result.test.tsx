@@ -5,7 +5,7 @@
  * sentence, the line beside a result the mix has moved past, the link to the
  * current source status, that only an id-shaped query is read, that a result
  * the API will not give (404: expired, another session) is no banner, and that
- * the no-capability path's `?connected=instagram` banner is unchanged.
+ * the query-only return is recovery guidance without a live status claim.
  *
  * As in `mix-card-choice.test.tsx`, the page, an async server component, is
  * called with its doors mocked and the returned tree is read without
@@ -108,7 +108,7 @@ async function page(params: Record<string, string>) {
 }
 
 function bannerText(result: ConnectionResult): string {
-  return renderToStaticMarkup(createElement(ConnectionResultBanner, { result }))
+  return renderToStaticMarkup(createElement(ConnectionResultBanner, { workspaceId: "ws-1", result }))
     .replace(/<[^>]+>/g, " ")
     .replace(/&#x27;/g, "'")
     .replace(/\s+/g, " ")
@@ -161,11 +161,11 @@ describe("the page reads the result the callback names", () => {
     expect((await page({ connection: RESULT_ID })).banners).toHaveLength(0);
   });
 
-  it("gives the no-capability path its notice and no banner", async () => {
+  it("gives the query-only return neutral recovery options", async () => {
     const { banners, notices } = await page({ connected: "instagram" });
     expect(banners).toHaveLength(0);
     expect(notices).toEqual([
-      "Instagram account connected. Storydump will keep its access fresh. Publishing through Instagram directly is not switched on yet; approvals still post by hand.",
+      "Check Accounts in the workspace where you started.Choose workspace",
     ]);
   });
 });
@@ -205,16 +205,21 @@ describe("the banner says the outcome", () => {
     expect(on).not.toContain("Turn past posts on");
   });
 
-  it("offers Review posting mix on the conflict, and links the current status on every other outcome", () => {
+  it("keeps the mix remedy and offers current status only for a current On result", () => {
     const conflict = renderToStaticMarkup(
       createElement(ConnectionResultBanner, {
+        workspaceId: "ws-1",
         result: parsed({ outcome: "connected_history_off_mix_conflict", history_enabled: false }),
       }),
     );
-    expect(conflict).toMatch(/<a[^>]*href="\/dashboard\/settings\?tab=general#posting-mix"[^>]*>Review posting mix<\/a>/);
-    const on = renderToStaticMarkup(createElement(ConnectionResultBanner, { result: parsed() }));
-    expect(on).toMatch(/<a[^>]*href="\/dashboard\/settings\?tab=general#posting-mix"[^>]*>Open Posting mix<\/a>/);
-    expect(on).not.toContain("Review posting mix");
+    expect(conflict).toContain(">Review posting mix</button>");
+    expect(conflict).not.toContain("See current status");
+    expect(bannerText(parsed())).toContain("See current status");
+    expect(bannerText(parsed())).toContain("Open Posting mix");
+    expect(bannerText(parsed({ outcome: "reconnected_preserved" }))).toContain("See current status");
+    expect(bannerText(parsed({ outcome: "reconnected_preserved", history_enabled: false }))).not.toContain("See current status");
+    expect(bannerText(parsed({ current_mix_revision: 11 }))).not.toContain("See current status");
+    expect(bannerText(parsed({ current_mix_revision: null }))).not.toContain("See current status");
   });
 
   it("says when the mix has moved on since the result, rather than presenting it as current", () => {
@@ -223,7 +228,7 @@ describe("the banner says the outcome", () => {
   });
 
   it("is a polite status", () => {
-    const html = renderToStaticMarkup(createElement(ConnectionResultBanner, { result: parsed() }));
+    const html = renderToStaticMarkup(createElement(ConnectionResultBanner, { workspaceId: "ws-1", result: parsed() }));
     expect(html).toMatch(/^<div role="status"/);
   });
 });

@@ -40,6 +40,9 @@ import { cache } from "react";
 import { cookies } from "next/headers";
 import { targetFetch } from "./target-api";
 import { telegramIdentityFrom } from "./telegram-link";
+import { WORKSPACE_COOKIE } from "./workspace-selection";
+
+export { WORKSPACE_COOKIE } from "./workspace-selection";
 
 export interface SessionUser {
   /** `users.id` — a UUID. */
@@ -77,18 +80,6 @@ export interface SessionUser {
    */
   isOps: boolean;
 }
-
-/**
- * The selected workspace. A PREFERENCE, not a credential.
- *
- * It names a workspace; it does not grant anything. Every target call
- * authorizes against `workspace_members` server-side, so editing this cookie
- * by hand gets a 403 rather than access to someone else's workspace. It is
- * separate from the session token because it is per-browser UI state and
- * `session_tokens` has no column for it — which is the schema saying the same
- * thing.
- */
-export const WORKSPACE_COOKIE = "storydump_workspace";
 
 /** 30 days. This tier's own cookie, so this tier owns its lifetime. */
 const WORKSPACE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;

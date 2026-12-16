@@ -11,6 +11,8 @@ import {
   type SetupStep,
 } from "@/lib/conditions";
 import type { ReadinessView } from "@/lib/readiness";
+import type { NextCheck } from "@/lib/next-check";
+import { WorkspaceReadActions } from "@/components/workspace/workspace-read-actions";
 
 /**
  * The overview's condition surface: what needs the workspace's attention,
@@ -37,11 +39,28 @@ export function ConditionsPanel({
   conditions,
   setupStep = null,
   readiness = null,
+  nextCheck = null,
 }: {
   conditions: Condition[];
   setupStep?: SetupStep | null;
   readiness?: ReadinessView | null;
+  nextCheck?: (NextCheck & { workspaceId: string }) | null;
 }) {
+  if (nextCheck) {
+    return (
+      <Card className="min-w-0 py-4 [overflow-wrap:anywhere]">
+        <CardContent>
+          <WorkspaceReadActions workspaceId={nextCheck.workspaceId} actions={nextCheck.actions}>
+            <h2 className="font-medium">{nextCheck.title}</h2>
+            <div className="space-y-1 text-sm text-muted-foreground">
+              {nextCheck.details.map((detail) => <p key={detail}>{detail}</p>)}
+            </div>
+          </WorkspaceReadActions>
+        </CardContent>
+      </Card>
+    );
+  }
+
   if (readiness) {
     return conditions.length === 0 ? (
       readinessCard(readiness)
