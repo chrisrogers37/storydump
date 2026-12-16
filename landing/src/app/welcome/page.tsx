@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { resolveEntrySession } from "@/lib/entry-session";
-import { listMyInvitations, listWorkspaces } from "@/lib/workspaces";
+import { listMyInvitations } from "@/lib/workspaces";
+import { verifiedMemberships } from "@/lib/workspace-context";
 import { CreateWorkspaceForm } from "@/components/workspace/create-workspace-form";
 import { InvitationsForYou } from "@/components/workspace/invitations-for-you";
 import { SignOutButton } from "@/components/auth/sign-out-button";
@@ -53,12 +54,13 @@ export default async function WelcomePage() {
   // Signed in on the way to an invitation: the middleware has already sent
   // them on to its link, spending the cookie that carried it.
 
-  const workspaces = await listWorkspaces();
+  const workspaces = verifiedMemberships(session.workspaces);
+  if (!workspaces) redirect("/workspaces?context=unavailable");
 
-  // Already has one — they have been here before, and a returning user should
-  // never be greeted. /workspaces picks when there is more than one.
-  if (workspaces.ok && workspaces.data.length > 0) {
-    redirect("/workspaces");
+  // Middleware also sends saved dashboard links without a selection here.
+  // A returning user must choose before reopening the original link.
+  if (workspaces.length > 0) {
+    redirect("/workspaces?context=choose");
   }
 
   // Invited, but signed in from the front door rather than the link: say an
@@ -78,19 +80,13 @@ export default async function WelcomePage() {
 
       <InvitationsForYou mine={invitations} email={session.email ?? null} needsVerification={session.emailNeedsVerification} />
 
-      {workspaces.ok ? (
-        <>
-          <Card className="p-6">
-            <CreateWorkspaceForm autoFocus />
-          </Card>
-          <p className="text-xs text-muted-foreground">
-            You can rename it later, and add Instagram, Drive and Telegram
-            once it exists.
-          </p>
-        </>
-      ) : (
-        <RouterUnavailable what="Creating a workspace" />
-      )}
+      <Card className="p-6">
+        <CreateWorkspaceForm autoFocus />
+      </Card>
+      <p className="text-xs text-muted-foreground">
+        You can rename it later, and add Instagram, Drive and Telegram
+        once it exists.
+      </p>
 
       <SignOutButton className="inline-block text-sm text-muted-foreground transition-colors hover:text-foreground" />
     </Screen>

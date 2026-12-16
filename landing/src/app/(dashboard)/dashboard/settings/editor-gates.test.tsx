@@ -54,6 +54,7 @@ vi.mock("react", async (importOriginal) => ({
 }));
 
 import SettingsPage from "./page";
+import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { GeneralTab } from "@/components/dashboard/settings/general-tab";
 import { RetrySettings, ScheduleDraftProvider } from "@/components/dashboard/settings/schedule-draft";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
@@ -114,6 +115,7 @@ async function page({
 }: Read = {}) {
   env.guard.mockResolvedValue({
     workspaceId: workspace,
+    context: { userId: actor, workspaceId: workspace, name: "WS", role, state: "active" },
     session: {
       userId: actor,
       workspaces: role === null ? null : [{ id: membership, role }],
@@ -125,7 +127,10 @@ async function page({
     return { ok: true, data };
   });
 
-  const root = await SettingsPage({ searchParams: Promise.resolve({}) });
+  const page = await SettingsPage({ searchParams: Promise.resolve({}) });
+  expect(page.type).toBe(WorkspacePageScope);
+  expect(page.props.scope.workspaceId).toBe(workspace);
+  const root = page.props.children;
   expect(root.type).toBe(ScheduleDraftProvider);
   expect(root.key).toBeNull();
   env.inProvider = true;

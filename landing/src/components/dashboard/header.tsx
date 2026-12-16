@@ -1,65 +1,52 @@
 "use client";
 
 import Link from "next/link";
+import { ChevronDown } from "lucide-react";
 import type { SessionUser } from "@/lib/session";
+import { workspaceRoleLabels, type WorkspaceContext } from "@/lib/workspace-context";
 import { NavDrawer } from "@/components/dashboard/nav-drawer";
 import { SignOutButton } from "@/components/auth/sign-out-button";
 
-/**
- * The dashboard header.
- *
- * ── The switcher is a link to /workspaces ───────────────────────────────────
- *
- * The thing being switched between is a workspace, which may have no Telegram
- * group at all, and /workspaces is the list of them — it shows role, it holds
- * the create form, and it is reachable without a dashboard to open it from. A
- * second, inline list here would be two implementations of one surface, which
- * is exactly the fork that drifts.
- *
- * So the header LINKS to where you change workspace. It does not name the
- * one you are in: `(dashboard)/layout.tsx` passes no workspace name, so the
- * link reads "Switch workspace" (#1344).
- *
- * NAMING IT IS A CHANGE, NOT A FIX. The session carries the name
- * (`session.workspaces?.find(w => w.id === session.activeWorkspaceId)?.name`),
- * so passing it is two lines — and it would put a workspace name in the
- * chrome of every dashboard page, which is a design question of its own.
- *
- * ── The Owner link (#1723) ───────────────────────────────────────────────
- *
- * Shown to the deployment's operators only (`isOps`, the API's `/me`), and it
- * is the one way into `/ops` from the site. It is a link and not a gate: the
- * owner routes refuse anyone else themselves (`require_ops`).
- */
-export function DashboardHeader({ user }: { user: SessionUser }) {
+export function DashboardHeader({ user, workspace }: {
+  user: Pick<SessionUser, "displayName" | "email" | "isOps"> | null;
+  workspace?: WorkspaceContext | null;
+}) {
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b bg-card px-4 lg:px-6">
-      <div className="flex min-w-0 items-center gap-3">
-        <NavDrawer />
-
+    <header className="relative z-10 flex min-h-14 shrink-0 items-center justify-between gap-2 border-b bg-card px-3 py-2 sm:px-4 lg:px-6">
+      <div className="flex min-w-0 items-center gap-2">
+        <NavDrawer workspace={workspace ?? undefined} />
         <Link
           href="/workspaces"
-          className="truncate text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+          aria-label={workspace ? `Switch workspace, current workspace ${workspace.name}, role ${workspaceRoleLabels[workspace.role]}` : undefined}
+          className="min-w-0 rounded-md text-sm font-medium hover:underline focus-visible:ring-2 focus-visible:ring-ring"
         >
-          Switch workspace
+          {workspace ? (
+            <>
+              <span className="line-clamp-2 wrap-anywhere leading-tight">{workspace.name}</span>
+              <span className="block text-xs text-muted-foreground">{workspaceRoleLabels[workspace.role]}</span>
+            </>
+          ) : "Switch workspace"}
         </Link>
-
-        {user.isOps && (
-          <Link
-            href="/ops"
-            className="shrink-0 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
-          >
-            Owner
-          </Link>
-        )}
       </div>
 
-      <div className="flex items-center gap-4">
-        <span className="truncate text-sm text-muted-foreground">
-          {user.displayName || user.email}
-        </span>
-        <SignOutButton className="shrink-0 text-xs text-muted-foreground transition-colors hover:text-foreground" />
-      </div>
+      <details
+        className="relative shrink-0"
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || !event.currentTarget.open) return;
+          event.preventDefault();
+          event.currentTarget.open = false;
+          event.currentTarget.querySelector("summary")?.focus();
+        }}
+      >
+        <summary className="flex cursor-pointer list-none items-center gap-1 rounded-md px-2 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">
+          Account <ChevronDown className="h-3.5 w-3.5" aria-hidden />
+        </summary>
+        <div className="absolute right-0 z-20 mt-2 flex w-48 flex-col gap-3 rounded-md border bg-card p-3 text-sm shadow-md">
+          {user && <span className="wrap-anywhere text-muted-foreground">{user.displayName || user.email}</span>}
+          {user?.isOps && <Link href="/ops" className="font-medium hover:underline">Operator area</Link>}
+          <SignOutButton className="text-left text-muted-foreground hover:text-foreground" />
+        </div>
+      </details>
     </header>
   );
 }

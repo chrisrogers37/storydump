@@ -1,5 +1,6 @@
 import { getSessionToken, isUuid } from "@/lib/session";
 import { requireWorkspacePage } from "@/lib/page-guards";
+import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { targetFetch } from "@/lib/target-api";
 import { workspaceFetch } from "@/lib/workspaces";
 import {
@@ -89,7 +90,7 @@ export default async function SettingsPage({
   // choice: an opaque id, and only its shape is trusted. The
   // banner says what the API answers for it, never what the query says.
   const { connected, connection } = await searchParams;
-  const { session, workspaceId } = await requireWorkspacePage();
+  const { session, workspaceId, context } = await requireWorkspacePage();
 
   // The name comes from the session's own workspace list rather than a fresh
   // read: the switcher and header already render from it, so a second source
@@ -161,7 +162,7 @@ export default async function SettingsPage({
   // The same client owner wraps both outcomes. A failed refresh can unmount
   // the tab, but must not throw away an edit or leave it ready to send.
   function withSchedule(children: React.ReactNode, config?: WorkspaceConfig) {
-    return (
+    const editor = (
       <ScheduleDraftProvider
         actorId={session.userId}
         workspaceId={workspaceId}
@@ -176,6 +177,7 @@ export default async function SettingsPage({
         {children}
       </ScheduleDraftProvider>
     );
+    return <WorkspacePageScope scope={context}>{editor}</WorkspacePageScope>;
   }
 
   // All four, for the reason above: every tab on this screen renders current

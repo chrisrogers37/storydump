@@ -1,89 +1,131 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { Check, Loader2 } from "lucide-react";
-import { callBff, postJson } from "@/lib/bff";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Loader2 } from "lucide-react";
+import { selectVerifiedWorkspace, workspaceSelectionChannel } from "@/lib/workspace-context-client";
+import { workspaceRoleLabels, workspaceStateLabels } from "@/lib/workspace-context";
 import type { Workspace } from "@/lib/workspaces";
 
-/**
- * Pick a workspace.
- *
- * The whole row is the control, not a trailing "Open" button. There is one
- * action per row and it applies to the row, so a separate target would add a
- * place to miss without adding a choice.
- *
- * Role is shown only where it constrains what you can do — `member` and `admin`
- * are labelled, `owner` is not. Nearly everyone is the owner of nearly every
- * workspace they see, so labelling it would put a badge on every row that
- * distinguishes nothing.
- *
- * The label sits on the NAME's line rather than under it, which is what keeps
- * the list even. Under the name it makes a labelled row taller than an
- * unlabelled one, and the list scans as ragged — the label is the exception,
- * so it must not be the thing that sets the rhythm. A min-height is the wrong
- * fix: it raises the floor without reaching the taller row, so it spends
- * vertical space on every row and still does not level them.
- */
-export function WorkspaceList({
-  workspaces,
-  activeId,
-}: {
+export function WorkspaceList({ workspaces, activeId, userId }: {
   workspaces: Workspace[];
   activeId: string | null;
+  userId: string;
 }) {
   const router = useRouter();
   const [selecting, setSelecting] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(false);
+  const inFlight = useRef(false);
+
+  useEffect(() => {
+    const restore = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      inFlight.current = false;
+      setSelecting(null);
+      router.refresh();
+    };
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, [router]);
 
   async function select(id: string) {
-    if (selecting) return;
+    if (inFlight.current) return;
+    inFlight.current = true;
     setSelecting(id);
-    setError(null);
-    // One branch, not two: the refusal and the unreachable app have always
-    // shown the same sentence here, and `callBff` reports both as `!ok`.
-    const result = await callBff(`/api/workspaces/${id}/select`, postJson({}));
-    if (!result.ok) {
-      setError("That workspace could not be opened.");
-      setSelecting(null);
+    setError(false);
+    if (await selectVerifiedWorkspace(id, userId)) {
+      const channel = workspaceSelectionChannel();
+      channel?.postMessage("changed");
+      channel?.close();
+      // The fresh dashboard reads its own membership. No old task follows.
+      window.location.assign(new URL("/dashboard", window.location.origin));
       return;
     }
-    router.push("/dashboard");
-    router.refresh();
+    setError(true);
+    setSelecting(null);
+    inFlight.current = false;
+  }
+
+  const nameCounts = new Map<string, number>();
+  const normalized = (name: string) => name.trim().toLowerCase().replace(/\s+/g, " ");
+  for (const { name } of workspaces) {
+    const key = normalized(name);
+    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
   }
 
   return (
     <div className="space-y-3">
       <ul className="divide-y rounded-lg border bg-card shadow-sm">
-        {workspaces.map((workspace) => (
-          <li key={workspace.id}>
-            <button
-              type="button"
-              onClick={() => select(workspace.id)}
-              disabled={Boolean(selecting)}
-              className="flex w-full items-center gap-3 p-4 text-left transition-colors hover:bg-muted/50 disabled:pointer-events-none disabled:opacity-60"
-            >
-              <span className="truncate font-medium">{workspace.name}</span>
-              {workspace.role !== "owner" && (
-                <span className="shrink-0 text-sm text-muted-foreground">
-                  {workspace.role === "admin" ? "Admin" : "Member"}
-                </span>
+        {workspaces.map((workspace) => {
+          const role = workspaceRoleLabels[workspace.role];
+          const state = workspaceStateLabels[workspace.state];
+          const current = workspace.id === activeId;
+          const duplicate = (nameCounts.get(normalized(workspace.name)) ?? 0) > 1;
+          const labels = (
+            <>
+              <span className="min-w-0 wrap-anywhere font-medium">{workspace.name}</span>
+              <span className="shrink-0 text-sm text-muted-foreground">{role}</span>
+              {workspace.state !== "active" && <span className="shrink-0 text-sm text-muted-foreground">{state}</span>}
+              {current && <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs">Current</span>}
+            </>
+          );
+          const action = {
+            opening: selecting === workspace.id,
+            disabled: selecting !== null,
+            onOpen: () => void select(workspace.id),
+          };
+          return (
+            <li key={workspace.id}>
+              {duplicate ? (
+                <details className="space-y-2 p-4">
+                  <summary className="cursor-pointer space-x-2" aria-label={`Inspect ${workspace.name}, ${role}, ${state}${current ? ", current workspace" : ""}`}>
+                    {labels}
+                  </summary>
+                  <p className="text-sm text-muted-foreground">More than one workspace has this name. Check the reference before opening.</p>
+                  <p className="wrap-anywhere font-mono text-xs text-muted-foreground">Workspace reference {workspace.id}</p>
+                  <WorkspaceOpenButton
+                    {...action}
+                    className="inline-flex items-center gap-2 rounded px-1 text-sm font-medium underline disabled:opacity-60"
+                    label={`Open ${workspace.name}, ${role}, reference ${workspace.id}`}
+                  >
+                    Open this workspace
+                  </WorkspaceOpenButton>
+                </details>
+              ) : (
+                <WorkspaceOpenButton
+                  {...action}
+                  className="flex w-full flex-wrap items-center gap-2 p-4 text-left hover:bg-muted/50 disabled:opacity-60"
+                  label={`Open ${workspace.name}, ${role}, ${state}${current ? ", current workspace" : ""}`}
+                >
+                  {labels}
+                </WorkspaceOpenButton>
               )}
-              <span className="flex-1" />
-              {selecting === workspace.id ? (
-                <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden />
-              ) : workspace.id === activeId ? (
-                <Check className="h-4 w-4 shrink-0 text-muted-foreground" aria-label="Currently open" />
-              ) : null}
-            </button>
-          </li>
-        ))}
+            </li>
+          );
+        })}
       </ul>
       {error && (
         <p role="alert" className="text-sm text-destructive">
-          {error}
+          We couldn’t verify that selection. <a href="/workspaces" className="underline">Reload your workspaces</a> and try again.
         </p>
       )}
     </div>
+  );
+}
+
+function WorkspaceOpenButton({ opening, disabled, onOpen, className, label, children }: {
+  opening: boolean;
+  disabled: boolean;
+  onOpen: () => void;
+  className: string;
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <button type="button" onClick={onOpen} disabled={disabled}
+      aria-label={label} aria-busy={opening || undefined} className={className}>
+      {children}
+      {opening && <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden />}
+    </button>
   );
 }

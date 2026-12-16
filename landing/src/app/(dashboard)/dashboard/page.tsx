@@ -1,4 +1,5 @@
 import { requireWorkspacePage } from "@/lib/page-guards";
+import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { workspaceFetch } from "@/lib/workspaces";
 import {
   HISTORY_STATES,
@@ -36,7 +37,7 @@ import { PageHeader } from "@/design/page-header";
 const HISTORY_LIMIT = 10;
 
 export default async function DashboardPage() {
-  const { session, workspaceId } = await requireWorkspacePage();
+  const { session, workspaceId, context } = await requireWorkspacePage();
 
   // ONE CALL FOR THE COUNTS (#1044).
   //
@@ -93,11 +94,13 @@ export default async function DashboardPage() {
     !configResult.ok
   ) {
     return (
-      <RouterUnavailable
-        what="Your dashboard"
-        detail="We couldn’t load Overview. Try again."
-        retryHref="/dashboard"
-      />
+      <WorkspacePageScope scope={context}>
+        <RouterUnavailable
+          what="Your dashboard"
+          detail="We couldn’t load Overview. Try again."
+          retryHref="/dashboard"
+        />
+      </WorkspacePageScope>
     );
   }
 
@@ -141,7 +144,7 @@ export default async function DashboardPage() {
     : overviewSetup(
         readinessRead,
         { accounts, sources: sourcesResult.data.sources },
-        { isAdmin: role !== "member" },
+        { isAdmin: role === "owner" || role === "admin" },
       );
   // The panel already explains supply for this account. Avoid a duplicate
   // Ready badge or mixing candidate-based days with verified-file counts.
@@ -150,7 +153,7 @@ export default async function DashboardPage() {
     .filter((row) => !nextCheck || row.key !== account.id)
     .map((row) => notes[row.key] ? { ...row, note: notes[row.key] } : row);
 
-  return (
+  const content = (
     <div className="space-y-6">
       <PageHeader
         title="Overview"
@@ -185,4 +188,5 @@ export default async function DashboardPage() {
       />
     </div>
   );
+  return <WorkspacePageScope scope={context}>{content}</WorkspacePageScope>;
 }

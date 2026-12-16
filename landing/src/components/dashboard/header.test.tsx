@@ -30,7 +30,7 @@ describe("the dashboard header", () => {
   it("links an operator to the owner area", () => {
     expect(links({ isOps: true })).toEqual([
       ["/workspaces", "Switch workspace"],
-      ["/ops", "Owner"],
+      ["/ops", "Operator area"],
     ]);
   });
 
