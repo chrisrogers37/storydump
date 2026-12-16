@@ -1,23 +1,24 @@
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
-import { Header } from "@/components/layout/header"
+import MarketingLayout from "@/app/(marketing)/layout"
+import Home from "@/app/(marketing)/page"
 import { Hero } from "./hero"
-import { FinalCTA } from "./final-cta"
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/" }))
 
 describe("homepage hero enrollment", () => {
-  const header = renderToStaticMarkup(createElement(Header))
+  const page = renderToStaticMarkup(
+    createElement(MarketingLayout, { children: createElement(Home) }),
+  )
   const hero = renderToStaticMarkup(createElement(Hero))
-  const closing = renderToStaticMarkup(createElement(FinalCTA))
 
   it("points the keyboard and sticky shortcuts at one hero anchor", () => {
-    expect(header).toContain('href="#main"')
-    expect(header).toContain('href="#waitlist"')
-    const forms = hero + closing
-    expect(forms.match(/id="waitlist"/g)).toHaveLength(1)
-    expect(forms.match(/id="waitlist-footer"/g)).toHaveLength(1)
+    expect(page).toContain('href="#main"')
+    expect(page).toContain('href="#waitlist"')
+    expect(page.match(/id="main"/g)).toHaveLength(1)
+    expect(page.match(/id="waitlist"/g)).toHaveLength(1)
+    expect(page.match(/id="waitlist-footer"/g)).toHaveLength(1)
   })
 
   it("renders a labeled email field and the current offer before interaction", () => {
