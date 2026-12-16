@@ -42,18 +42,19 @@ import {
   NO_REPEAT,
   describeRepeat,
   isRepeatRule,
+  repeatPeriod,
   ruleFromForm,
   withDate,
   type RepeatForm,
 } from "@/lib/repeat";
 import { RepeatFields } from "@/components/dashboard/media/repeat-fields";
 import { describedBy } from "@/lib/utils";
+import type { ScheduleTargets } from "@/lib/library-schedule";
 import type { Destination } from "@/lib/types";
 
 /**
  * Schedule…: plan one library item onto one account at a chosen time
- * (#1413). At that time the story is sent for approval like any other, and
- * nothing posts until a person approves it.
+ * (#1413). The workspace's approval and publishing rules apply when due.
  *
  * The time is the ACCOUNT's. A person types a date and a time, the dialog
  * names the zone, and the port resolves it there (`schedule_item`). Nothing
@@ -175,9 +176,6 @@ export function schedulePlan(
   return from === "confirm" ? { ...pick, overrideLocks: true } : { ...pick };
 }
 
-/** The accounts and the workspace's zone, or null when they could not be read. */
-export type ScheduleTargets = { accounts: Destination[]; workspaceTz: string | null } | null;
-
 type Phase =
   | { kind: "form"; notice: string | null }
   | { kind: "confirm"; copy: string }
@@ -189,11 +187,13 @@ export function ScheduleDialog({
   targets,
   onClose,
   returnFocusTo,
+  loadingTargets = false,
 }: {
   workspaceId: string;
   /** The item being scheduled; the dialog is open while there is one. */
-  item: MediaRow | null;
+  item: Pick<MediaRow, "id" | "file_name"> | null;
   targets: ScheduleTargets;
+  loadingTargets?: boolean;
   onClose: () => void;
   /**
    * Where focus goes on close. Radix returns it to a `DialogTrigger`, and this
@@ -250,12 +250,28 @@ export function ScheduleDialog({
 
   const spinner = pending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null;
 
+  const reviewedRepeat = ruleFromForm(repeat);
+  const automationCopy = "Rules are checked when due. If API publishing is available, this Story may be approved and posted without another tap. Stories waiting for review appear in Queue.";
+  const additionNotice = (
+    <div id={`${ids}-addition`} className="space-y-1 rounded-md border p-3 text-sm">
+      <p className="font-medium">{reviewedRepeat ? "Each occurrence adds a Story alongside your regular schedule." : "Adds one extra Story."}</p>
+      {reviewedRepeat && (
+        <p>
+          First occurrence: {localAt.replace("T", " ") || "choose a date"}{zone ? ` (${zone.zone})` : ""}.{" "}
+          Repeats {repeatPeriod({ unit: reviewedRepeat.unit, every: reviewedRepeat.every ?? 1, days: reviewedRepeat.days ?? null })}.
+        </p>
+      )}
+      <p>{automationCopy}</p>
+    </div>
+  );
+
   function body() {
+    if (loadingTargets) return <p role="status" className="text-sm">Loading scheduling accounts…</p>;
     if (targets === null) {
       return (
         <>
           <p role="alert" className="text-sm">
-            Your accounts could not be loaded just now. Reload the page to schedule a story.
+            Scheduling settings could not be loaded. Close this dialog and try again.
           </p>
           <DialogFooter>
             <DialogClose asChild>
@@ -291,10 +307,10 @@ export function ScheduleDialog({
       return (
         <>
           <p id={`${ids}-result`} className="text-sm">
-            {phase.outcome.when
-              ? `Planned for ${phase.accountName}. Approval is asked on ${phase.outcome.when}.`
-              : `Planned for ${phase.accountName}.`}
-            {phase.outcome.repeats ? ` It repeats ${phase.outcome.repeats}.` : ""}{" "}
+            {phase.outcome.repeats ? "Series saved" : "One extra Story planned"} for {phase.accountName}.
+            {phase.outcome.when ? ` ${phase.outcome.repeats ? "First occurrence" : "Scheduled for"} ${phase.outcome.when}.` : ""}
+            {phase.outcome.repeats ? ` Repeats ${phase.outcome.repeats}.` : ""}{" "}
+            {automationCopy}{" "}
             <Link href={PLANNED_QUEUE_HREF} className="underline">
               See it in the Queue
             </Link>
@@ -302,7 +318,7 @@ export function ScheduleDialog({
           </p>
           {phase.outcome.noChat && (
             <p id={`${ids}-no-chat`} className="text-sm text-muted-foreground">
-              No Telegram chat is linked to this workspace yet, so nothing is asked until one is.{" "}
+              Telegram notifications are unavailable for this workspace. Web Queue is available without a chat.{" "}
               <Link href="/dashboard/settings?tab=integrations" className="underline">
                 Link one in Settings
               </Link>
@@ -332,6 +348,7 @@ export function ScheduleDialog({
           <p id={`${ids}-question`} className="text-sm">
             {phase.copy}
           </p>
+          {additionNotice}
           <DialogFooter>
             <Button
               variant="outline"
@@ -342,7 +359,7 @@ export function ScheduleDialog({
             </Button>
             <Button
               autoFocus
-              aria-describedby={`${ids}-question`}
+              aria-describedby={describedBy(`${ids}-question`, `${ids}-addition`)}
               disabled={pending}
               onClick={() => void submit()}
             >
@@ -402,6 +419,7 @@ export function ScheduleDialog({
           )}
         </div>
         <RepeatFields form={repeat} localAt={localAt} onChange={setRepeat} disabled={pending} />
+        {additionNotice}
         {phase.notice && (
           <p id={`${ids}-notice`} role="alert" className="text-sm text-destructive">
             {phase.notice}
@@ -413,7 +431,7 @@ export function ScheduleDialog({
               Cancel
             </Button>
           </DialogClose>
-          <Button type="submit" disabled={pending || !localAt || !account}>
+          <Button type="submit" aria-describedby={`${ids}-addition`} disabled={pending || !localAt || !account}>
             {spinner}
             Schedule
           </Button>
@@ -430,6 +448,7 @@ export function ScheduleDialog({
       }}
     >
       <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
         onCloseAutoFocus={(event) => {
           const opener = returnFocusTo.current;
           if (!opener) return;
@@ -442,7 +461,7 @@ export function ScheduleDialog({
             {phase.kind === "done" ? "Scheduled" : `Schedule ${item?.file_name ?? "this story"}`}
           </DialogTitle>
           <DialogDescription>
-            At the time you pick, it is sent for approval like any other story.
+            Choose when this planned Story becomes due.
           </DialogDescription>
         </DialogHeader>
         {body()}

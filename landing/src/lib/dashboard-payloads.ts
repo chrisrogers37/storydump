@@ -113,6 +113,28 @@ export type MediaRow = {
   created_at: string;
 };
 
+/** The archive card read has no provider references, captions or tags. */
+export type LibraryItem = Omit<MediaRow, "provider_file_ref" | "title" | "caption" | "tags" | "last_posted_at">;
+export type LibraryPage = {
+  items: LibraryItem[];
+  next: string | null;
+  first: string;
+  as_of: string;
+  workspace_tz: string;
+};
+export type LibrarySource = {
+  id: string;
+  label: string;
+  provider: "gdrive" | "instagram_past_posts";
+  status: "connected" | "off" | "unavailable" | "unknown";
+};
+export type LibraryOptions = {
+  sources: LibrarySource[];
+  categories: string[];
+  sources_truncated: boolean;
+  categories_truncated: boolean;
+};
+
 export type MediaResponse = { media: MediaRow[]; limit: number };
 
 /** `GET /api/v1/workspaces/{ws}` — `_CONFIG_COLUMNS`, the typed columns. */

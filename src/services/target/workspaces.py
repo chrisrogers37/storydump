@@ -1191,6 +1191,71 @@ async def library_page(
     }
 
 
+LIBRARY_OPTION_LIMIT = 100
+
+# Walk the ordered (workspace_id, state, category) index once per distinct
+# value. LIMIT on a DISTINCT aggregate alone can still scan a large archive
+# of duplicates before it discovers the next category.
+_LIBRARY_CATEGORY_OPTIONS = """
+WITH RECURSIVE choices(category, n) AS (
+  SELECT first.category, 1 FROM LATERAL (
+    SELECT m.category FROM media_items m
+     WHERE m.workspace_id = :ws AND m.state = 'available'
+       AND m.category IS NOT NULL AND m.category <> ''
+     ORDER BY m.category LIMIT 1
+  ) first
+  UNION ALL
+  SELECT next.category, choices.n + 1 FROM choices
+  CROSS JOIN LATERAL (
+    SELECT m.category FROM media_items m
+     WHERE m.workspace_id = :ws AND m.state = 'available'
+       AND m.category > choices.category
+     ORDER BY m.category LIMIT 1
+  ) next
+  WHERE choices.n < :probe
+)
+SELECT category FROM choices ORDER BY n
+"""
+
+
+async def library_options(executor, *, workspace_id: str) -> dict:
+    """Bounded source labels and indexed category values without coverage scans."""
+    sources = await readers.rows(
+        executor,
+        "WITH picked AS MATERIALIZED ("
+        " SELECT s.id, s.workspace_id, s.provider, s.config->>'folder_name' AS folder_name,"
+        " s.origin_ig_account_id, s.state, s.created_at FROM media_sources s"
+        f" WHERE s.workspace_id = :ws AND {CONNECTED_SQL}"
+        " ORDER BY s.created_at, s.id LIMIT :probe)"
+        " SELECT s.id, s.provider,"
+        " CASE WHEN s.provider = 'gdrive' THEN COALESCE(NULLIF(s.folder_name,''),'Drive folder')"
+        " ELSE COALESCE(NULLIF(a.display_name,''),NULLIF(a.handle,''),'Instagram past posts')"
+        " END AS label,"
+        " CASE WHEN s.state = 'error' THEN 'unavailable'"
+        " WHEN x.ratio = 0 THEN 'off'"
+        " WHEN s.state = 'active' THEN 'connected' ELSE 'unknown' END AS status"
+        " FROM picked s LEFT JOIN ig_accounts a"
+        " ON a.workspace_id = s.workspace_id AND a.id = s.origin_ig_account_id"
+        " LEFT JOIN category_post_case_mix x ON x.workspace_id = s.workspace_id"
+        " AND x.source_id = s.id AND x.effective_to IS NULL"
+        " ORDER BY s.created_at, s.id",
+        ws=workspace_id,
+        probe=LIBRARY_OPTION_LIMIT + 1,
+    )
+    categories = await readers.rows(
+        executor,
+        _LIBRARY_CATEGORY_OPTIONS,
+        ws=workspace_id,
+        probe=LIBRARY_OPTION_LIMIT + 1,
+    )
+    return {
+        "sources": sources[:LIBRARY_OPTION_LIMIT],
+        "sources_truncated": len(sources) > LIBRARY_OPTION_LIMIT,
+        "categories": [row["category"] for row in categories[:LIBRARY_OPTION_LIMIT]],
+        "categories_truncated": len(categories) > LIBRARY_OPTION_LIMIT,
+    }
+
+
 async def get_media(executor, *, workspace_id: str, media_id: str) -> Optional[dict]:
     row = await readers.row(
         executor,

@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import type { MediaRow } from "@/lib/dashboard-payloads";
+import type { LibraryItem } from "@/lib/dashboard-payloads";
 import { describedBy } from "@/lib/utils";
 
 /**
@@ -45,8 +45,8 @@ export function LinkDialog({
   item,
   onSubmit,
 }: {
-  item: MediaRow;
-  onSubmit: (item: MediaRow, link: string | null) => Promise<string | null>;
+  item: Pick<LibraryItem, "id" | "link_url" | "file_name">;
+  onSubmit: (item: Pick<LibraryItem, "id" | "link_url" | "file_name">, link: string | null) => Promise<string | null>;
 }) {
   const ids = useId();
   const [open, setOpen] = useState(false);

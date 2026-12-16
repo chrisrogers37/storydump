@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ItemLink } from "@/components/dashboard/item-link";
 import { LinkDialog } from "@/components/dashboard/media/link-dialog";
-import { MediaThumbnail } from "@/components/dashboard/media/media-thumbnail";
+import { LibraryPreview } from "./library-preview";
 import { TONE_CLASS } from "@/components/dashboard/tone";
 import { RULE_LABELS, autoApproveHint } from "@/lib/approvals";
 import {
@@ -22,7 +22,9 @@ import {
   submitSetItemAutoApprove,
   submitSetItemLink,
 } from "@/lib/command-client";
-import type { MediaRow } from "@/lib/dashboard-payloads";
+import type { LibraryItem } from "@/lib/dashboard-payloads";
+import type { LibraryPreviewBudget } from "@/lib/library-previews";
+import { formatInZone, instant } from "@/lib/zoned-dates";
 import { thumbnailFor } from "@/lib/thumbnails";
 
 /**
@@ -48,8 +50,7 @@ import { thumbnailFor } from "@/lib/thumbnails";
  * ── An item from a connected account's past posts (#1644) ─────────────────
  *
  * `item` is the row to draw, a past-posts item already under its own name
- * (`withPastPostsName`). Its picture is asked for in the card's own lane
- * (`PastPostsThumbnail`), and its card says what is known of it and no more:
+ * (`withPastPostsName`). Its picture uses the Library preview budget, and its card says what is known of it:
  * where it came from, and that its media is checked when it is used. It does
  * not say the item matches: the library lists items whatever a source's
  * settings leave out of the pool.
@@ -62,8 +63,9 @@ function formatBytes(bytes: number | null): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-US", {
+function formatDate(iso: string, tz: string): string {
+  if (Number.isNaN(instant(iso).getTime())) return "Unavailable";
+  return formatInZone(iso, tz, {
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -71,15 +73,9 @@ function formatDate(iso: string): string {
 }
 
 function postingBadge(times: number) {
-  if (times === 0)
-    return <Badge variant="outline" className="text-xs">Never posted</Badge>;
-  if (times === 1)
-    return <Badge variant="secondary" className="text-xs">Posted once</Badge>;
-  return (
-    <Badge variant="secondary" className={`${TONE_CLASS.active} text-xs`}>
-      {times}x posted
-    </Badge>
-  );
+  return <Badge variant={times ? "secondary" : "outline"} className={`text-xs ${times ? TONE_CLASS.active : ""}`}>
+    {times ? `Workspace rotation · ${times} ${times === 1 ? "use" : "uses"}` : "Workspace rotation · None recorded"}
+  </Badge>;
 }
 
 export function MediaCard({
@@ -88,15 +84,17 @@ export function MediaCard({
   tz,
   apiPublishing,
   onSchedule,
+  previewBudget,
 }: {
-  item: MediaRow;
+  item: LibraryItem;
   workspaceId: string;
   /** The zone the day a past-posts item was posted is read on: the workspace's. */
   tz: string;
   /** Whether the workspace posts through the Instagram API; null when it could not be read. */
   apiPublishing: boolean | null;
   /** Opens the grid's one Schedule dialog for this item; focus goes back to `opener`. */
-  onSchedule: (item: MediaRow, opener: HTMLButtonElement) => void;
+  onSchedule: (item: LibraryItem, opener: HTMLButtonElement) => void;
+  previewBudget: LibraryPreviewBudget;
 }) {
   const router = useRouter();
   // The flag as shown: the server's, or the value a toggle is sending.
@@ -107,7 +105,7 @@ export function MediaCard({
   const [notice, setNotice] = useState<string | null>(null);
 
   // Sets or clears an item's link; answers the refusal's sentence, or null once saved.
-  async function saveLink(target: MediaRow, link: string | null): Promise<string | null> {
+  async function saveLink(target: Pick<LibraryItem, "id">, link: string | null): Promise<string | null> {
     const result = await submitSetItemLink(workspaceId, target.id, link);
     if (result.ok) {
       router.refresh();
@@ -154,18 +152,15 @@ export function MediaCard({
     <Card className="overflow-hidden">
       <div className="relative flex h-32 items-center justify-center overflow-hidden bg-muted text-muted-foreground">
         {picture ? (
-          <MediaThumbnail
+          <LibraryPreview
             key={picture}
-            src={picture}
+            url={picture}
             alt={item.file_name}
-            video={item.media_kind === "video"}
-            // The kind label below is drawn under the picture, so a
-            // thumbnail that fails leaves it showing.
-            fallback={null}
-            pastPosts={origin ? { workspaceId, layout: "card" } : undefined}
+            kind={origin ? "instagram" : "drive"}
+            budget={previewBudget}
           />
         ) : null}
-        <span className="pointer-events-none text-xs uppercase tracking-wider">
+        <span className="pointer-events-none absolute bottom-2 right-2 rounded bg-background/90 px-1 text-xs uppercase tracking-wider">
           {item.mime_type?.split("/")[1] || item.media_kind || "file"}
         </span>
       </div>
@@ -176,14 +171,15 @@ export function MediaCard({
         {origin?.slide && <p className="text-xs font-medium">{slideLabel(origin.slide)}</p>}
         {origin && (
           <div className="space-y-0.5 text-xs text-muted-foreground">
-            <p>{provenanceLabel(origin, tz)}</p>
+            <p>{provenanceLabel({ ...origin, original_at: null }, tz)}</p>
+            <p>{origin.original_at ? `Original post · ${formatDate(origin.original_at, tz)}` : "Original date unavailable"}</p>
             <p>{PAST_POSTS_MEDIA_CHECKED_COPY}</p>
           </div>
         )}
         {item.link_url && <ItemLink link={item.link_url} />}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Badge variant="outline" className="text-xs">
-            {item.category ?? "uncategorised"}
+            <span className="min-w-0 break-all whitespace-normal">{item.category ?? "Uncategorised"}</span>
           </Badge>
           <div className="flex items-center gap-1">
             {autoApprove && (
@@ -197,7 +193,7 @@ export function MediaCard({
         </div>
         <div className="flex items-center justify-between text-xs text-muted-foreground">
           <span>{formatBytes(item.file_size)}</span>
-          <span>{formatDate(item.created_at)}</span>
+          <span>Added · {formatDate(item.created_at, tz)}</span>
         </div>
         {/* Three actions wrap on a narrow card rather than overflow it. */}
         <div className="flex flex-wrap justify-end gap-2">

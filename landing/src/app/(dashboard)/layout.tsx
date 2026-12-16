@@ -1,5 +1,6 @@
 import { requireWorkspacePage } from "@/lib/page-guards";
 import { workspaceEditorKey } from "@/lib/workspace-context";
+import { LibraryHistory } from "@/components/dashboard/media/library-history";
 import { Sidebar } from "@/components/dashboard/sidebar";
 import { ScopedDashboardHeader, WorkspaceContextBoundary } from "@/components/dashboard/workspace-context-boundary";
 import { noindexMetadata } from "@/lib/seo";
@@ -28,6 +29,7 @@ export default async function DashboardLayout({
   return (
     <WorkspaceContextBoundary key={workspaceEditorKey(context)} scope={context}>
       <div className="surface-app flex h-screen">
+        <LibraryHistory />
         <Sidebar />
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <ScopedDashboardHeader user={session} />

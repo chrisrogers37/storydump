@@ -180,10 +180,7 @@ describe("portaled controls", () => {
     const pending = Promise.withResolvers<Response>();
     fetchSession.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(session()).mockResolvedValueOnce(session("b"));
     await render(<LinkDialog onSubmit={submit} item={{
-      id: "demo", file_name: "sample.jpg", source_id: null, provider_file_ref: null,
-      media_kind: "image", mime_type: null, file_size: null, category: null, title: null,
-      caption: null, tags: null, has_thumbnail: false, thumbnail_version: null,
-      link_url: null, state: "active", times_posted: 0, last_posted_at: null, created_at: "",
+      id: "demo", file_name: "sample.jpg", link_url: null,
     }} />);
     draft().value = "unsaved";
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Link sample.jpg"]')!.click());

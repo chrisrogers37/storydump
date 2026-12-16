@@ -819,6 +819,30 @@ async def library_page(
     return page
 
 
+@router.get("/workspaces/{ws}/library/options")
+async def library_options(
+    ws: uuid.UUID,
+    request: Request,
+    response: Response,
+    principal: Principal = Depends(require_session),
+):
+    """Library picker choices. Source status does not report indexing coverage."""
+    try:
+        async with asyncio.timeout(LIBRARY_READ_SECONDS):
+            async with principal_mod.member_session(
+                request, str(ws), principal
+            ) as session:
+                options = await workspaces.library_options(
+                    session, workspace_id=str(ws)
+                )
+    except TimeoutError:
+        raise HTTPException(
+            status_code=503, detail="library_read_timeout", headers={"Retry-After": "1"}
+        ) from None
+    response.headers["Cache-Control"] = "private, no-store"
+    return options
+
+
 @router.get("/workspaces/{ws}/media/{media_id}")
 async def get_media(
     ws: uuid.UUID,
