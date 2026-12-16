@@ -11,10 +11,10 @@ import { pathForUseCase, useCases, useCasesPath } from "@/lib/use-cases"
 export const metadata: Metadata = pageMetadata({
   title: "Instagram Stories Use Cases",
   description:
-    "How small teams use Storydump for Instagram Stories: from Google Drive, evergreen content, team approvals in Telegram and online stores.",
+    "How creators and small teams prepare Instagram Stories from eligible past posts or Google Drive and review them on the web or in Telegram.",
   path: useCasesPath,
-  ogTitle: "One library. A Story every day.",
-  ogSubtitle: "From Google Drive, evergreen content, team approvals in Telegram and online stores.",
+  ogTitle: "Make more of the media you already have.",
+  ogSubtitle: "Past posts, optional Drive folders, and web or Telegram review.",
 })
 
 export default function UseCasesIndex() {
@@ -31,12 +31,12 @@ export default function UseCasesIndex() {
         <div className="mx-auto max-w-6xl px-4">
           <p className="kicker text-tap-ink">Use cases</p>
           <h1 className="section-title mt-4 max-w-4xl md:text-[4.25rem]">
-            One library. A Story every day.
+            Make more of the media you already have.
           </h1>
           <p className="mt-6 max-w-2xl text-lg leading-relaxed text-ink/80">
-            Storydump picks today’s Story from your Google Drive, gets it ready
-            and brings it to your team right on time. Here’s how that plays out
-            for the way you post.
+            Storydump checks your enabled sources for eligible media during your
+            posting window. See how creators and teams use past Instagram
+            posts, Drive folders and the web Queue.
           </p>
           <HeroSignup />
         </div>
@@ -64,7 +64,7 @@ export default function UseCasesIndex() {
         </ul>
       </div>
 
-      <FinalCTA headingClassName="" />
+      <FinalCTA heading="Try Storydump with your own media" headingClassName="" />
     </>
   )
 }

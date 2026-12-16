@@ -2,7 +2,7 @@
 part-way through setting up.
 
 `fn_activation_stalled` (`users.activation_nudge_at`) lists who is owed one: people whose first
-missing stage is connecting Instagram, adding a folder or approving a first
+missing stage is connecting Instagram, adding a source or approving a first
 story, idle for the stall window, and never nudged. ONE conditional UPDATE
 then sets `users.activation_nudge_at` for them and returns their addresses,
 and a `send_email` job is enqueued for each, in the same transaction. The
@@ -39,7 +39,8 @@ from src.services.target import identity, jobs, readers
 logger = logging.getLogger(__name__)
 
 #: A stage in `fn_activation_stages`' numbering → the step's key in the email
-#: copy (`email_sender._NUDGE_COPY`) and the dashboard path that does the step.
+#: template and the dashboard path stored in the payload. `folder` is the
+#: historical key for the source step.
 #: Stage 2 (no workspace yet) is counted by the funnel and never emailed.
 STEPS = {
     3: ("instagram", "/dashboard/settings?tab=accounts"),

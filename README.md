@@ -1,13 +1,13 @@
 # Storydump
 
-Storydump gives your past Instagram posts another life as Stories. Connect a
-professional Instagram account to reuse its own feed posts, and optionally add
-media from Google Drive folders. Choose your posting schedule and source mix,
-then review upcoming Stories with your team on Telegram or the web.
+Storydump helps you reuse eligible media from your own Instagram feed posts
+as Stories. Connect a supported professional account, choose your posting
+schedule and sources, then review waiting Stories in the web Queue. Google
+Drive folders and Telegram review cards are optional.
 
-An approved Story is published through the Instagram API where a workspace has
-API publishing on; otherwise a teammate posts it by hand and taps *Posted
-myself*.
+With direct publishing enabled, approval requests publishing through the
+Instagram API. For a manual Story, a teammate posts it in Instagram and then
+chooses *Posted myself*.
 
 **Storydump is in early access.** To try it,
 [join the waitlist at storydump.app](https://storydump.app/#waitlist). Already
@@ -24,7 +24,7 @@ to use Storydump.
 - **Google Drive as another source**: optionally connect Drive and choose folders for media you want to share, whether or not it has appeared on Instagram before.
 - **Your posting mix**: turn sources on or off and choose how often each source appears in an account's rotation, combining Instagram past posts and Drive folders (`src/services/target/category_mix.py`).
 - **Scheduling per workspace**: posts per day, a posting-hours window and a timezone (`workspaces.posts_per_day`, `posting_hours_start`/`_end`, `tz`); an account may override them. The worker's clock mints one slot per account as it falls due.
-- **Approval on Telegram and on the web**: a slot that finds eligible media becomes a story awaiting approval — a card in each bound Telegram chat (Post now · Posted myself · Skip · Reject · Open Instagram) and a row in the web Queue. A slot that finds none tells the bound chats, at most once a day per account (`src/services/target/scheduler.py`).
+- **Approval on Telegram and on the web**: a Story awaiting a decision appears in the web Queue and can also be delivered as a card to bound Telegram chats. Available actions depend on current publishing settings. A slot with no eligible media can notify bound chats at most once a day per account (`src/services/target/scheduler.py`).
 - **Manual or API publishing, per workspace**: with `api_publishing_enabled` off a person posts and taps *Posted myself*; with it on, *Post now* runs the publish pipeline (selected source → Cloudinary → the Instagram Graph API). Dry run and pause are workspace settings too.
 - **Locks**: a posted item is locked for that account for the repost TTL (30 days by default), a skipped one for the skip TTL (45 days by default), a rejected one permanently (`post_locks`).
 - **Audit trail**: every state change of a story writes an `audit_events` row by trigger, naming who acted and through which channel; `storydump story <intent_id>` reads the timeline.
@@ -36,7 +36,7 @@ to use Storydump.
 1. A person signs in with Google on the web, creates a workspace and connects a professional Instagram account through Instagram Login. They can use Instagram past posts as a source, optionally connect Google Drive folders, and bind a Telegram group for review cards.
 2. The worker indexes the account's past feed posts and syncs any connected Drive folders into `media_items`. The posting mix controls which sources are on and their shares of the account's rotation.
 3. The elected clock ticks in the database (`fn_clock_tick`): for each account whose next slot is due it mints a `plan_slot` job and advances the slot cursor. The job picks a media item and inserts a `post_intents` row in `scheduled`.
-4. The prompt sweep moves the story to `awaiting_approval` and writes one approval card per bound chat into `channel_outbox`; the outbox sender delivers them.
+4. The prompt sweep checks suitability and can advance the Story to `awaiting_approval`. A configured rule can approve it automatically. Review cards for bound chats go through `channel_outbox`.
 5. A member acts — on the card, in the web Queue, or with a `storydump` write verb. All three hand the same command to the command port (`src/services/target/commands.py`).
 6. An approval in an API-publishing workspace enqueues the `publish_pipeline` job: a checkpointed ladder (transit upload, container, poll, publish) in which no database transaction spans a provider call.
 
@@ -173,15 +173,16 @@ unset; `landing/.env.local.example`).
 
 ### 5. Connect media and set the schedule on the web
 
-Connect a professional Instagram account and choose whether to use its past
-posts as a source. In Settings, use the Posting mix card to switch Instagram
+Connect a supported professional Instagram account through Instagram Login.
+It asks for account access and content publishing permission. Where offered,
+choose whether to use its past posts as a source. In Settings, use the Posting mix card to switch Instagram
 past posts on or off and set its share of the rotation. To include other media,
 connect Google Drive under Settings › Integrations and add folders to the mix.
 
 Set the schedule on the Posting Schedule card under Settings › General. The
-worker then selects eligible media from the sources you have turned on as each
-slot falls due, and asks for approval in the bound Telegram chats and the web
-Queue. The [past-posts guide](documentation/operations/instagram-past-posts-review.md)
+worker checks enabled sources for eligible media as slots fall due. Open the
+web Queue for Stories waiting for review. Telegram cards are optional. The
+current publishing and approval settings determine who acts. The [past-posts guide](documentation/operations/instagram-past-posts-review.md)
 explains the account requirements and source controls.
 
 ## The `storydump` CLI

@@ -198,30 +198,37 @@ describe("pastPostsOf", () => {
 });
 
 describe("emptyLibrary", () => {
-  it("says to connect Google Drive, word for word, for a workspace with no past posts source", () => {
-    // Pinned byte for byte: protocol 1, an unread mix and a mix with no past posts say this.
-    expect(emptyLibrary(null)).toEqual({
+  it("keeps the Drive setup option for confirmed Drive-only workspaces", () => {
+    expect(emptyLibrary("drive-only")).toEqual({
       title: "No media items found",
       description: "Connect Google Drive and pick the folders to sync your content library.",
       action: { href: "/dashboard/settings?tab=integrations", label: "Set up Google Drive" },
     });
   });
 
-  it("says past posts arrive as they are indexed, and that Drive is optional, when they are on", () => {
+  it("points unknown source status to Overview", () => {
+    expect(emptyLibrary("unknown")).toEqual({
+      title: "No media items found",
+      description: "Check your sources in Overview.",
+      action: { href: "/dashboard", label: "Open Overview" },
+    });
+  });
+
+  it("directs an On source to current status without promising an import", () => {
     const copy = emptyLibrary("on");
     expect(copy).toEqual({
       title: "No media items found",
       description:
-        "Your past posts are on, so they appear here as they are indexed. Google Drive is optional.",
+        "Your past posts are on. Check Posting mix for their current status. Google Drive is optional.",
       action: { href: "/dashboard/settings?tab=general#posting-mix", label: "Open Posting mix" },
     });
   });
 
-  it("says past posts are Off, and where to turn them on, and that Drive is optional, when they are Off", () => {
+  it("reports Off as a saved choice and keeps Drive optional", () => {
     expect(emptyLibrary("off")).toEqual({
       title: "No media items found",
       description:
-        "Your past posts are Off, so none are indexed. Turn them on in Posting mix. Google Drive is optional.",
+        "Your past posts are Off in Posting mix. Google Drive is optional.",
       action: { href: "/dashboard/settings?tab=general#posting-mix", label: "Open Posting mix" },
     });
   });

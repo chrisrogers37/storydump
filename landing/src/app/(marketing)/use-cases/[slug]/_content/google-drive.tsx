@@ -1,14 +1,13 @@
 import { TextLink } from "@/components/landing/text-link"
 import { ApprovalCard } from "@/components/landing/approval-card"
 import { DEMO_SLOT } from "@/components/landing/card-labels"
-import { FolderChips, Section, UseCaseLink, type UseCaseContent } from "./shared"
+import { FolderChips, Section, type UseCaseContent } from "./shared"
 
 export const googleDrive: UseCaseContent = {
   lede: (
     <>
-      Connect a Google Drive folder, read-only. Storydump picks today’s Story
-      from it, gets it ready and brings it to your team right on time. Tap{" "}
-      <strong className="font-semibold text-ink">Post now</strong> and it’s up.
+      Add a Google Drive folder read-only as an optional source of Story
+      media. Review Stories that are waiting in the web Queue.
     </>
   ),
   visual: (
@@ -34,17 +33,14 @@ export const googleDrive: UseCaseContent = {
             from.
           </li>
           <li>
-            At each time slot Storydump picks today’s Story: anything never
-            posted first, then whatever has waited longest (here’s{" "}
-            <UseCaseLink slug="evergreen-instagram-stories">how Storydump picks what’s next</UseCaseLink>
-            ). Post now sizes it for Stories, 9:16, with nothing cropped.
+            At a scheduled check, Storydump looks for eligible media in the
+            sources you have enabled. The posting mix sets their target shares.
           </li>
           <li>
-            Your team gets it as a card in{" "}
-            <UseCaseLink slug="approve-instagram-stories-in-telegram">your team’s Telegram group</UseCaseLink>{" "}
-            or as a row in the Queue on the web. Tap Post now, or post it
-            yourself and tap Posted myself. You can{" "}
-            <TextLink href="/">try the card on the home page</TextLink>.
+            Open Queue to review any Story waiting for you. With direct publishing
+            enabled, an approval can request publishing. You can also post it
+            yourself in Instagram and choose <strong>Posted myself</strong>{" "}
+            afterward.
           </li>
         </ol>
       </Section>
@@ -58,12 +54,11 @@ export const googleDrive: UseCaseContent = {
         </p>
       </Section>
 
-      <Section title="Keep a folder full, not a calendar">
+      <Section title="Keep your source up to date">
         <p>
           Instead of building a calendar post by post, keep adding to the
-          folder. Storydump checks your folders about every six hours, and
-          Sync in the dashboard checks right away. New files go first, because
-          they’ve never been posted.
+          folder. Storydump checks enabled Drive sources on a recurring schedule.
+          Use Sync Now in Settings to request a fresh check.
         </p>
         <p>
           There’s nothing to wire: no spreadsheet, no automation flow, no bot

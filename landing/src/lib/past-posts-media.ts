@@ -147,38 +147,34 @@ export function pastPostsOf(
   return rows.some((row) => row.enabled) ? "on" : "off";
 }
 
-/**
- * What an empty library says. A workspace with past posts as a source is not
- * told to connect Google Drive: its posts arrive as they are indexed, or it has
- * them Off, and Drive is one more source it may add. It does not say indexing
- * is running, which the mix does not tell. Every other workspace is told to
- * connect Google Drive.
- */
-export function emptyLibrary(pastPosts: PastPosts | null): {
+/** Source evidence for the empty view, separate from the library read itself. */
+export type EmptyLibrarySource = PastPosts | "drive-only" | "unknown";
+
+export function emptyLibrary(source: EmptyLibrarySource = "unknown"): {
   title: string;
   description: string;
   action: { href: string; label: string };
 } {
   const title = "No media items found";
-  if (pastPosts === "on") {
+  if (source === "on" || source === "off") {
     return {
       title,
-      description:
-        "Your past posts are on, so they appear here as they are indexed. Google Drive is optional.",
+      description: source === "on"
+        ? "Your past posts are on. Check Posting mix for their current status. Google Drive is optional."
+        : "Your past posts are Off in Posting mix. Google Drive is optional.",
       action: { href: POSTING_MIX_HREF, label: "Open Posting mix" },
     };
   }
-  if (pastPosts === "off") {
+  if (source === "drive-only") {
     return {
       title,
-      description:
-        "Your past posts are Off, so none are indexed. Turn them on in Posting mix. Google Drive is optional.",
-      action: { href: POSTING_MIX_HREF, label: "Open Posting mix" },
+      description: "Connect Google Drive and pick the folders to sync your content library.",
+      action: { href: "/dashboard/settings?tab=integrations", label: "Set up Google Drive" },
     };
   }
   return {
     title,
-    description: "Connect Google Drive and pick the folders to sync your content library.",
-    action: { href: "/dashboard/settings?tab=integrations", label: "Set up Google Drive" },
+    description: "Check your sources in Overview.",
+    action: { href: "/dashboard", label: "Open Overview" },
   };
 }

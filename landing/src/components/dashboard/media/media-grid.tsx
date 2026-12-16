@@ -13,7 +13,7 @@ import {
   isPastPostsMedia,
   pageOf,
   withPastPostsName,
-  type PastPosts,
+  type EmptyLibrarySource,
 } from "@/lib/past-posts-media";
 import type { MediaRow } from "@/lib/dashboard-payloads";
 import { formatInZone, instant } from "@/lib/zoned-dates";
@@ -98,7 +98,7 @@ export function MediaGridView({
   limit,
   workspaceId,
   tz,
-  pastPosts,
+  emptySource,
   apiPublishing,
   category,
   page,
@@ -113,8 +113,8 @@ export function MediaGridView({
   workspaceId: string;
   /** The workspace's zone, which the day a past-posts item was posted is read on. */
   tz: string;
-  /** Whether the workspace has past posts as a source, which an empty library says. */
-  pastPosts: PastPosts | null;
+  /** What the mix confirms about sources for the empty library. */
+  emptySource: EmptyLibrarySource;
   /** Whether the workspace posts through the Instagram API; null when it could not be read. */
   apiPublishing: boolean | null;
   category: string | null;
@@ -137,7 +137,7 @@ export function MediaGridView({
     ? items.filter((i) => i.category === category)
     : items;
 
-  const empty = emptyLibrary(pastPosts);
+  const empty = emptyLibrary(emptySource);
   const paged = shown.some(isPastPostsMedia);
   const listing = paged
     ? pageOf(shown, page)
@@ -264,7 +264,7 @@ export function MediaGrid({
   workspaceId,
   targets,
   apiPublishing,
-  pastPosts = null,
+  emptySource = "unknown",
 }: {
   items: MediaRow[];
   limit: number;
@@ -272,8 +272,8 @@ export function MediaGrid({
   targets: ScheduleTargets;
   /** Whether the workspace posts through the Instagram API; null when it could not be read. */
   apiPublishing: boolean | null;
-  /** The workspace's past-posts source, from its mix; null when it has none or the mix is not one. */
-  pastPosts?: PastPosts | null;
+  /** What the mix confirms about sources for the empty library. */
+  emptySource?: EmptyLibrarySource;
 }) {
   const [category, setCategory] = useState<string | null>(null);
   const [page, setPage] = useState(0);
@@ -291,7 +291,7 @@ export function MediaGrid({
       limit={limit}
       workspaceId={workspaceId}
       tz={targets?.workspaceTz ?? "UTC"}
-      pastPosts={pastPosts}
+      emptySource={emptySource}
       apiPublishing={apiPublishing}
       category={category}
       page={page}

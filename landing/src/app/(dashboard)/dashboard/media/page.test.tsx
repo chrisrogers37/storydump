@@ -136,18 +136,18 @@ describe("the media library page's one read of the posting mix", () => {
       media: ok({ media: [{ id: "media-1" }], limit: 100 }),
       mix: ok(converted([{ provider: "instagram_past_posts", enabled: true }])),
     });
-    expect(gridProps(await page()).pastPosts).toBeNull();
+    expect(gridProps(await page()).emptySource).toBe("unknown");
     expect(paths()).toEqual(MAIN);
     // The positive control: the same mix, asked of an empty library, is told.
     workspaceFetch.mockClear();
     answer({ mix: ok(converted([{ provider: "instagram_past_posts", enabled: true }])) });
-    expect(gridProps(await page()).pastPosts).toBe("on");
+    expect(gridProps(await page()).emptySource).toBe("on");
     expect(paths()).toEqual([...MAIN, "category-mix"].sort());
   });
 
   it("tells the grid a workspace's past posts are on, or Off, from its converted mix", async () => {
     answer({ mix: ok(converted([{ provider: "instagram_past_posts", enabled: true }])) });
-    expect(gridProps(await page()).pastPosts).toBe("on");
+    expect(gridProps(await page()).emptySource).toBe("on");
     answer({
       mix: ok(
         converted([
@@ -156,29 +156,38 @@ describe("the media library page's one read of the posting mix", () => {
         ]),
       ),
     });
-    expect(gridProps(await page()).pastPosts).toBe("off");
+    expect(gridProps(await page()).emptySource).toBe("off");
   });
 
-  it("tells the grid nothing for protocol 1, named or not, so its empty library keeps its words", async () => {
+  it("recognizes a folder-only mix with or without a legacy protocol number", async () => {
     answer({ mix: ok(LEGACY) });
-    expect(gridProps(await page()).pastPosts).toBeNull();
-    answer({ mix: ok({ ...LEGACY, protocol_version: 1 }) });
-    expect(gridProps(await page()).pastPosts).toBeNull();
+    expect(gridProps(await page()).emptySource).toBe("drive-only");
+    answer({ mix: ok({ protocol_version: 1, rows: [] }) });
+    expect(gridProps(await page()).emptySource).toBe("drive-only");
   });
 
-  it("tells it nothing for a converted mix with no past-posts source, or one it cannot read", async () => {
-    answer({ mix: ok(converted([{ provider: "gdrive", enabled: true }])) });
-    expect(gridProps(await page()).pastPosts).toBeNull();
-    answer({ mix: ok({ ...converted([{ provider: "instagram_past_posts", enabled: true }]), revision: "8" }) });
-    expect(gridProps(await page()).pastPosts).toBeNull();
-    answer({ mix: ok({ protocol_version: 3, rows: [] }) });
-    expect(gridProps(await page()).pastPosts).toBeNull();
+  it("offers Drive when a readable mix confirms that past posts are unavailable", async () => {
+    answer({ mix: ok({ ...converted([]), past_posts_available: false }) });
+    expect(gridProps(await page()).emptySource).toBe("drive-only");
+  });
+
+  it.each([
+    converted([{ provider: "gdrive", enabled: true }]),
+    { ...converted([]), past_posts_available: undefined },
+    { ...converted([]), past_posts_available: false, revision: "8" },
+    { protocol_version: 3, rows: [] },
+    { protocol_version: 1 },
+    { rows: [] },
+    { rows: [{ provider: "instagram_past_posts", source_id: "src-1" }] },
+  ])("leaves missing or unreadable setup facts unknown", async (mix) => {
+    answer({ mix: ok(mix) });
+    expect(gridProps(await page()).emptySource).toBe("unknown");
   });
 
   it("draws the library whether or not the mix could be read: that read is not one it stands on", async () => {
     answer({ mix: DOWN });
     const elements = await page();
-    expect(gridProps(elements).pastPosts).toBeNull();
+    expect(gridProps(elements).emptySource).toBe("unknown");
     expect(elements.some((el) => el.type === RouterUnavailable)).toBe(false);
   });
 

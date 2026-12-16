@@ -1,7 +1,7 @@
 import type { Metadata } from "next"
 import { noindexMetadata } from "@/lib/seo"
 import Link from "next/link"
-import { ArrowLeft, CheckCircle2 } from "lucide-react"
+import { ArrowLeft } from "lucide-react"
 import { StepCard } from "@/components/setup/step-card"
 import { Callout } from "@/components/setup/callout"
 import { UiTerm } from "@/components/setup/ui-term"
@@ -122,32 +122,16 @@ export default function ConnectTelegram() {
 
         <StepCard number={4} title="What happens next">
           <p>
-            Once your folders are connected and your schedule is set, Storydump
-            will:
+            During your posting window, Storydump checks for eligible media
+            from your enabled sources. A Story waiting for a decision appears
+            in the web <UiTerm>Queue</UiTerm>. When a review card is delivered
+            to a linked group, your team can also act there.
           </p>
-          <ul className="mt-2 space-y-2">
-            <li className="flex items-start gap-3">
-              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
-              <span>Sync the media in your Drive folders</span>
-            </li>
-            <li className="flex items-start gap-3">
-              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
-              <span>Schedule Stories inside your posting window</span>
-            </li>
-            <li className="flex items-start gap-3">
-              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
-              <span>
-                Bring each one to your Queue on the web, and to your Telegram
-                group as a card
-              </span>
-            </li>
-          </ul>
           <p className="mt-3">
-            Post it and tap <UiTerm>Posted myself</UiTerm>, or{" "}
-            <UiTerm>Skip</UiTerm> or <UiTerm>Reject</UiTerm> it. When direct
-            posting is switched on for your workspace,{" "}
-            <UiTerm>Post now</UiTerm> puts it on your Story for you. The first
-            tap settles it, and the card says who tapped.
+            Post it yourself in Instagram and choose <UiTerm>Posted myself</UiTerm>{" "}
+            afterward, or choose <UiTerm>Skip</UiTerm> or <UiTerm>Reject</UiTerm>.
+            With direct publishing enabled, <UiTerm>Post now</UiTerm> requests
+            publishing when that action is offered. Dry run simulates the result.
           </p>
         </StepCard>
 
@@ -182,17 +166,11 @@ export default function ConnectTelegram() {
 
       <SetupPager>
         <Link
-          href="/setup/media-organize"
-          className="inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Organize Media
-        </Link>
-        <Link
           href="/setup"
           className="inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
         >
-          Back to Overview
+          <ArrowLeft aria-hidden="true" className="h-4 w-4" />
+          Back to setup
         </Link>
       </SetupPager>
     </div>

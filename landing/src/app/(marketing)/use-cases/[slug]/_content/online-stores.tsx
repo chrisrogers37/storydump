@@ -6,9 +6,9 @@ import { FolderChips, Section, UseCaseLink, type UseCaseContent } from "./shared
 export const onlineStores: UseCaseContent = {
   lede: (
     <>
-      Keep product shots, restocks and behind-the-scenes in Google Drive
-      folders. Storydump brings your team a Story from them right on time. Tap{" "}
-      <strong className="font-semibold text-ink">Post now</strong> and it’s up.
+      Give product shots, restocks and behind-the-scenes photos another turn.
+      Storydump checks eligible past posts or Drive media during your posting
+      window. Find any Story awaiting a decision in Queue.
     </>
   ),
   visual: (
@@ -19,7 +19,7 @@ export const onlineStores: UseCaseContent = {
   ),
   body: (
     <>
-      <Section title="Every day, without making it anyone’s whole job">
+      <Section title="Find a posting rhythm for your shop">
         <p>
           A small shop has the photos. What it lacks is the time to pick and
           post a Story every day.
@@ -35,13 +35,11 @@ export const onlineStores: UseCaseContent = {
         </p>
       </Section>
 
-      <Section title="Products never posted go to the front">
+      <Section title="Reuse media that still fits">
         <p>
-          When its folder is up, anything never posted goes first. Then
-          whatever has waited longest, so older products come back around.
-          Here’s{" "}
-          <UseCaseLink slug="evergreen-instagram-stories">how the rotation works</UseCaseLink>
-          .
+          Check your sources and posting mix before turning media from older
+          promotions back into Stories. See{" "}
+          <UseCaseLink slug="evergreen-instagram-stories">how the rotation works</UseCaseLink>.
         </p>
       </Section>
 
@@ -52,21 +50,21 @@ export const onlineStores: UseCaseContent = {
         </p>
       </Section>
 
-      <Section title="Your team taps, in the group chat or on the web">
+      <Section title="Review on the web or in your linked group">
         <p>
-          Each Story arrives as a card in your team’s Telegram group or in the
-          Queue on the web, and{" "}
-          <UseCaseLink slug="approve-instagram-stories-in-telegram">your team taps</UseCaseLink>
-          . The first tap settles it and says who. You can{" "}
-          <TextLink href="/">see the daily card</TextLink> on the home page.
+          Check Queue for a Story awaiting a decision. Your team can also use{" "}
+          <UseCaseLink slug="approve-instagram-stories-in-telegram">Telegram review cards</UseCaseLink>{" "}
+          when a linked group receives them. If you post in Instagram by
+          hand, choose Posted myself afterward. See{" "}
+          <TextLink href="/">a sample card</TextLink> on the home page.
         </p>
       </Section>
 
       <Section title="What Storydump doesn’t do">
         <p>
-          It doesn’t connect to your store or your product catalogue: it works
-          from the photos and videos in your Google Drive. And it’s just
-          Instagram Stories, with no Reels and no feed posts.
+          Storydump uses eligible media from your own Instagram past posts or
+          connected Drive folders. It publishes Stories. Your store and
+          product catalog stay separate.
         </p>
       </Section>
     </>

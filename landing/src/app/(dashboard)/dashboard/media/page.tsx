@@ -8,11 +8,32 @@ import {
   type StatsResponse,
   type WorkspaceConfig,
 } from "@/lib/dashboard-payloads";
-import { pastPostsOf } from "@/lib/past-posts-media";
+import { pastPostsOf, type EmptyLibrarySource } from "@/lib/past-posts-media";
 import { parseSourceMix } from "@/lib/source-mix";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
 import { PoolHealth } from "@/components/dashboard/media/pool-health";
 import { MediaGrid } from "@/components/dashboard/media/media-grid";
+
+function emptySourceOf(data: unknown): EmptyLibrarySource {
+  if (!data || typeof data !== "object" || !("rows" in data) || !Array.isArray(data.rows)) {
+    return "unknown";
+  }
+  if ("protocol_version" in data) {
+    if (data.protocol_version === 1) return "drive-only";
+  } else if (data.rows.length > 0 && data.rows.every((row) =>
+    row && typeof row.source_id === "string" &&
+    (row.provider === "gdrive" || (row.provider === undefined &&
+      ["automatic", "explicit", "off"].includes(row.mode))),
+  )) {
+    // Older folder-only responses did not name their protocol.
+    return "drive-only";
+  }
+  const mix = parseSourceMix(data);
+  const pastPosts = pastPostsOf(mix);
+  if (pastPosts) return pastPosts;
+  return mix && "past_posts_available" in data && data.past_posts_available === false &&
+    mix.rows.every((row) => row.provider === "gdrive") ? "drive-only" : "unknown";
+}
 
 /**
  * The library is a bounded read and the bound is stated.
@@ -58,15 +79,11 @@ export default async function MediaLibraryPage() {
       ? { accounts: accountsResult.data.accounts ?? [], workspaceTz: configResult.data.tz }
       : null;
 
-  // An empty library tells a workspace with past posts as a source that they are
-  // on or Off, not to connect Drive. Nothing else on the page uses the mix, so
-  // it is read for an empty library alone, after the reads the page stands on.
-  // Only a converted workspace's mix (protocol 2) has one, and a mix that could
-  // not be read says nothing: the library says to connect Drive, as it does for
-  // protocol 1.
+  // The mix gives an empty library context without making it a required read.
+  // Only a confirmed Drive-only answer can recommend setting up Drive.
   const mixResult =
     items.length === 0 ? await workspaceFetch<unknown>("category-mix", workspaceId) : null;
-  const pastPosts = mixResult?.ok ? pastPostsOf(parseSourceMix(mixResult.data)) : null;
+  const emptySource = mixResult?.ok ? emptySourceOf(mixResult.data) : "unknown";
 
   const content = (
     <div className="space-y-6">
@@ -80,7 +97,7 @@ export default async function MediaLibraryPage() {
         // For Auto-approve's tooltip. Unread is null, not off: the tooltip
         // then says nothing about posting rather than something untrue.
         apiPublishing={configResult.ok ? configResult.data.api_publishing_enabled : null}
-        pastPosts={pastPosts}
+        emptySource={emptySource}
       />
     </div>
   );

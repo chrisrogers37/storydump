@@ -147,23 +147,30 @@ class TestRender:
 
 
 class TestTheActivationNudge:
-    """#1481's one reminder: a subject and body per step, the link, and the
-    line that says it is the only one."""
+    """The existing job keys and destinations use the same conditional guidance."""
 
     LINK = "https://app.example/dashboard/queue"
 
-    @pytest.mark.parametrize("step", ["instagram", "folder", "approval"])
-    def test_each_step_carries_its_link_and_says_it_is_the_only_one(self, step):
-        subject, body = render("activation_nudge", {"step": step, "link": self.LINK})
-        assert subject.strip()
-        assert self.LINK in body
-        assert "the only reminder" in body
-
-    def test_the_folder_step_warns_about_googles_screen(self):
-        """It mirrors the Drive card, so a person who meets Google's warning
-        after the email has already been told it is coming."""
-        _, body = render("activation_nudge", {"step": "folder", "link": self.LINK})
-        assert "hasn't verified this app" in body
+    @pytest.mark.parametrize(
+        ("step", "path"),
+        [
+            ("instagram", "/dashboard/settings?tab=accounts"),
+            ("folder", "/dashboard/settings?tab=integrations"),
+            ("approval", "/dashboard/queue"),
+        ],
+    )
+    def test_old_job_links_keep_neutral_workspace_and_review_guidance(self, step, path):
+        link = f"https://app.example{path}"
+        subject, body = render("activation_nudge", {"step": step, "link": link})
+        assert subject == "Continue setup in Storydump"
+        assert f"Open Storydump:\n{link}" in body
+        assert "Choose your workspace in Storydump and open Overview" in body
+        assert "If a Story is waiting" in body
+        assert "review it in Queue" in body
+        assert body.count("the only reminder") == 1
+        assert "unsafe" not in body
+        assert "Google Drive" not in body
+        assert "it goes out" not in body
 
     def test_a_step_with_no_copy_is_refused_by_name(self):
         with pytest.raises(EmailRefused) as exc:
@@ -409,6 +416,32 @@ class TestTheAdmissionBranch:
             "close",
             "send",
         ]
+
+    async def test_stale_activation_recipient_exits_before_budget_and_send(
+        self, monkeypatch
+    ):
+        seams = _Seams(monkeypatch)
+
+        async def recipient_is_stale(session, *, key, address):
+            assert key == "email:nudge:account" and address == TO
+            seams.events.append("check_recipient")
+            return False
+
+        monkeypatch.setattr(
+            email_sender.activation_nudge, "recipient_is_current", recipient_is_stale
+        )
+        job = _job(
+            "activation_nudge",
+            {
+                "step": "folder",
+                "link": "https://app.example/dashboard/settings?tab=integrations",
+            },
+        )
+        job["serialization_key"] = "email:nudge:account"
+
+        assert await _execute(seams, job) == email_sender.SKIPPED_STALE_RECIPIENT
+        assert seams.events == ["render", "open", "check_recipient", "close"]
+        assert seams.sent == []
 
     async def test_no_log_line_or_refusal_carries_the_address_or_the_token(
         self, monkeypatch, caplog

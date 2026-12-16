@@ -26,8 +26,8 @@ const content: Record<UseCaseSlug, UseCaseContent> = {
 const setupSteps: { text: string; href: string; link: string; track?: Tracked }[] = [
   { text: "Join the waitlist. We’re inviting people in small batches, and we’ll email you when your spot is ready.", href: "#waitlist", link: "Join the waitlist", track: { event: "CTA Click", props: { location: "use_case" } } },
   { text: "Make sure your Instagram account is a professional account (Business or Creator).", href: "/setup/instagram", link: "Instagram account guide" },
-  { text: "Put your photos and videos in Google Drive, one folder for each kind of Story.", href: "/setup/media-organize", link: "Folder guide" },
-  { text: "Once you’re in, connect Instagram with its own login and Google Drive read-only, pick your folders, and set Stories a day, hours and time zone. Linking a Telegram group is optional.", href: "/setup", link: "The full setup guide" },
+  { text: "Once you have access, sign in with Google, choose a workspace and connect Instagram. When available, choose whether to reuse your own past feed posts. Google Drive is another optional source.", href: "/setup", link: "Setup guide" },
+  { text: "Check your schedule and open Queue on the web for any Story waiting for a decision. Telegram review is optional.", href: "/setup/connect", link: "Optional Telegram guide" },
 ]
 
 // An unknown slug is a 404 at routing, like the blog's.
