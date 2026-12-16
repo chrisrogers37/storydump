@@ -13,6 +13,7 @@ import {
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { GeneralTab } from "@/components/dashboard/settings/general-tab";
+import { RetrySettings, ScheduleDraftProvider } from "@/components/dashboard/settings/schedule-draft";
 import { ApprovalsCard } from "@/components/dashboard/settings/approvals-card";
 import { AccountsTab } from "@/components/dashboard/settings/accounts-tab";
 import type { BindingsResponse, MembersResponse } from "@/lib/types";
@@ -50,10 +51,8 @@ import { parseConnectionResult } from "@/lib/connection-result";
  * permanently-false one, and neither survives a reader asking what it
  * would take to flip it.
  *
- * The one flag left on this screen is the posting mix's `editable={isAdmin}`
- * (on `CategoryWeightsCard`, or `SourceMixCard` for a converted workspace),
- * which is a different question entirely: a ROLE floor, variable per person,
- * answered from the session's membership.
+ * Individual controls including the schedule, posting mix and approvals
+ * take their role floor from the session's membership.
  *
  * ── There is no page-level read-only banner, deliberately ──────────────────
  *
@@ -157,16 +156,41 @@ export default async function SettingsPage({
       : Promise.resolve(null),
   ]);
 
+  // The same client owner wraps both outcomes. A failed refresh can unmount
+  // the tab, but must not throw away an edit or leave it ready to send.
+  function withSchedule(children: React.ReactNode, config?: WorkspaceConfig) {
+    return (
+      <ScheduleDraftProvider
+        actorId={session.userId}
+        workspaceId={workspaceId}
+        editable={session.workspaces == null ? null : isAdmin}
+        read={config?.id === workspaceId ? {
+          posts_per_day: config.posts_per_day,
+          posting_hours_start: config.posting_hours_start,
+          posting_hours_end: config.posting_hours_end,
+          tz: config.tz,
+        } : null}
+      >
+        {children}
+      </ScheduleDraftProvider>
+    );
+  }
+
   // All four, for the reason above: every tab on this screen renders current
   // state, so any one of them missing means some control shows a value that is
   // not the workspace's.
   if (
-    !configResult.ok ||
-    !accountsResult.ok ||
-    !sourcesResult.ok ||
-    !statsResult.ok
+    !configResult.ok || !configResult.data ||
+    !accountsResult.ok || !accountsResult.data ||
+    !sourcesResult.ok || !sourcesResult.data ||
+    !statsResult.ok || !statsResult.data
   ) {
-    return <RouterUnavailable what="Settings" />;
+    return withSchedule(
+      <div className="text-center">
+        <RouterUnavailable what="Settings" detail="We couldn’t load all your settings. Try again to check the saved schedule." />
+        <RetrySettings />
+      </div>,
+    );
   }
 
   // The grant is one read; a failed read is a null the card names, not a
@@ -225,7 +249,7 @@ export default async function SettingsPage({
       ? mixData
       : null;
 
-  return (
+  return withSchedule(
     <div className="space-y-6">
       <SettingsHeader />
       {/* The dashboard scrolls inside <main>, where the browser's own fragment
@@ -403,6 +427,7 @@ export default async function SettingsPage({
           />
         </TabsContent>
       </Tabs>
-    </div>
+    </div>,
+    configResult.data,
   );
 }

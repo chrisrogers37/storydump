@@ -29,6 +29,7 @@ import { DangerZoneCard } from "./danger-zone-card";
 import { RepostCadenceCard } from "./repost-cadence-card";
 import { SignInSessionsCard } from "./sign-in-sessions-card";
 import { Unavailable } from "./unavailable";
+import { RetrySettings, useScheduleDraft } from "./schedule-draft";
 
 /**
  * ── The writes here reach the port ─────────────────────────────────────
@@ -37,8 +38,8 @@ import { Unavailable } from "./unavailable";
  * on the command client (#1057), which carries the `Idempotency-Key` the port
  * requires and mints a fresh submission identity per save.
  *
- * No `editable` gate (#1344): a flag with one value is the mirror image of a
- * permanently-false one (#1070). Every control here is rendered and enabled.
+ * The schedule needs the current admin role and all four saved values.
+ * Its draft lives above the tab so it survives an unavailable Settings read.
  *
  * ── Not every toggle on this screen is a `settings_change` ──────────────
  *
@@ -201,28 +202,24 @@ export function GeneralTab({
   const router = useRouter();
   const [name, setName] = useState(workspaceName);
   const [savingName, setSavingName] = useState(false);
-  const [postsPerDay, setPostsPerDay] = useState(settings.posts_per_day ?? 0);
-  const [hoursStart, setHoursStart] = useState(
-    settings.posting_hours_start === null ? "" : String(settings.posting_hours_start),
-  );
-  const [hoursEnd, setHoursEnd] = useState(
-    settings.posting_hours_end === null ? "" : String(settings.posting_hours_end),
-  );
-  const [tz, setTz] = useState(settings.tz ?? "UTC");
-  const [savingSchedule, setSavingSchedule] = useState(false);
+  const schedule = useScheduleDraft();
+  const { current, fields, preview, review, saving: savingSchedule, startSave } = schedule;
+  const held = savingSchedule || review || !schedule.allowed;
+  const slots = preview
+    ? slotLabels(preview.posting_hours_start, preview.posting_hours_end, preview.posts_per_day)
+    : [];
   const [error, setError] = useState<string | null>(null);
-  // A successful save says so. The card re-reads the workspace after a write
-  // (`router.refresh()`), which leaves the boxes showing exactly what was
-  // typed — indistinguishable from a save that never happened. The mix card
-  // already confirms.
-  const [notice, setNotice] = useState<{
-    card: "name" | "schedule";
-    text: string;
-    // The schedule copy speaks of the workspace's clock as it was at save
-    // time; a Delete on this tab changes that, so the box shows only while
-    // the state it described still holds.
-    state: string;
-  } | null>(null);
+  const [notice, setNotice] = useState<
+    | { card: "name"; text: string }
+    | { card: "schedule"; text: string; state: string; key: string }
+    | null
+  >(null);
+  // Retire the confirmation as soon as the read, viewer or clock state
+  // differs. A later return to the same values is not another save.
+  if (notice?.card === "schedule" &&
+      (notice.key !== schedule.currentKey || notice.state !== workspaceState)) {
+    setNotice(null);
+  }
   // The child cards report through `onError`; a refusal there must not leave
   // a green "saved" standing above the red box it caused.
   const report = (message: string | null) => {
@@ -249,11 +246,8 @@ export function GeneralTab({
    * The workspace's own name.
    *
    * Its own card and its own command — NOT folded into the schedule save. A
-   * rename is identity, the rest of this tab is posting behaviour, and the port
-   * takes them as different commands with different floors (`rename_workspace`
-   * is `admin`, `settings_change` is not). One button for both would refuse the
-   * pair on the stricter of the two and leave the person unable to tell which
-   * half was rejected.
+   * rename is identity, the schedule is posting behaviour, and the port takes
+   * them as different commands. Saving either must leave the other alone.
    */
   async function saveName() {
     setError(null);
@@ -269,7 +263,6 @@ export function GeneralTab({
     setNotice({
       card: "name",
       text: "Workspace name saved.",
-      state: workspaceState,
     });
     // Re-read: the name is rendered in the header and the workspace switcher
     // too, and leaving those showing the old one would be the same half-written
@@ -277,40 +270,30 @@ export function GeneralTab({
     router.refresh();
   }
 
-  /**
-   * All three schedule fields in ONE command, deliberately.
-   *
-   * They are saved by a single button and the port validates the map as a
-   * unit, so splitting them into three commands would make a refusal of the
-   * end hour leave the other two already written — a half-applied schedule
-   * with no way to name what happened.
-   */
-  async function saveSchedule() {
-    setError(null);
-    setNotice(null);
-    setSavingSchedule(true);
-    const result = await submitSettingsChange(workspaceId, {
-      posts_per_day: postsPerDay,
-      posting_hours_start: Number(hoursStart),
-      posting_hours_end: Number(hoursEnd),
-      tz,
+  // The command replaces the whole tuple. Check the draft against the
+  // latest observed schedule here as well as on the button. The API does
+  // not guard against changes that this page has yet to observe.
+  function saveSchedule() {
+    const submission = schedule.beginSave();
+    if (!submission) return;
+    report(null);
+    startSave(async () => {
+      const result = await submitSettingsChange(workspaceId, submission.change);
+      if (!result.ok) {
+        submission.refuse(settingsRefusalCopy(result.error, result.status));
+        return;
+      }
+      startSave(() => {
+        schedule.accepted();
+        setNotice({
+          card: "schedule",
+          key: submission.key,
+          text: scheduleSavedNotice(workspaceState),
+          state: workspaceState,
+        });
+        router.refresh();
+      });
     });
-    setSavingSchedule(false);
-
-    if (!result.ok) {
-      setError(settingsRefusalCopy(result.error, result.status));
-      return;
-    }
-    setNotice({
-      card: "schedule",
-      text: scheduleSavedNotice(workspaceState),
-      state: workspaceState,
-    });
-    // Re-read rather than keep the submitted values on screen. This card is
-    // not the only thing rendered from `settings`, and a write that updated
-    // only the boxes it was typed into would leave the rest of the tab showing
-    // pre-write state with nothing marking the difference.
-    router.refresh();
   }
 
   /**
@@ -386,103 +369,104 @@ export function GeneralTab({
           <CardTitle>Posting schedule</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-4">
-            <div className="space-y-2">
-              <Label htmlFor="posts-per-day">Posts per day</Label>
-              {settings.posts_per_day === null ? (
-                <Unavailable />
-              ) : (
-                <Input
-                  id="posts-per-day"
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={postsPerDay}
-                  onChange={(e) => setPostsPerDay(Number(e.target.value))}
-                />
+          {!current || !fields ? (
+            <>
+              <Notice>We couldn’t read the full posting schedule. Try again before editing.</Notice>
+              <RetrySettings />
+            </>
+          ) : (
+            <>
+              {!schedule.allowed && (
+                <Notice>Only a workspace admin or owner can change this schedule.</Notice>
               )}
-            </div>
-            <div className="space-y-2">
-              <Label>Start hour</Label>
-              {settings.posting_hours_start === null ? (
-                <Unavailable />
-              ) : (
-                <Select value={hoursStart} onValueChange={setHoursStart}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {HOUR_OPTIONS.map((h) => (
-                      <SelectItem key={h.value} value={h.value}>
-                        {h.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+              {review && (
+                <Notice>
+                  <p>Compare the latest saved schedule with your draft below.</p>
+                  <p className="mt-2 font-medium">
+                    Saved schedule · {current.posts_per_day} per day ·{" "}
+                    {HOUR_OPTIONS[Number(current.posting_hours_start)].label} to{" "}
+                    {HOUR_OPTIONS[Number(current.posting_hours_end)].label} ({current.tz})
+                  </p>
+                  <p className="mt-2">Save Schedule will replace all four values, including the time zone.</p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Button type="button" variant="outline" disabled={savingSchedule} onClick={schedule.keep}>
+                      Keep my edits
+                    </Button>
+                    <Button type="button" variant="outline" disabled={savingSchedule} onClick={schedule.reload}>
+                      Reload saved schedule
+                    </Button>
+                  </div>
+                </Notice>
               )}
-            </div>
-            <div className="space-y-2">
-              <Label>End hour</Label>
-              {settings.posting_hours_end === null ? (
-                <Unavailable />
+              <div className="grid gap-4 sm:grid-cols-4">
+                <div className="space-y-2">
+                  <Label htmlFor="posts-per-day">Posts per day</Label>
+                  <Input
+                    id="posts-per-day"
+                    inputMode="numeric"
+                    value={fields.posts_per_day}
+                    disabled={held}
+                    onChange={(e) => schedule.change({ posts_per_day: e.target.value })}
+                  />
+                </div>
+                {([
+                  ["posting_hours_start", "Start hour"],
+                  ["posting_hours_end", "End hour"],
+                ] as const).map(([key, label]) => (
+                  <div key={key} className="space-y-2">
+                    <Label htmlFor={key}>{label}</Label>
+                    <Select
+                      disabled={held}
+                      value={fields[key]}
+                      onValueChange={(value) => schedule.change({ [key]: value })}
+                    >
+                      <SelectTrigger id={key} className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {HOUR_OPTIONS.map((h) => (
+                          <SelectItem key={h.value} value={h.value}>
+                            {h.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                ))}
+                <div className="space-y-2">
+                  <Label htmlFor="schedule-zone">Time zone</Label>
+                  <Select
+                    disabled={held}
+                    value={fields.tz}
+                    onValueChange={(tz) => schedule.change({ tz })}
+                  >
+                    <SelectTrigger id="schedule-zone" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {timeZoneOptions(fields.tz).map((zone) => (
+                        <SelectItem key={zone} value={zone}>
+                          {zone}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              {preview ? (
+                <p className="text-sm text-muted-foreground">
+                  {review ? "Draft times" : "Posts go out at"} {slots.join(", ")} ({preview.tz}).
+                </p>
               ) : (
-                <Select value={hoursEnd} onValueChange={setHoursEnd}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {HOUR_OPTIONS.map((h) => (
-                      <SelectItem key={h.value} value={h.value}>
-                        {h.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <Notice>Enter a whole number from 1 to 50 and choose both hours and a time zone.</Notice>
               )}
-            </div>
-            <div className="space-y-2">
-              <Label>Time zone</Label>
-              <Select value={tz} onValueChange={setTz}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {timeZoneOptions(tz).map((zone) => (
-                    <SelectItem key={zone} value={zone}>
-                      {zone}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          {/*
-            The clock's slots, in the zone above — computed the way
-            `fn_next_slot` computes them, from the values on screen, so the
-            sentence changes as the person changes the schedule. A workspace
-            born on the web starts on UTC, and "2 PM" in UTC is 10 AM in New
-            York; this line is where that becomes visible before it becomes a
-            missed slot.
-          */}
-          {slotLabels(
-            hoursStart === "" ? null : Number(hoursStart),
-            hoursEnd === "" ? null : Number(hoursEnd),
-            postsPerDay,
-          ).length > 0 && (
-            <p className="text-sm text-muted-foreground">
-              Posts go out at{" "}
-              {slotLabels(
-                hoursStart === "" ? null : Number(hoursStart),
-                hoursEnd === "" ? null : Number(hoursEnd),
-                postsPerDay,
-              ).join(", ")}{" "}
-              ({tz}).
-            </p>
+              {schedule.refusal && <Notice tone="error">{schedule.refusal}</Notice>}
+              {notice?.card === "schedule" && (
+                <Notice tone="success">{notice.text}</Notice>
+              )}
+            </>
           )}
-          {notice?.card === "schedule" && notice.state === workspaceState && (
-            <Notice tone="success">{notice.text}</Notice>
-          )}
-          <Button onClick={saveSchedule} disabled={savingSchedule}>
+          <Button type="button" onClick={saveSchedule} disabled={held || !preview}>
             {savingSchedule ? "Saving..." : "Save Schedule"}
           </Button>
         </CardContent>
