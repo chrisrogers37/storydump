@@ -32,7 +32,39 @@ durable receipt's code, `400` for a code of no known shape and `404` for a
 well-formed one nothing issued. A 16-hex code, which a deployment without the key ring
 hands out, is answered `received` without touching the database.
 
-A deletion request does not revoke the publishing credential; deauthorize does.
+## Callback checklist
+
+Use this with the [capability checklist](instagram-past-posts-review.md#capability-checklist).
+Rehearse with labeled fakes first. Each real action needs separate explicit
+owner approval and a controlled, consenting account.
+
+- [ ] **Local removal.** Distinguish disabling a destination's local grant from
+  withdrawing permission at Meta. [Check other workspaces](#removing-a-destination-or-offboarding-a-workspace)
+  before any remote withdrawal. It can cut off all uses of the same app and
+  account. Keep the decision and outcome with the account owner.
+- [ ] **Identity.** For each registered callback compare the signed `user_id`
+  with the app-scoped `/me.id` read using the same login token. Record privately
+  only the signing app type and match result. A 200 can also mean no mapping.
+  Stop on an unknown signer, a mismatch or ambiguous timing.
+- [ ] **Deauthorization.** Verify the mapped, in-scope credential is revoked
+  and history fenced. The workspace and its content remain. Check that a
+  delayed callback spares a newer grant.
+- [ ] **Deletion.** Use a case with imported content in scope. Observe the
+  confirmation code and status URL privately without saving either. Follow the
+  durable receipt from `in_progress` through worker cleanup to `completed`.
+  An exact replay should return a fresh code for the same receipt with no new
+  cleanup. An empty scope can complete immediately and proves no removal.
+- [ ] **Independent check.** Verify transit copies and derivatives are gone,
+  imported records and queued cards are redacted or removed, and a newer
+  generation and the publishing grant survive. Compare what remains with the
+  [retention allowlist](#what-a-completed-deletion-leaves). Storydump cannot
+  recall copies already delivered to browsers or Telegram.
+- [ ] **Unresolved cases.** Without a usable API key ring, `received` gives no
+  durable progress. Both pending work and a held request show `in_progress`.
+  Require a reviewed, tested way to resolve held scopes and privacy approval
+  for retention before external reuse. A support ticket cannot complete
+  deletion. If a resolution tool is needed, stop and scope a separate privacy
+  change with explicit authority, tests and rollback.
 
 ## Why deletion is deferred-with-receipt
 
@@ -148,9 +180,8 @@ still `in_progress`. A receipt is `needs_review` for one of these reasons:
   upload is settled and destroyed and every scope is done. No other reason does.
 - `mapping_incomplete` is in the schema's list and is not produced.
 
-**No surface resolves a held scope or any other `needs_review` reason**: the receipt
-waits. Such a surface, and a privacy review of what a deletion keeps, are activation
-prerequisites.
+**There is no operator action here to resolve a held scope.** Keep the affected
+offer closed while a case is unresolved. Leave cleanup running.
 
 A scope's own states are `pending`, `cleaning`, `held`, `completed` and
 `workspace_purged`.
@@ -235,8 +266,7 @@ worker, by the redaction door (past-posts lifecycle cleanup) and the catalog's r
 
 ## What a completed deletion leaves
 
-This is the retention allowlist as the code leaves it; activation requires a
-privacy review of it.
+Review this retention allowlist with the privacy owner before external reuse.
 
 | Kept | What it holds | Why |
 |---|---|---|
@@ -337,8 +367,8 @@ provider nothing, so it completes only scopes that hold no unresolved upload.
    `test_meta_identity_mapping_gate.py`, `test_meta_receipt_doors_gate.py`,
    `test_past_posts_lifecycle_gate.py`, `test_past_posts_deletion_cleanup_gate.py` and
    `test_instagram_source_gate.py` (scene 6).
-2. **Nothing resolves `needs_review` or a held scope**, and activation
-   requires a privacy review of the retention allowlist above.
+2. **Held scopes lack a resolution tool.** A retry can settle unresolved
+   transit. It cannot settle ambiguous ordering or an unrecognized app.
 3. **Which identifier Meta's callbacks carry is assumed.** The code takes `/me`'s `id`
    to be the app-scoped id named as `user_id`. Confirming that against Meta's test
    callback, and which Meta app the URLs are registered under, are owed.
