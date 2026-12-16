@@ -10,7 +10,7 @@ import datetime as dt
 from contextlib import asynccontextmanager
 
 import pytest
-from asyncpg.exceptions import CannotConnectNowError
+from asyncpg.exceptions import CannotConnectNowError, TooManyConnectionsError
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import DBAPIError, ProgrammingError, TimeoutError as PoolTimeout
 
@@ -471,7 +471,10 @@ class TestEnrollmentPolicy:
             "waitlist_available": True,
         }
 
-    @pytest.mark.parametrize("failure", [OSError, TimeoutError])
+    @pytest.mark.parametrize(
+        "failure",
+        [OSError, TimeoutError, CannotConnectNowError, TooManyConnectionsError],
+    )
     def test_connection_failure_holds_enrollment_without_caching(
         self, client, engine, as_principal, request_fields, failure, monkeypatch
     ):

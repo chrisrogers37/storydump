@@ -22,11 +22,6 @@ import datetime as dt
 import uuid
 from typing import Any, Optional
 
-from asyncpg.exceptions import (
-    CannotConnectNowError,
-    PostgresConnectionError,
-    TooManyConnectionsError,
-)
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
@@ -218,14 +213,6 @@ def _enrollment_error(reason: str) -> JSONResponse:
     )
 
 
-_CONNECTION_FAILURES = (
-    OSError,
-    PostgresConnectionError,
-    CannotConnectNowError,
-    TooManyConnectionsError,
-)
-
-
 class _EnrollmentRoute(APIRoute):
     """Handle unavailable database connections during dependency resolution."""
 
@@ -235,11 +222,11 @@ class _EnrollmentRoute(APIRoute):
         async def handle(request: Request) -> Response:
             try:
                 return await handler(request)
-            except (PoolTimeout, DisconnectionError, *_CONNECTION_FAILURES):
+            except (PoolTimeout, DisconnectionError, *enrollment.CONNECTION_FAILURES):
                 return _enrollment_error(enrollment.HOLD)
             except DBAPIError as exc:
                 if not exc.connection_invalidated and not driver_error_is(
-                    exc, *_CONNECTION_FAILURES
+                    exc, *enrollment.CONNECTION_FAILURES
                 ):
                     raise
                 return _enrollment_error(enrollment.HOLD)

@@ -339,7 +339,7 @@ async def enrollment_status(request: Request):
         try:
             async with engine.connect() as conn:
                 snapshot = await enrollment.read(conn)
-        except (SQLAlchemyError, OSError):
+        except (SQLAlchemyError, *enrollment.CONNECTION_FAILURES):
             snapshot = None
     return JSONResponse(
         {

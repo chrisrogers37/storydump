@@ -7,9 +7,22 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from asyncpg.exceptions import (
+    CannotConnectNowError,
+    PostgresConnectionError,
+    TooManyConnectionsError,
+)
 from sqlalchemy import text
 
 from src.config.settings import parse_ops_user_ids, settings
+
+# A new connection can fail in asyncpg before SQLAlchemy wraps the error.
+CONNECTION_FAILURES = (
+    OSError,
+    PostgresConnectionError,
+    CannotConnectNowError,
+    TooManyConnectionsError,
+)
 
 REASONS = ("operator_decision", "capacity", "incident", "planned_review")
 ACTIONS = ("pause", "open", "resume")
