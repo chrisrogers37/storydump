@@ -26,7 +26,7 @@ const content: Record<UseCaseSlug, UseCaseContent> = {
 const setupSteps: { text: string; href: string; link: string; track?: Tracked }[] = [
   { text: "Join the waitlist. We’re inviting people in small batches, and we’ll email you when your spot is ready.", href: "#waitlist", link: "Join the waitlist", track: { event: "CTA Click", props: { location: "use_case" } } },
   { text: "Make sure your Instagram account is a professional account (Business or Creator).", href: "/setup/instagram", link: "Instagram account guide" },
-  { text: "Once you have access, sign in with Google. In Settings, choose Connect Instagram. If offered, choose whether to reuse your own past feed posts before selecting Continue to Instagram. Google Drive is another optional source.", href: "/setup", link: "Setup guide" },
+  { text: "Once you have access, sign in with Google and choose or create a workspace. In Settings, choose Connect Instagram. If offered, choose whether to reuse your own past feed posts before selecting Continue to Instagram. Google Drive is another optional source.", href: "/setup", link: "Setup guide" },
   { text: "Check your schedule and open Queue on the web for any Story waiting for a decision. Telegram review is optional.", href: "/setup/connect", link: "Optional Telegram guide" },
 ]
 

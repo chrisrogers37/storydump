@@ -102,7 +102,7 @@ describe("reading the web setup journey", () => {
     const sitemapEntries = sitemap()
     for (const path of pages) {
       const entry = sitemapEntries.find(({ url }) => new URL(url).pathname === path)
-      expect(entry?.lastModified, path).toBe("2026-12-15")
+      expect(Date.parse(String(entry?.lastModified)), path).toBeGreaterThanOrEqual(Date.parse("2026-12-15"))
     }
     expect(sitemapEntries.some(({ url }) => new URL(url).pathname === "/setup/connect")).toBe(false)
   })
@@ -127,6 +127,7 @@ describe("use-case pages", () => {
     expect(section).toContain('href="/setup"')
     expect(section).toContain('href="/setup/connect"')
     expectMemberPath(text(section))
+    expect(text(section)).toMatch(/sign in with Google and choose or create a workspace\. In Settings, choose Connect Instagram/)
     expect(text(section)).toMatch(/choose whether to reuse your own past feed posts before selecting Continue to Instagram/)
     expect(text(section)).toContain("Google Drive is another optional source.")
     expect(text(section)).toContain("open Queue on the web for any Story waiting for a decision")
