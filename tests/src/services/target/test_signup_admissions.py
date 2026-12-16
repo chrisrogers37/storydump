@@ -212,7 +212,16 @@ class TestAdmit:
 
     async def test_every_answer_is_a_closed_outcome(self):
         answers = set()
-        for door in ("admitted", "admitted_before", "signed_up"):
+        for door in (
+            "admitted",
+            "admitted_before",
+            "signed_up",
+            "enrollment_paused",
+            "enrollment_full",
+            "enrollment_stale",
+            "enrollment_forbidden",
+            "enrollment_unavailable",
+        ):
             for resend in (False, True):
                 answers.add(await _admit(_Conn(_Result(door)), resend=resend))
         answers.add(await _admit(_Conn(), 7))

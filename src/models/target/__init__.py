@@ -39,6 +39,8 @@ from src.models.target.intent_ledger import (
 )
 from src.models.target.identity_and_tenancy import (
     ChannelBinding,
+    EnrollmentDecision,
+    EnrollmentPolicy,
     OnboardingSession,
     SignupAdmission,
     User,
@@ -88,6 +90,8 @@ __all__ = [
     "AuditEvent",
     "CategoryPostCaseMix",
     "ChannelBinding",
+    "EnrollmentDecision",
+    "EnrollmentPolicy",
     "ChannelOutbox",
     "CommandDedup",
     "DailyPostCount",

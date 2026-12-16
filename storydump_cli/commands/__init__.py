@@ -52,6 +52,11 @@ FIXES: Mapping[str, str] = {
     "signed_up": "nothing to admit; storydump waitlist shows where each address stands",
     "invalid_email": "give one whole address, such as person@example.com, with no spaces",
     "not_configured": "set WEB_APP_URL on the API service",
+    "enrollment_paused": "check Intake policy on the owner waitlist page",
+    "enrollment_full": "check the current wave on the owner waitlist page",
+    "enrollment_stale": "check Intake policy on the owner waitlist page and pass --enrollment-revision with the current revision",
+    "enrollment_forbidden": "ask the designated owner to issue a managed admission",
+    "enrollment_unavailable": "confirm Intake policy on the owner waitlist page before retrying",
 }
 INTERRUPTED_FIX = (
     "run it again — a read has no effect, and a write's idempotency key makes"

@@ -59,6 +59,7 @@ from src.services.target import (
     identity_link,
     membership_sync,
     prompts,
+    enrollment,
     signup_admissions,
     tenant_resolution,
     unit_of_work,
@@ -385,6 +386,17 @@ ADMIT_ANSWERS: dict[str, tuple[str, bool]] = {
     "signed_up": ("Already signed up", False),
     "invalid_email": ("This address can't be admitted", True),
     "not_configured": ("Can't admit: WEB_APP_URL isn't set on the API", True),
+    "enrollment_paused": ("New admissions are paused", True),
+    "enrollment_full": ("The intake wave is full or closed", True),
+    "enrollment_stale": ("Confirm the current wave from the owner waitlist page", True),
+    "enrollment_forbidden": (
+        "Only the designated owner may issue managed admissions",
+        True,
+    ),
+    "enrollment_unavailable": (
+        "Enrollment couldn't be confirmed. Try again later.",
+        True,
+    ),
     "not_found": ("This signup is no longer on the waitlist", True),
     NOT_OPERATOR: ("Only the site's operators can admit", True),
     "tap_failed": ("Something went wrong on our side — try again in a moment", True),
@@ -432,6 +444,9 @@ async def _admit(conn, from_id, ref: str) -> tuple[str, Optional[str]]:
             conn,
             email=found[0]["email"],
             claim_base=signup_admissions.claim_base(settings.web_app_origin),
+            # A waitlist card carries no policy revision. Even an owner must
+            # confirm the current wave on the web or CLI to take a managed spot.
+            managed_issuer=enrollment.authority(tapper[0]) == "owner",
         )
     if outcome == "admitted":
         user_id, label = tapper

@@ -274,6 +274,11 @@ ADMIT_OUTCOMES: tuple[str, ...] = (
     "signed_up",
     "invalid_email",
     "not_configured",
+    "enrollment_paused",
+    "enrollment_full",
+    "enrollment_stale",
+    "enrollment_forbidden",
+    "enrollment_unavailable",
 )
 
 #: The hex characters of an address's SHA-256 that stand for it where the
@@ -590,6 +595,11 @@ REASON_SENTENCES: Mapping[str, str] = {
     "not_configured": (
         "the API cannot build the email's sign-up link: it has no WEB_APP_URL"
     ),
+    "enrollment_paused": "new admissions are paused",
+    "enrollment_full": "the intake wave is full or closed",
+    "enrollment_stale": "confirm the current enrollment revision first",
+    "enrollment_forbidden": "only the designated owner may issue managed admissions",
+    "enrollment_unavailable": "the enrollment policy could not be confirmed",
     "not_authorized": "not authorized — run storydump login with a valid token",
     "not_a_member": "no such workspace for this token",
     # a member below the verb's floor: the API's bare 403 (the token is fine)

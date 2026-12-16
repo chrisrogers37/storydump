@@ -101,10 +101,20 @@ def admitted(monkeypatch):
 
     seam = Seam()
 
-    async def admit(conn, *, email, claim_base, resend=False):
+    async def admit(
+        conn,
+        *,
+        email,
+        claim_base,
+        resend=False,
+        managed_issuer=False,
+        expected_revision=None,
+    ):
         seam.append(
             {"conn": conn, "email": email, "claim_base": claim_base, "resend": resend}
         )
+        seam.managed_issuer = managed_issuer
+        seam.expected_revision = expected_revision
         return seam.outcome
 
     monkeypatch.setattr(signup_admissions, "admit", admit)
@@ -215,6 +225,25 @@ class TestAnAdmission:
             }
         ]
 
+    def test_only_the_designated_owner_forwards_a_managed_issuer_decision(
+        self, client, as_principal, operators, origin, admitted, monkeypatch
+    ):
+        as_principal(PERSON_TOKEN)
+        request = {"email": ADDRESS, "expected_revision": 7}
+        assert client.post(ADMISSIONS, json=request).status_code == 200
+        assert admitted.managed_issuer is False
+        monkeypatch.setattr(settings, "ENROLLMENT_OWNER_USER_ID", PERSON_TOKEN.user_id)
+        assert client.post(ADMISSIONS, json=request).status_code == 200
+        assert admitted.managed_issuer is True
+        assert admitted.expected_revision == 7
+        assert (
+            client.post(
+                ADMISSIONS, json=request | {"expected_revision": True}
+            ).status_code
+            == 400
+        )
+        assert len(admitted) == 2
+
     def test_resend_reaches_the_pathway(
         self, client, as_principal, operators, origin, admitted
     ):
@@ -233,6 +262,11 @@ class TestAnAdmission:
             ("signed_up", 409),
             ("invalid_email", 400),
             ("not_configured", 503),
+            ("enrollment_unavailable", 503),
+            ("enrollment_forbidden", 403),
+            ("enrollment_paused", 409),
+            ("enrollment_full", 409),
+            ("enrollment_stale", 409),
         ],
     )
     def test_each_outcome_answers_its_status(

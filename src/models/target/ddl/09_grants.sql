@@ -510,3 +510,17 @@ REVOKE ALL ON FUNCTION fn_past_posts_reconcile_jobs(integer, text, text) FROM PU
 GRANT EXECUTE ON FUNCTION fn_past_posts_reconcile_jobs(integer, text, text) TO svc_worker;
 
 REVOKE ALL ON FUNCTION trg_instagram_media_assets_validation_reset() FROM PUBLIC;
+
+GRANT SELECT, UPDATE ON enrollment_policy TO svc_membership;
+GRANT SELECT, INSERT ON enrollment_decisions TO svc_membership;
+
+REVOKE ALL ON FUNCTION fn_enrollment_snapshot(enrollment_policy, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION fn_enrollment_view() FROM PUBLIC;
+REVOKE ALL ON FUNCTION fn_enrollment_change(uuid, text, uuid, integer, text, text, text, integer, timestamptz)
+  FROM PUBLIC;
+REVOKE ALL ON FUNCTION fn_signup_admit(text, boolean, integer) FROM PUBLIC;
+
+GRANT EXECUTE ON FUNCTION fn_enrollment_view() TO svc_ingress;
+GRANT EXECUTE ON FUNCTION fn_enrollment_change(uuid, text, uuid, integer, text, text, text, integer, timestamptz)
+  TO svc_ingress;
+GRANT EXECUTE ON FUNCTION fn_signup_admit(text, boolean, integer) TO svc_ingress;

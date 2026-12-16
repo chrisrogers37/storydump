@@ -973,8 +973,15 @@ def _interrupted(fix: str) -> Failure:
         "Email an address admitted before again; its new link replaces the last one."
     ),
 )
+@click.option(
+    "--enrollment-revision",
+    type=click.IntRange(1, 2**31 - 1),
+    help="Confirm the current policy revision shown on the owner waitlist page for a fresh managed admission.",
+)
 @click.pass_context
-def admit(ctx: click.Context, email: str, resend: bool) -> None:
+def admit(
+    ctx: click.Context, email: str, resend: bool, enrollment_revision: int | None
+) -> None:
     """Admit a person to sign up, and email them a one-time sign-up link.
 
     Any address, on the waitlist or not. Through the link they sign up once,
@@ -995,7 +1002,7 @@ def admit(ctx: click.Context, email: str, resend: bool) -> None:
     except (KeyboardInterrupt, EOFError, click.Abort):
         raise _interrupted(ADMIT_NOT_SENT_FIX) from None
     try:
-        answer = client.admit(email, resend)
+        answer = client.admit(email, resend, expected_revision=enrollment_revision)
     except (KeyboardInterrupt, EOFError, click.Abort):
         # Entering the request proves nothing about whether it reached the
         # API, so the answer says "may", never "was" or "was not".

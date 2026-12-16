@@ -34,3 +34,6 @@ INSERT INTO post_intent_transitions (from_state, to_state) VALUES
   ('prompt_pending', 'review_required'),
   ('awaiting_approval', 'review_required')
 ON CONFLICT DO NOTHING;
+
+INSERT INTO enrollment_policy (singleton, revision, mode, used, effective_at)
+  VALUES (true, 1, 'compatibility', 0, CURRENT_TIMESTAMP);

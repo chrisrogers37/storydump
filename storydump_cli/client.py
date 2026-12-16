@@ -302,10 +302,13 @@ class Client:
         """The waitlist and the admissions made off it, newest first."""
         return self._request("GET", "/ops/waitlist")
 
-    def admit(self, email: str, resend: bool = False) -> dict[str, Any]:
+    def admit(
+        self, email: str, resend: bool = False, *, expected_revision: int | None = None
+    ) -> dict[str, Any]:
         """Admit *email* and queue its sign-up email; with *resend*, queue the
         email again for an address admitted before. The address travels in
         the body, never in the path or a query."""
-        return self._request(
-            "POST", "/admissions", json_body={"email": email, "resend": resend}
-        )
+        body: dict[str, Any] = {"email": email, "resend": resend}
+        if expected_revision is not None:
+            body["expected_revision"] = expected_revision
+        return self._request("POST", "/admissions", json_body=body)

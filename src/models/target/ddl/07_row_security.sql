@@ -396,3 +396,11 @@ CREATE POLICY p_tenant ON instagram_media_assets FOR ALL TO svc_ingress,svc_work
 
 CREATE POLICY p_selected_preparation_read ON instagram_media_assets
  FOR SELECT TO svc_maintenance USING (true);
+
+ALTER TABLE enrollment_policy ENABLE ROW LEVEL SECURITY;
+ALTER TABLE enrollment_decisions ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY p_enrollment_policy_member ON enrollment_policy TO svc_membership
+  USING (true) WITH CHECK (true);
+CREATE POLICY p_enrollment_decisions_member ON enrollment_decisions TO svc_membership
+  USING (true) WITH CHECK (true);

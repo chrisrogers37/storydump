@@ -21,6 +21,7 @@ from typing import Callable, Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.api.principal import (
     bounded_body,
@@ -31,7 +32,7 @@ from src.api.principal import (
     require_engine,
 )
 from src.config.settings import settings
-from src.services.target import waitlist
+from src.services.target import enrollment, waitlist
 from src.services.target.webhook_ingress import verify_secret_token
 from src.utils.logger import logger
 
@@ -322,3 +323,31 @@ async def join_waitlist(request: Request, background: BackgroundTasks):
         # runs the task to its end.
         background.add_task(ping, joined)
     return {"status": "received"}
+
+
+@router.get("/enrollment")
+async def enrollment_status(request: Request):
+    """Public availability only. Operator capacity never leaves this plane."""
+    # Waitlist availability describes its configured entry point. Policy
+    # lookup errors change the enrollment answer without closing that path.
+    engine = getattr(request.app.state, "engine", None)
+    waitlist_available = engine is not None and (
+        not request.app.state.is_production or bool(settings.waitlist_site_secret)
+    )
+    snapshot = None
+    if engine is not None:
+        try:
+            async with engine.connect() as conn:
+                snapshot = await enrollment.read(conn)
+        except SQLAlchemyError:
+            pass
+    return JSONResponse(
+        {
+            "mode": snapshot["mode"] if snapshot else "unavailable",
+            "available": False,  # Only a later public enrollment policy can open this.
+            "waitlist_available": waitlist_available,
+            "revision": snapshot["revision"] if snapshot else None,
+        },
+        status_code=200 if snapshot else 503,
+        headers=enrollment.NO_STORE,
+    )

@@ -763,7 +763,16 @@ def test_admit_json_is_one_envelope_with_the_admission(tmp_path):
     }
 
 
-@pytest.mark.parametrize("status, reason", [(409, "signed_up"), (400, "invalid_email")])
+@pytest.mark.parametrize(
+    "status, reason",
+    [
+        (409, "signed_up"),
+        (400, "invalid_email"),
+        (409, "enrollment_paused"),
+        (409, "enrollment_full"),
+        (409, "enrollment_stale"),
+    ],
+)
 def test_a_refusal_is_its_sentence_and_its_fix_exit_2(tmp_path, status, reason):
     api = admit_api(status, {"detail": "the API's own words", "reason": reason})
     result = run(write_runtime(tmp_path, api), "admit", ADDRESS)
@@ -785,7 +794,9 @@ def test_admit_takes_any_address_and_leaves_what_one_is_to_the_api(tmp_path):
     assert body_of(posts(api)[0])["email"] == "not an address"
 
 
-@pytest.mark.parametrize("reason", ["not_ops", "readonly_token"])
+@pytest.mark.parametrize(
+    "reason", ["not_ops", "readonly_token", "enrollment_forbidden"]
+)
 def test_a_token_refusal_is_exit_3_with_its_fix(tmp_path, reason):
     api = admit_api(403, {"detail": f"token refused: {reason}", "reason": reason})
     result = run(write_runtime(tmp_path, api), "admit", ADDRESS)
@@ -813,6 +824,29 @@ def test_no_web_origin_names_its_reason_in_json(tmp_path):
     error = one_envelope(result)["error"]
     assert error["reason"] == "not_configured"
     assert error["fix"] == FIXES["not_configured"]
+
+
+def test_managed_admit_passes_the_explicit_enrollment_revision(tmp_path):
+    api = admit_api()
+    result = run(
+        write_runtime(tmp_path, api), "admit", ADDRESS, "--enrollment-revision", "7"
+    )
+    assert result.exit_code == EXIT_OK, result.output
+    assert body_of(posts(api)[0]) == {
+        "email": ADDRESS,
+        "resend": False,
+        "expected_revision": 7,
+    }
+
+
+def test_the_unavailable_intake_has_a_named_retry_path(tmp_path):
+    reason = "enrollment_unavailable"
+    api = admit_api(503, {"reason": reason})
+    result = run(write_runtime(tmp_path, api), "--json", "admit", ADDRESS)
+    assert result.exit_code == EXIT_API_UNREACHABLE, result.output
+    error = one_envelope(result)["error"]
+    assert error["reason"] == reason
+    assert error["fix"] == FIXES[reason]
 
 
 def test_admit_takes_no_workspace(tmp_path):

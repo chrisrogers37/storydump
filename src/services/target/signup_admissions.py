@@ -133,7 +133,13 @@ async def waitlist(conn, *, ref: Optional[str] = None) -> list[dict[str, Any]]:
 
 
 async def admit(
-    conn, *, email: object, claim_base: Optional[str], resend: bool = False
+    conn,
+    *,
+    email: object,
+    claim_base: Optional[str],
+    resend: bool = False,
+    managed_issuer: bool = False,
+    expected_revision: Optional[int] = None,
 ) -> str:
     """Admit *email*, trimmed and lower-cased, and queue its one email, in the
     caller's transaction: the admission and its job commit or roll back
@@ -150,6 +156,10 @@ async def admit(
       whether this call queued it or one was already waiting.
     - ``admitted_before`` without *resend*, and ``signed_up``, queue nothing.
 
+    The adapter supplies the authenticated issuer flag and the caller's revision. The shared
+    database gate leaves old rights intact and refuses fresh admissions when
+    paused, closed, unavailable or outside the caller's authority.
+
     It never raises for an outcome: callers route on the answer.
     """
     address = email.strip().lower() if isinstance(email, str) else None
@@ -165,11 +175,16 @@ async def admit(
         return "not_configured"
     try:
         async with conn.begin_nested():
-            outcome = (
-                await conn.execute(
+            if managed_issuer:
+                result = await conn.execute(
+                    text("SELECT fn_signup_admit(:email, true, :revision)"),
+                    {"email": address, "revision": expected_revision},
+                )
+            else:
+                result = await conn.execute(
                     text("SELECT fn_signup_admit(:email)"), {"email": address}
                 )
-            ).scalar_one()
+            outcome = result.scalar_one()
     except DBAPIError as exc:
         if constraint_violated(exc, _EMAIL_CHECK):
             logger.info("admission: invalid_email, refused by the table's CHECK")

@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { EnrollmentControls } from "@/components/ops/enrollment-controls";
 import { AdmitAddress, WaitlistAction } from "@/components/ops/waitlist-actions";
 import { Card } from "@/components/ui/card";
 import { Notice } from "@/components/ui/notice";
@@ -10,6 +11,7 @@ import {
   waitingLine,
   waitlistRows,
 } from "@/lib/ops-waitlist";
+import { enrollmentPolicy } from "@/lib/enrollment";
 import { getSessionToken } from "@/lib/session";
 import { targetFetch } from "@/lib/target-api";
 
@@ -39,13 +41,21 @@ export default async function OpsWaitlistPage() {
   const result = await targetFetch("/ops/waitlist", token);
   if (!result.ok && REFUSED.has(result.status)) notFound();
   const rows = result.ok ? waitlistRows(result.data) : null;
+  const intake = await targetFetch("/ops/enrollment", token);
+  const policy = intake.ok ? enrollmentPolicy(intake.data) : null;
+  const freshDisabled = !policy?.can_admit;
+  const expectedRevision = policy?.mode === "managed" ? policy.revision : undefined;
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       <PageHeader title={WAITLIST_COPY.title} description={WAITLIST_COPY.description} />
 
       <Card className="p-4">
-        <AdmitAddress />
+        <EnrollmentControls key={policy?.revision} policy={policy} />
+      </Card>
+
+      <Card className="p-4">
+        <AdmitAddress disabled={freshDisabled} expectedRevision={expectedRevision} />
       </Card>
 
       {rows === null ? (
@@ -96,7 +106,7 @@ export default async function OpsWaitlistPage() {
                         {stateLabel}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <WaitlistAction email={row.email} state={row.state} />
+                        <WaitlistAction email={row.email} state={row.state} freshDisabled={freshDisabled} expectedRevision={expectedRevision} />
                       </td>
                     </tr>
                   );

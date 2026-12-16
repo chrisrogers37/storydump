@@ -101,6 +101,8 @@ TOKEN_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # the owner's waitlist and an admission off it, for the CLI's
         # `waitlist` and `admit` (`require_ops`)
         ("GET", "/api/v1/ops/waitlist"),
+        ("GET", "/api/v1/ops/enrollment"),
+        ("POST", "/api/v1/ops/enrollment"),
         ("POST", "/api/v1/admissions"),
     }
 )

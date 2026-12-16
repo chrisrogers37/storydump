@@ -1,8 +1,6 @@
 """The owner's admission (#1723): `POST /api/v1/admissions`.
 
-The one write among the owner's routes. It has a router of its own because
-the `/ops` views are reads (`test_ops_routes.py` pins every one a GET), and it
-is no command: the command route is keyed on a workspace, and an admission
+An owner write outside the command port: the command route is keyed on a workspace, and an admission
 belongs to none. The route is a thin wrapper over the core pathway,
 `signup_admissions.admit`, which the ping's Admit tap calls too:
 
@@ -39,7 +37,7 @@ from src.api.principal import (
     require_ops,
 )
 from src.config.settings import settings
-from src.services.target import signup_admissions
+from src.services.target import enrollment, signup_admissions
 from src.utils.logger import logger
 
 router = APIRouter(tags=["admissions"])
@@ -57,6 +55,11 @@ STATUS: Mapping[str, int] = {
     "invalid_email": 400,
     # the deployment's, not the caller's: no web origin for the claim link
     "not_configured": 503,
+    "enrollment_paused": 409,
+    "enrollment_full": 409,
+    "enrollment_stale": 409,
+    "enrollment_forbidden": 403,
+    "enrollment_unavailable": 503,
 }
 
 #: What each refusal says; its reason is the outcome itself.
@@ -64,6 +67,11 @@ DETAIL: Mapping[str, str] = {
     "signed_up": "that address has already signed up",
     "invalid_email": "that is not an address an admission can hold",
     "not_configured": "the email's claim link cannot be built: set WEB_APP_URL",
+    "enrollment_paused": "new admissions are paused",
+    "enrollment_full": "the intake wave is full or closed",
+    "enrollment_stale": "confirm the current enrollment revision first",
+    "enrollment_forbidden": "only the designated owner may issue managed admissions",
+    "enrollment_unavailable": "the enrollment policy could not be confirmed",
 }
 
 
@@ -83,12 +91,21 @@ async def admit(request: Request, principal: Principal = Depends(require_ops)):
     resend = body.get("resend", False)
     if not isinstance(resend, bool):
         raise HTTPException(status_code=400, detail="resend must be true or false")
+    revision = body.get("expected_revision")
+    if revision is not None and (
+        type(revision) is not int or not 1 <= revision <= 2**31 - 1
+    ):
+        raise HTTPException(
+            status_code=400, detail="expected_revision must be a positive integer"
+        )
     async with require_engine(request).begin() as conn:
         outcome = await signup_admissions.admit(
             conn,
             email=body.get("email"),
             claim_base=signup_admissions.claim_base(settings.web_app_origin),
             resend=resend,
+            managed_issuer=enrollment.authority(principal.user_id) == "owner",
+            expected_revision=revision,
         )
     logger.info(
         "admission: %s, by user %s (token %s)",

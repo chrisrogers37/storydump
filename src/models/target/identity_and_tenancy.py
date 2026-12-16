@@ -18,7 +18,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from src.models.target.base import TargetBase
 from src.models.target.columns import NOW, TZ, fk, pk, timestamps
@@ -253,6 +253,7 @@ class SignupAdmission(TargetBase):
     claim_token_hash = Column(Text, nullable=True)
     emailed_at = Column(TZ, nullable=True)
     claimed_at = Column(TZ, nullable=True)
+    enrollment_wave = Column(Text, nullable=True)
 
     __table_args__ = (
         CheckConstraint(
@@ -266,6 +267,61 @@ class SignupAdmission(TargetBase):
             "claim_token_hash",
             unique=True,
             postgresql_where=text("claim_token_hash IS NOT NULL"),
+        ),
+    )
+
+
+class EnrollmentPolicy(TargetBase):
+    """The single intake policy. Its row lock also serializes new admissions."""
+
+    __tablename__ = "enrollment_policy"
+
+    singleton = Column(Boolean, primary_key=True)
+    revision = Column(Integer, nullable=False)
+    mode = Column(Text, nullable=False)
+    wave = Column(Text, nullable=True)
+    seat_limit = Column(Integer, nullable=True)
+    used = Column(Integer, nullable=False)
+    closes_at = Column(TZ, nullable=True)
+    effective_at = Column(TZ, nullable=False)
+    reason = Column(Text, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("singleton", name="ck_enrollment_singleton"),
+        CheckConstraint("revision >= 1", name="ck_enrollment_revision"),
+        CheckConstraint(
+            "mode IN ('compatibility', 'paused', 'managed')", name="ck_enrollment_mode"
+        ),
+        CheckConstraint(
+            "(wave IS NULL AND seat_limit IS NULL AND used = 0 AND closes_at IS NULL "
+            "AND mode <> 'managed') OR "
+            "(wave IS NOT NULL AND seat_limit > 0 AND seat_limit IS NOT NULL "
+            "AND used BETWEEN 0 AND seat_limit AND mode <> 'compatibility')",
+            name="ck_enrollment_capacity",
+        ),
+    )
+
+
+class EnrollmentDecision(TargetBase):
+    """Append-only policy changes and their original idempotent responses."""
+
+    __tablename__ = "enrollment_decisions"
+
+    request_key = Column(UUID(as_uuid=True), primary_key=True)
+    actor_user_id = Column(UUID(as_uuid=True), nullable=False)
+    effective_at = Column(TZ, nullable=False)
+    prior_revision = Column(Integer, nullable=False)
+    resulting_revision = Column(Integer, nullable=False)
+    opened_wave = Column(Text, nullable=True)
+    request = Column(JSONB, nullable=False)
+    snapshot = Column(JSONB, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("opened_wave", name="uq_enrollment_opened_wave"),
+        UniqueConstraint("resulting_revision", name="uq_enrollment_decision_revision"),
+        CheckConstraint(
+            "prior_revision >= 1 AND resulting_revision = prior_revision + 1",
+            name="ck_enrollment_decision_revision",
         ),
     )
 

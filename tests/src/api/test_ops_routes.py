@@ -71,7 +71,9 @@ class TestTheAllowlist:
         }
         assert ops, "no /ops routes registered"
         assert ops <= TOKEN_ROUTES
-        assert all(m == "GET" for m, _ in ops), "the views are reads"
+        assert {route for route in ops if route[0] != "GET"} == {
+            ("POST", "/api/v1/ops/enrollment"),
+        }
 
 
 class TestTheEnvelope:
@@ -310,3 +312,137 @@ class TestSinceParsing:
             resp = client.get(f"/api/v1/ops/workspaces/{WS}/jobs?since={value}")
             assert resp.status_code == 422, value
         assert views == []
+
+
+class TestEnrollmentPolicy:
+    path = "/api/v1/ops/enrollment"
+
+    @pytest.fixture
+    def policy(self, monkeypatch, engine):
+        data = {
+            "mode": "managed",
+            "revision": 7,
+            "wave": "synthetic-wave",
+            "limit": 2,
+            "remaining": 1,
+            "closes_at": None,
+            "admission_state": "open",
+            "can_resume": False,
+        }
+        calls = []
+
+        async def read(_conn):
+            return data
+
+        async def change(_conn, *, actor, role, fields):
+            calls.append((actor, role, fields))
+            return {"error": "enrollment_stale"}
+
+        monkeypatch.setattr(ops_routes.enrollment, "read", read)
+        monkeypatch.setattr(ops_routes.enrollment, "change", change)
+        return data, calls
+
+    @pytest.fixture
+    def request_fields(self):
+        return {
+            "action": "pause",
+            "reason": "incident",
+            "expected_revision": 7,
+            "request_key": "00000000-0000-4000-8000-000000000001",
+        }
+
+    def test_members_and_service_tokens_cannot_read_or_change(
+        self, client, as_principal, policy, request_fields
+    ):
+        for principal in (PERSON_TOKEN, SERVICE_TOKEN):
+            as_principal(principal)
+            assert client.get(self.path).status_code == 403
+            assert client.post(self.path, json=request_fields).status_code == 403
+        assert policy[1] == []
+
+    def test_unconfigured_writer_preserves_compatibility_admissions(
+        self, client, as_principal, policy, request_fields, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "OPS_USER_IDS", PRINCIPAL.user_id)
+        monkeypatch.setattr(settings, "ENROLLMENT_OWNER_USER_ID", "")
+        as_principal(PERSON_TOKEN)
+        policy[0]["mode"] = "compatibility"
+        response = client.get(self.path)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["actions"] == []
+        assert response.json()["can_admit"] is True
+        assert client.post(self.path, json=request_fields).status_code == 403
+        assert policy[1] == []
+
+    def test_readonly_operator_token_cannot_write_even_for_owner(
+        self, client, as_principal, policy, request_fields, monkeypatch
+    ):
+        from dataclasses import replace
+
+        monkeypatch.setattr(settings, "OPS_USER_IDS", PRINCIPAL.user_id)
+        monkeypatch.setattr(settings, "ENROLLMENT_OWNER_USER_ID", PRINCIPAL.user_id)
+        as_principal(replace(PERSON_TOKEN, token_role="readonly"))
+        assert client.get(self.path).json()["actions"] == []
+        assert client.get(self.path).json()["can_admit"] is False
+        assert client.post(self.path, json=request_fields).status_code == 403
+        assert policy[1] == []
+
+    def test_responder_can_only_pause_and_receives_stale_conflict(
+        self, client, as_principal, policy, request_fields, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "OPS_USER_IDS", f"{OTHER_WS},{PRINCIPAL.user_id}")
+        monkeypatch.setattr(settings, "ENROLLMENT_OWNER_USER_ID", OTHER_WS)
+        monkeypatch.setattr(settings, "ENROLLMENT_PAUSE_USER_IDS", PRINCIPAL.user_id)
+        as_principal(PERSON_TOKEN)
+        snapshot = client.get(self.path).json()
+        assert snapshot["actions"] == ["pause"]
+        assert snapshot["can_admit"] is False
+        assert (
+            client.post(
+                self.path, json=request_fields | {"action": "resume"}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                self.path, json=request_fields | {"expected_revision": True}
+            ).status_code
+            == 400
+        )
+        response = client.post(self.path, json=request_fields)
+        assert response.status_code == 409
+        assert response.json()["reason"] == "enrollment_stale"
+        assert [
+            (actor, role, fields["revision"]) for actor, role, fields in policy[1]
+        ] == [
+            (PRINCIPAL.user_id, "responder", 7),
+        ]
+
+    def test_public_view_exposes_no_wave_capacity_or_actions(self, client, policy):
+        response = client.get("/public/enrollment")
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {
+            "mode": "managed",
+            "revision": 7,
+            "available": False,
+            "waitlist_available": True,
+        }
+
+    def test_missing_policy_holds_public_offer_and_keeps_waitlist(
+        self, client, engine, monkeypatch
+    ):
+        async def missing(_conn):
+            return None
+
+        monkeypatch.setattr(ops_routes.enrollment, "read", missing)
+        response = client.get("/public/enrollment")
+        assert response.status_code == 503
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {
+            "mode": "unavailable",
+            "revision": None,
+            "available": False,
+            "waitlist_available": True,
+        }
