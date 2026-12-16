@@ -511,7 +511,7 @@ is in `documentation/operations/instagram-past-posts-review.md`.
 
 Publishing, dry run and pause are **per-workspace settings** in the ledger
 (`workspaces.api_publishing_enabled`, `dry_run_mode`, `is_paused`; the web's
-Settings › General), never environment variables.
+Settings › Publishing), never environment variables.
 
 **Typed chat commands are not served.** The bot answers `/start` links, reads
 who is in a bound group, and executes taps on its cards, its link prompt and

@@ -259,7 +259,7 @@ def test_sync_of_an_unknown_source_says_source_not_story(tmp_path):
     assert result.exit_code == EXIT_NOT_FOUND, result.output
     assert "media source" in result.stderr
     assert "story" not in result.stderr.split("fix:")[0]
-    assert "Settings › Integrations" in result.stderr
+    assert "Settings › Connections" in result.stderr
 
 
 def test_a_settled_story_answers_with_its_state(tmp_path):
@@ -463,11 +463,8 @@ def test_a_refusal_prints_the_reason_sentence_and_the_fixing_verb_exit_2(tmp_pat
     assert "fix:" in result.stderr
 
 
-def test_a_not_connected_refusal_points_at_the_accounts_tab(tmp_path):
-    """The Instagram connect control lives under Settings › Accounts
-    (`landing/src/components/dashboard/settings/accounts-tab.tsx`, "Connect
-    Instagram"); the Integrations tab holds the Drive folders and the Telegram
-    link."""
+def test_a_not_connected_refusal_points_at_connections(tmp_path):
+    """Instagram, Drive and Telegram share the Connections section."""
     api = write_api(
         {
             route(WS, "approve"): (
@@ -479,7 +476,7 @@ def test_a_not_connected_refusal_points_at_the_accounts_tab(tmp_path):
     result = run(write_runtime(tmp_path, api), "approve", INTENT, "--workspace", WS)
     assert result.exit_code == EXIT_REFUSED, result.output
     fix = result.stderr.split("fix:", 1)[1]
-    assert "Settings › Accounts" in fix and "Integrations" not in fix
+    assert "Settings › Connections" in fix and "Integrations" not in fix
 
 
 def test_a_lost_publish_answer_names_the_resolve_verb(tmp_path):

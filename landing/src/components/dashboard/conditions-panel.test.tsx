@@ -43,7 +43,7 @@ const CONDITIONS: Condition[] = [
     key: "account:a1",
     text: "storyco — Reconnect needed",
     href: "/dashboard/settings?tab=accounts",
-    action: "Open Accounts",
+    action: "Open Connections",
   },
   {
     key: "review_required",

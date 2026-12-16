@@ -148,8 +148,46 @@ async function chooseTab(label: string) {
 }
 
 describe("Settings editors on the real tabs", () => {
+  it.each([
+    ["general", "Publishing", "Posting schedule"],
+    ["accounts", "Connections", "Instagram accounts"],
+    ["integrations", "Connections", "Google Drive"],
+    ["connections", "Connections", "Telegram"],
+    ["team", "Team", "Members"],
+    ["workspace", "Workspace", "Workspace name"],
+    ["tokens", "API tokens", "Your API tokens"],
+  ])("opens %s in its single visible section", async (tab, label, content) => {
+    await draw({ tab });
+    const visible = container.querySelectorAll('[role="tabpanel"]:not([hidden])');
+    expect(visible).toHaveLength(1);
+    expect(visible[0].textContent).toContain(content);
+    expect(container.querySelector('[role="tab"][aria-selected=true]')?.textContent).toBe(label);
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it("gives each section a URL and restores a mounted draft on history navigation", async () => {
+    window.history.replaceState(null, "", "/dashboard/settings");
+    try {
+      await draw();
+      await enter("posts-per-day", "4");
+      await chooseTab("Team");
+      expect(window.location.search).toBe("?tab=team");
+      expect(field("posts-per-day").closest("[hidden][inert]")).not.toBeNull();
+      await act(async () => {
+        window.history.replaceState(null, "", "/dashboard/settings?tab=general#posting-mix");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+      expect(field("posts-per-day").closest("[hidden]")).toBeNull();
+      expect(field("posts-per-day").value).toBe("4");
+      expect(command).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("shows the grace period fallback when an offboarding deadline is malformed", async () => {
     await draw({ role: "owner", state: "offboarding", restorableUntil: 42 });
+    await chooseTab("Workspace");
     expect(container.textContent).toContain("You can restore it until the grace period ends.");
     expect(button("Restore workspace")).toBeDefined();
     expect(command).not.toHaveBeenCalled();
@@ -159,20 +197,24 @@ describe("Settings editors on the real tabs", () => {
     const response = Promise.withResolvers<Response>();
     command.mockReturnValueOnce(response.promise);
     await draw();
+    await chooseTab("Workspace");
     await enter("workspace-name", "Renamed by me");
+    await chooseTab("Publishing");
     await enter("repost-ttl", "45");
     await click(field("approval-position-returning"));
     expect(field("approval-position-returning").checked).toBe(true);
+    await chooseTab("Workspace");
     await click(button("Save Name"));
-    await chooseTab("Accounts");
+    await chooseTab("Connections");
     expect(field("workspace-name").closest('[role="tabpanel"]')?.hasAttribute("hidden")).toBe(true);
     expect(field("workspace-name").closest("[inert]")).not.toBeNull();
     await act(async () => response.resolve(Response.json({ error: "invalid_name" }, { status: 400 })));
-    await chooseTab("General");
+    await chooseTab("Workspace");
     expect(field("workspace-name").value).toBe("Renamed by me");
+    expect(button("Save Name").disabled).toBe(false);
+    await chooseTab("Publishing");
     expect(field("repost-ttl").value).toBe("45");
     expect(field("approval-position-returning").checked).toBe(true);
-    expect(button("Save Name").disabled).toBe(false);
     expect(container.textContent).toContain("Give the workspace a name.");
     expect(command).toHaveBeenCalledOnce();
     expect(refresh).not.toHaveBeenCalled();
@@ -189,7 +231,9 @@ describe("Settings editors on the real tabs", () => {
     }
     await draw();
     checkTargets();
+    await chooseTab("Workspace");
     await enter("workspace-name", "Draft name");
+    await chooseTab("Publishing");
     await click(field("approval-position-returning"));
     await draw({ failed: true });
     checkTargets();
@@ -204,6 +248,7 @@ describe("Settings editors on the real tabs", () => {
 
   it("normalizes a confirmed name and removes its success as soon as another edit begins", async () => {
     await draw();
+    await chooseTab("Workspace");
     await enter("workspace-name", "  New name  ");
     await click(button("Save Name"));
     expect(JSON.parse(String(command.mock.calls[0][1]?.body))).toMatchObject({ name: "New name" });
@@ -217,6 +262,7 @@ describe("Settings editors on the real tabs", () => {
 
   it("never revives a receipt after an observed saved name drifts and then returns", async () => {
     await draw();
+    await chooseTab("Workspace");
     await enter("workspace-name", "First edit");
     await click(button("Save Name"));
     await draw({ name: "First edit" });
@@ -336,10 +382,10 @@ describe("Settings retained during receipt or provider recovery", () => {
     await draw({ tab: "integrations", drive: "empty" });
     await click(button("Reconnect Google Drive"));
     const opening = button("Opening Google...");
-    await chooseTab("General");
+    await chooseTab("Publishing");
     expect(opening.closest("[hidden][inert]")).not.toBeNull();
     expect(document.activeElement?.closest("[hidden], [inert]")).toBeNull();
-    await chooseTab("Integrations");
+    await chooseTab("Connections");
     expect(button("Opening Google...")).toBe(opening);
     expect(opening.disabled).toBe(true);
     expect(button("Add folder").disabled).toBe(true);
@@ -369,10 +415,10 @@ describe("Settings retained during receipt or provider recovery", () => {
     });
     expect(refresh).toHaveBeenCalledTimes(1);
     const checking = button("Checking Google Drive…");
-    await chooseTab("General");
+    await chooseTab("Publishing");
     expect(checking.closest("[hidden][inert]")).not.toBeNull();
     expect(document.activeElement?.closest("[hidden], [inert]")).toBeNull();
-    await chooseTab("Integrations");
+    await chooseTab("Connections");
     expect(button("Checking Google Drive…")).toBe(checking);
     for (const control of [checking, button("Disconnect"), button("Add folder"), button("Sync Now")]) {
       expect(control.disabled).toBe(true);

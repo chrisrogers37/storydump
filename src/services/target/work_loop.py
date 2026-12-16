@@ -1048,22 +1048,22 @@ PAST_POSTS_RECONCILE_LIMIT = 5
 FAILURE_NOTICES: dict[str, str] = {
     "sync_media_source": (
         "The sync of your Drive folder failed and will try again tomorrow;"
-        " open Settings › Integrations on the web to check the folder, or pick"
+        " open Settings › Connections on the web to check the folder, or pick"
         " it again to sync now."
     ),
     "first_ingest_chunk": (
         "Reading your Drive folder failed part-way and will try again tomorrow;"
-        " open Settings › Integrations on the web to check the folder, or pick"
+        " open Settings › Connections on the web to check the folder, or pick"
         " it again to sync now."
     ),
     "refresh_credential": (
         "Renewing a connection to Instagram or Google Drive failed and won't"
-        " retry on its own; reconnect on the web — Instagram under Settings ›"
-        " Accounts, Google Drive under Settings › Integrations."
+        " retry on its own; reconnect on the web — open Settings › Connections"
+        " for Instagram and Google Drive."
     ),
     "reauth_prompt": (
         "We could not tell you about a connection that needs attention; open"
-        " Settings on the web — Accounts for Instagram, Integrations for Drive."
+        " Settings › Connections on the web for Instagram and Google Drive."
     ),
     "publish_pipeline": (
         "Posting a story to Instagram hit an unexpected error and stopped;"

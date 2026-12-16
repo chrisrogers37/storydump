@@ -293,7 +293,7 @@ export function ScheduleDialog({
               <Button variant="outline">Close</Button>
             </DialogClose>
             <Button asChild>
-              <Link href="/dashboard/settings?tab=accounts">Open Accounts</Link>
+              <Link href="/dashboard/settings?tab=accounts">Open Connections</Link>
             </Button>
           </DialogFooter>
         </>

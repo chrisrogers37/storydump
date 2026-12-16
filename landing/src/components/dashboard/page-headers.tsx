@@ -8,10 +8,7 @@ import { PageHeader } from "@/design/page-header";
 
 export function SettingsHeader() {
   return (
-    <PageHeader
-      title="Settings"
-      description="Your posting schedule, accounts, integrations, and API tokens."
-    />
+    <h1 className="page-title text-3xl sm:text-4xl">Settings</h1>
   );
 }
 

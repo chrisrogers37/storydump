@@ -5,7 +5,7 @@
  *    shown neither the invite form nor the pending list, and the page never
  *    reads the invitations for them: the listing carries the invitees'
  *    addresses (#1571).
- *  - The Approvals card (#1477) reaches Settings › General with what the page
+ *  - The Approvals card (#1477) reaches Settings › Publishing with what the page
  *    read, and is editable by an admin or the owner only (positions are an
  *    admin's), like the mix card beside it.
  *
@@ -163,7 +163,7 @@ describe("the Members card's invite section, by the viewer's role", () => {
   }
 });
 
-describe("the Approvals card on Settings › General", () => {
+describe("the Approvals card on Settings › Publishing", () => {
   async function approvalsCardAs(role: string) {
     const { approvals } = await renderAs(role);
     expect(approvals, "the page renders one Approvals card").toHaveLength(1);

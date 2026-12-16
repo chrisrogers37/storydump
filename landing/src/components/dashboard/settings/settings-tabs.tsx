@@ -1,8 +1,10 @@
 "use client";
 
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode, type RefCallback } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode, type RefCallback } from "react";
 import { PortalScope } from "@/components/ui/portal-scope";
-import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { Building2, Cable, KeyRound, Send, UsersRound, type LucideIcon } from "lucide-react";
+import { SETTINGS_SECTIONS, settingsSection, type SettingsSection } from "@/lib/settings-sections";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RESOLVED_IN } from "@/lib/conditions";
 import { useMixDeparture } from "./mix-departure";
 
@@ -13,8 +15,37 @@ const Selection = createContext<{
   scheduleHeading: RefCallback<HTMLDivElement>;
 } | null>(null);
 
+function settingsUrl() {
+  if (window.location.pathname !== "/dashboard/settings") return null;
+  const url = new URL(window.location.href);
+  return [...url.searchParams.keys()].some(key => key !== "tab") ? null : url;
+}
+
 export function SettingsTabSelection({ initialTab, children }: { initialTab: string; children: ReactNode }) {
-  const [tab, select] = useState(initialTab);
+  const [tab, setTab] = useState(initialTab);
+
+  // Change the in-page view without remounting editors. Leave special URLs
+  // (especially provider receipts) under the server route's control.
+  function select(next: string) {
+    setTab(next);
+    const url = settingsUrl();
+    if (!url) return;
+    url.searchParams.set("tab", next);
+    url.hash = "";
+    if (url.href !== window.location.href) window.history.pushState(null, "", url);
+  }
+
+  useEffect(() => {
+    function restore() {
+      const url = settingsUrl();
+      if (!url) return;
+      const tabs = url.searchParams.getAll("tab");
+      setTab(settingsSection(tabs.length === 1 ? tabs[0] : null));
+    }
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, []);
+
   const [scheduleRequest, requestSchedule] = useState(0);
   const handledRequest = useRef(0);
 
@@ -38,8 +69,32 @@ export function SettingsTabSelection({ initialTab, children }: { initialTab: str
 
   return (
     <Selection.Provider value={{ tab, select, openSchedule, scheduleHeading }}>
-      <div className="space-y-6">{children}</div>
+      <div className="mx-auto max-w-5xl space-y-4 sm:space-y-5">{children}</div>
     </Selection.Provider>
+  );
+}
+
+const icons: Record<SettingsSection, LucideIcon> = {
+  general: Send, connections: Cable, team: UsersRound, workspace: Building2, tokens: KeyRound,
+};
+
+export function SettingsNavigation() {
+  return (
+    <TabsList aria-label="Settings" variant="line" className="w-full justify-between gap-1 rounded-none border-b border-line-strong p-0 group-data-[orientation=horizontal]/tabs:h-auto sm:justify-start sm:gap-7">
+      {Object.entries(SETTINGS_SECTIONS).map(([value, label]) => {
+        const Icon = icons[value as SettingsSection];
+        return (
+          <TabsTrigger
+            key={value}
+            value={value}
+            className="h-auto min-w-9 flex-none flex-col gap-1.5 rounded-none px-0 py-3 text-[clamp(0.625rem,2.95vw,0.8125rem)] text-muted-foreground data-[state=active]:font-semibold group-data-[orientation=horizontal]/tabs:after:-bottom-px after:bg-tap sm:flex-row sm:gap-2 sm:text-sm"
+          >
+            <Icon aria-hidden className="size-[17px]" />
+            {label}
+          </TabsTrigger>
+        );
+      })}
+    </TabsList>
   );
 }
 
@@ -62,10 +117,20 @@ export function SettingsTabs({ children }: { children: ReactNode }) {
     });
   }
 
-  return <Tabs ref={tabs} activationMode="manual" value={selection?.tab ?? "general"} onValueChange={changeTab}>{children}</Tabs>;
+  return (
+    <Tabs
+      ref={tabs}
+      activationMode="manual"
+      value={selection?.tab ?? "general"}
+      onValueChange={changeTab}
+      className="min-w-0 gap-5 sm:gap-6 [&_[data-slot=card]]:rounded-2xl [&_[data-slot=card]]:shadow-none max-sm:[&_[data-slot=card]]:py-4 max-sm:[&_[data-slot=card-header]]:px-4 max-sm:[&_[data-slot=card-content]]:px-4"
+    >
+      {children}
+    </Tabs>
+  );
 }
 
-/** Keeps the Settings page and its schedule draft mounted when opening General from here. */
+/** Keeps the Settings page and its schedule draft mounted when opening Publishing from here. */
 export function useCheckSchedule() {
   const selection = useContext(Selection);
   return selection ? { href: RESOLVED_IN.schedule.href, open: selection.openSchedule } : undefined;
@@ -79,18 +144,14 @@ export function GeneralSettingsPanel({ children }: { children: ReactNode }) {
   return <VisitedSettingsPanel value="general">{children}</VisitedSettingsPanel>;
 }
 
-export function IntegrationsSettingsPanel({ children }: { children: ReactNode }) {
-  return <VisitedSettingsPanel value="integrations">{children}</VisitedSettingsPanel>;
-}
-
 /** Keep mounted editor and handoff state across tabs, with hidden portals held. */
-function VisitedSettingsPanel({ value, children }: { value: "general" | "integrations"; children: ReactNode }) {
+export function VisitedSettingsPanel({ value, children }: { value: SettingsSection; children: ReactNode }) {
   const active = useContext(Selection)?.tab === value;
   const portal = useContext(PortalScope);
   const [visited, setVisited] = useState(active);
   if (active && !visited) setVisited(true);
   return (
-    <TabsContent value={value} forceMount hidden={!active} inert={!active}>
+    <TabsContent value={value} className="min-w-0 space-y-5" forceMount hidden={!active} inert={!active}>
       <PortalScope.Provider value={portal ? { ...portal, held: portal.held || !active } : null}>
         {visited && children}
       </PortalScope.Provider>

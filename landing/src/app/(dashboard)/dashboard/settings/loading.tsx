@@ -1,18 +1,15 @@
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { SETTINGS_SECTIONS } from "@/lib/settings-sections";
 import { SettingsHeader } from "@/components/dashboard/page-headers";
 
 export default function SettingsLoading() {
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-5xl space-y-5">
       <SettingsHeader />
 
-      {/* Tab bar */}
-      <div className="flex gap-2">
-        <Skeleton className="h-9 w-20 rounded-md" />
-        <Skeleton className="h-9 w-24 rounded-md" />
-        <Skeleton className="h-9 w-28 rounded-md" />
-        <Skeleton className="h-9 w-24 rounded-md" />
+      <div className="flex gap-3 sm:gap-7">
+        {Object.keys(SETTINGS_SECTIONS).map(section => <Skeleton key={section} className="h-12 flex-1 sm:max-w-28" />)}
       </div>
 
       {/* Settings cards */}

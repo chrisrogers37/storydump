@@ -506,7 +506,7 @@ export function ApiTokensTab({
   }
 
   return (
-    <div className="space-y-6 pt-4">
+    <div className="space-y-5">
       {error && (
         <Notice tone="error" className="mb-4">
           {error}

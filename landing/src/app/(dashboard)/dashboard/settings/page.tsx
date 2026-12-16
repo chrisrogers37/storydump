@@ -1,3 +1,4 @@
+import { Blend } from "lucide-react";
 import { getSessionToken } from "@/lib/session";
 import { requireWorkspacePage } from "@/lib/page-guards";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
@@ -13,13 +14,13 @@ import {
   type WorkspaceConfig,
 } from "@/lib/dashboard-payloads";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
-import { TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { GeneralTab } from "@/components/dashboard/settings/general-tab";
+import { TabsContent } from "@/components/ui/tabs";
+import { GeneralTab, WorkspaceSettings } from "@/components/dashboard/settings/general-tab";
 import { RetrySettings, ScheduleDraftProvider } from "@/components/dashboard/settings/schedule-draft";
 import { ApprovalsCard } from "@/components/dashboard/settings/approvals-card";
 import { MixDrafts } from "@/components/dashboard/settings/mix-drafts";
 import { SettingsEditorReads } from "@/components/dashboard/settings/editor-read-state";
-import { GeneralSettingsPanel, IntegrationsSettingsPanel, SettingsTabSelection, SettingsTabs } from "@/components/dashboard/settings/settings-tabs";
+import { GeneralSettingsPanel, SettingsNavigation, SettingsTabSelection, SettingsTabs, VisitedSettingsPanel } from "@/components/dashboard/settings/settings-tabs";
 import { AccountConnectionScope, AccountsTab } from "@/components/dashboard/settings/accounts-tab";
 import type { BindingsResponse, MembersResponse } from "@/lib/types";
 import { MembersCard } from "@/components/dashboard/settings/members-card";
@@ -37,12 +38,15 @@ import { SettingsHeader } from "@/components/dashboard/page-headers";
 import { ScrollToHash } from "@/components/dashboard/scroll-to-hash";
 import { APPROVALS_ID, POSTING_MIX_ID } from "@/lib/fragment-scroll";
 import { resolveSettingsDestination, type SettingsSearch } from "@/lib/dashboard-links";
+import { settingsSection } from "@/lib/settings-sections";
 import { PROVIDER_SETTINGS, type ConnectionProvider } from "@/lib/provider-settings";
 import { PassiveSettingsTask } from "@/components/dashboard/settings/passive-task";
 import { ProviderInspection } from "@/components/dashboard/settings/provider-inspection";
 import { ConnectionResultBanner } from "@/components/dashboard/settings/connection-result-banner";
 import { parseConnectionResult } from "@/lib/connection-result";
 import { settingsAccounts, settingsBindings, settingsDrive, settingsLegacyMix, settingsMembers, settingsSources, settingsStats, settingsWorkspace } from "@/lib/settings-reads";
+
+export const metadata = { title: "Settings" };
 
 /** Shared reads keep the current layout. Individual editors decide whether
  * the saved value, positive role and operation-specific prerequisites are known.
@@ -249,10 +253,11 @@ export default async function SettingsPage({
     >
       {/* Keep recovery across tab changes, inside the hold for unavailable reads. */}
       <AccountConnectionScope key={JSON.stringify([session.userId, workspaceId])} workspaceId={workspaceId}>
-        <SettingsTabSelection initialTab={initialTab}>
+        <SettingsTabSelection initialTab={settingsSection(initialTab)}>
           <SettingsHeader />
           {ready && !connectionResult && (
-            <ScrollToHash target={initialTab === "accounts" ? PROVIDER_SETTINGS.instagram.id : undefined} />
+            <ScrollToHash target={initialTab === "accounts" ? PROVIDER_SETTINGS.instagram.id
+              : initialTab === "integrations" ? PROVIDER_SETTINGS.drive.id : undefined} />
           )}
 
           {ready && connectionResult && (
@@ -264,27 +269,22 @@ export default async function SettingsPage({
           )}
 
           <SettingsTabs>
-            <TabsList>
-              <TabsTrigger value="general">General</TabsTrigger>
-              <TabsTrigger value="accounts">Accounts</TabsTrigger>
-              <TabsTrigger value="integrations">Integrations</TabsTrigger>
-              <TabsTrigger value="tokens">API tokens</TabsTrigger>
-            </TabsList>
+            <SettingsNavigation />
 
             <GeneralSettingsPanel>
-              <a href="#approvals" className="text-sm font-medium underline underline-offset-4">Jump to Approvals</a>
               <GeneralTab
                 settings={settings}
                 accounts={ready ? accounts ?? [] : []}
                 workspaceId={workspaceId}
-                workspaceName={workspaceName}
                 workspaceState={config?.state ?? context.state}
-                restorableUntil={config?.restorable_until ?? null}
                 isOwner={isOwner && ready}
                 isAdmin={isAdmin && ready}
                 categoryMix={
-                  <section aria-labelledby={POSTING_MIX_ID} className="space-y-3">
-                    <h2 id={ready ? POSTING_MIX_ID : undefined} tabIndex={-1} className="scroll-mt-6 font-semibold">Posting mix</h2>
+                  <section aria-labelledby={POSTING_MIX_ID} className="rounded-2xl border bg-card pt-4 sm:pt-6 [&>[data-slot=card]]:border-0">
+                    <h2 id={ready ? POSTING_MIX_ID : undefined} tabIndex={-1}
+                      className="page-title flex scroll-mt-6 items-center gap-2 px-4 text-lg sm:px-6 sm:text-xl">
+                      <Blend className="size-5" aria-hidden />Posting mix
+                    </h2>
                     {mixProtocol === 2 ? (
                       // A conflict refresh updates the current read without remounting the draft.
                       <SourceMixCard
@@ -316,31 +316,11 @@ export default async function SettingsPage({
                     editable={isAdmin && ready}
                   />
                 }
-                members={
-                  <MembersCard
-                    workspaceId={workspaceId}
-                    members={members}
-                    currentUserId={session.userId}
-                    canRemove={isAdmin && ready}
-                    telegramGroupLinked={hasActiveTelegramGroup(bindings)}
-                  >
-                    {isAdmin && (
-                      <InviteMember
-                        workspaceId={workspaceId}
-                        invitations={invitations}
-                        tz={config?.tz ?? "UTC"}
-                      />
-                    )}
-                  </MembersCard>
-                }
               />
             </GeneralSettingsPanel>
 
-            <TabsContent value="accounts">
+            <VisitedSettingsPanel value="connections">
               <AccountsTab key={workspaceId} accounts={accounts ?? []} workspaceId={workspaceId} isAdmin={isAdmin && ready} />
-            </TabsContent>
-
-            <IntegrationsSettingsPanel>
               <IntegrationsTab
                 settings={settings}
                 sources={sources ?? []}
@@ -354,7 +334,36 @@ export default async function SettingsPage({
                 telegramDisplayName={session.telegramDisplayName}
                 isAdmin={isAdmin && ready}
               />
-            </IntegrationsSettingsPanel>
+            </VisitedSettingsPanel>
+
+            <VisitedSettingsPanel value="team">
+              <MembersCard
+                workspaceId={workspaceId}
+                members={members}
+                currentUserId={session.userId}
+                canRemove={isAdmin && ready}
+                telegramGroupLinked={hasActiveTelegramGroup(bindings)}
+              >
+                {isAdmin && (
+                  <InviteMember
+                    workspaceId={workspaceId}
+                    invitations={invitations}
+                    tz={config?.tz ?? "UTC"}
+                  />
+                )}
+              </MembersCard>
+            </VisitedSettingsPanel>
+
+            <VisitedSettingsPanel value="workspace">
+              <WorkspaceSettings
+                workspaceId={workspaceId}
+                workspaceName={workspaceName}
+                workspaceState={config?.state ?? context.state}
+                restorableUntil={config?.restorable_until ?? null}
+                isOwner={isOwner && ready}
+                isAdmin={isAdmin && ready}
+              />
+            </VisitedSettingsPanel>
 
             {/*
               API tokens: the first step of the

@@ -48,7 +48,7 @@ import { Unavailable } from "./unavailable";
 import { ReviewSetting, SettingWriteStatus, useSettingDraft, useSettingsWrite } from "./editor-read-state";
 
 /**
- * Settings › General › Approvals (#1477): who approves a story when
+ * Settings › Publishing › Approvals (#1477): who approves a story when
  * it is served. The workspace holds a position, and each connected folder
  * holds Workspace default or a position of its own.
  *
@@ -262,7 +262,7 @@ export function ApprovalsCard({
           </p>
           {folders.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No folder is connected yet. Connect one under Integrations.
+              No folder is connected yet. Connect one under Connections.
             </p>
           ) : (
             <ul className="divide-y">

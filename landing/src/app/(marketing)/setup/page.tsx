@@ -58,7 +58,7 @@ export default function SetupOverview() {
         <div className="mt-6 space-y-8">
           <StepCard number={1} title="Connect Instagram">
             <p>
-              In <UiTerm>Settings &rarr; Accounts</UiTerm>, choose{" "}
+              In <UiTerm>Settings &rarr; Connections</UiTerm>, choose{" "}
               <UiTerm>Connect Instagram</UiTerm>. If Storydump offers{" "}
               <UiTerm>Use my past posts as a content source</UiTerm>, it starts
               On for a new connection. Choose whether to reuse eligible media
@@ -72,7 +72,7 @@ export default function SetupOverview() {
           </StepCard>
           <StepCard number={2} title="Check your sources and schedule">
             <p>
-              In <UiTerm>Settings &rarr; General</UiTerm>, check{" "}
+              In <UiTerm>Settings &rarr; Publishing</UiTerm>, check{" "}
               <UiTerm>Posting mix</UiTerm> and your posting window and time
               zone. If no past posts qualify, check the source settings or{" "}
               <Link href="/setup/media-organize" className="underline underline-offset-4 hover:text-foreground">

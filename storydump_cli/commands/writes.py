@@ -64,7 +64,7 @@ from storydump_cli.commands.reads import WORKSPACES_FIX, unwrap, workspace_targe
 from storydump_cli.output import Failure, emit
 
 SOURCES_FIX = (
-    "the connected folders are under Settings › Integrations;"
+    "the connected folders are under Settings › Connections;"
     " storydump story <story> shows a story's source"
 )
 

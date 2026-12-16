@@ -37,7 +37,7 @@ export function PostingMixCard({ mix }: { mix: FolderMix }) {
           <EmptyState
             icon={Layers}
             title="No folders connected yet"
-            description="Connect a Google Drive folder under Integrations in Settings."
+            description="Connect a Google Drive folder under Connections in Settings."
           />
         ) : (
           <div className="space-y-3">
@@ -124,7 +124,7 @@ export function SourcePostingMixCard({ mix }: { mix: SourceShares | null }) {
           <EmptyState
             icon={Layers}
             title="No content sources yet"
-            description="Turn on an Instagram account's past posts in Posting mix, or connect a Google Drive folder under Integrations in Settings."
+            description="Turn on an Instagram account's past posts in Posting mix, or connect a Google Drive folder under Connections in Settings."
           />
         ) : (
           <SourceShareTable mix={mix} />

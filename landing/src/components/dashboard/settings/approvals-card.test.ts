@@ -1,5 +1,5 @@
 /**
- * Settings › General › Approvals (#1477): the workspace's position,
+ * Settings › Publishing › Approvals (#1477): the workspace's position,
  * each folder's row, Approve everything asking once, and the card locked,
  * with its reason, while nothing would read a position.
  *

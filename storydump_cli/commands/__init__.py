@@ -31,8 +31,8 @@ FIXES: Mapping[str, str] = {
     ),
     "not_a_member": "check the workspace id, and this token's workspaces with storydump whoami",
     # the command port's refusals: the fixing verb, named
-    "manual_mode": "turn on Post to Instagram for me under Settings › General, or approve on the web",
-    "not_connected": "connect the Instagram account under Settings › Accounts",
+    "manual_mode": "turn on Post to Instagram for me under Settings › Publishing, or approve on the web",
+    "not_connected": "connect the Instagram account under Settings › Connections",
     "may_have_posted": (
         "look at Instagram, then storydump resolve <story> retry --not-posted"
         " or storydump resolve <story> posted"

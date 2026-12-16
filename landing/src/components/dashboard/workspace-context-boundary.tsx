@@ -168,7 +168,8 @@ export function WorkspacePageScope({ scope, children }: {
         />
       )}
       <div hidden={held} inert={held} className="space-y-4">
-        <p className="wrap-anywhere text-sm text-muted-foreground">
+        {/* The persistent workspace switcher already shows this above the page. */}
+        <p className="sr-only">
           {scope.name} · {workspaceRoleLabels[scope.role]}
         </p>
         {children}

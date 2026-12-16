@@ -1,6 +1,5 @@
 /**
- * The mobile navigation drawer (#1363), which the dashboard and the
- * sample workspace both draw (`NavDrawer`).
+ * The mobile dashboard bar and the sample workspace drawer (#1363).
  *
  * It pins three properties: the drawer renders `<Sidebar mobile />`, not the
  * `hidden … lg:block` variant, which would open onto nothing; the trigger's
@@ -21,10 +20,11 @@ import { isValidElement } from "react";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/dashboard" }));
 
+import Link from "next/link";
 import { SheetContent } from "@/components/ui/sheet";
 import { DashboardHeader } from "./header";
 import { NavDrawer, NavDrawerView } from "./nav-drawer";
-import { Sidebar } from "./sidebar";
+import { MobileNavigation, Sidebar } from "./sidebar";
 
 /** Every element in a returned tree, depth-first. Client components are not
  *  rendered here, so their elements appear as themselves — which is the point:
@@ -62,10 +62,14 @@ function breakpointOf(className: string, utility: string): string {
 }
 
 describe("the mobile navigation drawer", () => {
-  it("is drawn by the dashboard's header, with the dashboard's own entries", () => {
-    const inHeader = [...walk(header())].find((el) => el.type === NavDrawer);
-    expect(inHeader, "the header draws a <NavDrawer>").toBeDefined();
-    expect((inHeader!.props as Parameters<typeof NavDrawer>[0]).items).toBeUndefined();
+  it("offers the same destinations below the desktop breakpoint without a second menu", () => {
+    expect([...walk(header())].some(el => el.type === NavDrawer)).toBe(false);
+    const mobile = MobileNavigation();
+    const desktop = Sidebar({});
+    expect(breakpointOf(mobile.props.className, "hidden")).toBe(breakpointOf(desktop.props.className, "block"));
+    const destinations = (tree: ReactElement) => [...walk(tree)].filter(el => el.type === Link)
+      .map(el => (el.props as { href: string }).href);
+    expect(destinations(mobile)).toEqual(destinations(desktop).slice(1));
   });
 
   it("hands the sidebar its `mobile` variant", () => {

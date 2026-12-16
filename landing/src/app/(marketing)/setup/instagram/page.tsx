@@ -92,7 +92,7 @@ export default function InstagramSetup() {
         <StepCard number={5} title="Connect it to Storydump">
           <p>
             On the web, open{" "}
-            <UiTerm>Settings &rarr; Accounts</UiTerm>, tap{" "}
+            <UiTerm>Settings &rarr; Connections</UiTerm>, tap{" "}
             <UiTerm>Connect Instagram</UiTerm>. If Storydump offers{" "}
             <UiTerm>Use my past posts as a content source</UiTerm>, it starts
             On for a new connection. Choose whether to reuse eligible media

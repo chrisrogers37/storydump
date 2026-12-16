@@ -251,7 +251,7 @@ describe("refusal copy", () => {
     // The Instagram connect control is the Accounts tab's
     // (`components/dashboard/settings/accounts-tab.tsx`, "Connect Instagram");
     // Integrations holds the Drive folders and the Telegram link.
-    expect(refusalCopy("not_connected")).toMatch(/Settings › Accounts/);
+    expect(refusalCopy("not_connected")).toMatch(/Settings › Connections/);
     expect(refusalCopy("not_connected")).not.toMatch(/Integrations/);
   });
 

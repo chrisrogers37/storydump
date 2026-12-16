@@ -97,7 +97,7 @@ export function useAccountConnection(workspaceId: string) {
         label: fresh.kind === "refused" ? "Retry choices" : "Retry status",
         message: fresh.kind === "refused"
           ? connectRefusalCopy(fresh.error, fresh.status)
-          : "We couldn’t confirm the current publishing settings or Accounts. Retry status before continuing.",
+          : "We couldn’t confirm the current publishing settings or Instagram accounts. Retry status before continuing.",
         target,
         prior,
       });

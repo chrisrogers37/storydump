@@ -5,7 +5,7 @@
  * element absolutely positioned inside <main> takes its nearest positioned
  * ancestor as its containing block; with none, it takes the page. It is then
  * laid out where it falls in <main>'s content but outside <main>'s clip, and
- * the window grows to reach it. On Settings › General the native <select>
+ * the window grows to reach it. On Settings › Publishing the native <select>
  * that Radix renders for a Select inside a <form> (the invite form's role)
  * sat 2,152px down an 877px window: a scrollbar onto blank page below the
  * frame. `sr-only` text far down a page does the same.

@@ -80,7 +80,7 @@ export function IntegrationsTab({
   const [error, setError] = useState<string | null>(null);
 
   return (
-    <div className="space-y-6 pt-4">
+    <div className="space-y-5">
       {error && (
         <Notice tone="error" className="mb-4">
           {error}
@@ -91,6 +91,17 @@ export function IntegrationsTab({
           {notice}
         </Notice>
       )}
+      <DriveCard
+        sources={sources}
+        drive={drive}
+        mix={mix}
+        mixEstablished={mixEstablished}
+        isAdmin={isAdmin}
+        canSync={canSync}
+        workspaceId={workspaceId}
+        onError={setError}
+        onNotice={setNotice}
+      />
       {/* `bindings` is passed straight through: `null` is NOT `[]` here. The
           card says "could not be loaded" for one and "none bound yet" for the
           other, so the only default is the parameter's own, above. */}
@@ -100,17 +111,6 @@ export function IntegrationsTab({
         telegramDisplayName={telegramDisplayName}
         bindings={bindings}
         canRemoveGroups={isAdmin}
-        onError={setError}
-        onNotice={setNotice}
-      />
-      <DriveCard
-        sources={sources}
-        drive={drive}
-        mix={mix}
-        mixEstablished={mixEstablished}
-        isAdmin={isAdmin}
-        canSync={canSync}
-        workspaceId={workspaceId}
         onError={setError}
         onNotice={setNotice}
       />

@@ -312,7 +312,7 @@ describe("a link to the Posting mix reaches the card", () => {
     const seen = await draw(ok(CONVERTED));
     const anchors = seen.elements.filter((el) => (el.props as { id?: string }).id === POSTING_MIX_ID);
     expect(anchors).toHaveLength(1);
-    expect(anchors[0]).toMatchObject({ type: "h2", props: { children: "Posting mix", tabIndex: -1 } });
+    expect(anchors[0]).toMatchObject({ type: "h2", props: { children: expect.arrayContaining(["Posting mix"]), tabIndex: -1 } });
     expect(seen.elements.indexOf(anchors[0])).toBeLessThan(seen.elements.indexOf(seen.source[0]));
     expect(RESOLVED_IN.mix.href.split("#")[1]).toBe(POSTING_MIX_ID);
     expect(seen.elements.filter((el) => el.type === ScrollToHash)).toHaveLength(1);

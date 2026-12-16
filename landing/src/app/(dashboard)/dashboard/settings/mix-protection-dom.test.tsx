@@ -4,7 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import Link from "next/link";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SignOutButton } from "@/components/auth/sign-out-button";
+import { DashboardHeader } from "@/components/dashboard/header";
+import { MobileNavigation } from "@/components/dashboard/sidebar";
 import { NavDrawer } from "@/components/dashboard/nav-drawer";
 import { WorkspaceContextBoundary } from "@/components/dashboard/workspace-context-boundary";
 import type { WorkspaceContext } from "@/lib/workspace-context";
@@ -138,7 +139,8 @@ async function draw(mix: unknown, { scope = A, failed, plain = false, fromAddres
       {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
       <a id="callback" href="/dashboard/settings?tab=general#posting-mix">Open current mix</a>
       <NavDrawer />
-      <SignOutButton />
+      <DashboardHeader user={null} />
+      <MobileNavigation />
       {page}
     </WorkspaceContextBoundary>,
   ));
@@ -244,7 +246,7 @@ describe("provider receipt recovery with mounted drafts", () => {
 
     await draw(v2(), { fromAddress: true, resultStatus: 404 });
     expect(field("Event photos")).toBeUndefined();
-    expect(() => button("Open Accounts")).toThrow();
+    expect(() => button("Open Connections")).toThrow();
     await click(button("Continue to Settings"));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(replace).toHaveBeenCalledExactlyOnceWith("/dashboard/settings", { scroll: false });
@@ -258,14 +260,14 @@ describe("provider receipt recovery with mounted drafts", () => {
     expect(field("Event photos")?.value).toBe("60.");
     expect(schedule()?.value).toBe("4");
     const general = container.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!;
-    expect(general.textContent).toBe("General");
+    expect(general.textContent).toBe("Publishing");
     expect(document.activeElement).toBe(general);
 
-    const accounts = await chooseTab("Accounts");
+    const accounts = await chooseTab("Connections");
     expect(accounts.getAttribute("aria-selected")).toBe("false");
     await click(button("Keep and switch tab"));
     expect(accounts.getAttribute("aria-selected")).toBe("true");
-    await chooseTab("General");
+    await chooseTab("Publishing");
     expect(field("Event photos")?.value).toBe("60.");
     expect(field("Products")?.value).toBe("40.00");
     expect(schedule()?.value).toBe("4");
@@ -281,7 +283,7 @@ describe("provider receipt recovery with mounted drafts", () => {
     await draw(v2(), { fromAddress: true });
 
     const accounts = container.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!;
-    expect(accounts.textContent).toBe("Accounts");
+    expect(accounts.textContent).toBe("Connections");
     expect(document.activeElement).toBe(accounts);
 
     const queue = container.querySelector<HTMLAnchorElement>("#sidebar")!;
@@ -300,7 +302,7 @@ describe("provider receipt recovery with mounted drafts", () => {
 
     await draw(v2(), { fromAddress: true });
     expect(document.activeElement).toBe(container.querySelector('[role="tab"][aria-selected="true"]'));
-    expect(document.activeElement?.textContent).toBe("General");
+    expect(document.activeElement?.textContent).toBe("Publishing");
   });
 
   it("leaves focus where the person moves it while continuing", async () => {
@@ -313,7 +315,7 @@ describe("provider receipt recovery with mounted drafts", () => {
     queue.focus();
 
     await draw(v2(), { fromAddress: true });
-    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("General");
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Publishing");
     expect(document.activeElement).toBe(queue);
   });
 
@@ -329,7 +331,7 @@ describe("provider receipt recovery with mounted drafts", () => {
 
     window.history.replaceState(null, "", "/dashboard/settings");
     await draw(v2(), { fromAddress: true });
-    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("General");
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Publishing");
     expect(document.activeElement).not.toBe(container.querySelector('[role="tab"][aria-selected="true"]'));
   });
 
@@ -349,7 +351,7 @@ describe("provider receipt recovery with mounted drafts", () => {
     unreadSession = false;
     await act(async () => watcher.current?.("selection"));
     const general = container.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!;
-    expect(general.textContent).toBe("General");
+    expect(general.textContent).toBe("Publishing");
     expect(general.closest("[hidden], [inert]")).toBeNull();
     expect(document.activeElement).not.toBe(general);
   });
@@ -1016,20 +1018,20 @@ describe("scope and deliberate departure", () => {
   it("offers Stay, Keep and explicit Discard for the real keyboard-driven tabs", async () => {
     await draw(v2());
     await editV2();
-    const account = await chooseTab("Accounts");
+    const account = await chooseTab("Connections");
     expect(account.getAttribute("aria-selected")).toBe("false");
     await click(button("Stay"));
     expect(field("Event photos")?.value).toBe("60.");
-    await chooseTab("Accounts");
+    await chooseTab("Connections");
     await click(button("Keep and switch tab"));
     expect(account.getAttribute("aria-selected")).toBe("true");
     await vi.waitFor(() => expect(document.activeElement?.id).toBe(account.id));
     expect(field("Event photos")).toBeUndefined();
-    await chooseTab("General");
+    await chooseTab("Publishing");
     expect(field("Event photos")?.value).toBe("60.");
-    await chooseTab("Accounts");
+    await chooseTab("Connections");
     await click(button("Discard and continue"));
-    await chooseTab("General");
+    await chooseTab("Publishing");
     expect(field("Event photos")).toBeUndefined();
     expect(writes()).toHaveLength(0);
   });
@@ -1052,6 +1054,21 @@ describe("scope and deliberate departure", () => {
     expect(field("Event photos")).toBeUndefined();
   });
 
+  it("keeps a mix draft when staying on the page from the bottom bar", async () => {
+    await draw(v2());
+    await editV2();
+    const calendar = document.querySelector<HTMLElement>('nav a[href="/dashboard/media/calendar"]')!;
+    const followed = vi.fn((event: Event) => event.preventDefault());
+    calendar.addEventListener("click", followed);
+    await click(calendar);
+    await click(button("Stay"));
+    expect(followed).not.toHaveBeenCalled();
+    expect(field("Event photos")?.value).toBe("60.");
+    await click(calendar);
+    await click(button("Discard and continue"));
+    expect(followed).toHaveBeenCalledOnce();
+  });
+
   it("leaves the phone drawer open on Stay and closes it when the link is followed", async () => {
     await draw(v2());
     await editV2();
@@ -1072,6 +1089,8 @@ describe("scope and deliberate departure", () => {
   it.each(["Sign out", "Sign out of all devices"])("guards %s before the sign-out POST", async (label) => {
     await draw(v2());
     await editV2();
+    await click(document.querySelector("header summary")!);
+    if (label === "Sign out of all devices") await click(document.querySelector("header details details summary")!);
     await click(button(label));
     expect(request).not.toHaveBeenCalled();
     await click(button("Stay"));

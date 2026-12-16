@@ -229,7 +229,7 @@ describe("portaled controls", () => {
         <SelectTrigger><SelectValue /></SelectTrigger>
         <SelectContent><SelectItem value="a">Example</SelectItem></SelectContent>
       </Select>
-    ) : null);
+    ) : <NavDrawer workspace={scope} />);
     if (kind !== "select") {
       const trigger = kind === "drawer" ? '[aria-label="Open navigation"]' : "main button";
       await act(async () => host.querySelector<HTMLButtonElement>(trigger)!.click());
