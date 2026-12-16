@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useRef, useState, type ReactNod
 import { PortalScope } from "@/components/ui/portal-scope";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { RESOLVED_IN } from "@/lib/conditions";
+import { useMixDeparture } from "./mix-departure";
 
 const Selection = createContext<{
   tab: string;
@@ -44,17 +45,30 @@ export function SettingsTabSelection({ initialTab, children }: { initialTab: str
 
 export function SettingsTabs({ children }: { children: ReactNode }) {
   const selection = useContext(Selection);
-  return <Tabs value={selection?.tab ?? "general"} onValueChange={selection?.select}>{children}</Tabs>;
+  const request = useMixDeparture();
+  const tabs = useRef<HTMLDivElement>(null);
+
+  function changeTab(next: string) {
+    if (!selection || selection.tab === next) return;
+    if (selection.tab !== "general" || !request) {
+      selection.select(next);
+      return;
+    }
+    request({
+      keep: true,
+      trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      continue: () => selection.select(next),
+      focusOnContinue: () => tabs.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]') ?? null,
+    });
+  }
+
+  return <Tabs ref={tabs} activationMode="manual" value={selection?.tab ?? "general"} onValueChange={changeTab}>{children}</Tabs>;
 }
 
 /** Keeps the Settings page and its schedule draft mounted when opening General from here. */
 export function useCheckSchedule() {
   const selection = useContext(Selection);
-  return (href: string) => {
-    if (!selection || href !== RESOLVED_IN.schedule.href) return false;
-    selection.openSchedule();
-    return true;
-  };
+  return selection ? { href: RESOLVED_IN.schedule.href, open: selection.openSchedule } : undefined;
 }
 
 export function useScheduleHeading() {

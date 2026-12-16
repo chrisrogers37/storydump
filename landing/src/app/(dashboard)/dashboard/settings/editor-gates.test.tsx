@@ -55,6 +55,7 @@ vi.mock("react", async (importOriginal) => ({
 
 import SettingsPage from "./page";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
+import { MixDrafts } from "@/components/dashboard/settings/mix-drafts";
 import { SettingsEditorReads } from "@/components/dashboard/settings/editor-read-state";
 import { AccountsTab } from "@/components/dashboard/settings/accounts-tab";
 import { IntegrationsTab } from "@/components/dashboard/settings/integrations-tab";
@@ -140,7 +141,9 @@ async function page({
   env.inProvider = true;
   env.editor = render(() => ScheduleDraftProvider(root.props).props.value);
   env.inProvider = false;
-  const settings = root.props.children;
+  const mix = root.props.children;
+  expect(mix.type).toBe(MixDrafts);
+  const settings = mix.props.children;
   expect(settings.type).toBe(SettingsEditorReads);
   return [...walk(failed !== undefined ? settings.props.fallback : settings.props.children)];
 }

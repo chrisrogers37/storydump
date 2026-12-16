@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deriveSettings } from "@/lib/dashboard-payloads";
 import { WORKSPACE_COOKIE } from "@/lib/workspace-selection";
+import { parseSourceMix } from "@/lib/source-mix";
 import type { Destination } from "@/lib/types";
 import { WorkspaceContextBoundary, WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { AccountConnectionScope, AccountsTab } from "./accounts-tab";
@@ -12,6 +13,8 @@ import { ConnectionResultBanner } from "./connection-result-banner";
 import { ScheduleDraftProvider } from "./schedule-draft";
 import { SettingsEditorReads } from "./editor-read-state";
 import { GeneralTab } from "./general-tab";
+import { MixDrafts } from "./mix-drafts";
+import { SourceMixCard } from "./source-mix-card";
 import { GeneralSettingsPanel, SettingsTabs, SettingsTabSelection } from "./settings-tabs";
 import { TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
@@ -123,7 +126,7 @@ beforeEach(() => {
   assign.mockReset();
   scrollIntoView.mockReset();
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
-  const browser = Object.create(window, { location: { value: { assign } } });
+  const browser = Object.create(window, { location: { value: { assign, href: window.location.href } } });
   vi.stubGlobal("window", browser);
   fetchMock.mockReset();
   fetchMock.mockImplementation(async () => { throw Error("unexpected fixture request"); });
@@ -506,13 +509,20 @@ function editSchedule(value: string) {
   });
 }
 
-function mountSettings(receipt = false, accounts: Destination[] = [], persistGeneral = false) {
+const settingsMix = parseSourceMix({
+  protocol_version: 2, revision: 8, mode: "equal", supported_actions: ["save_custom"], destinations: [],
+  rows: ["Example photos", "Example updates"].map((name, index) => ({
+    source_id: `folder-${index}`, name, provider: "gdrive", state: "active", enabled: true, ratio: "0.5", target_share: "0.5",
+  })),
+})!;
+
+function mountSettings(receipt = false, accounts: Destination[] = [], persistGeneral = false, includeMix = false) {
   const general = (
     <GeneralTab settings={settings} workspaceId={WS} workspaceName="Example studio"
-      workspaceState="active" restorableUntil={null} isOwner={false} isAdmin />
+      workspaceState="active" restorableUntil={null} isOwner={false} isAdmin
+      categoryMix={includeMix ? <SourceMixCard workspaceId={WS} data={settingsMix} editable /> : undefined} />
   );
-  act(() => root.render(
-    <ScheduleDraftProvider actorId="actor-example" workspaceId={WS} editable read={savedSchedule}>
+  const editor = (
       <ConnectionFixture>
         <SettingsTabSelection initialTab="general">
           {receipt && (
@@ -532,6 +542,10 @@ function mountSettings(receipt = false, accounts: Destination[] = [], persistGen
           </SettingsTabs>
         </SettingsTabSelection>
       </ConnectionFixture>
+  );
+  act(() => root.render(
+    <ScheduleDraftProvider actorId="actor-example" workspaceId={WS} editable read={savedSchedule}>
+      {includeMix ? <MixDrafts scope={scope} editable readId="read" source={settingsMix} legacy={null}>{editor}</MixDrafts> : editor}
     </ScheduleDraftProvider>,
   ));
 }
@@ -645,4 +659,95 @@ it("keeps an in-flight return check and Retry status across Settings tabs withou
   expect(host.textContent).not.toContain("Connect Instagram");
   expect(methods()).toEqual(["GET", "GET", "POST", "GET", "GET"]);
   expect(assign).toHaveBeenCalledExactlyOnceWith(RETURN_URL);
+});
+
+function mixField() {
+  return [...host.querySelectorAll<HTMLInputElement>('input[inputmode="decimal"]')]
+    .find((field) => field.getAttribute("aria-label")?.startsWith("Example photos"));
+}
+
+async function editMix() {
+  await press("Edit percentages");
+  const field = mixField()!;
+  await act(async () => {
+    Reflect.set(HTMLInputElement.prototype, "value", "60.", field);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it("leaves a modified native link to the browser while a mix draft is open", async () => {
+  mountSettings(false, [], true, true);
+  await editMix();
+  const link = document.createElement("a");
+  link.href = "/dashboard/queue";
+  const follow = vi.fn((event: MouseEvent) => event.preventDefault());
+  link.addEventListener("click", follow);
+  host.append(link);
+  await act(async () => {
+    link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }));
+  });
+  expect(follow).toHaveBeenCalledOnce();
+  expect(mixField()?.value).toBe("60.");
+  expect(document.body.textContent).not.toContain("Leave the posting mix?");
+});
+
+it.each([false, true])("guards Instagram Continue with shiftKey %s and keeps Retry choices read-only", async (shiftKey) => {
+  fetchMock.mockResolvedValueOnce(response({ error: "target_router_unreachable" }, 503))
+    .mockResolvedValueOnce(preview()).mockResolvedValueOnce(preview())
+    .mockResolvedValueOnce(response({ authorizationUrl: RETURN_URL }));
+  mountSettings(false, [], true, true);
+  await editMix();
+  await switchTab("Accounts");
+  await press("Keep and switch tab");
+  await vi.waitFor(() => expect(document.activeElement).toBe(button("Accounts")));
+
+  await press("Connect Instagram");
+  await press("Retry choices");
+  expect(methods()).toEqual(["GET", "GET"]);
+  const continueButton = button("Continue to Instagram");
+  await act(async () => {
+    continueButton.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey }));
+  });
+  expect(methods()).toEqual(["GET", "GET"]);
+  expect(assign).not.toHaveBeenCalled();
+  await press("Stay");
+  await vi.waitFor(() => expect(document.activeElement).toBe(continueButton));
+  expect(mixField()?.value).toBe("60.");
+
+  await press("Continue to Instagram");
+  await press("Discard and continue");
+  expect(methods()).toEqual(["GET", "GET", "GET", "POST"]);
+  expect(assign).toHaveBeenCalledExactlyOnceWith(RETURN_URL);
+  expect(mixField()).toBeUndefined();
+});
+
+it("keeps both drafts when the consent's Check schedule changes the tab in place", async () => {
+  fetchMock.mockResolvedValueOnce(preview());
+  mountSettings(false, [], true, true);
+  editSchedule("4");
+  await editMix();
+  await switchTab("Accounts");
+  await press("Keep and switch tab");
+  await press("Connect Instagram");
+  await act(async () => dialog()?.querySelector<HTMLAnchorElement>("a")?.click());
+  expect(scheduleField()?.value).toBe("4");
+  expect(mixField()?.value).toBe("60.");
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Posting schedule"));
+  expect(document.body.textContent).not.toContain("Leave the posting mix?");
+  expect(methods()).toEqual(["GET"]);
+  expect(assign).not.toHaveBeenCalled();
+});
+
+it("holds the receipt's programmatic document navigation until Discard", async () => {
+  mountSettings(true, [], true, true);
+  await editMix();
+  await press("See current status");
+  expect(assign).not.toHaveBeenCalled();
+  expect(mixField()?.value).toBe("60.");
+  await press("Stay");
+  await vi.waitFor(() => expect(document.activeElement).toBe(button("See current status")));
+  await press("See current status");
+  await press("Discard and continue");
+  expect(assign).toHaveBeenCalledExactlyOnceWith("/dashboard");
+  expect(mixField()).toBeUndefined();
 });

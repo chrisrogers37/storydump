@@ -103,6 +103,7 @@ export function SignOutButton({
   return (
     <button
       type="button"
+      data-mix-leave
       onClick={signOut}
       className={className}
       disabled={status === "pending"}

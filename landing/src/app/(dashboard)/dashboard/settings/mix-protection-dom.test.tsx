@@ -1,0 +1,839 @@
+// @vitest-environment jsdom
+
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import Link from "next/link";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SignOutButton } from "@/components/auth/sign-out-button";
+import { NavDrawer } from "@/components/dashboard/nav-drawer";
+import { WorkspaceContextBoundary } from "@/components/dashboard/workspace-context-boundary";
+import type { WorkspaceContext } from "@/lib/workspace-context";
+import SettingsPage from "./page";
+
+const { guard, workspaceFetch, refresh, push, watcher } = vi.hoisted(() => ({
+  guard: vi.fn(), workspaceFetch: vi.fn(), refresh: vi.fn(), push: vi.fn(),
+  watcher: { current: undefined as undefined | ((source: "selection") => void) },
+}));
+vi.mock("@/lib/page-guards", () => ({ requireWorkspacePage: guard }));
+vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
+vi.mock("@/lib/target-api", () => ({ targetFetch: async () => ({ ok: true, data: { tokens: [] } }) }));
+vi.mock("@/lib/session", () => ({ isUuid: () => false, getSessionToken: async () => null }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh, push }), usePathname: () => "/dashboard/settings" }));
+vi.mock("@/lib/workspace-context-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/workspace-context-client")>()),
+  watchWorkspaceSession: (callback: typeof watcher.current) => {
+    watcher.current = callback;
+    return { close: () => { watcher.current = undefined; } };
+  },
+}));
+
+const A: WorkspaceContext = { userId: "person", workspaceId: "workspace-a", name: "Example A", role: "admin", state: "active" };
+const B = { ...A, workspaceId: "workspace-b", name: "Example B" };
+const v2Row = (id: string, name: string, ratio: string) => ({
+  source_id: id, name, provider: "gdrive", state: "active", enabled: Number(ratio) > 0, ratio, target_share: ratio,
+});
+const v2 = (rev = 8, first = "0.5", second = "0.5", mode = "equal") => ({
+  protocol_version: 2, revision: rev, mode, supported_actions: ["save_custom", "set_enabled", "reset_equal"],
+  rows: [v2Row("one", "Event photos", first), v2Row("two", "Products", second)], destinations: [],
+});
+const withPolicy = (mix: ReturnType<typeof v2>) => ({
+  ...mix, past_posts_available: true,
+  rows: [{ ...mix.rows[0], provider: "instagram_past_posts", origin_handle: "synthetic" }, ...mix.rows.slice(1)],
+});
+const policy = (revision: number, age: number) => ({
+  schema_version: 1, revision, policy: { minimum_age_days: age, include_credited: false, include_unknown: false },
+  bounds: { minimum_age_days: { min: 0, max: 36500 } }, capabilities: { editable: ["minimum_age_days"] },
+});
+const v1Row = (id: string, name: string, ratio: number | null) =>
+  ({ source_id: id, name, provider: "gdrive", state: "active", ratio, media_count: 8, effective: (ratio ?? 0) * 100 });
+const v1 = (first: number | null = 0.5, second: number | null = 0.5) => ({
+  rows: [v1Row("one", "Event photos", first), v1Row("two", "Products", second)],
+});
+
+const request = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
+let session: WorkspaceContext | null;
+let unreadSession: boolean;
+let sessionOverride: (() => Promise<Response>) | null;
+
+function currentSessionReply() {
+  return Response.json({ user: session ? {
+    userId: session.userId, activeWorkspaceId: session.workspaceId, workspaces: [{ ...session, id: session.workspaceId }],
+  } : null });
+}
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  // Mounted protection has no dependency on browser storage.
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Storage denied"); });
+  vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("Storage denied"); });
+  session = A;
+  unreadSession = false;
+  sessionOverride = null;
+  request.mockResolvedValue(Response.json({}, { status: 503 }));
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (url !== "/api/auth/session") return request(url, init);
+    if (sessionOverride) return sessionOverride();
+    if (unreadSession) return Response.json({ user: null, error: "session_unavailable" }, { status: 503 });
+    return currentSessionReply();
+  });
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+async function draw(mix: unknown, { scope = A, failed, plain = false }: { scope?: WorkspaceContext; failed?: string; plain?: boolean } = {}) {
+  guard.mockResolvedValue({
+    context: scope, workspaceId: scope.workspaceId,
+    session: { userId: scope.userId, workspaces: [{ id: scope.workspaceId, name: scope.name, role: scope.role }] },
+  });
+  const reads: Record<string, unknown> = {
+    "": { id: scope.workspaceId, state: "active", tz: "UTC", defaults: { repost_ttl_days: 30, skip_ttl_days: 7 } }, stats: { media_by_state: {} },
+    accounts: { accounts: [] }, sources: { sources: [] }, bindings: { bindings: [] }, members: { members: [] },
+    drive: { drive: null }, "category-mix": mix, tokens: { tokens: [] }, invitations: { invitations: [] },
+  };
+  workspaceFetch.mockImplementation(async (path: string) =>
+    failed === path ? { ok: false, status: 503 } : { ok: true, data: reads[path] });
+  const page = await SettingsPage({ searchParams: Promise.resolve({}) });
+  await act(async () => root.render(
+    <WorkspaceContextBoundary key={plain ? scope.workspaceId : "same shell"} scope={scope}>
+      <Link id="sidebar" href="/dashboard/queue">Queue shortcut</Link>
+      <a id="chooser" href="/workspaces">Switch workspace</a>
+      {/* The connection result intentionally uses a document link. */}
+      {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+      <a id="callback" href="/dashboard/settings?tab=general#posting-mix">Open current mix</a>
+      <NavDrawer />
+      <SignOutButton />
+      {page}
+    </WorkspaceContextBoundary>,
+  ));
+}
+
+function visible(el: Element) { return !el.closest("[hidden], [aria-hidden='true']"); }
+function button(text: string) {
+  const found = Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+    .find((el) => visible(el) && (el.textContent?.trim() === text || el.getAttribute("aria-label") === text));
+  if (!found) throw new Error(`Missing button: ${text}`);
+  return found;
+}
+function field(part: string) {
+  return [...document.querySelectorAll<HTMLInputElement>("input[inputmode='decimal']")]
+    .find((el) => visible(el) && el.getAttribute("aria-label")?.includes(part));
+}
+function visibleStatus() {
+  return [...document.querySelectorAll("[role='status']")].filter(visible).map((el) => el.textContent).join(" ");
+}
+async function click(node: HTMLElement) { await act(async () => node.click()); }
+async function enter(part: string, value: string) {
+  const input = field(part)!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function chooseTab(label: string) {
+  const tab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) => el.textContent === label)!;
+  await act(async () => {
+    tab.focus();
+    tab.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  return tab;
+}
+async function editV2() {
+  await click(button("Edit percentages"));
+  await enter("Event photos", "60.");
+  await enter("Products", "40.00");
+}
+function policyAge() {
+  return [...container.querySelectorAll<HTMLInputElement>('input[id$="-age"]')].find(visible);
+}
+
+async function changePolicyAge(value: string) {
+  const input = policyAge()!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function setLegacyMode(name: string, value: string) {
+  const select = container.querySelector<HTMLSelectElement>(`select[aria-label="${name} weighting"]`)!;
+  await act(async () => {
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+const writes = () => request.mock.calls.filter(([, init]) => init?.method === "PUT");
+
+describe("mounted protocol 2", () => {
+  it.each(["stats", "category-mix"])("keeps exact text through a separate %s 503 and a revision below the conflict floor", async (failed) => {
+    request.mockResolvedValueOnce(Response.json({ error: "mix_conflict", current_revision: 10 }, { status: 409 }));
+    await draw(v2());
+    await editV2();
+    await click(button("Save percentages"));
+    expect(writes()).toHaveLength(1);
+    await draw(v2(), { failed });
+    expect(field("Event photos")).toBeUndefined();
+    expect(container.textContent).not.toContain("60.");
+    await draw(v2(9));
+    expect(field("Event photos")).toBeUndefined();
+    expect(visibleStatus()).toContain("Waiting for the current posting mix");
+    await draw(v2(10, "0.7", "0.3"));
+    expect(container.textContent).toContain("yours 60.%");
+    expect(container.textContent).toContain("yours 40.00%");
+    await click(button("Use my percentages on the current mix"));
+    expect(field("Event photos")?.value).toBe("60.");
+    expect(field("Products")?.value).toBe("40.00");
+    expect(writes()).toHaveLength(1);
+    request.mockResolvedValueOnce(Response.json(v2(11, "0.6", "0.4", "custom")));
+    await click(button("Save percentages"));
+    expect(JSON.parse(String(writes()[1][1]?.body))).toMatchObject({ expected_revision: 10 });
+  });
+
+  it.each([true, false])("reconciles a lost reply through a fresh saved read, matching=%s", async (matches) => {
+    request.mockRejectedValueOnce(new Error("lost reply"));
+    await draw(v2());
+    await editV2();
+    await click(button("Save percentages"));
+    expect(visibleStatus()).toContain("couldn’t confirm");
+    await draw(v2(), { failed: "category-mix" });
+    expect(visibleStatus()).toContain("couldn’t confirm");
+    await draw(matches ? v2(9, "0.6", "0.4", "custom") : v2());
+    if (matches) {
+      expect(visibleStatus()).toContain("now matches the changes");
+      expect(field("Event photos")).toBeUndefined();
+    } else {
+      expect(container.textContent).toContain("yours 60.%");
+      expect(visibleStatus()).toContain("differs from your request");
+      expect(() => button("Save percentages")).toThrow();
+    }
+    expect(writes()).toHaveLength(1);
+  });
+
+  it("requires a new preview after an unavailable read, without queuing a write", async () => {
+    const label = "Event photos (Google Drive)";
+    const off = {
+      ...v2(8, "0", "1"),
+    };
+    request.mockResolvedValueOnce(Response.json(off));
+    await draw(v2());
+    const toggle = container.querySelector<HTMLElement>(`[role="switch"][aria-label="${label}"]`)!;
+    await click(toggle);
+    expect(request.mock.calls[0][0]).toMatch(/\/category-mix\/preview$/);
+    await draw(v2(), { failed: "category-mix" });
+    expect(container.textContent).not.toContain("Confirm change");
+    await draw(v2());
+    expect(button("Preview again")).toBeDefined();
+    expect(writes()).toHaveLength(0);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("does not forward a write when the edit-time session check is unavailable", async () => {
+    await draw(v2());
+    await editV2();
+    unreadSession = true;
+    await click(button("Save percentages"));
+    expect(field("Event photos")).toBeUndefined();
+    expect(writes()).toHaveLength(0);
+    unreadSession = false;
+    await click(button("Check saved mix"));
+    await draw(v2());
+    expect(field("Event photos")?.value).toBe("60.");
+  });
+
+  it.each(["toggle", "reset"])("keeps a confirmed %s tracked through verification and a lost PUT reply", async (change) => {
+    const isToggle = change === "toggle";
+    const original = isToggle ? v2() : v2(8, "0.7", "0.3", "custom");
+    const preview = isToggle ? v2(8, "0", "1") : v2();
+    const saved = { ...preview, revision: 9 };
+    const access = Promise.withResolvers<Response>();
+    const result = Promise.withResolvers<Response>();
+    request.mockResolvedValueOnce(Response.json(preview)).mockReturnValueOnce(result.promise);
+    await draw(original);
+    if (isToggle) {
+      await click(container.querySelector<HTMLElement>('[role="switch"][aria-label="Event photos (Google Drive)"]')!);
+    } else {
+      await click(button("Reset to equal"));
+    }
+
+    sessionOverride = () => access.promise;
+    const confirm = button("Confirm");
+    const cancel = button("Cancel");
+    expect(cancel.disabled).toBe(false);
+    // The second click reaches the pre-render handler, before React has
+    // disabled the button. The owner must already hold the confirmed action.
+    await act(async () => {
+      confirm.click();
+      cancel.click();
+    });
+    expect(button("Cancel").disabled).toBe(true);
+    await click(button("Cancel"));
+    expect(writes()).toHaveLength(0);
+
+    sessionOverride = null;
+    await act(async () => access.resolve(currentSessionReply()));
+    expect(writes()).toHaveLength(1);
+    expect(JSON.parse(String(writes()[0][1]?.body))).toMatchObject({
+      action: isToggle ? "set_enabled" : "reset_equal", expected_revision: 8,
+    });
+    expect(button("Cancel").disabled).toBe(true);
+    await act(async () => result.reject(new Error("lost reply")));
+    expect(visibleStatus()).toContain("couldn’t confirm");
+    await draw(saved);
+    expect(visibleStatus()).toContain("now matches the changes");
+    expect(writes()).toHaveLength(1);
+  });
+
+  it("invalidates a confirmed preview after an intervening workspace hold, even with the same page read", async () => {
+    const access = Promise.withResolvers<Response>();
+    request.mockResolvedValueOnce(Response.json(v2(8, "0", "1")));
+    await draw(v2());
+    await click(container.querySelector<HTMLElement>('[role="switch"][aria-label="Event photos (Google Drive)"]')!);
+    sessionOverride = () => access.promise;
+    await click(button("Confirm"));
+
+    sessionOverride = null;
+    unreadSession = true;
+    await act(async () => watcher.current?.("selection"));
+    expect(visibleStatus()).toContain("Workspace access is temporarily unavailable");
+    unreadSession = false;
+    await act(async () => watcher.current?.("selection"));
+    // No server render has changed the page read id.
+    expect(button("Preview again")).toBeDefined();
+    await act(async () => access.resolve(currentSessionReply()));
+    expect(writes()).toHaveLength(0);
+    expect(request).toHaveBeenCalledOnce();
+    expect(button("Preview again").disabled).toBe(false);
+  });
+
+  it("keeps a custom Save tracked when Cancel and an edit arrive before React commits the verification hold", async () => {
+    const access = Promise.withResolvers<Response>();
+    const result = Promise.withResolvers<Response>();
+    await draw(v2());
+    await editV2();
+    request.mockReturnValueOnce(result.promise);
+    sessionOverride = () => access.promise;
+    const save = button("Save percentages");
+    const cancel = button("Cancel");
+    const input = field("Event photos")!;
+    expect(cancel.disabled).toBe(false);
+    await act(async () => {
+      save.click();
+      cancel.click();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "70.");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(button("Cancel").disabled).toBe(true);
+    expect(input.disabled).toBe(true);
+    expect(input.value).toBe("60.");
+    expect(writes()).toHaveLength(0);
+
+    sessionOverride = null;
+    await act(async () => access.resolve(currentSessionReply()));
+    expect(writes()).toHaveLength(1);
+    expect(JSON.parse(String(writes()[0][1]?.body))).toMatchObject({
+      action: "save_custom", rows: [{ source_id: "one", ratio: "0.6" }, { source_id: "two", ratio: "0.4" }],
+    });
+    await act(async () => result.reject(new Error("lost reply")));
+    expect(visibleStatus()).toContain("couldn’t confirm");
+    await draw(v2(9, "0.6", "0.4", "custom"));
+    expect(visibleStatus()).toContain("now matches the changes");
+    expect(writes()).toHaveLength(1);
+  });
+
+  it("marks all removed rows and does not silently pick the legacy write format", async () => {
+    await draw(v2());
+    await editV2();
+    await draw({ ...v2(9), rows: [] });
+    expect(container.textContent).toContain("removed since you started");
+    expect(container.textContent).toContain("yours 40.00%");
+    await draw({ ...v2(9), rows: [{ source_id: "broken" }] });
+    expect(field("Event photos")).toBeUndefined();
+    await draw(v1());
+    expect(visibleStatus()).toContain("format changed");
+    expect(() => button("Save mix")).toThrow();
+    await draw(v2(9));
+    expect(container.textContent).toContain("yours 60.%");
+    expect(writes()).toHaveLength(0);
+  });
+});
+
+describe("sources removed during mix recovery", () => {
+  it.each(["stats", "category-mix"])("only offers discard after %s failed and the entire source list was removed", async (failed) => {
+    await draw(v2());
+    await editV2();
+    await draw(v2(), { failed });
+    await draw({ ...v2(9), rows: [] });
+    expect(container.textContent).toContain("yours 60.%");
+    expect(() => button("Use my percentages on the current mix")).toThrow();
+    expect(() => button("Save percentages")).toThrow();
+    await click(button("Discard my percentages"));
+    expect(container.textContent).toContain("No sources are connected yet");
+    expect(() => button("Discard my percentages")).toThrow();
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each(["stats", "category-mix"])("keeps Cancel after %s failed and the pending toggle's source was removed", async (failed) => {
+    request.mockResolvedValueOnce(Response.json(v2(8, "0", "1")));
+    await draw(v2());
+    await click(container.querySelector<HTMLElement>('[role="switch"][aria-label="Event photos (Google Drive)"]')!);
+    await draw(v2(), { failed });
+    await draw({ ...v2(9), rows: [v2Row("two", "Products", "1")] });
+    expect(container.textContent).toContain("This source is no longer in the mix");
+    expect(() => button("Confirm")).toThrow();
+    await click(button("Cancel"));
+    expect(container.textContent).not.toContain("This source is no longer in the mix");
+    expect(writes()).toHaveLength(0);
+  });
+});
+
+describe("independent source policy state", () => {
+  it("keeps the exact policy draft across access, Stats and mix holds and discards it for a removed source", async () => {
+    const original = withPolicy(v2());
+    request.mockResolvedValueOnce(Response.json(policy(4, 90)));
+    await draw(original);
+    await click(button("Past posts settings"));
+    await changePolicyAge("0120");
+    unreadSession = true;
+    await act(async () => watcher.current?.("selection"));
+    expect(policyAge()).toBeUndefined();
+    unreadSession = false;
+    await act(async () => watcher.current?.("selection"));
+    expect(policyAge()?.value).toBe("0120");
+    for (const failed of ["stats", "category-mix"]) {
+      await draw(original, { failed });
+      expect(policyAge()).toBeUndefined();
+      await draw(original);
+      expect(policyAge()?.value).toBe("0120");
+    }
+    expect(request).toHaveBeenCalledOnce();
+
+    await draw({ ...original, revision: 9, rows: original.rows.slice(1) });
+    await draw({ ...original, revision: 10 });
+    expect(policyAge()).toBeUndefined();
+    request.mockResolvedValueOnce(Response.json(policy(5, 91)));
+    await click(button("Past posts settings"));
+    expect(policyAge()?.value).toBe("91");
+  });
+
+  it("keeps policy through a newer mix acknowledgment and still requires review at a changed policy revision", async () => {
+    const original = withPolicy(v2(8, "0.7", "0.3", "custom"));
+    const saved = withPolicy(v2(9));
+    request.mockResolvedValueOnce(Response.json(policy(4, 90)));
+    await draw(original);
+    await click(button("Past posts settings"));
+    await changePolicyAge("0120");
+
+    request.mockResolvedValueOnce(Response.json(withPolicy(v2()))).mockResolvedValueOnce(Response.json(saved));
+    await click(button("Reset to equal"));
+    await click(button("Confirm"));
+    expect(visibleStatus()).toContain("Waiting for the current posting mix");
+    expect(policyAge()).toBeUndefined();
+    await draw(saved);
+    expect(policyAge()?.value).toBe("0120");
+
+    request.mockResolvedValueOnce(Response.json({ error: "policy_conflict", current_revision: 5 }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json(policy(5, 91)));
+    await click(button("Save settings"));
+    const policyWrite = writes().find(([path]) => path.endsWith("/policy"));
+    expect(JSON.parse(String(policyWrite?.[1]?.body))).toMatchObject({ expected_revision: 4 });
+    expect(policyAge()?.value).toBe("0120");
+    expect(container.textContent).toContain("saved 91");
+    expect(button("Save settings").disabled).toBe(true);
+    await click(button("Keep my changes on these settings"));
+    expect(button("Save settings").disabled).toBe(false);
+    expect(writes().filter(([path]) => path.endsWith("/policy"))).toHaveLength(1);
+  });
+});
+
+describe("mounted legacy weights", () => {
+  it.each(["stats", "category-mix"])("retains exact modes and text through %s 503 and compares raw ratios", async (failed) => {
+    const mixed = { rows: [...v1().rows, v1Row("three", "Outtakes", null)] };
+    await draw(mixed);
+    await enter("Event photos", "60.");
+    await enter("Products", "40.00");
+    const mode = container.querySelector<HTMLSelectElement>('select[aria-label="Outtakes weighting"]')!;
+    await act(async () => {
+      mode.value = "off";
+      mode.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await draw(mixed, { failed });
+    expect(field("Event photos")).toBeUndefined();
+    await draw({ rows: [...v1(0.5001, 0.4999).rows, v1Row("four", "New folder", null)] });
+    expect(container.textContent).toContain("saved 50.01% · weight changed");
+    expect(container.textContent).toContain("Outtakes: yours Off · saved — · removed");
+    expect(container.textContent).toContain("New folder: yours — · saved Automatic · added");
+    await click(button("Use my weights on the current mix"));
+    expect(field("Event photos")?.value).toBe("60.");
+    expect(field("Products")?.value).toBe("40.00");
+    expect(writes()).toHaveLength(0);
+  });
+
+  it("keeps the fresh wire precision of untouched legacy weights when rebasing a different edit", async () => {
+    const automatic = v1Row("third", "Outtakes", null);
+    const before = { rows: [...v1().rows, automatic] };
+    const concurrent = { rows: [...v1(0.5001, 0.4999).rows, automatic] };
+    await draw(before);
+    await setLegacyMode("Outtakes", "off");
+    await draw(concurrent);
+    expect(container.textContent).toContain("saved 50.01% · weight changed");
+    expect(container.textContent).toContain("saved 49.99% · weight changed");
+    await click(button("Use my weights on the current mix"));
+    expect(field("Event photos")?.value).toBe("50.01");
+    expect(field("Products")?.value).toBe("49.99");
+    request.mockResolvedValueOnce(Response.json(concurrent))
+      .mockResolvedValueOnce(Response.json({ rows: [...concurrent.rows.slice(0, 2), v1Row("third", "Outtakes", 0)] }));
+    await click(button("Save mix"));
+    expect(writes()).toHaveLength(1);
+    expect(JSON.parse(String(writes()[0][1]?.body))).toEqual({ rows: [
+      { source_id: "one", ratio: 0.5001 }, { source_id: "two", ratio: 0.4999 }, { source_id: "third", ratio: 0 },
+    ] });
+  });
+
+  it("compares a fresh legacy read immediately before a deliberate PUT", async () => {
+    request.mockResolvedValueOnce(Response.json(v1(0.5001, 0.4999)));
+    await draw(v1());
+    await enter("Event photos", "60.");
+    await enter("Products", "40.00");
+    await click(button("Save mix"));
+    expect(request).toHaveBeenCalledOnce();
+    expect(writes()).toHaveLength(0);
+    expect(visibleStatus()).toContain("Check the current saved weights");
+    await draw(v1(0.5001, 0.4999));
+    await click(button("Use my weights on the current mix"));
+    request.mockResolvedValueOnce(Response.json(v1(0.5001, 0.4999))).mockResolvedValueOnce(Response.json(v1(0.6, 0.4)));
+    await click(button("Save mix"));
+    expect(writes()).toHaveLength(1);
+    expect(JSON.parse(String(writes()[0][1]?.body))).toEqual({ rows: [
+      { source_id: "one", ratio: 0.6 }, { source_id: "two", ratio: 0.4 },
+    ] });
+  });
+
+  it("locks legacy edits and discard in the same batch as Save, then invalidates a delayed baseline GET across a hold", async () => {
+    const comparison = Promise.withResolvers<Response>();
+    await draw(v1());
+    await enter("Event photos", "60.");
+    await enter("Products", "40.00");
+    request.mockReturnValueOnce(comparison.promise);
+    const save = button("Save mix");
+    const discard = button("Discard edits");
+    const input = field("Event photos")!;
+    await act(async () => {
+      save.click();
+      discard.click();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "70.");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(button("Discard edits").disabled).toBe(true);
+    expect(input.disabled).toBe(true);
+    expect(input.value).toBe("60.");
+
+    unreadSession = true;
+    await act(async () => watcher.current?.("selection"));
+    unreadSession = false;
+    await act(async () => watcher.current?.("selection"));
+    await act(async () => comparison.resolve(Response.json(v1())));
+    expect(request).toHaveBeenCalledOnce();
+    expect(writes()).toHaveLength(0);
+    expect(field("Event photos")?.value).toBe("60.");
+    expect(button("Save mix").disabled).toBe(false);
+  });
+
+  it.each([true, false])("checks a lost legacy reply, matching=%s, without replay", async (matches) => {
+    request.mockResolvedValueOnce(Response.json(v1())).mockRejectedValueOnce(new Error("lost reply"));
+    await draw(v1());
+    await enter("Event photos", "60.");
+    await enter("Products", "40.00");
+    await click(button("Save mix"));
+    await draw(v1(), { failed: "stats" });
+    expect(visibleStatus()).toContain("couldn’t confirm");
+    await draw(matches ? v1(0.6, 0.4) : v1());
+    expect(container.textContent).toContain(matches ? "now matches the changes" : "yours 60.%");
+    expect(field("Event photos")?.value).toBe(matches ? "60" : undefined);
+    expect(writes()).toHaveLength(1);
+  });
+});
+
+describe("scope and deliberate departure", () => {
+  describe.each(["legacy", "versioned"] as const)("direct %s save verification", (protocol) => {
+    it.each(["signed out", "503", "malformed"] as const)("handles a %s session reply before sending any mix request", async (state) => {
+      const isLegacy = protocol === "legacy";
+      const original = isLegacy ? v1() : v2();
+      await draw(original);
+      if (isLegacy) {
+        await enter("Event photos", "60.");
+        await enter("Products", "40.00");
+      } else {
+        await editV2();
+      }
+
+      if (state === "signed out") session = null;
+      if (state === "503") unreadSession = true;
+      if (state === "malformed") sessionOverride = async () => Response.json({});
+      await click(button(isLegacy ? "Save mix" : "Save percentages"));
+      expect(field("Event photos")).toBeUndefined();
+      expect(request).not.toHaveBeenCalled();
+
+      // Refresh the same mounted owner and scope, without a watcher event
+      // unmounting it. Explicit sign-out must clear the text on its own.
+      session = A;
+      unreadSession = false;
+      sessionOverride = null;
+      await draw(original);
+      if (state === "signed out") {
+        if (isLegacy) {
+          expect(field("Event photos")?.value).toBe("50");
+          expect(button("Save mix").disabled).toBe(true);
+        } else {
+          expect(field("Event photos")).toBeUndefined();
+          expect(button("Edit percentages").disabled).toBe(false);
+        }
+      } else {
+        expect(field("Event photos")?.value).toBe("60.");
+        expect(field("Products")?.value).toBe("40.00");
+      }
+      expect(request).not.toHaveBeenCalled();
+    });
+  });
+
+  describe.each(["legacy", "versioned"] as const)("%s write after a verified session", (protocol) => {
+    it.each([
+      [401, "unauthenticated", "retire"],
+      [401, "http_401", "retire"],
+      [403, "http_403", "retire"],
+      [404, "http_404", "retire"],
+      [403, "cross_site", "retain"],
+      [400, "invalid_mix_sum_not_one", "retain"],
+      [503, "target_router_unreachable", "review"],
+    ] as const)("handles HTTP %s %s with %s", async (status, error, disposition) => {
+      const isLegacy = protocol === "legacy";
+      const original = isLegacy ? v1() : v2();
+      await draw(original);
+      if (isLegacy) {
+        await enter("Event photos", "60.");
+        await enter("Products", "40.00");
+        request.mockResolvedValueOnce(Response.json(original));
+      } else {
+        await editV2();
+      }
+      const verified = vi.fn(async () => currentSessionReply());
+      sessionOverride = verified;
+      request.mockResolvedValueOnce(Response.json({ error }, { status }));
+      await click(button(isLegacy ? "Save mix" : "Save percentages"));
+
+      expect(writes()).toHaveLength(1);
+      if (disposition === "retire") {
+        expect(field("Event photos")).toBeUndefined();
+        expect(verified).toHaveBeenCalledTimes(2);
+        expect(refresh).toHaveBeenCalledOnce();
+        await draw(original);
+        expect(field("Event photos")?.value).toBe(isLegacy ? "50" : undefined);
+      } else if (disposition === "retain") {
+        expect(field("Event photos")?.value).toBe("60.");
+        expect(verified).toHaveBeenCalledOnce();
+        expect(refresh).not.toHaveBeenCalled();
+      } else {
+        expect(visibleStatus()).toContain("couldn’t confirm");
+        await draw(original);
+        expect(container.textContent).toContain("yours 60.%");
+      }
+      expect(writes()).toHaveLength(1);
+    });
+  });
+
+  describe.each(["legacy comparison", "versioned preview"] as const)("%s after a positive session check", (kind) => {
+    it.each([
+      [401, "unauthenticated", true],
+      [403, "http_403", true],
+      [404, "http_404", true],
+      [403, "cross_site", false],
+      [503, "target_router_unreachable", false],
+    ] as const)("handles HTTP %s %s without forwarding a PUT", async (status, error, retire) => {
+      const isLegacy = kind === "legacy comparison";
+      const original = isLegacy ? v1() : v2();
+      await draw(original);
+      const verified = vi.fn(async () => currentSessionReply());
+      sessionOverride = verified;
+      request.mockResolvedValueOnce(Response.json({ error }, { status }));
+      if (isLegacy) {
+        await enter("Event photos", "60.");
+        await enter("Products", "40.00");
+        await click(button("Save mix"));
+        expect(field("Event photos")).toBeUndefined();
+      } else {
+        await click(container.querySelector<HTMLElement>('[role="switch"][aria-label="Event photos (Google Drive)"]')!);
+        expect(() => button("Confirm")).toThrow();
+      }
+
+      const expectedRecheck = isLegacy || retire || status === 503;
+      expect(verified).toHaveBeenCalledTimes(expectedRecheck ? 2 : 1);
+      expect(refresh).toHaveBeenCalledTimes(expectedRecheck ? 1 : 0);
+      await draw(original);
+      if (isLegacy) {
+        expect(field("Event photos")?.value).toBe(retire ? "50" : "60.");
+      } else if (status === 503) {
+        expect(button("Preview again").disabled).toBe(false);
+        expect(() => button("Confirm")).toThrow();
+      } else {
+        expect(() => button("Preview again")).toThrow();
+        expect(button("Edit percentages").disabled).toBe(false);
+      }
+      expect(request).toHaveBeenCalledOnce();
+      expect(writes()).toHaveLength(0);
+    });
+  });
+
+  it("opens a scope-neutral Stay or Discard prompt from the fallback chooser during a watcher 503", async () => {
+    await draw(v2());
+    await editV2();
+    unreadSession = true;
+    await act(async () => watcher.current?.("selection"));
+    const chooser = [...container.querySelectorAll<HTMLAnchorElement>('a[href="/workspaces"]')]
+      .find((link) => link.textContent === "Choose workspace")!;
+    expect(chooser).toBeDefined();
+    const followed = vi.fn((event: Event) => event.preventDefault());
+    chooser.addEventListener("click", followed);
+
+    // Keyboard activation delivers the same click before native navigation.
+    await act(async () => {
+      chooser.focus();
+      chooser.click();
+    });
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.closest("[hidden], [inert], [aria-hidden='true']")).toBeNull();
+    expect(dialog?.textContent).not.toContain(A.name);
+    expect(dialog?.textContent).not.toContain("Admin");
+    expect(() => button("Keep and switch tab")).toThrow();
+    expect(followed).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(button("Stay"));
+    await click(button("Stay"));
+    await vi.waitFor(() => expect(document.activeElement).toBe(chooser));
+
+    // The retained text is available if verification recovers.
+    unreadSession = false;
+    await act(async () => watcher.current?.("selection"));
+    expect(field("Event photos")?.value).toBe("60.");
+    unreadSession = true;
+    await act(async () => watcher.current?.("selection"));
+    const retryChooser = [...container.querySelectorAll<HTMLAnchorElement>('a[href="/workspaces"]')]
+      .find((link) => link.textContent === "Choose workspace")!;
+    retryChooser.addEventListener("click", followed);
+    await click(retryChooser);
+    await click(button("Discard and continue"));
+    expect(followed).toHaveBeenCalledOnce();
+    unreadSession = false;
+    await act(async () => watcher.current?.("selection"));
+    expect(field("Event photos")).toBeUndefined();
+    expect(writes()).toHaveLength(0);
+  });
+
+  it("holds during a transient identity read and discards when the verified selection changes", async () => {
+    await draw(v2());
+    await editV2();
+    unreadSession = true;
+    await act(async () => watcher.current?.("selection"));
+    expect(field("Event photos")).toBeUndefined();
+    unreadSession = false;
+    await act(async () => watcher.current?.("selection"));
+    expect(field("Event photos")?.value).toBe("60.");
+    session = B;
+    await act(async () => watcher.current?.("selection"));
+    expect(field("Event photos")).toBeUndefined();
+    await draw(v2(), { scope: B, plain: true });
+    expect(field("Event photos")).toBeUndefined();
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each([{ ...A, role: "member" as const }, { ...A, userId: "new-person" }, null])(
+    "never displays the old draft after scope loses its match: %j",
+    async (next) => {
+      await draw(v1());
+      await enter("Event photos", "60.");
+      session = next;
+      await act(async () => watcher.current?.("selection"));
+      expect(field("Event photos")).toBeUndefined();
+      expect(writes()).toHaveLength(0);
+    },
+  );
+
+  it("offers Stay, Keep and explicit Discard for the real keyboard-driven tabs", async () => {
+    await draw(v2());
+    await editV2();
+    const account = await chooseTab("Accounts");
+    expect(account.getAttribute("aria-selected")).toBe("false");
+    await click(button("Stay"));
+    expect(field("Event photos")?.value).toBe("60.");
+    await chooseTab("Accounts");
+    await click(button("Keep and switch tab"));
+    expect(account.getAttribute("aria-selected")).toBe("true");
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(account.id));
+    expect(field("Event photos")).toBeUndefined();
+    await chooseTab("General");
+    expect(field("Event photos")?.value).toBe("60.");
+    await chooseTab("Accounts");
+    await click(button("Discard and continue"));
+    await chooseTab("General");
+    expect(field("Event photos")).toBeUndefined();
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each(["sidebar", "chooser", "callback"])("holds the %s link before committing and never promises Keep", async (id) => {
+    await draw(v2());
+    await editV2();
+    const anchor = document.getElementById(id)!;
+    const followed = vi.fn((event: Event) => event.preventDefault());
+    anchor.addEventListener("click", followed);
+    await click(anchor);
+    expect(followed).not.toHaveBeenCalled();
+    expect(() => button("Keep and switch tab")).toThrow();
+    await click(button("Stay"));
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(anchor.id));
+    expect(field("Event photos")?.value).toBe("60.");
+    await click(anchor);
+    await click(button("Discard and continue"));
+    expect(followed).toHaveBeenCalledOnce();
+    expect(field("Event photos")).toBeUndefined();
+  });
+
+  it("leaves the phone drawer open on Stay and closes it when the link is followed", async () => {
+    await draw(v2());
+    await editV2();
+    await click(button("Open navigation"));
+    const queue = document.querySelector<HTMLElement>('[data-slot="sheet-content"] a[href="/dashboard/queue"]')!;
+    const followed = vi.fn((event: Event) => event.preventDefault());
+    queue.addEventListener("click", followed);
+    await click(queue);
+    await click(button("Stay"));
+    expect(document.querySelector('[data-slot="sheet-content"]')).not.toBeNull();
+    await vi.waitFor(() => expect(document.activeElement).toBe(queue));
+    await click(queue);
+    await click(button("Discard and continue"));
+    expect(followed).toHaveBeenCalledOnce();
+    expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
+  });
+
+  it.each(["Sign out", "Sign out of all devices"])("guards %s before the sign-out POST", async (label) => {
+    await draw(v2());
+    await editV2();
+    await click(button(label));
+    expect(request).not.toHaveBeenCalled();
+    await click(button("Stay"));
+    expect(field("Event photos")?.value).toBe("60.");
+    await click(button(label));
+    await click(button("Discard and continue"));
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      label === "Sign out" ? "/api/auth/logout" : "/api/auth/logout?everywhere=1",
+      { method: "POST" },
+    );
+  });
+});

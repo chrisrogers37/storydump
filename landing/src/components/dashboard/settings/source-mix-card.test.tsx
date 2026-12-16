@@ -898,7 +898,7 @@ describe("a custom draft", () => {
       expect(text).toContain("Instagram past posts @example_handle: yours 70% · now Off · turned off since you started");
       expect(text).toContain("Event photos (Google Drive): yours 20% · now 100% · unchanged");
       expect(text).toContain("Events (Google Drive): yours — · now Off · new since you started");
-      expect(text).toContain("Nothing was saved.");
+      expect(text).toContain("Carry your percentages over to review and save them");
       expect(isDisabled(button(html, "Use my percentages on the current mix"))).toBe(false);
       expect(button(html, "Discard my percentages")).not.toBe("");
       expect(button(html, "Save percentages")).toBe("");

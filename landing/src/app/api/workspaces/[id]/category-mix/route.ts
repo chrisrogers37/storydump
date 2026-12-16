@@ -7,6 +7,16 @@ import {
 } from "@/lib/route-guards";
 import { targetFetch } from "@/lib/target-api";
 
+/** Refresh the same authorized resource before a legacy save. */
+export async function GET(_request: NextRequest, context: { params: Promise<{ id: string }> }) {
+  const guard = await requireWorkspace(context);
+  if (guard instanceof NextResponse) return guard;
+  const { token, id } = guard;
+  const result = await targetFetch<unknown>(`/workspaces/${id}/category-mix`, token);
+  if (!result.ok) return passThrough(result);
+  return NextResponse.json(result.data, { headers: { "Cache-Control": "private, no-store" } });
+}
+
 /**
  * PUT /api/workspaces/[id]/category-mix — replace how often each category
  * posts. A resource, not a command word: the mix is

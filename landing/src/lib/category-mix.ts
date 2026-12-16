@@ -38,6 +38,85 @@ export type CardRow = {
   effective: number;
 };
 
+/** The legacy protocol has no revision. Compare the complete, raw saved
+ * ratios by source id, without rounding or depending on display order. */
+export function parseLegacyMix(data: unknown): CategoryMixResponse | null {
+  if (!data || typeof data !== "object") return null;
+  const { protocol_version: protocol, rows } = data as Record<string, unknown>;
+  if ((protocol !== undefined && protocol !== 1) || !Array.isArray(rows)) return null;
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (!row || typeof row.source_id !== "string" || !row.source_id.trim() || ids.has(row.source_id) ||
+        typeof row.name !== "string" || !row.name.trim() || typeof row.provider !== "string" || !row.provider.trim() ||
+        typeof row.state !== "string" || !row.state.trim() ||
+        !Number.isSafeInteger(row.media_count) || row.media_count < 0 ||
+        !Number.isFinite(row.effective) || row.effective < 0 || row.effective > 100 ||
+        !(row.ratio === null || (Number.isFinite(row.ratio) && row.ratio >= 0 && row.ratio <= 1))) return null;
+    ids.add(row.source_id);
+  }
+  return { rows };
+}
+
+export type LegacyDraft = {
+  base: CategoryMixResponse;
+  values: Record<string, { mode: WeightMode; text: string }>;
+};
+
+function legacyValue({ ratio }: MixSourceRow): LegacyDraft["values"][string] {
+  // The legacy wire supports four places in a ratio, or two in a percent.
+  // Keep the exact saved weight here. cardRows rounds only for display.
+  if (ratio === null || ratio === 0) return { mode: ratio === null ? "automatic" : "off", text: "0" };
+  return { mode: "explicit", text: String(Number((ratio * 100).toFixed(2))) };
+}
+
+export function openLegacyDraft(base: CategoryMixResponse, values: LegacyDraft["values"] = {}): LegacyDraft {
+  return {
+    base,
+    values: Object.fromEntries(base.rows.map((row) => [
+      row.source_id, Object.hasOwn(values, row.source_id) ? values[row.source_id] : legacyValue(row),
+    ])),
+  };
+}
+
+function legacyEdited(row: MixSourceRow, value: LegacyDraft["values"][string]): boolean {
+  const saved = legacyValue(row);
+  return value.mode !== saved.mode || (value.mode === "explicit" && value.text !== saved.text);
+}
+
+export function rebaseLegacyDraft(draft: LegacyDraft, saved: CategoryMixResponse): LegacyDraft {
+  const edits = Object.fromEntries(draft.base.rows.flatMap((row) => {
+    const value = draft.values[row.source_id];
+    return legacyEdited(row, value) ? [[row.source_id, value] as const] : [];
+  }));
+  return openLegacyDraft(saved, edits);
+}
+
+export function legacyDraftDirty(draft: LegacyDraft | null): boolean {
+  return !!draft && draft.base.rows.some((row) => legacyEdited(row, draft.values[row.source_id]));
+}
+
+export function sameLegacyRatios(a: CategoryMixResponse, b: CategoryMixResponse): boolean {
+  const saved = new Map(b.rows.map(({ source_id, ratio }) => [source_id, ratio]));
+  return a.rows.length === b.rows.length && a.rows.every(({ source_id, ratio }) => saved.get(source_id) === ratio);
+}
+
+export function legacyMatchesWrite(base: CategoryMixResponse, saved: CategoryMixResponse, write: MixWrite[]): boolean {
+  const ratios = new Map(write.map(({ source_id, ratio }) => [source_id, ratio]));
+  return sameLegacyRatios({ rows: base.rows.map((row) => ({ ...row, ratio: ratios.get(row.source_id) ?? null })) }, saved);
+}
+
+export function checkLegacyDraft(draft: LegacyDraft): ToMixResult {
+  return toMixBySource(cardRows(draft.base).map((row) => {
+    const { mode, text } = draft.values[row.sourceId];
+    const percent = /^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(text) ? Number(text) : NaN;
+    return { ...row, mode, percent };
+  }));
+}
+
+export async function readCategoryMix(workspaceId: string, signal: AbortSignal) {
+  return callBff(`/api/workspaces/${workspaceId}/category-mix`, { cache: "no-store", redirect: "error", signal });
+}
+
 /** The card's rows: every connected folder, with how it is weighted. */
 export function cardRows(data: { rows?: MixSourceRow[] }): CardRow[] {
   // An answer without `rows` is no folders, not a crash.
@@ -147,10 +226,8 @@ export async function saveCategoryMix(
   if (!result.ok) {
     return { ok: false, error: result.error, status: result.status };
   }
-  return {
-    ok: true,
-    rows: Array.isArray(result.data.rows) ? result.data.rows : [],
-  };
+  const mix = parseLegacyMix(result.data);
+  return mix ? { ok: true, rows: mix.rows } : { ok: false, error: "malformed_response", status: result.status };
 }
 
 export function mixRefusalCopy(reason: unknown, status?: number): string {

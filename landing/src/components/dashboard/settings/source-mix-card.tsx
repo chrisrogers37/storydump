@@ -1,7 +1,6 @@
 "use client";
 
-import { useId, useReducer, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useId, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -27,8 +26,6 @@ import {
   offCopy,
   percentLabel,
   percentText,
-  previewSourceMix,
-  putSourceMix,
   resetEqualAction,
   saveCustomAction,
   setEnabledAction,
@@ -46,17 +43,14 @@ import {
   type SourceMixRow,
 } from "@/lib/source-mix";
 import {
-  INITIAL_FLOW,
   awaitingReload,
   canRequestChange,
   changeIsStale,
-  currentMix,
   draftIsStale,
-  isMixConflict,
-  mixFlowReducer,
   type MixFlow,
 } from "@/lib/source-mix-flow";
 import { SourcePolicyEditor, WRAPPING_BUTTON } from "./source-policy-editor";
+import { MixProtocolChanged, useMixDrafts } from "./mix-drafts";
 
 /**
  * The Posting mix of a converted workspace (protocol 2): every source, Drive
@@ -91,34 +85,28 @@ export function SourceMixCard({
   /** An admin's card. A member's shows the same values, read-only. */
   editable: boolean;
 }) {
-  const router = useRouter();
-  const [flow, dispatch] = useReducer(mixFlowReducer, INITIAL_FLOW);
+  const owner = useMixDrafts();
+  const { flow, editDraft } = owner;
   const [viewAs, setViewAs] = useState<string | null>(null);
   const ids = useId();
-  const current = currentMix(data, flow);
+  const behind = owner.behind;
+  const current = owner.held || behind || flow.unconfirmed ? null : data;
+  const canAct = editable && owner.usable && !owner.busy && !owner.foreignDraft && current !== null;
 
   async function requestChange(action: ChangeAction) {
-    if (!canRequestChange(flow)) return;
-    dispatch({ type: "change_requested", action });
-    const result = await previewSourceMix(workspaceId, action);
-    dispatch({ type: "preview_answered", action, result });
-    if (isMixConflict(result)) router.refresh();
+    if (!canAct || !canRequestChange(flow)) return;
+    await owner.runV2(action, "preview", { type: "change_requested", action });
   }
 
   async function confirmChange() {
     const pending = flow.pending;
-    if (!pending || pending.phase !== "ready" || changeIsStale(flow, current)) return;
-    dispatch({ type: "change_confirmed" });
-    const result = await putSourceMix(workspaceId, pending.action);
-    dispatch({ type: "save_answered", action: pending.action, result });
-    // After a save the rest of the page reads the new mix too; after a
-    // conflict this card needs the current one.
-    if (result.ok || isMixConflict(result)) router.refresh();
+    if (!canAct || !pending || pending.phase !== "ready" || changeIsStale(flow, current)) return;
+    await owner.runV2(pending.action, "write", { type: "change_confirmed" });
   }
 
   function previewAgain() {
     const pending = flow.pending;
-    if (!pending || !current || awaitingReload(flow, current)) return;
+    if (!canAct || !pending || !current) return;
     const was = pending.action;
     if (was.action === "reset_equal") {
       void requestChange(resetEqualAction(current.revision));
@@ -129,22 +117,35 @@ export function SourceMixCard({
 
   async function saveDraft() {
     const draft = flow.draft;
-    if (!draft || flow.savingDraft || draftIsStale(flow, current) || awaitingReload(flow, current)) {
-      return;
-    }
+    if (!canAct || !draft || !current.rows.length || flow.savingDraft || draftIsStale(flow, current)) return;
     const check = checkDraft(draft);
     if (!check.ok) return;
-    const action = saveCustomAction(draft.basedOn, check.rows);
-    dispatch({ type: "draft_save_started" });
-    const result = await putSourceMix(workspaceId, action);
-    dispatch({ type: "save_answered", action, result });
-    if (result.ok || isMixConflict(result)) router.refresh();
+    await owner.runV2(saveCustomAction(draft.basedOn, check.rows), "write", { type: "draft_save_started" });
   }
 
+  if (owner.foreignDraft) return <MixProtocolChanged discard={owner.discard} busy={owner.busy} />;
+  if (!current) {
+    return (
+      <div className="space-y-2">
+        <p role="status" className="text-sm text-muted-foreground">
+          {flow.unconfirmed ? flow.announcement : behind
+            ? "Waiting for the current posting mix. Your edits are held here."
+            : "The posting mix could not be loaded. Check the saved mix before editing."}
+        </p>
+        <Button type="button" variant="outline" onClick={() => void owner.reload()}>Check saved mix</Button>
+      </div>
+    );
+  }
+
+  // Lock the controls during verification as well as the PUT. The reducer
+  // enters saving only once the write starts so an aborted check can recover.
+  const visibleFlow: MixFlow = owner.confirmingChange && flow.pending?.phase === "ready"
+    ? { ...flow, pending: { ...flow.pending, phase: "saving" } }
+    : owner.savingDraft ? { ...flow, savingDraft: true } : flow;
   return (
     <SourceMixView
       current={current}
-      flow={flow}
+      flow={visibleFlow}
       editable={editable}
       viewAs={viewAs}
       ids={ids}
@@ -157,16 +158,16 @@ export function SourceMixCard({
           if (current) void requestChange(resetEqualAction(current.revision));
         },
         confirm: () => void confirmChange(),
-        cancel: () => dispatch({ type: "change_cancelled" }),
+        cancel: owner.cancelChange,
         previewAgain,
         openDraft: () => {
-          if (current) dispatch({ type: "draft_opened", mix: current });
+          if (canAct && current.supportedActions.includes("save_custom")) editDraft({ type: "draft_opened", mix: current });
         },
-        editDraft: (sourceId, text) => dispatch({ type: "draft_edited", sourceId, text }),
+        editDraft: (sourceId, text) => { if (canAct && !draftIsStale(flow, current)) editDraft({ type: "draft_edited", sourceId, text }); },
         saveDraft: () => void saveDraft(),
-        discardDraft: () => dispatch({ type: "draft_discarded" }),
+        discardDraft: () => { if (canAct) editDraft({ type: "draft_discarded" }); },
         rebaseDraft: () => {
-          if (current) dispatch({ type: "draft_rebased", mix: current });
+          if (canAct && current.rows.length > 0) editDraft({ type: "draft_rebased", mix: current });
         },
         viewAs: setViewAs,
       }}
@@ -304,9 +305,11 @@ function MixBody({
       : null;
   const effective = accountsDiffer && viewed ? effectivePercents(rows, viewed) : null;
   const pending = flow.pending;
+  const changedSource = pending?.action.action === "set_enabled" ? pending.action.source_id : null;
+  const detachedPreview = pending && (changedSource === null || !rows.some((row) => row.sourceId === changedSource));
   const staleDraft = draftIsStale(flow, mix);
   const waiting = awaitingReload(flow, mix);
-  const draftOpen = flow.draft !== null && !staleDraft && !waiting;
+  const draftOpen = flow.draft !== null && rows.length > 0 && !staleDraft && !waiting;
   const check = draftOpen && flow.draft ? checkDraft(flow.draft) : null;
   const invalidRow = check && !check.ok && check.error !== "sum_not_100" ? check.sourceId : null;
   const busy = pending !== null || flow.draft !== null;
@@ -332,11 +335,14 @@ function MixBody({
             )}
           </div>
         )}
-        {pending?.action.action === "reset_equal" && (
+        {detachedPreview && (
           <ChangePanel mix={mix} flow={flow} ids={ids} on={on} />
         )}
       </div>
 
+      {flow.draft && (waiting || staleDraft || rows.length === 0) && (
+        <DraftReview mix={mix} flow={flow} waiting={waiting} ids={ids} on={on} />
+      )}
       {rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           No sources are connected yet. Each source you connect appears here with its share.
@@ -348,9 +354,6 @@ function MixBody({
               <span className="font-medium">No active sources.</span> Nothing is picked for
               posting while every source is off. Turn one on below whenever you are ready.
             </Notice>
-          )}
-          {flow.draft && (waiting || staleDraft) && (
-            <DraftReview mix={mix} flow={flow} waiting={waiting} ids={ids} on={on} />
           )}
           {accountsDiffer && viewed && (
             <div className="space-y-1">
@@ -708,26 +711,25 @@ function DraftReview({
             ))}
           </ul>
           <p className="text-sm text-muted-foreground">
-            Nothing was saved. Carry your percentages over to review and save them, or discard them.
+            {mix.rows.length > 0
+              ? "Carry your percentages over to review and save them, or discard them."
+              : "No sources remain. Discard these percentages to close the draft."}
           </p>
         </>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          size="sm"
-          className={WRAPPING_BUTTON}
-          onClick={on.rebaseDraft}
-          disabled={waiting}
-        >
-          Use my percentages on the current mix
-        </Button>
+        {mix.rows.length > 0 && (
+          <Button type="button" size="sm" className={WRAPPING_BUTTON} onClick={on.rebaseDraft} disabled={waiting || flow.savingDraft}>
+            Use my percentages on the current mix
+          </Button>
+        )}
         <Button
           type="button"
           size="sm"
           variant="outline"
           className={WRAPPING_BUTTON}
           onClick={on.discardDraft}
+          disabled={flow.savingDraft}
         >
           Discard my percentages
         </Button>
