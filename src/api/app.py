@@ -932,9 +932,9 @@ def create_app(
         logger.info("invitation email is not configured: links are shared by hand")
     else:
         logger.info("invitation email is configured")
-    if settings.TARGET_SIGNUP_OPEN:
-        # A local stack's switch (`fn_signup_admitted`): said at startup, so it is never on
-        # in production unnoticed.
+    if settings.TARGET_SIGNUP_OPEN and app.state.is_production:
+        logger.warning("TARGET_SIGNUP_OPEN is ignored in production")
+    elif settings.TARGET_SIGNUP_OPEN:
         logger.warning(
             "TARGET_SIGNUP_OPEN is on: any Google account can create a user, "
             "admitted or not"
@@ -1074,11 +1074,9 @@ def create_app(
     # The token routes and `/me/principal` share the
     # v1 prefix and the v1 seams; their own file keeps the allowlist readable.
     app.include_router(tokens_router, prefix="/api/v1")
-    # The read views: one file for the
-    # operator surface, tenant-scoped, admitted to tokens.
+    # Operator views and the designated intake control, admitted to tokens.
     app.include_router(ops_router, prefix="/api/v1")
-    # The owner's admission off the waitlist: a write, so not among
-    # the `/ops` reads; for `OPS_USER_IDS`, admitted to tokens.
+    # The owner's admission off the waitlist, admitted to tokens.
     app.include_router(admissions_router, prefix="/api/v1")
     app.include_router(webhooks.router, prefix="/webhooks")
     # Meta's policy callbacks. Under the same prefix as the other

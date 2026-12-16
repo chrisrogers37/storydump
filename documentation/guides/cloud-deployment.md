@@ -226,8 +226,9 @@ reads. Variables are per service on Railway.
 | `AUTH_RELAY_SECRET` | Shared only with the web server. Production sign-in requires a matching secret and a usable visitor address from the trusted web relay. A misconfigured relay is refused before debiting a rate-limit counter. | a dedicated random secret |
 | `SESSION_MAX_AGE_SECONDS` | Optional, default `2592000` (30 days): a web session's absolute lifetime from sign-in; use slides it, but never past this | `2592000` |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Required on the API for sign-in flows that must verify a third-party mailbox. The API sends a short-lived code to the Google account's address. These settings also enable invitation delivery after commit. Inviting someone without email delivery returns `not_configured` and a shareable invitation link. The recipient still needs independent mailbox proof for address-based access. Before setting them, verify the sending domain in Resend (the SPF and DKIM records it issues, plus a DMARC record at `p=none` to start) and use a key limited to sending. Removing either setting disables email delivery from the API | `re_…`, `Storydump <invites@storydump.app>` |
-| `TARGET_SIGNUP_OPEN` | Optional, default `false`: a new Google account signs up only when its email is admitted (`signup_admissions`) or invited (`fn_signup_admitted`). `true` lets any account sign up — a local stack's setting, never production's | `false` |
+| `TARGET_SIGNUP_OPEN` | Optional, default `false`: a new Google account signs up only when its email is admitted (`signup_admissions`) or invited (`fn_signup_admitted`). `true` lets any account sign up — ignored when Railway identifies the deployment as production | `false` |
 | `OPS_USER_IDS` | Set after the first sign-in (Quick Start step 11); the user ids (comma-separated, the `user` line of `storydump whoami`) that may read the API's operating details at `GET /api/v1/ops/health` — usage counts, the database login, the pool, the webhook, the queue — and `GET /api/v1/ops/posture`, and so run `storydump health` and `storydump posture`. Unset, nobody can, and `storydump health` cannot exit 0: the webhook reads `not_checked`. Public `/health` says only ok, the version and the commit. Each person it names who has linked Telegram, while their account is active, also gets a direct message from the bot for every waitlist signup the API accepts (a repeat address too): "New waitlist signup!", the address and the time. It is sent after the answer, one at a time (at most 20 waiting; past that a ping is dropped and logged), and retried on a 429; best effort, so one still waiting when the API's process stops is lost. A refusal (`bot was blocked by the user`, say) is logged on a line starting `waitlist ping:`, and so is a signup when none of those people has linked Telegram. Since the message carries the address, adding someone here also shares the waitlist with them. The message also carries ✅ Admit, so a person named here can admit an address from it, and that emails the address a link to sign up. The same people can list the waitlist and admit any address, on it or not, from the CLI: `storydump waitlist` and `storydump admit <email>` (`GET /api/v1/ops/waitlist`, `POST /api/v1/admissions`), and on the site's owner page, `/ops/waitlist`, which the dashboard header links as Owner for them alone, and the ping as Open waitlist ↗ when `WEB_APP_URL` is https. To anyone else, `/ops` is the site's 404 | a user id (a UUID) |
+| `ENROLLMENT_OWNER_USER_ID`, `ENROLLMENT_PAUSE_USER_IDS` | Optional API settings. The owner must be one existing operator. That owner can pause, open a finite managed wave, resume an eligible wave, and issue its new admissions. Other designated operators can pause only. With no valid owner designation, the policy console is read-only. | Leave empty until an owner decision |
 | `WAITLIST_SITE_SECRET` | Required for production waitlist intake. Configure the matching value on Vercel before deploying the API. A missing API value closes intake with HTTP 503. Accepted signups always share an aggregate limit. | `openssl rand -hex 32` |
 | `TRUSTED_PROXY_HOSTS` | Optional; the proxies whose `X-Forwarded-For` the API believes (private ranges and `100.64.0.0/10`, the range Railway's edge connects from, by default). **Never `*`** — it lets a caller choose its own IP and defeats every IP-keyed control. Leave it unset on Railway: a value without `100.64.0.0/10` makes every visitor one address to the rate limits. Never set uvicorn's `FORWARDED_ALLOW_IPS` either: its own proxy layer runs first and, at `*`, takes the caller's leftmost entry | `10.0.0.0/8,…` |
 | `EDGE_HOP_HOSTS` | Optional, default `152.233.47.0/24`: the hop Railway appends after the visitor in `X-Forwarded-For`. When the header ends in one, the API removes that one entry and reads the visitor before it; never more than one, never the only entry, and never a trusted peer. A hop outside the list is kept, so its visitors share that hop's limits. **Never `*`** | `152.233.47.0/24` |
@@ -235,6 +236,30 @@ reads. Variables are per service on Railway.
 | `TARGET_TELEGRAM_WEBHOOK_AUTOREGISTER` | Optional; `0` stops the API registering the webhook at startup even where `RAILWAY_ENVIRONMENT_NAME` is `production` | `0` |
 | `TARGET_TELEGRAM_WEBHOOK_MAX_CONNECTIONS` | Optional, default 10: `setWebhook`'s `max_connections`, the ingress's connection budget (Telegram's own default of 40 is deliberately not used) | `10` |
 | `TARGET_TAP_ADMISSION_PER_MINUTE` | Optional, default 120: commands one workspace may execute from Telegram taps per minute | `120` |
+
+### Enrollment policy
+
+The enrollment intake migration starts intake in compatibility mode, with existing operator
+admissions. Keep both enrollment designations empty until the API and web
+have been deployed together and older API processes have drained. The owner
+waitlist page shows the effective mode and revision. The public enrollment
+endpoint reports availability and waitlist configuration without exposing
+wave capacity. Public self-service remains closed.
+
+A managed wave requires confirmation of its current revision. The owner page
+binds new admissions to the rendered revision. CLI callers pass
+`--enrollment-revision` with the revision shown there. Existing Telegram
+cards have no revision, so their Admit button directs the designated owner
+to the owner waitlist page during a managed wave. The Telegram button still
+issues fresh admissions during compatibility mode.
+
+A pause takes effect when the database change commits. Reconcile admissions
+committed before that point, including email jobs still in the queue. Valid
+links, existing invitations and sign-ins, and explicit resends of unused
+admissions stay available under their existing rules. If rolling back after
+a cutover, retain the enrollment schema and keep API and web versions that
+understand the enrollment refusal outcomes. Confirm the database gate is
+paused. If the pause cannot be confirmed, stop issuing and escalate.
 
 ### The worker
 

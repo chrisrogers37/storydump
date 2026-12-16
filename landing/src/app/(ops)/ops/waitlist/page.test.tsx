@@ -16,6 +16,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const world = vi.hoisted(() => ({
   token: "tok-ops" as string | null,
   upstream: null as unknown,
+  policy: null as unknown,
   asked: [] as Array<[string, string | null]>,
 }));
 
@@ -26,7 +27,7 @@ vi.mock("@/lib/session", async (actual) => ({
 vi.mock("@/lib/target-api", () => ({
   targetFetch: async (path: string, token: string | null) => {
     world.asked.push([path, token]);
-    return world.upstream;
+    return path === "/ops/enrollment" ? { ok: true, data: world.policy } : world.upstream;
   },
 }));
 vi.mock("next/navigation", async (original) => ({
@@ -80,13 +81,18 @@ const buttons = (html: string) => [...html.matchAll(/<button[^>]*>(?:<svg[\s\S]*
 beforeEach(() => {
   world.token = "tok-ops";
   world.upstream = listed(ROWS);
+  world.policy = {
+    mode: "compatibility", revision: 1, wave: null, limit: null, used: 0, remaining: null,
+    closes_at: null, effective_at: JOINED, reason: null,
+    admission_state: "open", can_admit: true, actions: [],
+  };
   world.asked.length = 0;
 });
 
 describe("the waitlist, read", () => {
   it("is read from the API with the session", async () => {
     await render();
-    expect(world.asked).toEqual([["/ops/waitlist", "tok-ops"]]);
+    expect(world.asked).toEqual([["/ops/waitlist", "tok-ops"], ["/ops/enrollment", "tok-ops"]]);
   });
 
   it.each([
@@ -101,6 +107,35 @@ describe("the waitlist, read", () => {
     // A phone folds the two columns into one line under the address.
     expect(tr.replace(/<!-- -->/g, "")).toContain(`>${label} · ${joined}<`);
     expect(buttons(tr)).toEqual(actions);
+  });
+
+  it("shows managed capacity, reason, and a responder's pause confirmation", async () => {
+    Object.assign(world.policy as object, {
+      mode: "managed", revision: 3, wave: "pilot", limit: 4, used: 1, remaining: 3,
+      reason: "planned_review", can_admit: false, actions: ["pause"],
+    });
+    const html = (await render()).replace(/<!-- -->/g, "");
+    expect(html).toContain("Revision 3");
+    expect(html).toContain("Wave pilot · 3 of 4 spots remaining");
+    expect(html).toContain("Last reason: Planned review");
+    expect(html).toContain("Confirm this change");
+    expect(html).toContain("Pause new admissions");
+    expect(html).not.toContain("Open a new wave");
+    expect(rowFor(html, "waiting@example.com")).toMatch(/<button[^>]* disabled=""/);
+    expect(rowFor(html, "emailed@example.com")).not.toMatch(/<button[^>]* disabled=""/);
+  });
+
+  it("offers the paused owner a new wave and an eligible resume", async () => {
+    Object.assign(world.policy as object, {
+      mode: "paused", revision: 4, wave: "pilot", limit: 4, used: 1, remaining: 3,
+      reason: "incident", admission_state: "paused", can_admit: false, actions: ["open", "resume"],
+    });
+    const html = await render();
+    expect(html).toContain("Open a new wave");
+    expect(html).toContain("Resume this wave");
+    expect(html).toContain("New admission limit");
+    expect(html).toContain('name="confirm"');
+    expect(rowFor(html, "waiting@example.com")).toMatch(/<button[^>]* disabled=""/);
   });
 
   it("counts the addresses still waiting", async () => {

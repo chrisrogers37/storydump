@@ -44,7 +44,7 @@ from typing import Any, Optional
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from src.services.target import jobs, readers, sessions, vocabulary
+from src.services.target import enrollment, jobs, readers, sessions, vocabulary
 from src.services.target._dbapi import constraint_violated
 from src.services.target.waitlist import storable
 
@@ -133,7 +133,13 @@ async def waitlist(conn, *, ref: Optional[str] = None) -> list[dict[str, Any]]:
 
 
 async def admit(
-    conn, *, email: object, claim_base: Optional[str], resend: bool = False
+    conn,
+    *,
+    email: object,
+    claim_base: Optional[str],
+    resend: bool = False,
+    managed_issuer: bool = False,
+    expected_revision: Optional[int] = None,
 ) -> str:
     """Admit *email*, trimmed and lower-cased, and queue its one email, in the
     caller's transaction: the admission and its job commit or roll back
@@ -143,12 +149,16 @@ async def admit(
       one PostgreSQL cannot hold, is ``invalid_email``; with no *claim_base*
       (the email's link, less its token) the answer is ``not_configured``.
       Either way nothing is written.
-    - `fn_signup_admit` runs under a savepoint. The table's CHECK refusing the
+    - The gate, queued job and cutoff recheck share a savepoint. The table's CHECK refusing the
       address is ``invalid_email``, and the caller's transaction carries on.
     - ``admitted`` queues the email. So does ``admitted_before`` with
       *resend*, which answers ``resent``: an email to that address is queued,
       whether this call queued it or one was already waiting.
     - ``admitted_before`` without *resend*, and ``signed_up``, queue nothing.
+
+    The adapter supplies the authenticated issuer flag and the caller's revision. The shared
+    database gate leaves old rights intact and refuses fresh admissions when
+    paused, closed, unavailable or outside the caller's authority.
 
     It never raises for an outcome: callers route on the answer.
     """
@@ -164,44 +174,70 @@ async def admit(
         logger.info("admission: not_configured, no web origin for the claim link")
         return "not_configured"
     try:
-        async with conn.begin_nested():
-            outcome = (
-                await conn.execute(
+        async with conn.begin_nested() as attempt:
+            if managed_issuer:
+                result = await conn.execute(
+                    text("SELECT fn_signup_admit(:email, true, :revision)"),
+                    {"email": address, "revision": expected_revision},
+                )
+            else:
+                result = await conn.execute(
                     text("SELECT fn_signup_admit(:email)"), {"email": address}
                 )
-            ).scalar_one()
+            outcome = result.scalar_one()
+            if outcome == "admitted" or (outcome == "admitted_before" and resend):
+                job_id = await _queue_email(
+                    conn, address=address, claim_base=claim_base, resend=resend
+                )
+                if managed_issuer and outcome == "admitted":
+                    # The gate still holds the policy lock. Read only the
+                    # deadline result after enqueue, even if this used the last seat.
+                    policy = await enrollment.read(conn)
+                    if policy is None or policy["cutoff_reached"]:
+                        await attempt.rollback()
+                        refusal = (
+                            enrollment.HOLD if policy is None else "enrollment_full"
+                        )
+                        logger.info("admission: %s after enqueue", refusal)
+                        return refusal
+                answer = "admitted" if outcome == "admitted" else "resent"
+                logger.info(
+                    "admission: %s (job %s)",
+                    answer,
+                    job_id or "already waiting, not queued",
+                )
+                return answer
     except DBAPIError as exc:
         if constraint_violated(exc, _EMAIL_CHECK):
             logger.info("admission: invalid_email, refused by the table's CHECK")
             return "invalid_email"
         raise
-    if outcome == "admitted" or (outcome == "admitted_before" and resend):
-        job_id = await jobs.enqueue(
-            conn,
-            kind="send_email",
-            # NULL, by constraint: `send_email` is a system kind.
-            workspace_id=None,
-            serialization_key=f"email:admission:{ref(address)}",
-            # The link's base, never a token: the worker draws the token as
-            # it sends, and stores only its hash (`email_sender`).
-            payload={
-                "v": 1,
-                "to": address,
-                "template": TEMPLATE,
-                "params": {"address": address, "claim_base": claim_base},
-            },
-            # `bulk`: an admission's email waits out a spent day rather than
-            # dropping it.
-            lane="bulk",
-            unless_pending=resend,
-        )
-        answer = "admitted" if outcome == "admitted" else "resent"
-        logger.info(
-            "admission: %s (job %s)", answer, job_id or "already waiting, not queued"
-        )
-        return answer
     logger.info("admission: %s", outcome)
     return outcome
+
+
+async def _queue_email(
+    conn, *, address: str, claim_base: str, resend: bool
+) -> Optional[str]:
+    return await jobs.enqueue(
+        conn,
+        kind="send_email",
+        # NULL, by constraint: `send_email` is a system kind.
+        workspace_id=None,
+        serialization_key=f"email:admission:{ref(address)}",
+        # The link's base, never a token: the worker draws the token as
+        # it sends, and stores only its hash (`email_sender`).
+        payload={
+            "v": 1,
+            "to": address,
+            "template": TEMPLATE,
+            "params": {"address": address, "claim_base": claim_base},
+        },
+        # `bulk`: an admission's email waits out a spent day rather than
+        # dropping it.
+        lane="bulk",
+        unless_pending=resend,
+    )
 
 
 async def store_link(session, *, to: str, token: str) -> bool:

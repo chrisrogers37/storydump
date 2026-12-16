@@ -5,7 +5,7 @@ login confined, the schema gate structurally blind, tenant context leaks
 across connection reuse). This module is the other half: the DECLARED RUNTIME
 LOGINS against the schema built from code under its non-superuser owner.
 
-EXERCISED, not asserted-present: the policy census below includes all 115 rows of
+EXERCISED, not asserted-present: the policy census below includes all 117 rows of
 `pg_policies`, asserted equal to the live catalog at (table, cmd, roles)
 grain — so a smuggled permissive policy on an already-covered table is a red
 test — and every census row carries a DISPOSITION naming how this module
@@ -425,6 +425,20 @@ POLICY_CENSUS = {
         "INSERT",
         ("svc_membership",),
     ): "door:fn_signup_admit",
+    # Enrollment is global. Only the membership doors read or change the policy
+    # and append its decision history.
+    (
+        "p_enrollment_policy_member",
+        "enrollment_policy",
+        "ALL",
+        ("svc_membership",),
+    ): "door:fn_enrollment_change",
+    (
+        "p_enrollment_decisions_member",
+        "enrollment_decisions",
+        "ALL",
+        ("svc_membership",),
+    ): "door:fn_enrollment_change",
     # `trg_signup_admission_consume`'s trigger-only definer (`TRIGGER_DEFINERS`) updates through it too,
     # with no policy of its own.
     (
@@ -655,6 +669,17 @@ DOORS = {
     "fn_signup_admit": (
         "svc_ingress",
         "SELECT fn_signup_admit('nobody@example.com')",
+    ),
+    "fn_enrollment_view": (
+        "svc_ingress",
+        "SELECT fn_enrollment_view()",
+    ),
+    "fn_enrollment_change": (
+        "svc_ingress",
+        "SELECT fn_enrollment_change("
+        "'00000000-0000-4000-8000-000000000001'::uuid,"
+        " 'owner', '00000000-0000-4000-8000-000000000002'::uuid,"
+        " 1, 'pause', 'incident', NULL, NULL, NULL)",
     ),
     "fn_signup_link": (
         "svc_worker",
@@ -1270,7 +1295,7 @@ class TestRuntimeTenantIsolationMatrix:
         # `fn_source_asset_suitability` adds two selected-proof maintenance reads; OAuth past-posts choice the API's
         # connection results; `meta_identity_mappings` has' three, the receipt tables have'
         # nine, the redaction function has five, and `instagram_media_assets` has two.
-        assert len(POLICY_CENSUS) == 115
+        assert len(POLICY_CENSUS) == 117
 
     def test_every_census_row_has_a_disposition_and_the_split_is_honest(self):
         by_kind = {}
@@ -1295,8 +1320,9 @@ class TestRuntimeTenantIsolationMatrix:
         # admissions; invitation legitimacy checks: the inviter's account state; `fn_identity_unlink`: the Telegram
         # unlink; the activation funnel's two reads; the admission
         # doors' two writes and their read of the waitlist; the identity mapping functions'
-        # two reads; the receipt functions' nine; the redaction function's five.
-        assert len(by_kind["door"]) == 68
+        # two reads; the receipt functions' nine; the redaction function's five;
+        # and enrollment policy's singleton and decision history.
+        assert len(by_kind["door"]) == 70
         assert len(by_kind["door-read"]) == 3
         assert len(by_kind["maintenance"]) == 2
         assert len(by_kind["unevaluated"]) == 1
@@ -1679,6 +1705,60 @@ class TestDoorsAreExercisedAndExclusive:
             other = target["ingress" if login == "svc_ingress" else "worker"]
             with pytest.raises(psycopg2.errors.InsufficientPrivilege):
                 _exec(other, call)
+
+    def test_each_enrollment_signature_has_its_own_execute_grant(self, target):
+        """The name census alone can miss the loss of one overload's grant."""
+        rows = _exec(
+            target["owner_stream"],
+            "SELECT p.oid::regprocedure::text, r.rolname, "
+            "       ARRAY(SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE g.rolname END"
+            "               FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a"
+            "               LEFT JOIN pg_roles g ON g.oid = a.grantee"
+            "              WHERE a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner"
+            "              ORDER BY 1)"
+            " FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
+            " JOIN pg_roles r ON r.oid = p.proowner"
+            " WHERE n.nspname = 'public' AND p.prosecdef"
+            "   AND p.proname IN ('fn_signup_admit', 'fn_enrollment_view', 'fn_enrollment_change')",
+            fetch=True,
+        )
+        assert {signature: (owner, grants) for signature, owner, grants in rows} == {
+            "fn_signup_admit(text)": ("svc_membership", ["svc_ingress"]),
+            "fn_signup_admit(text,boolean,integer)": (
+                "svc_membership",
+                ["svc_ingress"],
+            ),
+            "fn_enrollment_view()": ("svc_membership", ["svc_ingress"]),
+            "fn_enrollment_change(uuid,text,uuid,integer,text,text,text,integer,timestamp with time zone)": (
+                "svc_membership",
+                ["svc_ingress"],
+            ),
+        }
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+            _scalar(
+                target["worker"],
+                "SELECT fn_signup_admit('managed-check@example.test'::text, true, 1::integer)",
+            )
+
+    def test_enrollment_can_read_and_record_a_pause_as_ingress(self, target):
+        conn = psycopg2.connect(target["ingress"])
+        try:
+            with conn.cursor() as cur:
+                cur.execute(DOORS["fn_enrollment_view"][1])
+                before = cur.fetchone()[0]
+                assert (before["mode"], before["revision"]) == ("compatibility", 1)
+                cur.execute(DOORS["fn_enrollment_change"][1])
+                paused = cur.fetchone()[0]
+                assert (paused["mode"], paused["revision"]) == ("paused", 2)
+                cur.execute(DOORS["fn_enrollment_change"][1])
+                assert cur.fetchone()[0] == paused
+                cur.execute(
+                    "SELECT fn_signup_admit('managed-check@example.test'::text, true, 2::integer)"
+                )
+                assert cur.fetchone()[0] == "enrollment_paused"
+        finally:
+            conn.rollback()
+            conn.close()
 
     def test_the_catalog_agrees_on_every_door_and_its_grants(self, target):
         rows = _exec(

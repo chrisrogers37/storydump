@@ -179,6 +179,11 @@ describe("an admission's line", () => {
     signed_up: false,
     invalid_email: false,
     not_configured: false,
+    enrollment_paused: false,
+    enrollment_full: false,
+    enrollment_stale: false,
+    enrollment_forbidden: false,
+    enrollment_unavailable: false,
   } as const;
 
   it("decides every outcome the vocabulary has", () => {

@@ -446,8 +446,16 @@ class TestCallback:
             resp.headers["location"] == f"{FRONT}/auth/error?reason=identity_collision"
         )
 
-    def _refused_signup(self, client, monkeypatch):
+    def _refused_signup(self, client, monkeypatch, *, production=False):
         state, nonce = self._signin(client)
+        monkeypatch.setattr(client.app.state, "is_production", production)
+        headers = {}
+        if production:
+            monkeypatch.setattr(settings, "AUTH_RELAY_SECRET", "synthetic-match")
+            headers = {
+                "X-Auth-Relay-Secret": "synthetic-match",
+                "X-Auth-Visitor-IP": "192.0.2.10",
+            }
         seen = {}
 
         async def exchange_code(client_, **kw):
@@ -466,6 +474,7 @@ class TestCallback:
         resp = client.get(
             f"/auth/google/callback?state={state}&code=c",
             cookies={auth.NONCE_COOKIE: nonce},
+            headers=headers,
             follow_redirects=False,
         )
         return resp, seen
@@ -480,13 +489,24 @@ class TestCallback:
         assert resp.headers["location"] == f"{FRONT}/login?error=not_admitted"
         assert COOKIE not in resp.headers.get("set-cookie", "")
 
-    @pytest.mark.parametrize("value", [False, True])
-    def test_the_open_switch_reaches_the_upsert(
-        self, client, configured, counter, state_store, monkeypatch, value
+    @pytest.mark.parametrize(
+        "value, production, expected",
+        [(False, False, False), (True, False, True), (True, True, False)],
+    )
+    def test_the_open_switch_reaches_the_upsert_only_in_local_mode(
+        self,
+        client,
+        configured,
+        counter,
+        state_store,
+        monkeypatch,
+        value,
+        production,
+        expected,
     ):
-        monkeypatch.setattr(settings, "TARGET_SIGNUP_OPEN", value, raising=False)
-        _, seen = self._refused_signup(client, monkeypatch)
-        assert seen["signup_open"] is value
+        monkeypatch.setattr(settings, "TARGET_SIGNUP_OPEN", value)
+        _, seen = self._refused_signup(client, monkeypatch, production=production)
+        assert seen["signup_open"] is expected
 
 
 #: A claim link's token, the length the worker draws (`sessions.new_token`).

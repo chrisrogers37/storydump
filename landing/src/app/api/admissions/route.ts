@@ -15,8 +15,7 @@ import { targetFetch } from "@/lib/target-api";
  *
  * The API decides who may (`require_ops`: `not_ops`, 403) and what an address
  * is (`invalid_email`). This route checks the body's shape first, one address
- * of at most 254 characters and a boolean, and forwards those two fields and
- * nothing else. The address travels in the body alone, never in a URL.
+ * of at most 254 characters, a boolean and an optional confirmed revision. The address travels in the body alone, never in a URL.
  *
  * Its answer is the outcome the API named, or the API's refusal with its
  * reason and status. A 2xx that cannot be read, or that names no outcome this
@@ -35,8 +34,12 @@ export async function POST(request: NextRequest) {
   if (parsedBody instanceof NextResponse) return parsedBody;
   // A body that is not an object has no boolean `resend`, so this one check
   // refuses it too.
-  const { email, resend } = (parsedBody.raw ?? {}) as { email?: unknown; resend?: unknown };
-  if (typeof resend !== "boolean") {
+  const { email, resend, expected_revision } = (parsedBody.raw ?? {}) as {
+    email?: unknown; resend?: unknown; expected_revision?: unknown;
+  };
+  if (typeof resend !== "boolean" || (expected_revision !== undefined
+    && (typeof expected_revision !== "number" || !Number.isInteger(expected_revision)
+      || expected_revision < 1 || expected_revision > 2147483647))) {
     return NextResponse.json({ error: "malformed_body" }, { status: 400 });
   }
   // Trimmed as the API trims, and bounded by whole characters, as the
@@ -48,7 +51,7 @@ export async function POST(request: NextRequest) {
 
   const result = await targetFetch<unknown>("/admissions", token, {
     method: "POST",
-    body: JSON.stringify({ email: address, resend }),
+    body: JSON.stringify({ email: address, resend, expected_revision }),
   });
   if (!result.ok) {
     // `malformed_response` with a 2xx is the client's word for an answer it

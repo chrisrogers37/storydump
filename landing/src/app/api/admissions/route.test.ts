@@ -129,6 +129,11 @@ describe("POST /api/admissions", () => {
     [400, "invalid_email"],
     [403, "not_ops"],
     [503, "not_configured"],
+    [409, "enrollment_paused"],
+    [409, "enrollment_full"],
+    [409, "enrollment_stale"],
+    [403, "enrollment_forbidden"],
+    [503, "enrollment_unavailable"],
   ])("passes the API's %s %s through, reason and status", async (status, error) => {
     state.upstream = { ok: false, status, error };
     const res = await json({ email: "a@example.com", resend: false });
@@ -174,4 +179,12 @@ describe("POST /api/admissions", () => {
     expect(await res.json()).toEqual({ error: "malformed_response" });
     expect(captured).toHaveLength(1);
   });
+});
+
+it("forwards a confirmed managed wave revision and refuses an invalid revision", async () => {
+  const fields = { email: "person@example.com", resend: false };
+  expect((await json({ ...fields, expected_revision: 0 })).status).toBe(400);
+  expect(captured).toHaveLength(0);
+  expect((await json({ ...fields, expected_revision: 7 })).status).toBe(200);
+  expect(forwarded()).toEqual({ ...fields, expected_revision: 7 });
 });

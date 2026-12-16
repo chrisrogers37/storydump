@@ -473,12 +473,15 @@ async def _signin_callback(
         request.cookies.get(INVITE_MARKER_COOKIE)
     )
     sender = getattr(request.app.state, "email", None)
+    signup_open = _local_signup_open(request)
     engine = require_engine(request)
     async with engine.begin() as conn:
         await signin_mailbox.retire_superseded(conn, who=who)
         if not who.email or who.email_authoritative:
-            return await _finish_signin(conn, who, claim=claim)
-        user_id = await _subject_only_user(conn, who, claim, allow_signup=not verify)
+            return await _finish_signin(conn, who, claim=claim, signup_open=signup_open)
+        user_id = await _subject_only_user(
+            conn, who, claim, allow_signup=not verify, signup_open=signup_open
+        )
         if user_id is not None and (
             not verify
             or await identity.has_email_proof(conn, user_id=user_id, email=who.email)
@@ -488,7 +491,7 @@ async def _signin_callback(
         if sender is not None:
             needs_claim = not (
                 user_id is not None
-                or settings.TARGET_SIGNUP_OPEN
+                or signup_open
                 or await identity.email_admitted(conn, email=who.email)
             )
             eligible = not needs_claim or (
@@ -521,11 +524,13 @@ async def _signin_callback(
             logger.warning("google sign-in: mailbox verification email delivery failed")
         else:
             return _mailbox_prompt(challenge.cookie)
-    if verify and (user_id is not None or claim or settings.TARGET_SIGNUP_OPEN):
+    if verify and (user_id is not None or claim or signup_open):
         # Delivery failed. Recheck the subject or independent signup right and
         # give the person their session while the invitation remains pending.
         async with engine.begin() as conn:
-            user_id = await _subject_only_user(conn, who, claim, allow_signup=True)
+            user_id = await _subject_only_user(
+                conn, who, claim, allow_signup=True, signup_open=signup_open
+            )
             if user_id is not None:
                 return await _signin_session(
                     conn, user_id, path="/login/mailbox?error=unavailable"
@@ -541,13 +546,19 @@ def _mailbox_prompt(cookie: str) -> Response:
     return response
 
 
-async def _subject_only_user(conn, who, claim, *, allow_signup: bool) -> str | None:
+def _local_signup_open(request: Request) -> bool:
+    return settings.TARGET_SIGNUP_OPEN and not request.app.state.is_production
+
+
+async def _subject_only_user(
+    conn, who, claim, *, allow_signup: bool, signup_open: bool
+) -> str | None:
     """A third-party address can revoke old proof but grants no signup rights here."""
     try:
         return await _upsert_or_claim(
             conn,
             claim=claim if allow_signup else None,
-            signup_open=allow_signup and settings.TARGET_SIGNUP_OPEN,
+            signup_open=allow_signup and signup_open,
             sub=who.sub,
             email=None,
             observed_email=who.email,
@@ -601,7 +612,13 @@ async def google_mailbox(request: Request) -> Response:
         if proved is None:
             return _refuse("/login/mailbox", "error", "code")
         who, claim = proved
-        response = await _finish_signin(conn, who, claim=claim, mailbox_proven=True)
+        response = await _finish_signin(
+            conn,
+            who,
+            claim=claim,
+            signup_open=_local_signup_open(request),
+            mailbox_proven=True,
+        )
     _clear_signin_cookie(response, MAILBOX_COOKIE)
     return response
 
@@ -613,10 +630,16 @@ async def _signin_session(conn, user_id: str, *, path: str = "/welcome") -> Resp
     return response
 
 
-async def _finish_signin(conn, who, *, claim, mailbox_proven: bool = False) -> Response:
+async def _finish_signin(
+    conn, who, *, claim, signup_open: bool, mailbox_proven: bool = False
+) -> Response:
     try:
         user_id = await _signed_in_user(
-            conn, who, claim=claim, mailbox_proven=mailbox_proven
+            conn,
+            who,
+            claim=claim,
+            signup_open=signup_open,
+            mailbox_proven=mailbox_proven,
         )
     except identity.SignupNotAdmitted:
         return _refuse("/login", "error", "not_admitted")
@@ -632,6 +655,7 @@ async def _signed_in_user(
     who: google_oidc.GoogleIdentity,
     *,
     claim: Optional[str],
+    signup_open: bool,
     mailbox_proven: bool = False,
 ) -> Optional[str]:
     """The user *who* signs in as (`identity.upsert_google_identity`), or None
@@ -646,7 +670,7 @@ async def _signed_in_user(
     return await _upsert_or_claim(
         conn,
         claim=claim if who.email else None,
-        signup_open=settings.TARGET_SIGNUP_OPEN,
+        signup_open=signup_open,
         sub=who.sub,
         email=who.email,
         display_name=who.display_name,

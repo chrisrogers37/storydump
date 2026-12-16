@@ -344,6 +344,10 @@ class Settings(BaseSettings):
     # token of any role passes only if its person is listed here.
     OPS_USER_IDS: str = ""
 
+    # Intake controls are read-only until an existing operator is designated.
+    ENROLLMENT_OWNER_USER_ID: str = ""
+    ENROLLMENT_PAUSE_USER_IDS: str = ""
+
     # Shared by the landing site and API. Production refuses waitlist intake
     # without it. Local callers without a secret share their peer's limit.
     # The aggregate accepted-signup limit applies in either configuration.

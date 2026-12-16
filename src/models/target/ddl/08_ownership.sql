@@ -117,4 +117,10 @@ ALTER FUNCTION fn_meta_receipt_cleanup_jobs(integer) OWNER TO svc_clock;
 
 ALTER FUNCTION fn_past_posts_reconcile_jobs(integer, text, text) OWNER TO svc_clock;
 
+ALTER FUNCTION fn_enrollment_snapshot(enrollment_policy, timestamptz) OWNER TO svc_membership;
+ALTER FUNCTION fn_enrollment_view() OWNER TO svc_membership;
+ALTER FUNCTION fn_enrollment_change(uuid, text, uuid, integer, text, text, text, integer, timestamptz)
+  OWNER TO svc_membership;
+ALTER FUNCTION fn_signup_admit(text, boolean, integer) OWNER TO svc_membership;
+
 REVOKE CREATE ON SCHEMA public FROM svc_claim, svc_clock, svc_maintenance, svc_membership;

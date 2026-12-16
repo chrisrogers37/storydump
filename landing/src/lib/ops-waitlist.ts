@@ -107,12 +107,17 @@ export const ADMIT_OUTCOMES = [
   "signed_up",
   "invalid_email",
   "not_configured",
+  "enrollment_paused",
+  "enrollment_full",
+  "enrollment_stale",
+  "enrollment_forbidden",
+  "enrollment_unavailable",
 ] as const;
 type AdmitOutcome = (typeof ADMIT_OUTCOMES)[number];
 
 /** Admit *email*, or with *resend* email it again: one call to this tier's route. */
-export function postAdmission(email: string, resend: boolean): Promise<BffResult> {
-  return callBff("/api/admissions", postJson({ email, resend }));
+export function postAdmission(email: string, resend: boolean, expectedRevision?: number): Promise<BffResult> {
+  return callBff("/api/admissions", postJson({ email, resend, expected_revision: expectedRevision }));
 }
 
 /** The line a control leaves after its answer, and whether it went as asked. */
@@ -131,6 +136,11 @@ const OUTCOME_LINES: Record<AdmitOutcome, AdmissionLine> = {
     text: "Can't admit yet: the API has no WEB_APP_URL to build the email's link from.",
     ok: false,
   },
+  enrollment_paused: { text: "New admissions are paused.", ok: false },
+  enrollment_full: { text: "This intake wave is full or closed.", ok: false },
+  enrollment_stale: { text: "The intake policy changed. Check the current wave before admitting.", ok: false },
+  enrollment_forbidden: { text: "Only the designated owner can admit new people in this wave.", ok: false },
+  enrollment_unavailable: { text: "We couldn't confirm intake availability. Reload and try again.", ok: false },
 };
 
 /**

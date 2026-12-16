@@ -1569,8 +1569,9 @@ def admit(seams, monkeypatch):
         log["waitlist"].append(ref)
         return seams["rows"]
 
-    async def admit_(conn, *, email, claim_base, resend=False):
+    async def admit_(conn, *, email, claim_base, resend=False, managed_issuer=False):
         log["admitted"].append((email, claim_base, resend))
+        seams["managed_issuer"] = managed_issuer
         if isinstance(seams["admit"], BaseException):
             raise seams["admit"]
         return seams["admit"]

@@ -7,10 +7,14 @@ replayed schema by the gate.
 from __future__ import annotations
 
 import datetime as dt
+from contextlib import asynccontextmanager
 
 import pytest
+from asyncpg.exceptions import CannotConnectNowError, TooManyConnectionsError
+from fastapi.testclient import TestClient
+from sqlalchemy.exc import DBAPIError, ProgrammingError, TimeoutError as PoolTimeout
 
-from src.api.principal import TOKEN_ROUTES, current_principal
+from src.api.principal import COOKIE, TOKEN_ROUTES, current_principal
 from src.api.routes import ops as ops_routes
 from src.config.settings import settings
 from src.services.target import backpressure, ops_views
@@ -18,6 +22,26 @@ from tests.src.api.conftest import INTENT, PRINCIPAL, WS
 from tests.src.api.test_token_principal import PERSON_TOKEN, SERVICE_TOKEN
 
 OTHER_WS = "55555555-5555-4555-8555-555555555555"
+
+
+@pytest.fixture
+def failed_auth_checkout(engine, monkeypatch):
+    """Keep both real auth dependencies and fail the engine's first checkout."""
+
+    def install(error):
+        checkouts = []
+
+        @asynccontextmanager
+        async def begin():
+            checkouts.append("begin")
+            if len(checkouts) == 1:
+                raise error
+            yield engine.session
+
+        monkeypatch.setattr(engine, "begin", begin)
+        return checkouts
+
+    return install
 
 
 @pytest.fixture
@@ -71,7 +95,9 @@ class TestTheAllowlist:
         }
         assert ops, "no /ops routes registered"
         assert ops <= TOKEN_ROUTES
-        assert all(m == "GET" for m, _ in ops), "the views are reads"
+        assert {route for route in ops if route[0] != "GET"} == {
+            ("POST", "/api/v1/ops/enrollment"),
+        }
 
 
 class TestTheEnvelope:
@@ -310,3 +336,269 @@ class TestSinceParsing:
             resp = client.get(f"/api/v1/ops/workspaces/{WS}/jobs?since={value}")
             assert resp.status_code == 422, value
         assert views == []
+
+
+class TestEnrollmentPolicy:
+    path = "/api/v1/ops/enrollment"
+
+    @pytest.fixture
+    def policy(self, monkeypatch, engine):
+        data = {
+            "mode": "managed",
+            "revision": 7,
+            "wave": "synthetic-wave",
+            "limit": 2,
+            "remaining": 1,
+            "closes_at": None,
+            "admission_state": "open",
+            "can_resume": False,
+        }
+        calls = []
+
+        async def read(_conn):
+            return data
+
+        async def change(_conn, *, actor, role, fields):
+            calls.append((actor, role, fields))
+            return {"error": "enrollment_stale"}
+
+        monkeypatch.setattr(ops_routes.enrollment, "read", read)
+        monkeypatch.setattr(ops_routes.enrollment, "change", change)
+        return data, calls
+
+    @pytest.fixture
+    def request_fields(self):
+        return {
+            "action": "pause",
+            "reason": "incident",
+            "expected_revision": 7,
+            "request_key": "00000000-0000-4000-8000-000000000001",
+        }
+
+    def test_members_and_service_tokens_cannot_read_or_change(
+        self, client, as_principal, policy, request_fields
+    ):
+        for principal in (PERSON_TOKEN, SERVICE_TOKEN):
+            as_principal(principal)
+            assert client.get(self.path).status_code == 403
+            assert client.post(self.path, json=request_fields).status_code == 403
+        assert policy[1] == []
+
+    def test_unconfigured_writer_preserves_compatibility_admissions(
+        self, client, as_principal, policy, request_fields, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "OPS_USER_IDS", PRINCIPAL.user_id)
+        monkeypatch.setattr(settings, "ENROLLMENT_OWNER_USER_ID", "")
+        as_principal(PERSON_TOKEN)
+        policy[0]["mode"] = "compatibility"
+        response = client.get(self.path)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["actions"] == []
+        assert response.json()["can_admit"] is True
+        assert client.post(self.path, json=request_fields).status_code == 403
+        assert policy[1] == []
+
+    def test_readonly_operator_token_cannot_write_even_for_owner(
+        self, client, as_principal, policy, request_fields, monkeypatch
+    ):
+        from dataclasses import replace
+
+        monkeypatch.setattr(settings, "OPS_USER_IDS", PRINCIPAL.user_id)
+        monkeypatch.setattr(settings, "ENROLLMENT_OWNER_USER_ID", PRINCIPAL.user_id)
+        as_principal(replace(PERSON_TOKEN, token_role="readonly"))
+        assert client.get(self.path).json()["actions"] == []
+        assert client.get(self.path).json()["can_admit"] is False
+        assert client.post(self.path, json=request_fields).status_code == 403
+        assert policy[1] == []
+
+    def test_responder_can_only_pause_and_receives_stale_conflict(
+        self, client, as_principal, policy, request_fields, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "OPS_USER_IDS", f"{OTHER_WS},{PRINCIPAL.user_id}")
+        monkeypatch.setattr(settings, "ENROLLMENT_OWNER_USER_ID", OTHER_WS)
+        monkeypatch.setattr(settings, "ENROLLMENT_PAUSE_USER_IDS", PRINCIPAL.user_id)
+        as_principal(PERSON_TOKEN)
+        snapshot = client.get(self.path).json()
+        assert snapshot["actions"] == ["pause"]
+        assert snapshot["can_admit"] is False
+        assert (
+            client.post(
+                self.path, json=request_fields | {"action": "resume"}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                self.path, json=request_fields | {"expected_revision": True}
+            ).status_code
+            == 400
+        )
+        response = client.post(self.path, json=request_fields)
+        assert response.status_code == 409
+        assert response.json()["reason"] == "enrollment_stale"
+        assert [
+            (actor, role, fields["revision"]) for actor, role, fields in policy[1]
+        ] == [
+            (PRINCIPAL.user_id, "responder", 7),
+        ]
+
+    def test_public_view_exposes_no_wave_capacity_or_actions(self, client, policy):
+        response = client.get("/public/enrollment")
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {
+            "mode": "managed",
+            "revision": 7,
+            "available": False,
+            "waitlist_available": True,
+        }
+
+    def test_missing_policy_holds_public_offer_and_keeps_waitlist(
+        self, client, engine, monkeypatch
+    ):
+        async def missing(_conn):
+            return None
+
+        monkeypatch.setattr(ops_routes.enrollment, "read", missing)
+        response = client.get("/public/enrollment")
+        assert response.status_code == 503
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {
+            "mode": "unavailable",
+            "revision": None,
+            "available": False,
+            "waitlist_available": True,
+        }
+
+    @pytest.mark.parametrize(
+        "failure",
+        [OSError, TimeoutError, CannotConnectNowError, TooManyConnectionsError],
+    )
+    def test_connection_failure_holds_enrollment_without_caching(
+        self, client, engine, as_principal, request_fields, failure, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "OPS_USER_IDS", PRINCIPAL.user_id)
+        monkeypatch.setattr(settings, "ENROLLMENT_OWNER_USER_ID", PRINCIPAL.user_id)
+        as_principal(PERSON_TOKEN)
+
+        def unavailable():
+            raise failure("synthetic connection failure")
+
+        monkeypatch.setattr(engine, "connect", unavailable)
+        monkeypatch.setattr(engine, "begin", unavailable)
+        public = client.get("/public/enrollment")
+        assert public.status_code == 503
+        assert public.headers["cache-control"] == "no-store"
+        assert public.json() == {
+            "mode": "unavailable",
+            "revision": None,
+            "available": False,
+            "waitlist_available": True,
+        }
+
+        for response in (
+            client.get(self.path),
+            client.post(self.path, json=request_fields),
+        ):
+            assert response.status_code == 503
+            assert response.headers["cache-control"] == "no-store"
+            assert response.json()["reason"] == "enrollment_unavailable"
+            assert "synthetic connection failure" not in response.text
+
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    @pytest.mark.parametrize(
+        ("credential", "failure"),
+        [
+            ("session", ConnectionRefusedError("synthetic DB connection refusal")),
+            ("token", TimeoutError("synthetic DB connection timeout")),
+            ("token", PoolTimeout("synthetic pool checkout timeout")),
+            ("session", CannotConnectNowError("synthetic database startup")),
+            ("token", DBAPIError(None, None, OSError("synthetic transport error"))),
+            (
+                "session",
+                DBAPIError(
+                    None,
+                    None,
+                    Exception("synthetic disconnect"),
+                    connection_invalidated=True,
+                ),
+            ),
+        ],
+    )
+    def test_first_auth_checkout_failure_returns_named_uncached_503(
+        self, app, failed_auth_checkout, request_fields, method, credential, failure
+    ):
+        checkouts = failed_auth_checkout(failure)
+        client = TestClient(app, raise_server_exceptions=False)
+        if credential == "session":
+            client.cookies.set(COOKIE, "synthetic-owner-session")
+            headers = {"Origin": str(client.base_url).rstrip("/")}
+        else:
+            headers = {"Authorization": "Bearer sdt_synthetic-owner-token"}
+
+        response = client.request(
+            method, self.path, json=request_fields, headers=headers
+        )
+        assert checkouts == ["begin"]
+        assert response.status_code == 503
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {
+            "reason": "enrollment_unavailable",
+            "detail": "the enrollment policy could not be confirmed",
+        }
+
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    def test_auth_with_no_database_configured_has_the_same_unavailable_answer(
+        self, app, client, request_fields, method
+    ):
+        app.state.engine = None
+        response = client.request(
+            method,
+            self.path,
+            json=request_fields,
+            headers={"Authorization": "Bearer sdt_synthetic-owner-token"},
+        )
+        assert (response.status_code, response.json()["reason"]) == (
+            503,
+            "enrollment_unavailable",
+        )
+        assert response.headers["cache-control"] == "no-store"
+
+    def test_auth_guard_short_circuits_before_checkout(
+        self, client, failed_auth_checkout, request_fields
+    ):
+        checkouts = failed_auth_checkout(ConnectionRefusedError())
+        assert client.get(self.path).status_code == 401
+        client.cookies.set(COOKIE, "synthetic-owner-session")
+        response = client.post(
+            self.path,
+            json=request_fields,
+            headers={"Origin": "https://other.example.test"},
+        )
+        assert (response.status_code, response.json()["reason"]) == (403, "cross_site")
+        assert checkouts == []
+
+    @pytest.mark.parametrize(
+        ("path", "failure"),
+        [
+            ("/api/v1/ops/waitlist", ConnectionRefusedError()),
+            (
+                "/api/v1/ops/enrollment",
+                ProgrammingError(
+                    None, None, Exception("synthetic non-connectivity error")
+                ),
+            ),
+        ],
+    )
+    def test_other_routes_and_non_connection_failures_keep_original_handling(
+        self, app, failed_auth_checkout, path, failure
+    ):
+        checkouts = failed_auth_checkout(failure)
+        client = TestClient(app, raise_server_exceptions=False)
+        response = client.get(
+            path, headers={"Authorization": "Bearer sdt_synthetic-owner-token"}
+        )
+        assert checkouts == ["begin"]
+        assert response.status_code == 500
+        assert "enrollment_unavailable" not in response.text

@@ -45,9 +45,12 @@ async function submit(
   resend: boolean,
   setStatus: (status: ActionStatus) => void,
   refresh: () => void,
+  expectedRevision?: number,
 ): Promise<boolean> {
   setStatus({ pending: true, line: null });
-  const result = await postAdmission(email, resend);
+  const result = expectedRevision === undefined
+    ? await postAdmission(email, resend)
+    : await postAdmission(email, resend, expectedRevision);
   const line = admissionLine(result);
   setStatus({ pending: false, line });
   if (result.status !== 0) refresh();
@@ -67,7 +70,9 @@ function Said({ line, className }: { line: AdmissionLine | null; className?: str
 }
 
 /** A row's one action: Admit or Send again, or nothing once the address has signed up. */
-export function WaitlistAction({ email, state }: { email: string; state: WaitlistState }) {
+export function WaitlistAction({ email, state, freshDisabled = false, expectedRevision }: {
+  email: string; state: WaitlistState; freshDisabled?: boolean; expectedRevision?: number;
+}) {
   const router = useRouter();
   const [status, setStatus] = useState<ActionStatus>(IDLE);
   const action = rowAction(state);
@@ -83,9 +88,9 @@ export function WaitlistAction({ email, state }: { email: string; state: Waitlis
         type="button"
         size="sm"
         variant={resend ? "outline" : "default"}
-        disabled={status.pending}
+        disabled={status.pending || (!resend && freshDisabled)}
         aria-busy={status.pending}
-        onClick={() => submit(email, resend, setStatus, () => router.refresh())}
+        onClick={() => submit(email, resend, setStatus, () => router.refresh(), resend ? undefined : expectedRevision)}
       >
         {status.pending && <Loader2 className="animate-spin" aria-hidden />}
         {status.pending ? busy : idle}
@@ -96,16 +101,16 @@ export function WaitlistAction({ email, state }: { email: string; state: Waitlis
 }
 
 /** "Admit an address": one field and one button, for any address, on the waitlist or not. */
-export function AdmitAddress() {
+export function AdmitAddress({ disabled = false, expectedRevision }: { disabled?: boolean; expectedRevision?: number } = {}) {
   const router = useRouter();
   const [status, setStatus] = useState<ActionStatus>(IDLE);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (status.pending) return;
+    if (status.pending || disabled) return;
     const form = event.currentTarget;
     const field = form.elements.namedItem("email") as HTMLInputElement | null;
-    const admitted = await submit(field?.value ?? "", false, setStatus, () => router.refresh());
+    const admitted = await submit(field?.value ?? "", false, setStatus, () => router.refresh(), expectedRevision);
     if (admitted) form.reset();
   }
 
@@ -123,6 +128,7 @@ export function AdmitAddress() {
         <Input
           id="admit-email"
           name="email"
+          disabled={disabled}
           type="text"
           inputMode="email"
           autoComplete="off"
@@ -130,7 +136,7 @@ export function AdmitAddress() {
           spellCheck={false}
           placeholder="person@example.com"
         />
-        <Button type="submit" disabled={status.pending} aria-busy={status.pending}>
+        <Button type="submit" disabled={status.pending || disabled} aria-busy={status.pending}>
           {status.pending && <Loader2 className="animate-spin" aria-hidden />}
           {status.pending ? WAITLIST_COPY.admitting : WAITLIST_COPY.admit}
         </Button>
