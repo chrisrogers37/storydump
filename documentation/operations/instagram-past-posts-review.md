@@ -86,7 +86,7 @@ what is still unproven against the real ones.
 ## 2. What is still unproven
 
 The key ring enables the code. Keep each offer closed until the
-[capability checklist](#4-meta-permissions-and-review) has the evidence for it.
+[capability checklist](#capability-checklist) has the evidence for it.
 Any real check requires separate explicit owner approval.
 
 1. **Meta access.** Verify the audience, permissions and approved use for

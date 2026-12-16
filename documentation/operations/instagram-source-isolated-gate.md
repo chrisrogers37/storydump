@@ -328,7 +328,7 @@ sweeps a crashed run's strays, which is why the cluster is dropped rather than r
 ## What a green run does not show
 
 Every provider is a fake. Use these scenes to rehearse the
-[capability checklist](instagram-past-posts-review.md#4-meta-permissions-and-review).
+[capability checklist](instagram-past-posts-review.md#capability-checklist).
 Access for this use, Graph version support, fields, pagination, mixed video,
 deployment and cleanup each need [separate evidence](instagram-past-posts-review.md#2-what-is-still-unproven).
 

@@ -34,7 +34,7 @@ hands out, is answered `received` without touching the database.
 
 ## Callback checklist
 
-Use this with the [capability checklist](instagram-past-posts-review.md#4-meta-permissions-and-review).
+Use this with the [capability checklist](instagram-past-posts-review.md#capability-checklist).
 Rehearse with labeled fakes first. Each real action needs separate explicit
 owner approval and a controlled, consenting account.
 
