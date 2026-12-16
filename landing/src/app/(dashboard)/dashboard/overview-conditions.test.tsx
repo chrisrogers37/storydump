@@ -606,6 +606,36 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(html).not.toMatch(/starts publishing|was posted|you post it yourself/);
   });
 
+  it("offers an optional route back to Posting mix when every source is Off", async () => {
+    scheduledOwner({
+      destinations: { state: "sources_off", tone: "inert", candidates: 0, partial_coverage: false, sources: [] },
+      runway: { candidates: 0 },
+      mix: {
+        rows: CONVERTED.rows.map((row) => ({ ...row, enabled: false, target_share: "0", ratio: "0" })),
+        guidance: { active: 1, ready: 0, intentional: "all_sources_off", incomplete: [] },
+      },
+    });
+    const html = await rendered();
+    expect(html).toContain("Every source is Off");
+    expect(html.match(/>Open Posting mix<\/button>/g)).toHaveLength(1);
+    expect(html).toContain(CHECK);
+  });
+
+  it.each([
+    ["inactive", null, "disabled or moved"],
+    ["needs_connection", "connect", "not connected to Instagram"],
+    ["needs_reconnect", "reconnect", "needs reconnecting"],
+  ])("withholds the date when readiness reports %s despite the active account read", async (state, remedy, detail) => {
+    scheduledOwner({
+      destinations: { state, remedy, candidates: 0 },
+      runway: { candidates: 0 },
+    });
+    const html = await rendered();
+    expect(html).toContain(detail);
+    expect(html).not.toContain("Next scheduled check is");
+    expect(html).toContain("We can’t confirm the next scheduled check.");
+  });
+
   it("preserves a source remedy even if the next clock check can be confirmed", async () => {
     scheduledOwner({ destinations: { state: "stalled", candidates: 0, remedy: "retry" }, runway: { candidates: 0 } });
     const html = await rendered();

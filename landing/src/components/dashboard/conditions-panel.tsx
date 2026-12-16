@@ -48,7 +48,7 @@ export function ConditionsPanel({
 }) {
   if (nextCheck) {
     return (
-      <Card className="py-4">
+      <Card className="min-w-0 py-4 [overflow-wrap:anywhere]">
         <CardContent>
           <WorkspaceReadActions workspaceId={nextCheck.workspaceId} actions={nextCheck.actions}>
             <h2 className="font-medium">{nextCheck.title}</h2>

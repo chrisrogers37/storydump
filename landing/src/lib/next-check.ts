@@ -6,6 +6,7 @@ import {
   coverageLine,
   exclusionSentence,
   readinessDetail,
+  readinessView,
   remedyLink,
   type Readiness,
   type ReadinessLink,
@@ -135,6 +136,11 @@ export function describeNextCheck({
   if (destination) {
     const remedy = remedyLink(destination);
     if (remedy) actions.push(remedy);
+    if (readiness?.guidance.intentional) {
+      // The owner can revisit a deliberate choice even when no remedy is required.
+      const optional = readinessView(readiness, { isAdmin: true })?.action;
+      if (optional) actions.push(optional);
+    }
     if (destination.partialCoverage) details.push("Past-post coverage is partial.");
     const coverage = coverageLine(destination);
     if (coverage) details.push(coverage);
@@ -153,7 +159,10 @@ export function describeNextCheck({
     }
   }
 
-  const time = nextCheckTime(config, account, runway, now);
+  // Parallel reads can straddle an account change. Supply alone never decides timing.
+  const inactive = destination?.state === "inactive" || destination?.state === "needs_connection" ||
+    destination?.state === "needs_reconnect";
+  const time = inactive ? null : nextCheckTime(config, account, runway, now);
   if (time) {
     details.push(`Next scheduled check is ${time}. A check may find nothing to review.`);
   } else if (config.is_paused !== true) {
