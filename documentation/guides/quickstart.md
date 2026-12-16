@@ -44,7 +44,7 @@ follow these steps.
 |------|-------|
 | Approve, skip or reject a story | The card in your Telegram group, or **Queue** on the web |
 | See what is scheduled and what posted | **Queue** and **Calendar** on the web |
-| See imported media | **Media library** |
+| See imported media | **Library** |
 | Pause or resume posting | Settings › General → **Pause Posting** |
 | Change frequency, hours, time zone | Settings › General → the Posting Schedule card |
 | Add, reconnect or remove an Instagram account | Settings › Accounts |
@@ -109,7 +109,7 @@ and the bot stays silent when it refuses one. Mint a fresh link from Settings �
 Integrations. To add a group, your own Telegram must be linked first.
 
 **No review appears** — check **Overview** for the account and sources, and
-**Media library** for imported media. An item there may still be ineligible
+**Library** for imported media. An item there may still be ineligible
 for a particular check. If you use Telegram, confirm that the group is listed
 under Settings › Integrations and check the web Queue for any waiting Story.
 

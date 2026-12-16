@@ -30,3 +30,26 @@ export function QueueHeader({ tz }: { tz: React.ReactNode }) {
     />
   );
 }
+
+// These two headers also supply a route title during streaming. React hoists
+// the title to <head>; the media layout clears the inherited Dashboard title.
+export function LibraryHeader() {
+  return (
+    <>
+      <title>Library</title>
+      <PageHeader title="Library" description="Find media and plan a Story." />
+    </>
+  );
+}
+
+export function CalendarHeader() {
+  return (
+    <>
+      <title>Calendar</title>
+      <PageHeader
+        title="Calendar"
+        description="See planned Stories, repeats, and regular times."
+      />
+    </>
+  );
+}

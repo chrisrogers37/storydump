@@ -1,9 +1,11 @@
 import { Card, CardContent, CardHeader, StatCard } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { CalendarHeader } from "@/components/dashboard/page-headers";
 
 export default function CalendarLoading() {
   return (
     <div className="space-y-6">
+      <CalendarHeader />
       {/* Summary cards */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
         {Array.from({ length: 3 }).map((_, i) => (

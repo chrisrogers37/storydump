@@ -75,6 +75,12 @@ describe("a day view that has closed", () => {
     expect(log).toEqual([]);
   });
 
+  it("leaves focus alone when a bookmarked day has no visible opener at this width", () => {
+    const log: string[] = [];
+    returnToDay([element(log, "desktop cell", { drawn: false })], false);
+    expect(log).toEqual([]);
+  });
+
   it("asks nothing when the month marked no day", () => {
     expect(() => returnToDay([], false)).not.toThrow();
   });

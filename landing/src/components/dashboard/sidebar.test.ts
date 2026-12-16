@@ -7,7 +7,7 @@ describe("activeHref", () => {
     ["/dashboard", "/dashboard"],
     ["/dashboard/queue", "/dashboard/queue"],
     ["/dashboard/media", "/dashboard/media"],
-    // The Calendar sits under the Media library's href; only Calendar lights.
+    // Calendar sits under the Library href; only Calendar lights.
     ["/dashboard/media/calendar", "/dashboard/media/calendar"],
     ["/dashboard/settings/members", "/dashboard/settings"],
   ])("%s lights %s", (pathname, href) => {

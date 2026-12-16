@@ -1,19 +1,6 @@
-import { MediaTabs } from "@/components/dashboard/media/media-tabs";
-import { PageHeader } from "@/design/page-header";
+// Each media page supplies its own title, including in its loading view.
+export const metadata = { title: null };
 
-export default function MediaLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Media"
-        description="Browse and manage your content library."
-      />
-      <MediaTabs />
-      {children}
-    </div>
-  );
+export default function MediaLayout({ children }: { children: React.ReactNode }) {
+  return children;
 }

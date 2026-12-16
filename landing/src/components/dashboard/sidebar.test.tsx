@@ -89,6 +89,18 @@ describe("Sidebar", () => {
     ]);
   });
 
+  it.each([false, true])("exposes distinct current Library and Calendar links (mobile: %s)", (mobile) => {
+    for (const [href, label] of [
+      ["/dashboard/media", "Library"],
+      ["/dashboard/media/calendar", "Calendar"],
+    ]) {
+      nav.pathname = href;
+      const tree = Sidebar({ mobile });
+      expect(active(tree)).toEqual([href]);
+      expect(links(tree).filter((link) => link.href === href).map((link) => text(link.children))).toEqual([label]);
+    }
+  });
+
   it("links its name to the caller's home and draws the caller's links", () => {
     expect(links(sample("/demo")).map((l) => l.href)).toEqual([
       "/demo",

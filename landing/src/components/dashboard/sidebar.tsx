@@ -26,7 +26,7 @@ export type SidebarItem =
 const navItems: SidebarItem[] = [
   { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
   { href: "/dashboard/queue", label: "Queue", icon: ListChecks },
-  { href: "/dashboard/media", label: "Media library", icon: ImageIcon },
+  { href: "/dashboard/media", label: "Library", icon: ImageIcon },
   { href: "/dashboard/media/calendar", label: "Calendar", icon: CalendarDays },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
@@ -116,7 +116,7 @@ export function Sidebar({
 
 /**
  * The nav item for a path: the longest href it sits under, so the Calendar
- * (/dashboard/media/calendar) is not also the Media library, and home
+ * (/dashboard/media/calendar) is not also Library, and home
  * (/dashboard, unless the caller has its own) only on its own page. A label
  * is never the current page.
  */

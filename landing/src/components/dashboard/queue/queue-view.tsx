@@ -128,7 +128,7 @@ const ASK: Partial<Record<RowAction, (intent: Intent, repeats: string | null) =>
         }
       : {
           title: "Cancel this planned story?",
-          body: `${intent.file_name} won't post to ${accountLabel(intent)}. The item stays in your Media library.`,
+          body: `${intent.file_name} won't post to ${accountLabel(intent)}. The item stays in your Library.`,
           answers: [{ text: "Cancel story", variant: "destructive", action: "cancel" }],
         },
   stop_repeating: (intent, repeats) => ({

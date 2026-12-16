@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { isSelectedWorkspace } from "@/lib/workspace-selection";
+import { LibraryHeader } from "@/components/dashboard/page-headers";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { requireWorkspacePage } from "@/lib/page-guards";
 import { workspaceFetch } from "@/lib/workspaces";
@@ -41,13 +42,16 @@ export default async function MediaLibraryPage({
   const cutoff = query.cursor ?? (page?.ok ? page.data.first : undefined);
   return (
     <WorkspacePageScope scope={context}>
-      <LibraryView
-        key={`${workspaceId}${libraryParams(query.filters, cutoff)}`}
-        workspaceId={workspaceId}
-        query={query}
-        page={page}
-        options={options.ok && validOptions(options.data) ? options.data : null}
-      />
+      <div className="space-y-6">
+        <LibraryHeader />
+        <LibraryView
+          key={`${workspaceId}${libraryParams(query.filters, cutoff)}`}
+          workspaceId={workspaceId}
+          query={query}
+          page={page}
+          options={options.ok && validOptions(options.data) ? options.data : null}
+        />
+      </div>
     </WorkspacePageScope>
   );
 }

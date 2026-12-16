@@ -216,7 +216,7 @@ Everything here happens on the web front end, signed in with Google.
 
 ```bash
 storydump sync <source_id> --workspace <ws>
-# the Media Library on the web lists what was indexed
+# the Library on the web lists what was indexed
 ```
 
 - [ ] **Settings › Accounts → Connect Instagram**

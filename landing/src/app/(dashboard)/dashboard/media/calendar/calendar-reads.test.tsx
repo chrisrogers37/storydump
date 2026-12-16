@@ -12,17 +12,21 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import MediaLayout from "../layout";
 
 const { workspaceFetch } = vi.hoisted(() => ({ workspaceFetch: vi.fn() }));
 
 vi.mock("@/lib/page-guards", () => ({
-  requireWorkspacePage: async () => ({ workspaceId: "ws-1" }),
+  requireWorkspacePage: async () => ({ workspaceId: "ws-1", context: { workspaceId: "ws-1" } }),
 }));
 vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
 
 import CalendarPage from "./page";
+import CalendarLoading from "./loading";
 import { CalendarDay } from "@/components/dashboard/media/calendar-day";
 import { ContentCalendar } from "@/components/dashboard/media/content-calendar";
+import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
 import {
   NAMES_PER_DAY,
@@ -549,5 +553,33 @@ describe("what is coming on the month (#1634)", () => {
     const elements = await page();
     expect(elements.some((el) => el.type === RouterUnavailable)).toBe(true);
     expect(elements.some((el) => el.type === ContentCalendar)).toBe(false);
+  });
+});
+
+describe("Calendar page identity", () => {
+  const expectHeading = (tree: ReactNode) => {
+    const html = renderToStaticMarkup(<MediaLayout>{tree}</MediaLayout>);
+    expect(html.match(/<h1\b/g) ?? []).toHaveLength(1);
+    expect(html).toMatch(/<h1[^>]*>Calendar<\/h1>/);
+    expect(html.match(/<title>[^<]*<\/title>/g)).toEqual(["<title>Calendar</title>"]);
+    expect(html).not.toContain('aria-label="Media tabs"');
+  };
+
+  async function scopedCalendar() {
+    const page = await CalendarPage({ searchParams: Promise.resolve({ month: "2026-10", day: "2026-10-03" }) });
+    expect(page.type).toBe(WorkspacePageScope);
+    expect(page.props.scope.workspaceId).toBe("ws-1");
+    return page.props.children;
+  }
+
+  it("renders its heading on the route and its loading state, and sets the document title", async () => {
+    answer();
+    expectHeading(await scopedCalendar());
+    expectHeading(<CalendarLoading />);
+  });
+
+  it.each(["config", "month", "day"] as const)("keeps its heading when the %s read fails", async (read) => {
+    answer({ [read]: DOWN });
+    expectHeading(await scopedCalendar());
   });
 });
