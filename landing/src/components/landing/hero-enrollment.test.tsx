@@ -1,4 +1,3 @@
-import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 import MarketingLayout from "@/app/(marketing)/layout"
@@ -9,9 +8,9 @@ vi.mock("next/navigation", () => ({ usePathname: () => "/" }))
 
 describe("homepage hero enrollment", () => {
   const page = renderToStaticMarkup(
-    createElement(MarketingLayout, { children: createElement(Home) }),
+    <MarketingLayout><Home /></MarketingLayout>,
   )
-  const hero = renderToStaticMarkup(createElement(Hero))
+  const hero = renderToStaticMarkup(<Hero />)
 
   it("points the keyboard and sticky shortcuts at one hero anchor", () => {
     expect(page).toContain('href="#main"')
