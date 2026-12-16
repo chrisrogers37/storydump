@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { readWorkspaceSession, workspaceSelectionChannel } from "@/lib/workspace-context-client";
+import { createContext, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { readWorkspaceSession, watchWorkspaceSession } from "@/lib/workspace-context-client";
 import {
-  resolveWorkspaceContext, sameWorkspace, sameWorkspaceContext, workspaceRoleLabels,
+  resolveWorkspaceContext, sameWorkspace, sameWorkspaceContext, workspaceEditorKey, workspaceRoleLabels,
   type WorkspaceContext,
 } from "@/lib/workspace-context";
 import type { SessionUser } from "@/lib/session";
+import { PortalScope } from "@/components/ui/portal-scope";
 import { DashboardHeader } from "./header";
 
 type Status = "ready" | "checking" | "unavailable" | "changed" | "signed_out";
@@ -29,29 +30,35 @@ export function WorkspaceContextBoundary({ scope, children }: {
   const [pageMismatch, setPageMismatch] = useState(false);
   const check = useRef<() => void>(() => {});
 
+  // A server refresh can replace the props object during a check. Compare
+  // against the latest display facts without cancelling the in-flight read.
+  const currentScope = useEffectEvent(() => scope);
+
   useEffect(() => {
     let controller: AbortController | null = null;
     let ended = false;
     let changed = false;
     let recheck = false;
-    const channel = workspaceSelectionChannel();
 
     const validate = async (switchObserved = false) => {
       if (ended || changed) return;
       if (controller) {
-        recheck ||= switchObserved;
+        // Even without BroadcastChannel, the selection could have changed
+        // since this read started. Coalesce newer signals into one more read.
+        recheck = true;
         return;
       }
       if (!switchObserved && document.visibilityState === "hidden") return;
       controller = new AbortController();
       setStatus("checking");
+      const expected = currentScope();
       const request = controller;
       const timeout = window.setTimeout(() => request.abort(), 8000);
       const response = await readWorkspaceSession(request.signal);
       window.clearTimeout(timeout);
       controller = null;
       if (ended) return;
-      if (recheck) {
+      if (recheck || !sameWorkspaceContext(expected, currentScope())) {
         recheck = false;
         void validate(true);
         return;
@@ -69,7 +76,7 @@ export function WorkspaceContextBoundary({ scope, children }: {
       const app = resolveWorkspaceContext(response.data.user);
       if (app.kind === "unavailable") {
         setStatus("unavailable");
-      } else if (app.kind === "ready" && sameWorkspaceContext(app.context, scope)) {
+      } else if (app.kind === "ready" && sameWorkspaceContext(app.context, expected)) {
         setStatus("ready");
       } else {
         changed = true;
@@ -77,33 +84,24 @@ export function WorkspaceContextBoundary({ scope, children }: {
       }
     };
 
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") void validate();
-    };
-    const onRestore = (event: PageTransitionEvent) => {
-      if (event.persisted) void validate();
-    };
-    const onFocus = () => void validate();
-    const onSelection = () => void validate(true);
-    check.current = onFocus;
-    channel?.addEventListener("message", onSelection);
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("pageshow", onRestore);
-    document.addEventListener("visibilitychange", onVisibility);
+    check.current = () => void validate();
+    const watcher = watchWorkspaceSession((source) => void validate(source === "selection"));
     return () => {
       ended = true;
       controller?.abort();
       check.current = () => {};
-      channel?.close();
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("pageshow", onRestore);
-      document.removeEventListener("visibilitychange", onVisibility);
+      watcher.close();
     };
-  }, [scope]);
+  }, []);
 
   return (
     <ViewContext.Provider value={{ scope, status, pageMismatch, setPageMismatch, retry: () => check.current() }}>
-      {children}
+      <PortalScope.Provider value={{
+        held: status !== "ready" || pageMismatch,
+        label: `${scope.name} · ${workspaceRoleLabels[scope.role]}`,
+      }}>
+        {children}
+      </PortalScope.Provider>
     </ViewContext.Provider>
   );
 }
@@ -125,7 +123,7 @@ export function WorkspacePageScope({ scope, children }: {
   const samePlace = !!view && sameWorkspace(view.scope, scope);
   const canRefresh = view?.status === "ready" && mismatch && samePlace;
   const setPageMismatch = view?.setPageMismatch;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!setPageMismatch || !mismatch) return;
     setPageMismatch(true);
     return () => setPageMismatch(false);
@@ -142,7 +140,7 @@ export function WorkspacePageScope({ scope, children }: {
   if (!view || view.status === "signed_out") {
     return <WorkspaceContextNotice heading="Sign in again to open this workspace" href="/login" label="Sign in" />;
   }
-  if (mismatch || view.status === "changed") {
+  if (workspaceEditorKey(view.scope) !== workspaceEditorKey(scope) || view.status === "changed") {
     return (
       <WorkspaceContextNotice
         heading="Your workspace or role changed"
@@ -152,12 +150,13 @@ export function WorkspacePageScope({ scope, children }: {
       />
     );
   }
-  const held = view.status !== "ready";
+  // A name-only mismatch still hides the page until the shell catches up.
+  const held = mismatch || view.status !== "ready";
   return (
     <>
       {held && (
         <WorkspaceContextNotice
-          heading={view.status === "checking" ? "Checking workspace access…" : "Workspace access is temporarily unavailable"}
+          heading={view.status === "checking" || canRefresh ? "Checking workspace access…" : "Workspace access is temporarily unavailable"}
           href="/workspaces"
           label="Choose workspace"
           retry={view.status === "unavailable" ? view.retry : undefined}

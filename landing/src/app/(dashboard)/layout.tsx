@@ -1,4 +1,5 @@
 import { requireWorkspacePage } from "@/lib/page-guards";
+import { workspaceEditorKey } from "@/lib/workspace-context";
 import { Sidebar } from "@/components/dashboard/sidebar";
 import { ScopedDashboardHeader, WorkspaceContextBoundary } from "@/components/dashboard/workspace-context-boundary";
 import { noindexMetadata } from "@/lib/seo";
@@ -14,7 +15,6 @@ export default async function DashboardLayout({
   children: React.ReactNode;
 }) {
   const { session, context } = await requireWorkspacePage();
-  const scopeKey = JSON.stringify(context);
 
   // Layout and page segments can render in parallel. Scoped pages repeat
   // this request-cached check and report their own scope to the shell.
@@ -26,7 +26,7 @@ export default async function DashboardLayout({
   // (main-containing-block-contract.test.ts).
 
   return (
-    <WorkspaceContextBoundary key={scopeKey} scope={context}>
+    <WorkspaceContextBoundary key={workspaceEditorKey(context)} scope={context}>
       <div className="surface-app flex h-screen">
         <Sidebar />
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">

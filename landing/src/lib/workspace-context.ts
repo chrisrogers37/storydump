@@ -69,6 +69,11 @@ export function sameWorkspace(a: WorkspaceContext, b: WorkspaceContext): boolean
   return a.userId === b.userId && a.workspaceId === b.workspaceId;
 }
 
+/** A rename updates the display without resetting unrelated editor drafts. */
+export function workspaceEditorKey(context: WorkspaceContext): string {
+  return JSON.stringify([context.userId, context.workspaceId, context.role, context.state]);
+}
+
 export function sameWorkspaceContext(a: WorkspaceContext, b: WorkspaceContext): boolean {
-  return sameWorkspace(a, b) && a.role === b.role && a.state === b.state && a.name === b.name;
+  return workspaceEditorKey(a) === workspaceEditorKey(b) && a.name === b.name;
 }

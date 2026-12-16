@@ -7,16 +7,24 @@ export async function readWorkspaceSession(signal?: AbortSignal) {
 
 /** Let the existing selection door check access. Verify the new preference
  * and membership on a separate read before leaving the chooser. */
-export async function selectVerifiedWorkspace(workspaceId: string, userId: string): Promise<boolean> {
+export async function selectVerifiedWorkspace(
+  workspaceId: string,
+  userId: string,
+  attempt?: { signal: AbortSignal; onSelected: () => void },
+): Promise<boolean> {
   const before = await readWorkspaceSession();
-  if (!before.ok || !before.data.user || typeof before.data.user !== "object") return false;
+  if (attempt?.signal.aborted || !before.ok || !before.data.user || typeof before.data.user !== "object") return false;
   const actor = before.data.user as Record<string, unknown>;
   if (actor.userId !== userId || !verifiedMemberships(actor.workspaces)?.some((row) => row.id === workspaceId)) {
     return false;
   }
 
   const selected = await callBff(`/api/workspaces/${encodeURIComponent(workspaceId)}/select`, { ...postJson({}), signal: AbortSignal.timeout(8000) });
-  if (!selected.ok || selected.data.ok !== true) return false;
+  if (!selected.ok) return false;
+  // The browser already accepted the preference. Other tabs need a fresh
+  // read even if this tab cannot verify the response or the new session.
+  attempt?.onSelected();
+  if (attempt?.signal.aborted || selected.data.ok !== true) return false;
   const after = await readWorkspaceSession();
   if (!after.ok) return false;
   const scope = resolveWorkspaceContext(after.data.user);
@@ -24,10 +32,38 @@ export async function selectVerifiedWorkspace(workspaceId: string, userId: strin
 }
 
 /** A notification to re-read the session, with no workspace or actor data. */
-export function workspaceSelectionChannel(): BroadcastChannel | null {
+function workspaceSelectionChannel(): BroadcastChannel | null {
   try {
     return typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("storydump:workspace-selection");
   } catch {
     return null;
   }
+}
+
+/** A chooser and a dashboard must both observe a switch. Focus and history
+ * restoration also cover browsers without a working BroadcastChannel. */
+export function watchWorkspaceSession(onChange: (source: "focus" | "restore" | "selection") => void) {
+  const channel = workspaceSelectionChannel();
+  const focus = () => onChange("focus");
+  const visible = () => {
+    if (document.visibilityState === "visible") focus();
+  };
+  const restore = (event: PageTransitionEvent) => {
+    if (event.persisted) onChange("restore");
+  };
+  const selection = () => onChange("selection");
+
+  channel?.addEventListener("message", selection);
+  window.addEventListener("focus", focus);
+  window.addEventListener("pageshow", restore);
+  document.addEventListener("visibilitychange", visible);
+  return {
+    notify: () => channel?.postMessage("changed"),
+    close() {
+      channel?.close();
+      window.removeEventListener("focus", focus);
+      window.removeEventListener("pageshow", restore);
+      document.removeEventListener("visibilitychange", visible);
+    },
+  };
 }

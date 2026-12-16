@@ -1,9 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
-import { selectVerifiedWorkspace, workspaceSelectionChannel } from "@/lib/workspace-context-client";
+import { selectVerifiedWorkspace, watchWorkspaceSession } from "@/lib/workspace-context-client";
 import { workspaceRoleLabels, workspaceStateLabels } from "@/lib/workspace-context";
 import type { Workspace } from "@/lib/workspaces";
 
@@ -15,35 +15,53 @@ export function WorkspaceList({ workspaces, activeId, userId }: {
   const router = useRouter();
   const [selecting, setSelecting] = useState<string | null>(null);
   const [error, setError] = useState(false);
-  const inFlight = useRef(false);
+  const [refreshing, startRefresh] = useTransition();
+  const inFlight = useRef<AbortController | null>(null);
+  const watcher = useRef<ReturnType<typeof watchWorkspaceSession> | null>(null);
 
   useEffect(() => {
-    const restore = (event: PageTransitionEvent) => {
-      if (!event.persisted) return;
-      inFlight.current = false;
+    const subscription = watchWorkspaceSession((source) => {
+      if (source === "focus" && inFlight.current) return;
+      // Back or another tab can supersede a selection still being verified.
+      inFlight.current?.abort();
+      inFlight.current = null;
       setSelecting(null);
-      router.refresh();
+      startRefresh(() => {
+        setError(false);
+        router.refresh();
+      });
+    });
+    watcher.current = subscription;
+    return () => {
+      inFlight.current?.abort();
+      watcher.current = null;
+      subscription.close();
     };
-    window.addEventListener("pageshow", restore);
-    return () => window.removeEventListener("pageshow", restore);
   }, [router]);
 
   async function select(id: string) {
     if (inFlight.current) return;
-    inFlight.current = true;
+    const attempt = new AbortController();
+    inFlight.current = attempt;
     setSelecting(id);
     setError(false);
-    if (await selectVerifiedWorkspace(id, userId)) {
-      const channel = workspaceSelectionChannel();
-      channel?.postMessage("changed");
-      channel?.close();
+    const verified = await selectVerifiedWorkspace(id, userId, {
+      signal: attempt.signal,
+      onSelected() {
+        watcher.current?.notify();
+        // A POST already sent can finish after Back refreshed this list.
+        if (watcher.current && attempt.signal.aborted) router.refresh();
+      },
+    });
+    if (attempt.signal.aborted) return;
+    if (verified) {
       // The fresh dashboard reads its own membership. No old task follows.
       window.location.assign(new URL("/dashboard", window.location.origin));
       return;
     }
     setError(true);
     setSelecting(null);
-    inFlight.current = false;
+    inFlight.current = null;
   }
 
   const nameCounts = new Map<string, number>();
@@ -59,7 +77,7 @@ export function WorkspaceList({ workspaces, activeId, userId }: {
         {workspaces.map((workspace) => {
           const role = workspaceRoleLabels[workspace.role];
           const state = workspaceStateLabels[workspace.state];
-          const current = workspace.id === activeId;
+          const current = !selecting && !error && !refreshing && workspace.id === activeId;
           const duplicate = (nameCounts.get(normalized(workspace.name)) ?? 0) > 1;
           const labels = (
             <>
