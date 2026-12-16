@@ -82,8 +82,8 @@ class TestParitySubcommand:
 
         assert rc == 1
         output = capsys.readouterr().out
-        assert f"first floor tables: {table_count} < 44" in output
-        assert f"second floor tables: {table_count} < 44" in output
+        assert f"first floor tables: {table_count} < 46" in output
+        assert f"second floor tables: {table_count} < 46" in output
 
 
 class TestAnUnreadableUrlIsRefusedByItsName:

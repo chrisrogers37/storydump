@@ -218,7 +218,7 @@ async def enrollment_policy(
     try:
         async with require_engine(request).connect() as conn:
             snapshot = await enrollment.read(conn)
-    except (HTTPException, SQLAlchemyError):
+    except (HTTPException, SQLAlchemyError, OSError):
         return _enrollment_error(enrollment.HOLD)
     if snapshot is None:
         return _enrollment_error(enrollment.HOLD)
@@ -271,7 +271,7 @@ async def change_enrollment(
             result = await enrollment.change(
                 conn, actor=principal.user_id, role=role, fields=fields
             )
-    except (HTTPException, SQLAlchemyError):
+    except (HTTPException, SQLAlchemyError, OSError):
         return _enrollment_error(enrollment.HOLD)
     if "error" in result:
         return _enrollment_error(result["error"])

@@ -126,7 +126,14 @@ async def test_only_one_last_seat_commits_with_one_email_job(policy_world):
         admit(world, "last-two@example.test", issuer=True),
     )
     assert sorted(answers) == ["admitted", "enrollment_full"]
-    assert len(rows(world, "signup_admissions", "enrollment_wave = %s", "pilot")) == 1
+    spots = rows(
+        world,
+        "signup_admissions",
+        "email IN (%s, %s)",
+        "last-one@example.test",
+        "last-two@example.test",
+    )
+    assert [spot["enrollment_wave"] for spot in spots] == ["pilot"]
     assert (
         len(rows(world, "jobs", "payload->>'to' LIKE %s", "last-%@example.test")) == 1
     )
@@ -155,6 +162,52 @@ async def test_queue_failure_rolls_back_spot_and_capacity(policy_world, monkeypa
     assert not rows(world, "signup_admissions", "email = %s", "rollback@example.test")
     assert (await in_user_plane(world["ingress"], enrollment.read))["used"] == 0
     assert await admit(world, "rollback-retry@example.test", issuer=True) == "admitted"
+
+
+async def test_cutoff_after_queue_rolls_back_new_spot_but_keeps_resend(
+    policy_world, monkeypatch
+):
+    world = policy_world
+    prior = "cutoff-prior@example.test"
+    late = "cutoff-late@example.test"
+    assert await admit(world, prior) == "admitted"
+
+    async def future_cutoff(conn):
+        return await conn.scalar(
+            text("SELECT clock_timestamp() + interval '5 seconds'")
+        )
+
+    cutoff = await in_user_plane(world["ingress"], future_cutoff)
+    assert (await open_wave(world, limit=2, closes_at=cutoff.isoformat()))["used"] == 0
+    enqueue = signup_admissions.jobs.enqueue
+    queued = []
+
+    async def slow_queue(conn, **kwargs):
+        job = await enqueue(conn, **kwargs)
+        if kwargs["payload"]["to"] == late:
+            queued.append(job)
+            policy = await enrollment.read(conn)
+            assert (policy["used"], policy["admission_state"]) == (1, "open")
+            await conn.execute(
+                text(
+                    "SELECT pg_sleep(GREATEST(EXTRACT(EPOCH FROM"
+                    " (CAST(:cutoff AS timestamptz) - clock_timestamp())), 0) + 0.02)"
+                ),
+                {"cutoff": cutoff},
+            )
+        return job
+
+    monkeypatch.setattr(signup_admissions.jobs, "enqueue", slow_queue)
+    assert await admit(world, late, issuer=True) == "enrollment_full"
+    assert len(queued) == 1 and queued[0] is not None, (
+        "the queue ran before the cutoff check"
+    )
+    assert rows(world, "signup_admissions", "email = %s", late) == []
+    assert rows(world, "jobs", "payload->>'to' = %s", late) == []
+    policy = await in_user_plane(world["ingress"], enrollment.read)
+    assert policy["used"] == 0 and policy["cutoff_reached"]
+    assert await admit(world, prior, issuer=True, resend=True) == "resent"
+    assert len(rows(world, "jobs", "payload->>'to' = %s", prior)) == 1
 
 
 async def test_in_flight_admission_precedes_pause_on_the_same_lock(policy_world):

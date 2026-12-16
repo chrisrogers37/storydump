@@ -446,3 +446,35 @@ class TestEnrollmentPolicy:
             "available": False,
             "waitlist_available": True,
         }
+
+    @pytest.mark.parametrize("failure", [OSError, TimeoutError])
+    def test_connection_failure_holds_enrollment_without_caching(
+        self, client, engine, as_principal, request_fields, failure, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "OPS_USER_IDS", PRINCIPAL.user_id)
+        monkeypatch.setattr(settings, "ENROLLMENT_OWNER_USER_ID", PRINCIPAL.user_id)
+        as_principal(PERSON_TOKEN)
+
+        def unavailable():
+            raise failure("synthetic connection failure")
+
+        monkeypatch.setattr(engine, "connect", unavailable)
+        monkeypatch.setattr(engine, "begin", unavailable)
+        public = client.get("/public/enrollment")
+        assert public.status_code == 503
+        assert public.headers["cache-control"] == "no-store"
+        assert public.json() == {
+            "mode": "unavailable",
+            "revision": None,
+            "available": False,
+            "waitlist_available": True,
+        }
+
+        for response in (
+            client.get(self.path),
+            client.post(self.path, json=request_fields),
+        ):
+            assert response.status_code == 503
+            assert response.headers["cache-control"] == "no-store"
+            assert response.json()["reason"] == "enrollment_unavailable"
+            assert "synthetic connection failure" not in response.text

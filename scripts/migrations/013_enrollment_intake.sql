@@ -50,6 +50,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
     'limit', p_policy.seat_limit, 'used', p_policy.used,
     'remaining', p_policy.seat_limit - p_policy.used, 'closes_at', p_policy.closes_at,
     'effective_at', p_policy.effective_at, 'reason', p_policy.reason,
+    'cutoff_reached', COALESCE(p_policy.closes_at <= p_now, false),
     'can_resume', p_policy.wave IS NOT NULL AND p_policy.used < p_policy.seat_limit
       AND (p_policy.closes_at IS NULL OR p_policy.closes_at > p_now),
     'admission_state', CASE

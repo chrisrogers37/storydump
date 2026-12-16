@@ -42,7 +42,9 @@ def with_actions(snapshot: dict, role: str | None, *, may_write: bool = True) ->
         actions.append("open")
         if snapshot["can_resume"]:
             actions.append("resume")
-    return {k: v for k, v in snapshot.items() if k != "can_resume"} | {
+    return {
+        k: v for k, v in snapshot.items() if k not in {"can_resume", "cutoff_reached"}
+    } | {
         "actions": actions,
         "can_admit": may_write
         and snapshot["admission_state"] == "open"

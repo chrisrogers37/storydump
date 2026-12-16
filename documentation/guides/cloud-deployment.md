@@ -239,7 +239,7 @@ reads. Variables are per service on Railway.
 
 ### Enrollment policy
 
-Migration 013 starts intake in compatibility mode, with existing operator
+The enrollment intake migration starts intake in compatibility mode, with existing operator
 admissions. Keep both enrollment designations empty until the API and web
 have been deployed together and older API processes have drained. The owner
 waitlist page shows the effective mode and revision. The public enrollment
@@ -256,9 +256,10 @@ issues fresh admissions during compatibility mode.
 A pause takes effect when the database change commits. Reconcile admissions
 committed before that point, including email jobs still in the queue. Valid
 links, existing invitations and sign-ins, and explicit resends of unused
-admissions stay available under their existing rules. If rolling back the
-web or API after a cutover, retain migration 013 and confirm the database
-gate is paused. If the pause cannot be confirmed, stop issuing and escalate.
+admissions stay available under their existing rules. If rolling back after
+a cutover, retain the enrollment schema and keep API and web versions that
+understand the enrollment refusal outcomes. Confirm the database gate is
+paused. If the pause cannot be confirmed, stop issuing and escalate.
 
 ### The worker
 
