@@ -516,10 +516,18 @@ const settingsMix = parseSourceMix({
   })),
 })!;
 
-function mountSettings(receipt = false, accounts: Destination[] = [], persistGeneral = false, includeMix = false) {
+function mountSettings(
+  receipt = false,
+  accounts: Destination[] = [],
+  { persistGeneral = false, includeMix = false, isOwner = false }: {
+    persistGeneral?: boolean;
+    includeMix?: boolean;
+    isOwner?: boolean;
+  } = {},
+) {
   const general = (
     <GeneralTab settings={settings} workspaceId={WS} workspaceName="Example studio"
-      workspaceState="active" restorableUntil={null} isOwner={false} isAdmin
+      workspaceState="active" restorableUntil={null} isOwner={isOwner} isAdmin accounts={accounts}
       categoryMix={includeMix ? <SourceMixCard workspaceId={WS} data={settingsMix} editable /> : undefined} />
   );
   const editor = (
@@ -568,8 +576,8 @@ it.each(["consent", "receipt"])("opens General from %s without discarding the sc
     await press("Check schedule");
   }
   expect(scheduleField()?.value).toBe("4");
-  expect(host.textContent).toContain("Saved schedule times are 9:00 AM (UTC).");
-  expect(host.textContent).toContain("Unsaved draft times are 9:00 AM, 11:15 AM, 1:30 PM, 3:45 PM (UTC).");
+  expect(host.textContent).toContain("Saved workspace check times are 9:00 AM (UTC).");
+  expect(host.textContent).toContain("Unsaved draft check times are 9:00 AM, 11:15 AM, 1:30 PM, 3:45 PM (UTC).");
   expect(host.textContent).not.toContain("Posts go out at");
   await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Posting schedule"));
   expect(scrollIntoView.mock.contexts).toContain(document.activeElement);
@@ -579,7 +587,7 @@ it.each(["consent", "receipt"])("opens General from %s without discarding the sc
 
 
 it("reveals and focuses the mounted General draft from a receipt on Accounts", async () => {
-  mountSettings(true, [], true);
+  mountSettings(true, [], { persistGeneral: true });
   editSchedule("4");
   const input = scheduleField()!;
   await switchTab("Accounts");
@@ -593,6 +601,32 @@ it("reveals and focuses the mounted General draft from a receipt on Accounts", a
   expect(methods()).toEqual([]);
 });
 
+it.each(["before consent", "after return"] as const)("shows the owner’s schedule tip %s without filling or saving anything", async (visit) => {
+  const receipt = visit === "after return";
+  const account: Destination = { ...named, state: "active", credential_status: "active",
+    tz: "America/Los_Angeles", posts_per_day: 2, posting_hours_start: null, posting_hours_end: 2 };
+  mountSettings(receipt, receipt ? [account] : [], { persistGeneral: true, isOwner: true });
+  await switchTab("Accounts");
+  if (receipt) {
+    await press("Check schedule");
+    expect(host.textContent).toContain("account schedule with overrides · 2 checks per day · 9:00 AM–2:00 AM next day · America/Los_Angeles");
+  } else {
+    fetchMock.mockResolvedValueOnce(preview());
+    await press("Connect Instagram");
+    await act(async () => dialog()?.querySelector<HTMLAnchorElement>("a")?.click());
+    expect(host.textContent).not.toMatch(/account schedule|first slot/i);
+  }
+  const tip = [...host.querySelectorAll("details")].find((node) => node.querySelector("summary")?.textContent === "Starting out?")!;
+  const before = scheduleField()?.value;
+  await act(async () => tip.querySelector("summary")?.click());
+  expect(tip.open).toBe(true);
+  expect(tip.textContent).toContain("Try one daily check at 10 AM in your time zone");
+  expect(before).toBe("1");
+  expect(scheduleField()?.value).toBe(before);
+  expect(methods()).toEqual(receipt ? [] : ["GET"]);
+  expect(assign).not.toHaveBeenCalled();
+});
+
 it("focuses the schedule from a receipt when General is already selected, even if a draft is incomplete", async () => {
   mountSettings(true);
   editSchedule("");
@@ -600,7 +634,7 @@ it("focuses the schedule from a receipt when General is already selected, even i
   await press("Check schedule");
 
   expect(scheduleField()?.value).toBe("");
-  expect(host.textContent).toContain("Saved schedule times are 9:00 AM (UTC).");
+  expect(host.textContent).toContain("Saved workspace check times are 9:00 AM (UTC).");
   expect(host.textContent).not.toContain("Unsaved draft times");
   await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Posting schedule"));
   expect(scrollIntoView.mock.contexts).toContain(document.activeElement);
@@ -676,7 +710,7 @@ async function editMix() {
 }
 
 it("leaves a modified native link to the browser while a mix draft is open", async () => {
-  mountSettings(false, [], true, true);
+  mountSettings(false, [], { persistGeneral: true, includeMix: true });
   await editMix();
   const link = document.createElement("a");
   link.href = "/dashboard/queue";
@@ -695,7 +729,7 @@ it.each([false, true])("guards Instagram Continue with shiftKey %s and keeps Ret
   fetchMock.mockResolvedValueOnce(response({ error: "target_router_unreachable" }, 503))
     .mockResolvedValueOnce(preview()).mockResolvedValueOnce(preview())
     .mockResolvedValueOnce(response({ authorizationUrl: RETURN_URL }));
-  mountSettings(false, [], true, true);
+  mountSettings(false, [], { persistGeneral: true, includeMix: true });
   await editMix();
   await switchTab("Accounts");
   await press("Keep and switch tab");
@@ -721,9 +755,11 @@ it.each([false, true])("guards Instagram Continue with shiftKey %s and keeps Ret
   expect(mixField()).toBeUndefined();
 });
 
-it("keeps both drafts when the consent's Check schedule changes the tab in place", async () => {
+it("keeps both drafts and the saved account override when Check schedule returns to General", async () => {
   fetchMock.mockResolvedValueOnce(preview());
-  mountSettings(false, [], true, true);
+  const account: Destination = { ...named, state: "active", credential_status: "active",
+    tz: "America/Los_Angeles", posts_per_day: 2, posting_hours_start: null, posting_hours_end: 2 };
+  mountSettings(false, [account], { persistGeneral: true, includeMix: true });
   editSchedule("4");
   await editMix();
   await switchTab("Accounts");
@@ -732,6 +768,9 @@ it("keeps both drafts when the consent's Check schedule changes the tab in place
   await act(async () => dialog()?.querySelector<HTMLAnchorElement>("a")?.click());
   expect(scheduleField()?.value).toBe("4");
   expect(mixField()?.value).toBe("60.");
+  expect(host.textContent).toContain("Saved workspace check times are 9:00 AM (UTC).");
+  expect(host.textContent).toContain("Unsaved draft check times are 9:00 AM, 11:15 AM, 1:30 PM, 3:45 PM (UTC).");
+  expect(host.textContent).toContain("account schedule with overrides · 2 checks per day · 9:00 AM–2:00 AM next day · America/Los_Angeles");
   await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Posting schedule"));
   expect(document.body.textContent).not.toContain("Leave the posting mix?");
   expect(methods()).toEqual(["GET"]);
@@ -739,7 +778,7 @@ it("keeps both drafts when the consent's Check schedule changes the tab in place
 });
 
 it("holds the receipt's programmatic document navigation until Discard", async () => {
-  mountSettings(true, [], true, true);
+  mountSettings(true, [], { persistGeneral: true, includeMix: true });
   await editMix();
   await press("See current status");
   expect(assign).not.toHaveBeenCalled();

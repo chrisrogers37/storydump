@@ -6,10 +6,8 @@
  * `instagram_username` and `is_active` — reading field names the response
  * does not carry renders a bare `@` for every row (#1048).
  *
- * A NARROWING, not the whole projection: `workspaces.list_accounts` also returns
- * `posts_per_day`, `posting_hours_start/end` and `created_at`. They are omitted
- * because nothing renders them yet, not because the API stopped sending them —
- * add the field here when a screen needs it.
+ * Schedule overrides inherit one field at a time when explicitly null.
+ * An omitted override does not establish what the account inherits.
  */
 export interface Destination {
   id: string;
@@ -29,6 +27,9 @@ export interface Destination {
    * `schedule_item` does (`COALESCE(a.tz, w.tz)`); the Schedule dialog names it.
    */
   tz: string | null;
+  posts_per_day?: number | null;
+  posting_hours_start?: number | null;
+  posting_hours_end?: number | null;
 }
 
 /** A Telegram chat this workspace's cards go to (`GET /workspaces/{ws}/bindings`). */

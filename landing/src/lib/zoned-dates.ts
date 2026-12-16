@@ -101,3 +101,34 @@ export function formatCalendarDate(
 ): string {
   return formatter("UTC", options).format.format(new Date(`${localDate}T00:00:00Z`));
 }
+
+/** The date a check is announced with, shared so a device's translation reads like the workspace's. */
+export const CHECK_DATE_OPTIONS = {
+  weekday: "long", month: "short", day: "numeric", year: "numeric",
+} as const satisfies Intl.DateTimeFormatOptions;
+
+/** A named clock the runtime can format. Unreadable values stay unknown. */
+export function knownTimeZone(value: unknown): string | null {
+  return typeof value === "string" && /^[A-Za-z]/.test(value) &&
+    !formatter(value, DAY_PARTS).fellBack ? value : null;
+}
+
+/** A server timestamp must name an instant, including on a clock-change day. */
+export function scheduleInstant(value: unknown): Date | null {
+  if (typeof value !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return null;
+  const day = value.slice(0, 10);
+  const calendarDay = new Date(day + "T00:00:00Z");
+  if (!Number.isFinite(calendarDay.getTime()) || calendarDay.toISOString().slice(0, 10) !== day) return null;
+  const at = instant(value);
+  return Number.isFinite(at.getTime()) ? at : null;
+}
+
+/** Include the offset so both occurrences of a repeated local hour are distinct. */
+export function formatScheduleTime(at: Date, zone: string, dateOptions: Intl.DateTimeFormatOptions): string {
+  const date = formatInZone(at, zone, dateOptions);
+  const time = formatInZone(at, zone, { hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+  const offset = formatter(zone, { timeZoneName: "longOffset" }).format.formatToParts(at)
+    .find((part) => part.type === "timeZoneName")?.value.replace("GMT", "UTC");
+  return `${date} at ${time}${offset && offset !== "UTC" ? ` (${offset})` : ""}`;
+}

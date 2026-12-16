@@ -39,6 +39,7 @@ export function PastPostsThumbnail({
   layout,
   retry = true,
   fallback,
+  onUnavailableChange,
 }: {
   workspaceId: string;
   src: string;
@@ -48,6 +49,7 @@ export function PastPostsThumbnail({
   retry?: boolean;
   /** What a `tile` without Retry shows when the picture fails: the glyph. */
   fallback?: ReactNode;
+  onUnavailableChange?: (unavailable: boolean) => void;
 }) {
   const [phase, setPhase] = useState<PreviewPhase>("idle");
   const tile = useRef<PreviewLoader | null>(null);
@@ -64,6 +66,10 @@ export function PastPostsThumbnail({
       tile.current = null;
     };
   }, [workspaceId, layout]);
+
+  useEffect(() => {
+    onUnavailableChange?.(phase === "failed");
+  }, [onUnavailableChange, phase]);
 
   return (
     <PastPostsThumbnailView

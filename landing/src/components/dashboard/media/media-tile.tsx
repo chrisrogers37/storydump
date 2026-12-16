@@ -25,6 +25,7 @@ export function mediaTile({
   glyph: glyphSize,
   badge = true,
   pastPostsPreview = true,
+  onUnavailableChange,
 }: {
   media: ThumbnailMedia;
   workspaceId: string | null | undefined;
@@ -40,6 +41,7 @@ export function mediaTile({
    * draws the glyph, and asks for nothing.
    */
   pastPostsPreview?: boolean;
+  onUnavailableChange?: (unavailable: boolean) => void;
 }): ReactElement {
   const video = media.media_kind === "video";
   const Glyph = video ? Video : ImageIcon;
@@ -60,6 +62,7 @@ export function mediaTile({
           alt={media.file_name}
           video={badge && video}
           fallback={glyph}
+          onUnavailableChange={onUnavailableChange}
           pastPosts={pastPosts && workspaceId ? { workspaceId, layout: "tile" } : undefined}
         />
       ) : (

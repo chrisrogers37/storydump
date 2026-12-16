@@ -275,6 +275,7 @@ export default async function SettingsPage({
               <a href="#approvals" className="text-sm font-medium underline underline-offset-4">Jump to Approvals</a>
               <GeneralTab
                 settings={settings}
+                accounts={ready ? accounts ?? [] : []}
                 workspaceId={workspaceId}
                 workspaceName={workspaceName}
                 workspaceState={config?.state ?? context.state}

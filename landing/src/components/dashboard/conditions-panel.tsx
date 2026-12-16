@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { DeviceCheckTime } from "./device-check-time";
 import { AlertTriangle, CheckCircle2, Circle, CircleDashed } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -54,6 +55,7 @@ export function ConditionsPanel({
             <h2 className="font-medium">{nextCheck.title}</h2>
             <div className="space-y-1 text-sm text-muted-foreground">
               {nextCheck.details.map((detail) => <p key={detail}>{detail}</p>)}
+              {nextCheck.checkClock && <DeviceCheckTime {...nextCheck.checkClock} />}
             </div>
           </WorkspaceReadActions>
         </CardContent>

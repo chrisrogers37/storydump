@@ -1,0 +1,227 @@
+// @vitest-environment jsdom
+
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { actionsFor, type Intent } from "@/lib/intents";
+import type { WorkspaceContext } from "@/lib/workspace-context";
+import { DeviceCheckTime } from "@/components/dashboard/device-check-time";
+import QueuePage from "@/app/(dashboard)/dashboard/queue/page";
+import { QueueView } from "./queue-view";
+
+const { refresh, requirePage, read } = vi.hoisted(() => ({
+  refresh: vi.fn(), requirePage: vi.fn(), read: vi.fn(),
+}));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
+vi.mock("@/lib/page-guards", () => ({ requireWorkspacePage: requirePage }));
+vi.mock("@/lib/workspaces", () => ({ workspaceFetch: read }));
+
+const WORKSPACE = "ws-example";
+const story: Intent = {
+  id: "story-example", state: "awaiting_approval", ig_account_id: "ig-example",
+  media_item_id: "older-photo", schedule_slot_at: "2027-11-07T06:30:00Z",
+  approval_mode: "manual", approval_rule: null, published_via: null, publish_step: null,
+  cancel_requested: false, ig_permalink: null, entered_state_at: "2027-11-07T06:31:00Z",
+  created_at: "2027-11-07T06:30:00Z", origin: "cadence", scheduled_by_user_id: null,
+  scheduled_by: null, tz: "America/New_York", miss_reason: null, repeat: null,
+  file_name: "Instagram post", media_kind: "image", has_thumbnail: true, thumbnail_version: "generation.2",
+  provenance: {
+    provider: "instagram_past_posts", origin_handle: "example_creator", original_at: "2020-10-01T12:00:00Z",
+  },
+  caption: null, category: null, link_url: null, account_handle: "example_creator", account_display_name: null,
+};
+let host: HTMLDivElement;
+let root: Root;
+const send = vi.fn();
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  refresh.mockReset();
+  send.mockReset();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function render(row: Intent, api: boolean | null = false, dryRun: boolean | null = false, tz: string | null = "UTC") {
+  act(() => root.render(
+    <QueueView intents={[row]} workspaceId={WORKSPACE} tz={tz} truncatedAt={null} pending={null}
+      actionsOf={(intent) => actionsFor(intent, api === true)}
+      reviewSettings={{ apiPublishingEnabled: api, dryRun }}
+      noteFor={() => null} onAction={send} />,
+  ));
+}
+
+const buttonNames = () => [...host.querySelectorAll("button")].map((button) => button.textContent);
+
+it("lets long planner names, repeat details and approval bylines wrap inside the Queue row", () => {
+  const name = "Planner".repeat(12);
+  render({
+    ...story, state: "approved", approval_rule: "auto", origin: "planned", scheduled_by: name,
+    repeat: { unit: "day", every: 1, days: null, at: "01:30" },
+  });
+  const details = [...host.querySelectorAll('[data-slot="badge"][data-variant="outline"]')];
+  expect(details.map((badge) => badge.textContent)).toEqual([
+    `Planned by ${name} · Repeats every day at 1:30 AM (America/New_York)`,
+    "Approved by Approve everything",
+  ]);
+  for (const badge of details) {
+    expect([...badge.classList]).toEqual(expect.arrayContaining(["max-w-full", "whitespace-normal", "wrap-anywhere"]));
+    expect(badge.classList.contains("whitespace-nowrap")).toBe(false);
+  }
+});
+
+it("keeps the real manual review and source visible with a missing version, without offering a pretend Retry", () => {
+  render({ ...story, has_thumbnail: false, thumbnail_version: null });
+
+  expect(host.textContent).toContain("Review this Story");
+  expect(host.textContent).toContain("From @example_creator · Instagram, posted Oct 1, 2020");
+  expect(host.textContent).toContain("Preview unavailable. Find the original in Instagram before posting, or come back to this Story.");
+  expect(host.textContent).toContain("Post it in Instagram, then choose Posted myself.");
+  expect(host.textContent).toContain("Reject excludes the item from rotation across this workspace.");
+  expect(host.querySelector("img")).toBeNull();
+  expect(host.querySelector('button[aria-label="Retry Instagram preview"]')).toBeNull();
+  expect(buttonNames()).toEqual(["Posted myself", "Skip", "Reject"]);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("keeps actual levers and exposes the existing Retry only after a retryable preview fails", () => {
+  render(story, true, false);
+  const image = host.querySelector("img")!;
+  expect(image.getAttribute("src")).toContain("/thumbnail?v=generation.2");
+  expect(host.textContent).not.toContain("Find the original");
+  act(() => { image.dispatchEvent(new Event("error")); });
+  expect(host.textContent).toContain("Find the original in Instagram before posting");
+  const retry = host.querySelector<HTMLButtonElement>('button[aria-label="Retry Instagram preview"]')!;
+  expect(retry).not.toBeNull();
+  expect(buttonNames()).toContain("Approve");
+  act(() => retry.click());
+  expect(host.querySelector("img")).not.toBeNull();
+  expect(host.textContent).not.toContain("Find the original");
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each([
+  [true, false, "With the current settings, Approve would queue this Story for Instagram."],
+  [true, true, "With the current settings, Approve would simulate publishing."],
+  [true, null, "Check publishing settings."],
+  [null, null, "Check publishing settings."],
+] as const)("describes only the current offered approvals (API %s, dry run %s)", (api, dryRun, copy) => {
+  render(story, api, dryRun);
+  expect(host.textContent).toContain(copy);
+  expect(buttonNames().includes("Approve")).toBe(api === true);
+});
+
+async function drawQueue(intents: Intent[], dryRun: boolean, scope: Partial<WorkspaceContext> = {}) {
+  const context = { workspaceId: WORKSPACE, userId: "person", role: "admin", name: "Example", state: "active", ...scope };
+  requirePage.mockResolvedValue({ context, workspaceId: context.workspaceId });
+  read.mockImplementation(async (path: string) => ({ ok: true, data: path === ""
+    ? { id: context.workspaceId, tz: "UTC", dry_run_mode: dryRun, api_publishing_enabled: true }
+    : { intents, limit: 200 } }));
+  const page = await QueuePage({ searchParams: Promise.resolve({}) });
+  await act(async () => root.render(page.props.children));
+}
+
+const pendingStory = { ...story, has_thumbnail: false };
+async function approve(reply: unknown) {
+  const command = vi.fn(async () => Response.json(reply));
+  vi.stubGlobal("fetch", command);
+  const button = [...host.querySelectorAll("button")].find((button) => button.textContent === "Approve")!;
+  await act(async () => button.click());
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(command).toHaveBeenCalledExactlyOnceWith(
+    `/api/workspaces/${WORKSPACE}/commands/approve`,
+    expect.objectContaining({ method: "POST", body: JSON.stringify({ intent_id: story.id }) }),
+  );
+}
+
+it.each([
+  { before: true, warning: "If dry run is off at approval, Storydump can publish to Instagram.",
+    confirmation: "This Story was queued for Instagram publishing.", otherScope: { userId: "other-person" } },
+  { before: false, warning: "If dry run is on at approval, Storydump only simulates publishing.",
+    confirmation: "This Story was queued for simulation only.", otherScope: { workspaceId: "other-workspace" } },
+])("shows the returned approval mode after a change from dry run $before, scoped to this person and workspace",
+  async ({ before, warning, confirmation, otherScope }) => {
+    const other = { ...pendingStory, id: "other", media_item_id: "different-item", state: "approved" as const };
+    await drawQueue([pendingStory, other], before);
+    const otherRow = host.querySelectorAll("li")[1];
+    expect(host.textContent).toContain(warning);
+    await approve({ outcome: "enqueued", job: "publish_pipeline", state: "approved", intent_id: story.id,
+      paused: false, dry_run: !before });
+    const statuses = [...host.querySelectorAll("li [role=status]")].map((node) => node.textContent);
+    expect(statuses).toContainEqual(expect.stringContaining(confirmation));
+    await drawQueue([other], before);
+    expect(host.querySelector("li")).toBe(otherRow);
+    expect(host.querySelector("li")?.textContent).not.toContain(confirmation);
+    expect(host.querySelector("[role=status]")?.textContent).toContain(confirmation);
+    await drawQueue([], before);
+    expect(host.textContent).toContain("Nothing to review is visible here");
+    expect(host.querySelector("[role=status]")?.textContent).toContain(confirmation);
+    expect(host.querySelector("[role=status]")?.textContent).toContain("Instagram post");
+    expect(fetch).toHaveBeenCalledOnce();
+    await drawQueue([], before, otherScope);
+    expect(host.textContent).not.toContain(confirmation);
+    expect(host.textContent).not.toContain("Instagram post");
+  });
+
+it("does not claim an approval when another decision already settled the Story", async () => {
+  await drawQueue([pendingStory], true);
+  await approve({ outcome: "answered", intent_id: story.id, state: "skipped", outcome_text: "private reply" });
+  await drawQueue([], true);
+  expect(host.querySelector("[role=status]")?.textContent).toContain("This Story had already changed.");
+  expect(host.textContent).not.toMatch(/private reply|Approval recorded|queued for|simulation/);
+});
+
+it("guides a link-bearing item to manual posting even if API approvals simulate", () => {
+  render({ ...story, link_url: "https://example.com/fixture" }, true, true);
+  expect(host.textContent).toContain("Post it in Instagram, then choose Posted myself.");
+  expect(host.textContent).not.toContain("simulate publishing");
+  expect(buttonNames()).not.toContain("Approve");
+});
+
+it.each([
+  { state: "approved", approval_rule: "auto" },
+  { state: "prompt_pending" },
+  { state: "publishing" },
+  { state: "review_required", publish_step: "publish_called" },
+  { state: "awaiting_approval", cancel_requested: true },
+  { state: "scheduled", origin: "planned" },
+] as const)("keeps existing and non-actionable activity neutral %j", (patch) => {
+  render({ ...story, ...patch }, true, true);
+  expect(host.textContent).not.toMatch(/Review this Story|Approve asks|Post it in Instagram/);
+  if (patch.state === "approved") {
+    expect(host.textContent).toContain("Approved by Approve everything");
+    expect(host.textContent).not.toContain("dry run");
+  }
+  if (patch.state === "review_required") expect(host.textContent).toContain("needs attention");
+});
+
+it("renders both known clocks and offsets across the repeated hour", () => {
+  render(story, false, false, "America/Los_Angeles");
+  expect(host.textContent).toContain("Sat, Nov 6, 2027 at 11:30 PM PDT (UTC-07:00) · workspace time");
+  expect(host.textContent).toContain("Sun, Nov 7, 2027 at 1:30 AM EST (UTC-05:00) · account time");
+  render({ ...story, schedule_slot_at: "2027-11-07T05:30:00Z" }, false, false, "America/Los_Angeles");
+  expect(host.textContent).toContain("Sun, Nov 7, 2027 at 1:30 AM EDT (UTC-04:00) · account time");
+  render({ ...story, tz: "Unknown/Zone" }, false, false, null);
+  expect(host.textContent).toContain("Slot time unavailable");
+  expect(host.textContent).not.toContain("posted Oct 1");
+  expect(buttonNames()).toContain("Posted myself");
+});
+
+it("adds the device date separately when the browser knows a different zone", () => {
+  const actual = Intl.DateTimeFormat.prototype.resolvedOptions;
+  vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (this: Intl.DateTimeFormat) {
+    return { ...actual.call(this), timeZone: "America/Los_Angeles" };
+  });
+  act(() => root.render(<DeviceCheckTime instant="2027-11-07T06:30:00Z" zone="America/New_York" />));
+  expect(host.textContent).toContain("On this device (America/Los_Angeles), Saturday, Nov 6, 2027 at 11:30 PM PDT (UTC-07:00).");
+  act(() => root.render(<DeviceCheckTime instant="2027-11-07T06:30:00Z" zone="America/Los_Angeles" />));
+  expect(host.textContent).toBe("");
+});
