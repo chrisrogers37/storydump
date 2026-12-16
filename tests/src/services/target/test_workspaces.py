@@ -8,6 +8,9 @@ means the deployment's default.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
 import pytest
 
 from src.services.target import workspaces
@@ -155,3 +158,30 @@ class TestPastPostsSlideRead:
         assert "ma.media_item_id = m.id" in joins
         assert "mi.parent_media_id = ma.parent_media_id" in joins
         assert "mi.media_item_id" not in joins
+
+
+class TestLibraryCursor:
+    def test_microseconds_and_native_uuid_survive_round_trip(self):
+        item = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+        now = datetime(2026, 4, 1, 0, 0, 1, 999999, tzinfo=UTC)
+        at = now - timedelta(microseconds=1)
+        opaque = workspaces._library_cursor("scope", now, (at, item))
+        assert workspaces._read_library_cursor(opaque, scope="scope", now=now) == (
+            now,
+            (at, item),
+        )
+
+    def test_cutoff_boundaries_and_changed_scope_are_rejected(self):
+        now = datetime(2026, 4, 1, tzinfo=UTC)
+        future = now + timedelta(microseconds=1)
+        item = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+        for opaque in (
+            workspaces._library_cursor("old scope", now),
+            workspaces._library_cursor("scope", future),
+            workspaces._library_cursor("scope", now, (future, item)),
+            "!",
+            "a" * (workspaces.LIBRARY_CURSOR_MAX + 1),
+            workspaces._library_cursor("scope", now) + "=",
+        ):
+            with pytest.raises(workspaces.InvalidLibraryCursor):
+                workspaces._read_library_cursor(opaque, scope="scope", now=now)
