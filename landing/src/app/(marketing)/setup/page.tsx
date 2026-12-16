@@ -10,15 +10,14 @@ import { buttonVariants } from "@/components/ui/button"
 export const metadata: Metadata = pageMetadata({
   title: "Getting Started",
   description:
-    "What to have ready for Storydump: a Google account, an Instagram Business or Creator account and a Drive folder of media. Telegram is optional.",
+    "Connect a supported professional Instagram account, choose a source, and review Stories in the web Queue. Google Drive and Telegram are optional.",
   path: "/setup",
 })
 
 const prerequisites = [
-  { label: "A Google account, to sign in and connect Google Drive" },
-  { label: "An Instagram Business or Creator account" },
-  { label: "A Google Drive folder of photos and videos" },
-  { label: "Optional: a Telegram group for your team, to approve Stories from your phone" },
+  { label: "A Google account to sign in" },
+  { label: "Access through the waitlist or a workspace invitation" },
+  { label: "For workspace setup, a supported professional Instagram account (Business or Creator)" },
 ]
 
 export default function SetupOverview() {
@@ -28,9 +27,8 @@ export default function SetupOverview() {
         Getting Started with Storydump
       </h1>
       <p className="mt-4 text-lg text-muted-foreground">
-        Everything happens on the web. Get these ready, connect them in
-        Settings, and Storydump starts bringing you Stories inside your
-        posting window.
+        Connect Instagram, choose where your Stories come from, and review them
+        in the web Queue. Google Drive and Telegram are optional.
       </p>
 
       <div className="mt-8">
@@ -43,44 +41,65 @@ export default function SetupOverview() {
       <div className="mt-10">
         <h2 className="text-xl font-semibold">Setup, step by step</h2>
         <p className="mt-2 text-muted-foreground">
-          Sign in with Google, name your workspace, then open{" "}
-          <UiTerm>Settings</UiTerm>:
+          Join the <Link href="/#waitlist" className="underline underline-offset-4">waitlist</Link>{" "}
+          if you need access. If you have an invitation or a link to claim your spot,
+          open it, sign in with Google, and verify your email if asked.
+        </p>
+        <p className="mt-2 text-muted-foreground">
+          If you joined as a member, choose the workspace you joined and go
+          straight to <UiTerm>Queue</UiTerm> to review any waiting Stories. Ask a
+          workspace owner or admin to connect Instagram or change the posting
+          schedule.
+        </p>
+        <p className="mt-2 text-muted-foreground">
+          If you&apos;re setting up a workspace, choose it or create a new one,
+          then follow these steps.
         </p>
         <div className="mt-6 space-y-8">
           <StepCard number={1} title="Connect Instagram">
             <p>
-              In <UiTerm>Accounts</UiTerm>, tap <UiTerm>Connect Instagram</UiTerm>{" "}
-              and log in to the account your Stories go to. It has to be a
-              Business or Creator account.{" "}
+              In <UiTerm>Settings &rarr; Accounts</UiTerm>, choose{" "}
+              <UiTerm>Connect Instagram</UiTerm>. If Storydump offers{" "}
+              <UiTerm>Use my past posts as a content source</UiTerm>, it starts
+              On for a new connection. Choose whether to reuse eligible media
+              from your own past feed posts, then select{" "}
+              <UiTerm>Continue to Instagram</UiTerm>. On Instagram&apos;s screen,
+              review the account access and content publishing permissions.{" "}
               <Link href="/setup/instagram" className="underline underline-offset-4 hover:text-foreground">
-                How to switch
+                Instagram account guide
               </Link>
             </p>
           </StepCard>
-          <StepCard number={2} title="Connect Google Drive and pick folders">
+          <StepCard number={2} title="Check your sources and schedule">
             <p>
-              In <UiTerm>Integrations</UiTerm>, tap{" "}
-              <UiTerm>Connect Google Drive</UiTerm> (read-only), then{" "}
-              <UiTerm>Add folder</UiTerm> for each folder to post from.{" "}
+              In <UiTerm>Settings &rarr; General</UiTerm>, check{" "}
+              <UiTerm>Posting mix</UiTerm> and your posting window and time
+              zone. If no past posts qualify, check the source settings or{" "}
               <Link href="/setup/media-organize" className="underline underline-offset-4 hover:text-foreground">
-                How to organize your folders
-              </Link>
+                add a Google Drive folder
+              </Link>{" "}
+              for media you want to use.
+            </p>
+            <p className="mt-2">
+              To edit the schedule, change <UiTerm>Posts per day</UiTerm>,{" "}
+              <UiTerm>Start hour</UiTerm>, <UiTerm>End hour</UiTerm> or{" "}
+              <UiTerm>Time zone</UiTerm>, then choose <UiTerm>Save Schedule</UiTerm>.
             </p>
           </StepCard>
-          <StepCard number={3} title="Set your schedule and mix">
+          <StepCard number={3} title="Review in Queue">
             <p>
-              In <UiTerm>General</UiTerm>, set <UiTerm>Posts per day</UiTerm>, the{" "}
-              <UiTerm>Start hour</UiTerm> and <UiTerm>End hour</UiTerm> of your
-              posting window and your <UiTerm>Time zone</UiTerm>, then tap{" "}
-              <UiTerm>Save Schedule</UiTerm>. The <UiTerm>Posting mix</UiTerm> card
-              sets how much each folder posts.
+              A scheduled check looks for eligible media. It may find nothing
+              to review. Open <UiTerm>Queue</UiTerm> on the web to see anything
+              waiting for you. With <UiTerm>Post to Instagram for me</UiTerm>{" "}
+              off, post it yourself in Instagram and choose <UiTerm>Posted myself</UiTerm>{" "}
+              afterward. When direct publishing is enabled, your approval settings
+              determine which Stories need a decision. Dry run simulates publishing.
             </p>
           </StepCard>
           <StepCard number={4} title="Link Telegram (optional)">
             <p>
-              Each Story waits in your <UiTerm>Queue</UiTerm> on the web. Link a
-              Telegram group and it also arrives there as a card your whole
-              team can tap.{" "}
+              If your team wants review cards in chat too, you can link a
+              Telegram group.{" "}
               <Link href="/setup/connect" className="underline underline-offset-4 hover:text-foreground">
                 How to link Telegram
               </Link>
@@ -89,19 +108,10 @@ export default function SetupOverview() {
         </div>
       </div>
 
-      <div className="mt-10">
-        <h2 className="text-xl font-semibold">Ready? Let&apos;s go.</h2>
-        <p className="mt-2 text-muted-foreground">
-          The guides go in order, starting with your Instagram account.
-        </p>
-        <Link
-          href="/setup/instagram"
-          className={buttonVariants({ className: "mt-4" })}
-        >
-          Start with Instagram
-          <ArrowRight className="h-4 w-4" />
-        </Link>
-      </div>
+      <Link href="/setup/instagram" className={buttonVariants({ className: "mt-10" })}>
+        Start with Instagram
+        <ArrowRight aria-hidden="true" className="h-4 w-4" />
+      </Link>
     </div>
   )
 }

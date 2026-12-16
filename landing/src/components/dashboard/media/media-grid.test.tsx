@@ -109,7 +109,7 @@ const view = (items: MediaRow[], over: Partial<ViewProps> = {}) =>
       limit: 100,
       workspaceId: WS,
       tz: "UTC",
-      pastPosts: null,
+      emptySource: "unknown",
       apiPublishing: null,
       category: null,
       page: 0,
@@ -189,36 +189,42 @@ describe("an empty library", () => {
     href: html.match(/<a[^>]*href="([^"]*)"/)?.[1],
   });
 
-  it("tells a workspace with no past posts source to connect Google Drive, with a link to set it up", () => {
-    // Protocol 1, a mix that could not be read, and a mix with no past posts all pass null.
-    const { text, href } = drawn(view([]));
+  it("keeps the setup link for a confirmed Drive-only workspace", () => {
+    const { text, href } = drawn(view([], { emptySource: "drive-only" }));
     expect(text).toContain(
       "No media items found Connect Google Drive and pick the folders to sync your content library. Set up Google Drive",
     );
     expect(href).toBe("/dashboard/settings?tab=integrations");
-    expect(view([])).toContain("Set up Google Drive</a>");
+    expect(view([], { emptySource: "drive-only" })).toContain("Set up Google Drive</a>");
   });
 
-  it("tells a workspace whose past posts are on that they arrive as they are indexed, and Drive is optional", () => {
-    const { text, href } = drawn(view([], { pastPosts: "on" }));
+  it("routes unknown source status to Overview without a Drive detour", () => {
+    const { text, href } = drawn(view([]));
+    expect(text).toContain("Check your sources in Overview.");
+    expect(text).not.toContain("Google Drive");
+    expect(href).toBe("/dashboard");
+  });
+
+  it("shows the On setting and points to source status", () => {
+    const { text, href } = drawn(view([], { emptySource: "on" }));
     expect(text).toContain(
-      "No media items found Your past posts are on, so they appear here as they are indexed. Google Drive is optional. Open Posting mix",
+      "No media items found Your past posts are on. Check Posting mix for their current status. Google Drive is optional. Open Posting mix",
     );
     expect(text).not.toContain("Connect Google Drive");
     expect(href).toBe("/dashboard/settings?tab=general#posting-mix");
   });
 
-  it("tells a workspace whose past posts are Off so, and where to turn them on", () => {
-    const { text, href } = drawn(view([], { pastPosts: "off" }));
+  it("shows Off as a saved choice", () => {
+    const { text, href } = drawn(view([], { emptySource: "off" }));
     expect(text).toContain(
-      "No media items found Your past posts are Off, so none are indexed. Turn them on in Posting mix. Google Drive is optional. Open Posting mix",
+      "No media items found Your past posts are Off in Posting mix. Google Drive is optional. Open Posting mix",
     );
     expect(text).not.toContain("Connect Google Drive");
     expect(href).toBe("/dashboard/settings?tab=general#posting-mix");
   });
 
   it("says it through the grid the page draws, and nothing when the library is not empty", () => {
-    const wrapped = (pastPosts: "on" | "off" | undefined, items: MediaRow[] = []) =>
+    const wrapped = (emptySource: "on" | "off" | undefined, items: MediaRow[] = []) =>
       textOf(
         renderToStaticMarkup(
           createElement(MediaGrid, {
@@ -227,11 +233,11 @@ describe("an empty library", () => {
             workspaceId: WS,
             targets: TARGETS,
             apiPublishing: null,
-            pastPosts,
+            emptySource,
           }),
         ),
       );
-    expect(wrapped(undefined)).toContain("Connect Google Drive and pick the folders");
+    expect(wrapped(undefined)).toContain("Check your sources in Overview.");
     expect(wrapped("on")).toContain("Your past posts are on");
     expect(wrapped("off")).toContain("Your past posts are Off");
     // The positive control: a library with items shows them, whatever the flag.

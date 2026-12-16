@@ -1,7 +1,6 @@
 import { TextLink } from "@/components/landing/text-link"
 import { ApprovalCard } from "@/components/landing/approval-card"
-import { cardLegend, DEMO_SLOT, queueButtons } from "@/components/landing/card-labels"
-import { joinWithAnd } from "@/lib/utils"
+import { DEMO_SLOT } from "@/components/landing/card-labels"
 import { Section, UseCaseLink, type UseCaseContent } from "./shared"
 
 const SETTLED = `✅ Posted by Sam · 2026-10-02 09:01 Europe/London`
@@ -9,8 +8,8 @@ const SETTLED = `✅ Posted by Sam · 2026-10-02 09:01 Europe/London`
 export const teamApprovals: UseCaseContent = {
   lede: (
     <>
-      Link a Telegram group and each Story arrives there as a card anyone on
-      your team can act on. The first tap settles it, and the card says who.
+      Review waiting Stories in the web Queue. If you link a Telegram group,
+      workspace members who linked Telegram can also act on review cards there.
     </>
   ),
   visual: (
@@ -35,44 +34,42 @@ export const teamApprovals: UseCaseContent = {
         </p>
       </Section>
 
-      <Section title="One card per Story">
+      <Section title="What a review card can show">
         <p>
-          Each Story, <UseCaseLink slug="google-drive-to-instagram-stories">picked from your Google Drive</UseCaseLink>{" "}
-          (here’s <UseCaseLink slug="evergreen-instagram-stories">how today’s Story is picked</UseCaseLink>
-          ), arrives as the real card: the photo, “📸 @example.brand”, its
-          slot, and the buttons. You can{" "}
-          <TextLink href="/">try the card on the home page</TextLink>.
+          Storydump can check eligible past posts or{" "}
+          <UseCaseLink slug="google-drive-to-instagram-stories">media in Drive</UseCaseLink>.
+          This sample card shows the media, account, slot and review actions.
+          Publishing actions depend on your workspace settings. You can{" "}
+          <TextLink href="/">try the sample on the home page</TextLink>.
         </p>
-        <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
-          {cardLegend.map(({ label, text }) => (
-            <div key={label}>
-              <dt className="font-semibold text-ink">{label}</dt>
-              <dd className="text-base">{text}</dd>
-            </div>
-          ))}
-        </dl>
-      </Section>
-
-      <Section title="The first tap settles it">
         <p>
-          Anyone in your workspace can act on the card, and people outside it
-          can’t. A second tap gets the first tap’s answer, and the card
-          settles on “{SETTLED}”, by
-          display name, never an email.
+          <strong>Post now</strong> requests API publishing when offered.
+          <strong> Posted myself</strong> records that a person posted in
+          Instagram. <strong>Skip</strong> sets the item aside for later, and{" "}
+          <strong>Reject</strong> excludes it from that workspace&apos;s rotation.
         </p>
       </Section>
 
-      <Section title="Nothing posts until you say so">
+      <Section title="See who handled the Story">
         <p>
-          Every Story waits for someone on your team, or for a rule you set.
-          Every tap is on the record: who did what, and when.
+          An accepted decision is recorded on the Story. A later tap can
+          show the result instead of repeating the action. A publishing
+          request still needs to finish before it succeeds.
         </p>
       </Section>
 
-      <Section title="Not on Telegram? Use the web.">
+      <Section title="Choose how Stories are approved">
         <p>
-          The same Story waits in your Queue on the web, marked “awaiting
-          approval”, with {joinWithAnd(queueButtons)}. Telegram is optional.
+          With direct publishing off, someone posts in Instagram and uses
+          Posted myself afterward. With direct publishing on, a rule you
+          choose can approve an eligible Story before a person acts.
+        </p>
+      </Section>
+
+      <Section title="Use the web Queue">
+        <p>
+          The web Queue is available independently of Telegram. Open it to
+          find Stories awaiting a decision and see the actions available.
         </p>
       </Section>
 

@@ -2,26 +2,17 @@ import { TextLink } from "@/components/landing/text-link"
 import { NextUp } from "@/components/landing/set-it-once"
 import { Section, UseCaseLink, type UseCaseContent } from "./shared"
 
-const rules = [
-  { rule: "New goes first.", text: "Anything never posted leads the line." },
-  { rule: "Then the longest wait.", text: "After that, whatever has gone longest without a turn." },
-  { rule: "Thirty days’ rest.", text: "Anything posted sits out 30 days before it can come up again." },
-  { rule: "Skip means later.", text: "A skipped Story sits out 45 days, then rejoins the line." },
-  { rule: "Reject means never.", text: "It won’t come up again." },
-]
-
 export const evergreen: UseCaseContent = {
   lede: (
     <>
-      Storydump turns the photos and videos you already have into Instagram
-      Stories, one or a few a day, each in its turn.{" "}
-      <UseCaseLink slug="approve-instagram-stories-in-telegram">Your team taps</UseCaseLink>{" "}
-      to post.
+      Reuse photos and videos you would happily share again. Storydump looks
+      for eligible media from your own past feed posts or connected Drive
+      folders during your posting window.
     </>
   ),
   visual: (
     <div className="rounded-3xl bg-ink p-5 sm:p-6">
-      <p id="next-up-label" className="kicker mb-4 text-tap">Next five in line</p>
+      <p id="next-up-label" className="kicker mb-4 text-tap">Example rotation</p>
       <NextUp labelledBy="next-up-label" />
     </div>
   ),
@@ -41,44 +32,30 @@ export const evergreen: UseCaseContent = {
         </p>
       </Section>
 
-      <Section title="Fair to every photo">
+      <Section title="What can come up again">
         <p>
-          Storydump picks by the same five rules every day. You can{" "}
-          <TextLink href="/">see today’s card on the home page</TextLink>.
-        </p>
-        <ol className="space-y-2">
-          {rules.map(({ rule, text }) => (
-            <li key={rule}>
-              <strong className="font-semibold text-ink">{rule}</strong> {text}
-            </li>
-          ))}
-        </ol>
-        <p>Both day counts are defaults you can change in Settings.</p>
-      </Section>
-
-      <Section title="Your mix decides which folder is up">
-        <p>
-          <UseCaseLink slug="google-drive-to-instagram-stories">Connect a Google Drive folder</UseCaseLink>{" "}
-          for each kind of content and give each its share. The mix decides
-          which folder is up, and the first two rules pick within it.
+          Your source settings and the repost window affect which items can
+          return. Items you skip sit out temporarily. Rejecting an item removes
+          it from the rotation in that workspace.
         </p>
       </Section>
 
-      <Section title="Keep adding, and it keeps going">
+      <Section title="Choose what belongs in the rotation">
         <p>
-          Keep a folder full instead of building a calendar. Storydump checks
-          your folders about every six hours, and Sync in the dashboard checks
-          right away. New files go to the front. For{" "}
-          <TextLink href="/blog/automate-instagram-stories">how the daily routine fits together</TextLink>
-          , read the guide.
+          Use Posting mix to turn sources on or off and give them target shares.
+          If past posts are available, you can use eligible media from your own
+          feed. A{" "}
+          <UseCaseLink slug="google-drive-to-instagram-stories">Google Drive folder</UseCaseLink>{" "}
+          can bring in other media.
         </p>
       </Section>
 
-      <Section title="How long your library lasts">
+      <Section title="Check Queue when you are ready">
         <p>
-          Count the photos and videos you’d happily post again, then divide by
-          Stories a day. That’s your runway. Anything posted rests 30 days, so
-          a small library needs fewer Stories a day, or a few more files.
+          A scheduled check may find no match. Overview shows your source
+          status, and Queue shows any Story waiting for you. See{" "}
+          <TextLink href="/setup">the setup guide</TextLink> for the review
+          and publishing options.
         </p>
       </Section>
 

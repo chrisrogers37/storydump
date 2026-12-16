@@ -1,11 +1,10 @@
 import type { Metadata } from "next";
 import { pageMetadata } from "@/lib/seo";
 import Link from "next/link";
-import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { StepCard } from "@/components/setup/step-card";
 import { Callout } from "@/components/setup/callout";
 import { UiTerm } from "@/components/setup/ui-term";
-import { buttonVariants } from "@/components/ui/button";
 import { SetupPager } from "@/components/setup/setup-pager"
 
 const description =
@@ -24,8 +23,9 @@ export default function MediaOrganize() {
         Organizing Your Media
       </h1>
       <p className="mt-4 text-lg text-muted-foreground">
-        Storydump reads media from your Google Drive. The folders you connect
-        are the groups of your posting mix.
+        Google Drive is an optional source. In <UiTerm>Settings &rarr; Integrations</UiTerm>,
+        choose <UiTerm>Connect Google Drive</UiTerm> for read-only access,
+        then <UiTerm>Add folder</UiTerm> for each folder you want to use.
       </p>
 
       <div className="mt-10 space-y-10">
@@ -74,45 +74,25 @@ export default function MediaOrganize() {
 
         <StepCard number={3} title="Set your posting mix">
           <p>
-            On the web, open{" "}
-            <UiTerm>Settings &rarr; General &rarr; Posting mix</UiTerm>. Each connected folder gets one of three settings:
+            Open <UiTerm>Settings &rarr; General &rarr; Posting mix</UiTerm>.
+            In the source-aware mix, <UiTerm>Equal shares</UiTerm> gives enabled
+            sources equal weight. Use <UiTerm>Custom percentages</UiTerm> to
+            choose target shares, or turn a source <UiTerm>Off</UiTerm> to leave
+            it out of the rotation.
           </p>
-          <ul className="mt-2 list-inside list-disc space-y-1">
-            <li>
-              <UiTerm>Weight:</UiTerm> a
-              fixed share, like 70% events and 30% tips. Weights add up to 100.
-            </li>
-            <li>
-              <UiTerm>Automatic:</UiTerm>{" "}
-              posts in proportion to how many files the folder holds.
-            </li>
-            <li>
-              <UiTerm>Off:</UiTerm> stays
-              synced but never posts.
-            </li>
-          </ul>
           <p className="mt-2">
-            <UiTerm>Split evenly</UiTerm>{" "}
-            gives every folder the same share. Change the mix anytime; it
-            applies from the next posting slot. Workspace admins can edit it.
+            In the older folder-only mix, <UiTerm>Automatic</UiTerm> weights
+            folders by their available media. <UiTerm>Weight</UiTerm> sets a
+            fixed share and <UiTerm>Off</UiTerm> leaves a folder out of selection.
+            <UiTerm>Split evenly</UiTerm> sets equal weights in this older editor.
           </p>
         </StepCard>
 
         <StepCard number={4} title="How many files do you need?">
-          <ul className="list-inside list-disc space-y-1">
-            <li>
-              <span className="font-medium text-foreground">Minimum:</span> ~30
-              files for a week of posting (3/day &times; 7 days + buffer)
-            </li>
-            <li>
-              <span className="font-medium text-foreground">Ideal:</span> 100+
-              for good variety
-            </li>
-          </ul>
-          <p className="mt-2">
-            Storydump tracks what&apos;s been posted. In each folder, files
-            that have never been posted go first, then whatever has waited
-            longest.
+          <p>
+            Start with media you would be happy to share. A small library
+            may need fewer scheduled checks or more eligible files. Check
+            Overview for the account&apos;s supply and review conditions.
           </p>
         </StepCard>
 
@@ -122,14 +102,13 @@ export default function MediaOrganize() {
               Keep filenames descriptive — they show up in your Queue on the web
             </li>
             <li>
-              Remove content you&apos;d never want to post — Storydump will try
-              to post everything in the folder. To keep a folder synced without
-              posting from it, set it to Off.
+              Choose folders with content you would be happy to post. Set a
+              folder to Off to keep it out of the posting mix.
             </li>
             <li>
               You can add or remove files anytime — Storydump syncs on its own,
               and <UiTerm>Sync Now</UiTerm>{" "}
-              in Settings &rarr; Integrations pulls changes in right away
+              in Settings &rarr; Integrations requests a fresh sync
             </li>
           </ul>
         </StepCard>
@@ -137,18 +116,11 @@ export default function MediaOrganize() {
 
       <SetupPager>
         <Link
-          href="/setup/instagram"
+          href="/setup"
           className="inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
         >
-          <ArrowLeft className="h-4 w-4" />
-          Instagram Account
-        </Link>
-        <Link
-          href="/setup/connect"
-          className={buttonVariants()}
-        >
-          Next: Connect Telegram (optional)
-          <ArrowRight className="h-4 w-4" />
+          <ArrowLeft aria-hidden="true" className="h-4 w-4" />
+          Back to setup
         </Link>
       </SetupPager>
     </div>

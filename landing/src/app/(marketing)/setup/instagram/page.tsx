@@ -1,19 +1,18 @@
 import type { Metadata } from "next"
 import { pageMetadata } from "@/lib/seo"
 import Link from "next/link"
-import { ArrowLeft, ArrowRight } from "lucide-react"
+import { ArrowLeft } from "lucide-react"
 import { StepCard } from "@/components/setup/step-card"
-import { Callout } from "@/components/setup/callout"
 import { Screenshot } from "@/components/setup/screenshot"
 import { UiTerm } from "@/components/setup/ui-term"
 import { buttonVariants } from "@/components/ui/button"
 import { SetupPager } from "@/components/setup/setup-pager"
 
 const description =
-  "How to switch your Instagram account to Business or Creator, which Instagram requires before Storydump can post your Stories through its API."
+  "How to check for a professional Instagram account and connect it to Storydump for eligible past posts and optional direct publishing."
 
 export const metadata: Metadata = pageMetadata({
-  title: "Instagram Business Account Setup",
+  title: "Instagram Professional Account Setup",
   description,
   path: "/setup/instagram",
 })
@@ -22,28 +21,24 @@ export default function InstagramSetup() {
   return (
     <div>
       <h1 className="page-title text-4xl text-ink">
-        Instagram Business Account
+        Instagram Professional Account
       </h1>
       <p className="mt-4 text-lg text-muted-foreground">
-        Instagram&apos;s API only works with Business or Creator accounts. This
-        guide ensures your account is set up correctly.
+        Storydump connects supported professional Instagram accounts. This guide
+        shows how to check your account type before connecting.
+      </p>
+      <p className="mt-2 text-muted-foreground">
+        If you joined a workspace as a member, you can go straight to{" "}
+        <UiTerm>Queue</UiTerm> to review waiting Stories. Ask a workspace owner
+        or admin to connect Instagram or change the posting schedule.
       </p>
 
       <div className="mt-10 space-y-10">
         <StepCard number={1} title="Why Business or Creator?">
           <p>
-            Instagram&apos;s API requires a Professional account — either
-            Business or Creator. Personal accounts cannot be automated. That is
-            the only change your account needs: Storydump connects through
-            Instagram directly, so you do{" "}
-            <span className="font-medium text-foreground">not</span> need a
-            Facebook Page.
+            Use a supported Instagram Business or Creator account. Storydump
+            connects through Instagram Login without a Facebook Page.
           </p>
-          <Callout type="tip" className="mt-3">
-            Creator accounts get the same API access as Business accounts. Pick
-            whichever feels right — &quot;Digital Creator&quot; or
-            &quot;Entrepreneur&quot; both work.
-          </Callout>
         </StepCard>
 
         <StepCard number={2} title="Check your current account type">
@@ -68,7 +63,7 @@ export default function InstagramSetup() {
               </span>
             </li>
             <li>
-              Choose <span className="font-medium text-foreground">Creator</span>
+              Choose the professional account type that fits your account
             </li>
             <li>
               Select a category — &quot;Digital Creator&quot; or
@@ -77,11 +72,6 @@ export default function InstagramSetup() {
             <li>Complete the remaining prompts</li>
           </ol>
           <Screenshot caption="Switch to Professional Account flow" />
-          <Callout type="warning" className="mt-3">
-            Switching to Business or Creator does NOT affect your existing
-            followers, posts, or content. It only unlocks professional tools and
-            API access.
-          </Callout>
         </StepCard>
 
         <StepCard number={4} title="Verify it's working">
@@ -103,27 +93,26 @@ export default function InstagramSetup() {
           <p>
             On the web, open{" "}
             <UiTerm>Settings &rarr; Accounts</UiTerm>, tap{" "}
-            <UiTerm>Connect Instagram</UiTerm>{" "}
-            and log in with Instagram. That&apos;s the whole connection: no
-            Facebook Page, no developer app.
+            <UiTerm>Connect Instagram</UiTerm>. If Storydump offers{" "}
+            <UiTerm>Use my past posts as a content source</UiTerm>, it starts
+            On for a new connection. Choose whether to reuse eligible media
+            from your own past feed posts, then select{" "}
+            <UiTerm>Continue to Instagram</UiTerm>. On Instagram&apos;s screen,
+            sign in and review the account access and content publishing
+            permissions. Your workspace settings govern whether Storydump
+            publishes through the API.
+          </p>
+          <p className="mt-2">
+            Reconnecting keeps your saved past-posts setting. To change it,
+            open <UiTerm>Posting mix</UiTerm> in Settings.
           </p>
         </StepCard>
       </div>
 
       <SetupPager>
-        <Link
-          href="/setup"
-          className="inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Overview
-        </Link>
-        <Link
-          href="/setup/media-organize"
-          className={buttonVariants()}
-        >
-          Next: Organize Media
-          <ArrowRight className="h-4 w-4" />
+        <Link href="/setup" className={buttonVariants()}>
+          <ArrowLeft aria-hidden="true" className="h-4 w-4" />
+          Back to setup
         </Link>
       </SetupPager>
     </div>

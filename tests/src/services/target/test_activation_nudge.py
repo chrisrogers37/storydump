@@ -154,5 +154,9 @@ async def test_a_stage_with_no_step_is_named_and_never_latched(enqueued, caplog)
 def test_every_step_the_sweep_can_send_has_copy():
     """`render` refuses a step with no copy, so a step added to `STEPS` alone
     would be latched and then refused at send time: one person lost."""
-    steps = {key for key, _path in activation_nudge.STEPS.values()}
-    assert steps == set(email_sender._NUDGE_COPY)
+    for step, path in activation_nudge.STEPS.values():
+        link = f"https://app.example{path}"
+        _, body = email_sender.render(
+            activation_nudge.TEMPLATE, {"step": step, "link": link}
+        )
+        assert link in body

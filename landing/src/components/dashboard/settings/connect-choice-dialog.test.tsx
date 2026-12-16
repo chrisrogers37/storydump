@@ -102,6 +102,9 @@ describe("the header's Add", () => {
     const control = html.match(/<button[^>]*role="switch"[^>]*>/)?.[0] ?? "";
     expect(control).toContain('id="ID-history"');
     expect(control).toContain('aria-checked="true"');
+    const continueButton = html.match(/<button[^>]*>Continue to Instagram<\/button>/)?.[0] ?? "";
+    expect(continueButton).not.toBe("");
+    expect(html.indexOf(control)).toBeLessThan(html.indexOf(continueButton));
     expect(control).toContain('aria-describedby="ID-history-detail"');
     expect(html).toContain(`id="ID-history-detail"`);
     expect(text(html)).toContain(HISTORY_INDEXING_COPY);

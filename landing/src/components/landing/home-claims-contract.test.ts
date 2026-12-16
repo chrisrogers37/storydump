@@ -179,7 +179,7 @@ describe("the setup guide", () => {
     .join("\n")
 
   it("lists Telegram as optional, never as a requirement", () => {
-    expect(read(`${SETUP}/page.tsx`)).toMatch(/Optional: a Telegram group/)
+    expect(read(`${SETUP}/page.tsx`)).toMatch(/Link Telegram \(optional\)/)
     expect(guide).not.toMatch(/Telegram account \(the app/)
   })
 
@@ -211,6 +211,7 @@ describe("the setup guide", () => {
     ["Bound", "components/dashboard/settings/telegram-card.tsx"],
     ["Posted myself", "lib/intents.ts"],
     ["Queue", "components/dashboard/sidebar.tsx"],
+    ["Post to Instagram for me", "components/dashboard/settings/general-tab.tsx"],
   ])("names %s, which the dashboard shows", (label, file) => {
     expect(guide).toContain(label)
     expect(read(file)).toContain(label)
