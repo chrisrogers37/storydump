@@ -1,5 +1,6 @@
 import { CalendarClock } from "lucide-react";
 import { requireWorkspacePage } from "@/lib/page-guards";
+import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { workspaceFetch } from "@/lib/workspaces";
 import type { WorkspaceConfig } from "@/lib/dashboard-payloads";
 import {
@@ -39,7 +40,7 @@ export default async function QueuePage({
 }: {
   searchParams: Promise<{ origin?: string }>;
 }) {
-  const { workspaceId } = await requireWorkspacePage();
+  const { workspaceId, context } = await requireWorkspacePage();
   const origin = queueOriginFilter((await searchParams).origin);
 
   const [configResult, intentsResult] = await Promise.all([
@@ -52,14 +53,18 @@ export default async function QueuePage({
   ]);
 
   if (!configResult.ok || !intentsResult.ok) {
-    return <RouterUnavailable what="The queue" />;
+    return (
+      <WorkspacePageScope scope={context}>
+        <RouterUnavailable what="The queue" />
+      </WorkspacePageScope>
+    );
   }
 
   const config = configResult.data;
   const { intents, limit } = intentsResult.data;
   const tz = config.tz ?? "UTC";
 
-  return (
+  const content = (
     <div className="space-y-6">
       <QueueHeader tz={tz} />
 
@@ -83,4 +88,5 @@ export default async function QueuePage({
       )}
     </div>
   );
+  return <WorkspacePageScope scope={context}>{content}</WorkspacePageScope>;
 }

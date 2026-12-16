@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
 import { Plus } from "lucide-react";
 import { resolveEntrySession } from "@/lib/entry-session";
-import { listMyInvitations, listWorkspaces } from "@/lib/workspaces";
+import { listMyInvitations } from "@/lib/workspaces";
+import { verifiedMemberships } from "@/lib/workspace-context";
 import { WorkspaceList } from "@/components/workspace/workspace-list";
 import { InvitationsForYou } from "@/components/workspace/invitations-for-you";
 import { CreateWorkspaceForm } from "@/components/workspace/create-workspace-form";
@@ -28,7 +29,9 @@ export const metadata = {
  * A user with NO workspaces never sees this page at all — /welcome owns that
  * state and is a better version of it, so there is no empty state to design.
  */
-export default async function WorkspacesPage() {
+export default async function WorkspacesPage({ searchParams }: {
+  searchParams: Promise<{ context?: string | string[] }>;
+}) {
   // Asked beside the session rather than after it: it needs only the cookie,
   // and it never rejects, so a redirect below wastes one call and no more.
   const invitationsRead = listMyInvitations();
@@ -43,17 +46,22 @@ export default async function WorkspacesPage() {
   }
   const session = entry.session;
 
-  const workspaces = await listWorkspaces();
+  const workspaces = verifiedMemberships(session.workspaces);
 
-  if (!workspaces.ok) {
+  if (!workspaces) {
     return (
       <Screen width="md" align="top">
-        <RouterUnavailable what="Your workspaces" />
+        <RouterUnavailable
+          what="Your workspace list"
+          detail="We couldn’t verify which workspaces you can access. Try again in a moment."
+          retryHref="/workspaces"
+        />
       </Screen>
     );
   }
 
-  if (workspaces.data.length === 0) redirect("/welcome");
+  const recovery = (await searchParams).context;
+  if (workspaces.length === 0 && recovery !== "lost" && !session.activeWorkspaceId) redirect("/welcome");
 
   // An invitation to another workspace, for someone who signed in without the
   // link (invitee invitation functions). Shown above the list: it is the one thing here that is new.
@@ -68,10 +76,17 @@ export default async function WorkspacesPage() {
 
       <InvitationsForYou mine={invitations} email={session.email ?? null} needsVerification={session.emailNeedsVerification} />
 
-      <WorkspaceList
-        workspaces={workspaces.data}
-        activeId={session.activeWorkspaceId}
-      />
+      {(recovery === "lost" || recovery === "choose" || recovery === "unavailable") && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {recovery === "lost" ? "The previous workspace is no longer available. " : ""}
+          Choose where to continue. If you followed a saved link, reopen it after choosing.
+        </p>
+      )}
+      {workspaces.length > 0 ? (
+        <WorkspaceList workspaces={workspaces} activeId={session.activeWorkspaceId} userId={session.userId} />
+      ) : (
+        <p className="text-sm text-muted-foreground">You don’t currently have access to any workspaces.</p>
+      )}
 
       {/* Deliberately NOT a card. Given the same border, radius and background
           as the list above it, this reads as a third workspace whose name

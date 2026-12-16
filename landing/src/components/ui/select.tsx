@@ -5,6 +5,7 @@ import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from "lucide-react"
 import { Select as SelectPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
+import { PortalScope } from "./portal-scope"
 
 function Select({
   ...props
@@ -57,6 +58,9 @@ function SelectContent({
   align = "center",
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
+  const scope = React.useContext(PortalScope)
+  if (scope?.held) return null
+
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
@@ -79,7 +83,14 @@ function SelectContent({
               "h-[var(--radix-select-trigger-height)] w-full min-w-[var(--radix-select-trigger-width)] scroll-my-1"
           )}
         >
-          {children}
+          {scope ? (
+            <SelectGroup>
+              <SelectLabel className="max-w-[min(16rem,calc(100vw-2rem))] wrap-anywhere">
+                {scope.label}
+              </SelectLabel>
+              {children}
+            </SelectGroup>
+          ) : children}
         </SelectPrimitive.Viewport>
         <SelectScrollDownButton />
       </SelectPrimitive.Content>

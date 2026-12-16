@@ -1,6 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { resolveEntrySession } from "./entry-session";
-import { getSession, type SessionUser } from "./session";
+import type { SessionUser } from "./session";
+import { resolveWorkspaceContext, type WorkspaceContext } from "./workspace-context";
 
 /**
  * Every dashboard page's first four lines, and why they exist at all.
@@ -11,18 +12,30 @@ import { getSession, type SessionUser } from "./session";
  * assertion on a value that is legitimately null for every brand-new user.
  *
  * `getSession` is `cache()`d, so calling it here costs no extra JWT
- * verification even though the layout has already called it; and
- * `redirect()` throws, so the return type has no null arm.
+ * resolution when the layout and page both call it. Each scoped page checks
+ * an exact membership from that request before reading workspace data.
  */
 export async function requireWorkspacePage(): Promise<{
   session: SessionUser;
   workspaceId: string;
+  context: WorkspaceContext;
 }> {
-  const session = await getSession().catch(() => null);
-  if (!session) redirect("/login");
-  const workspaceId = session.activeWorkspaceId;
-  if (!workspaceId) redirect("/welcome");
-  return { session, workspaceId };
+  const entry = await resolveEntrySession();
+  if (entry.kind === "signed_out") redirect("/login");
+  if (entry.kind === "unavailable") redirect("/workspaces?context=unavailable");
+
+  const { session } = entry;
+  const selection = resolveWorkspaceContext(session);
+  switch (selection.kind) {
+    case "choose":
+      redirect(selection.empty ? "/welcome" : "/workspaces?context=choose");
+    case "lost":
+      redirect("/workspaces?context=lost");
+    case "unavailable":
+      redirect("/workspaces?context=unavailable");
+    case "ready":
+      return { session, workspaceId: selection.context.workspaceId, context: selection.context };
+  }
 }
 
 /**

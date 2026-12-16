@@ -19,15 +19,18 @@ const { workspaceFetch, viewer } = vi.hoisted(() => ({
   viewer: { role: "admin" },
 }));
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/lib/page-guards", () => ({
   requireWorkspacePage: async () => ({
     workspaceId: "ws-1",
+    context: { userId: "person", workspaceId: "ws-1", name: "WS", role: viewer.role, state: "active" },
     session: { workspaces: [{ id: "ws-1", name: "WS", role: viewer.role, state: "active" }] },
   }),
 }));
 vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
 
 import DashboardPage from "./page";
+import { WorkspaceContextBoundary, WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { AnalyticsCards } from "@/components/dashboard/analytics-cards";
 import { ConditionsPanel } from "@/components/dashboard/conditions-panel";
 import { PostingMixCard, SourcePostingMixCard } from "@/components/dashboard/posting-mix-card";
@@ -478,7 +481,12 @@ describe("a converted workspace's overview (protocol 2)", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-15T14:00:00Z"));
     try {
-      return renderToStaticMarkup(await DashboardPage()).replaceAll("&#x27;", "'");
+      const page = await DashboardPage();
+      expect(page.type).toBe(WorkspacePageScope);
+      expect(page.props.scope.workspaceId).toBe("ws-1");
+      return renderToStaticMarkup(
+        <WorkspaceContextBoundary scope={page.props.scope}>{page}</WorkspaceContextBoundary>,
+      ).replaceAll("&#x27;", "'");
     } finally {
       vi.useRealTimers();
     }

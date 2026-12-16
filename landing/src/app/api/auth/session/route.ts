@@ -16,12 +16,12 @@ import { getSession, SessionUnavailableError } from "@/lib/session";
 export async function GET() {
   try {
     const session = await getSession();
-    return NextResponse.json({ user: session });
+    return NextResponse.json({ user: session }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof SessionUnavailableError) {
       return NextResponse.json(
         { user: null, error: "session_unavailable" },
-        { status: 503 },
+        { status: 503, headers: { "Cache-Control": "private, no-store" } },
       );
     }
     throw error;

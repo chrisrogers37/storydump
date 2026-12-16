@@ -1,4 +1,5 @@
 import { requireWorkspacePage } from "@/lib/page-guards";
+import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { workspaceFetch } from "@/lib/workspaces";
 import {
   derivePoolHealth,
@@ -23,7 +24,7 @@ import { MediaGrid } from "@/components/dashboard/media/media-grid";
 const MEDIA_LIMIT = 100;
 
 export default async function MediaLibraryPage() {
-  const { workspaceId } = await requireWorkspacePage();
+  const { workspaceId, context } = await requireWorkspacePage();
 
   const [mediaResult, statsResult, accountsResult, configResult] = await Promise.all([
     workspaceFetch<MediaResponse>(
@@ -39,7 +40,11 @@ export default async function MediaLibraryPage() {
   // header over an empty grid states a fact about the library we did not
   // establish.
   if (!mediaResult.ok || !statsResult.ok) {
-    return <RouterUnavailable what="Your media library" />;
+    return (
+      <WorkspacePageScope scope={context}>
+        <RouterUnavailable what="Your media library" />
+      </WorkspacePageScope>
+    );
   }
 
   const items = mediaResult.data.media ?? [];
@@ -63,7 +68,7 @@ export default async function MediaLibraryPage() {
     items.length === 0 ? await workspaceFetch<unknown>("category-mix", workspaceId) : null;
   const pastPosts = mixResult?.ok ? pastPostsOf(parseSourceMix(mixResult.data)) : null;
 
-  return (
+  const content = (
     <div className="space-y-6">
       <PoolHealth health={health} />
 
@@ -79,4 +84,5 @@ export default async function MediaLibraryPage() {
       />
     </div>
   );
+  return <WorkspacePageScope scope={context}>{content}</WorkspacePageScope>;
 }

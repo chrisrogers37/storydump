@@ -5,9 +5,10 @@ import { Menu } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Sidebar, type SidebarItem } from "@/components/dashboard/sidebar";
+import { workspaceRoleLabels, type WorkspaceContext } from "@/lib/workspace-context";
 
 /** The sidebar's entries: the dashboard's own unless a caller has others. */
-type Entries = { items?: SidebarItem[]; home?: string };
+type Entries = { items?: SidebarItem[]; home?: string; workspace?: WorkspaceContext };
 
 /**
  * The navigation drawer: below `lg`, where the sidebar's aside is hidden, a
@@ -32,6 +33,7 @@ function followsLink(event: MouseEvent<HTMLElement>): boolean {
 export function NavDrawerView({
   items,
   home,
+  workspace,
   open,
   onOpenChange,
 }: Entries & { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -51,13 +53,19 @@ export function NavDrawerView({
           for an explicit `aria-describedby={undefined}` to say so. */}
       <SheetContent
         side="left"
-        className="w-64 p-0"
+        className="w-64 overflow-y-auto p-0"
         aria-describedby={undefined}
         onClick={(event) => {
           if (followsLink(event)) onOpenChange(false);
         }}
       >
         <SheetTitle className="sr-only">Navigation</SheetTitle>
+        {workspace && (
+          <div className="space-y-1 border-b px-4 py-3 pr-12">
+            <p className="wrap-anywhere text-sm font-medium">{workspace.name}</p>
+            <p className="text-xs text-muted-foreground">{workspaceRoleLabels[workspace.role]}</p>
+          </div>
+        )}
         {/* `mobile` is not optional here: without it the sidebar takes its
             `hidden … lg:block` variant and the drawer opens onto nothing
             at exactly the widths the drawer exists for (#1363). */}
