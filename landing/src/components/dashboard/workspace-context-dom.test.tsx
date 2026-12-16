@@ -65,6 +65,23 @@ async function render(children?: ReactNode, shell = scope, body = shell) {
 const draft = () => host.querySelector<HTMLInputElement>('input[aria-label="Draft"]')!;
 const focus = () => window.dispatchEvent(new Event("focus"));
 
+it("keeps Account open when WebKit blurs a summary before an inside click", async () => {
+  await render();
+  const menu = host.querySelector<HTMLDetailsElement>("header details")!;
+  const summary = menu.querySelector("summary")!;
+  menu.open = true;
+  summary.focus();
+  menu.querySelector("button")!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  summary.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+  expect(menu.open).toBe(true);
+  draft().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  expect(menu.open).toBe(false);
+
+  menu.open = true;
+  draft().focus();
+  expect(menu.open).toBe(false);
+});
+
 describe("restoring the dashboard", () => {
   it.each([
     ["focus", focus],

@@ -7,6 +7,21 @@ import { workspaceRoleLabels, type WorkspaceContext } from "@/lib/workspace-cont
 import { SignInSessions } from "./settings/sign-in-sessions-card";
 import { SignOutButton } from "@/components/auth/sign-out-button";
 
+// WebKit can blur the summary without focusing the button being pressed.
+// Dismiss on an outside press or focus so that click can still reach the button.
+function dismissOutside(menu: HTMLDetailsElement | null) {
+  if (!menu) return;
+  function dismiss(event: Event) {
+    if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
+  }
+  document.addEventListener("pointerdown", dismiss, true);
+  document.addEventListener("focusin", dismiss, true);
+  return () => {
+    document.removeEventListener("pointerdown", dismiss, true);
+    document.removeEventListener("focusin", dismiss, true);
+  };
+}
+
 export function DashboardHeader({ user, workspace }: {
   user: Pick<SessionUser, "displayName" | "email" | "isOps"> | null;
   workspace?: WorkspaceContext | null;
@@ -37,10 +52,8 @@ export function DashboardHeader({ user, workspace }: {
       </div>
 
       <details
+        ref={dismissOutside}
         className="relative shrink-0"
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-        }}
         onKeyDown={(event) => {
           if (event.key !== "Escape" || !event.currentTarget.open) return;
           event.preventDefault();
