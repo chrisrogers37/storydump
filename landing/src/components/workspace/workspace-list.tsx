@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
-import { selectVerifiedWorkspace, watchWorkspaceSession } from "@/lib/workspace-context-client";
+import { notifyWorkspaceSelection, selectVerifiedWorkspace, watchWorkspaceSession } from "@/lib/workspace-context-client";
 import { workspaceRoleLabels, workspaceStateLabels } from "@/lib/workspace-context";
 import type { Workspace } from "@/lib/workspaces";
 
@@ -48,7 +48,7 @@ export function WorkspaceList({ workspaces, activeId, userId }: {
     const verified = await selectVerifiedWorkspace(id, userId, {
       signal: attempt.signal,
       onSelected() {
-        watcher.current?.notify();
+        notifyWorkspaceSelection(watcher.current);
         // A POST already sent can finish after Back refreshed this list.
         if (watcher.current && attempt.signal.aborted) router.refresh();
       },

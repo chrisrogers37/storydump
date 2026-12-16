@@ -12,7 +12,7 @@ import type { SessionUser } from "@/lib/session";
 import { PortalScope } from "@/components/ui/portal-scope";
 import { DashboardHeader } from "./header";
 
-type Status = "ready" | "checking" | "unavailable" | "changed" | "signed_out";
+type Status = "ready" | "checking" | "unavailable" | "changed" | "signed_out" | { renamedTo: string };
 
 const ViewContext = createContext<{
   scope: WorkspaceContext;
@@ -29,6 +29,10 @@ export function WorkspaceContextBoundary({ scope, children }: {
   const [status, setStatus] = useState<Status>("ready");
   const [pageMismatch, setPageMismatch] = useState(false);
   const check = useRef<() => void>(() => {});
+
+  // Keep both the drawer and page held until the shell receives this name.
+  // A later independent rename must not be compared with an old target.
+  if (typeof status === "object" && status.renamedTo === scope.name) setStatus("ready");
 
   // A server refresh can replace the props object during a check. Compare
   // against the latest display facts without cancelling the in-flight read.
@@ -76,8 +80,8 @@ export function WorkspaceContextBoundary({ scope, children }: {
       const app = resolveWorkspaceContext(response.data.user);
       if (app.kind === "unavailable") {
         setStatus("unavailable");
-      } else if (app.kind === "ready" && sameWorkspaceContext(app.context, expected)) {
-        setStatus("ready");
+      } else if (app.kind === "ready" && workspaceEditorKey(app.context) === workspaceEditorKey(expected)) {
+        setStatus(app.context.name === expected.name ? "ready" : { renamedTo: app.context.name });
       } else {
         changed = true;
         setStatus("changed");
@@ -119,9 +123,10 @@ export function WorkspacePageScope({ scope, children }: {
   const view = useContext(ViewContext);
   const router = useRouter();
   const refreshed = useRef(false);
-  const mismatch = !!view && !sameWorkspaceContext(view.scope, scope);
+  const renamed = typeof view?.status === "object";
+  const mismatch = !!view && (renamed || !sameWorkspaceContext(view.scope, scope));
   const samePlace = !!view && sameWorkspace(view.scope, scope);
-  const canRefresh = view?.status === "ready" && mismatch && samePlace;
+  const canRefresh = (view?.status === "ready" || renamed) && mismatch && samePlace;
   const setPageMismatch = view?.setPageMismatch;
   useLayoutEffect(() => {
     if (!setPageMismatch || !mismatch) return;

@@ -76,6 +76,31 @@ describe("workspace chooser freshness", () => {
     expect(postMessage).not.toHaveBeenCalled();
   });
 
+  it("aborts the selection POST on Back and signals a late success after the chooser unmounts", async () => {
+    const post = Promise.withResolvers<Response>();
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ user: { userId: "creator", activeWorkspaceId: "a", workspaces } }))
+      .mockReturnValueOnce(post.promise);
+    await act(async () => host.querySelectorAll("button")[1].click());
+    const [path, request] = fetchMock.mock.calls[1];
+    expect(path).toBe("/api/workspaces/b/select");
+    expect(request?.method).toBe("POST");
+    expect(request?.signal?.aborted).toBe(false);
+
+    await act(async () => root.render(<div>Previous page</div>));
+    expect(request?.signal?.aborted).toBe(true);
+    // Model a response the browser already accepted before the abort.
+    const notify = vi.fn();
+    const close = vi.fn();
+    vi.stubGlobal("BroadcastChannel", function () { return { postMessage: notify, close }; });
+    await act(async () => post.resolve(Response.json({ ok: true })));
+    expect(notify).toHaveBeenCalledExactlyOnceWith("changed");
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(router.refresh).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["focus", () => window.dispatchEvent(new Event("focus"))],
     ["another tab's selection", () => channel.dispatchEvent(new Event("message"))],

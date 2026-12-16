@@ -19,7 +19,11 @@ export async function selectVerifiedWorkspace(
     return false;
   }
 
-  const selected = await callBff(`/api/workspaces/${encodeURIComponent(workspaceId)}/select`, { ...postJson({}), signal: AbortSignal.timeout(8000) });
+  const timeout = AbortSignal.timeout(8000);
+  const selected = await callBff(`/api/workspaces/${encodeURIComponent(workspaceId)}/select`, {
+    ...postJson({}),
+    signal: attempt ? AbortSignal.any([attempt.signal, timeout]) : timeout,
+  });
   if (!selected.ok) return false;
   // The browser already accepted the preference. Other tabs need a fresh
   // read even if this tab cannot verify the response or the new session.
@@ -40,6 +44,14 @@ function workspaceSelectionChannel(): BroadcastChannel | null {
   }
 }
 
+/** Use the chooser's own channel to avoid echoing a switch to its sender.
+ * A response accepted just before Back can outlive that subscription. */
+export function notifyWorkspaceSelection(watcher: ReturnType<typeof watchWorkspaceSession> | null) {
+  const channel = watcher?.channel ?? workspaceSelectionChannel();
+  channel?.postMessage("changed");
+  if (!watcher?.channel) channel?.close();
+}
+
 /** A chooser and a dashboard must both observe a switch. Focus and history
  * restoration also cover browsers without a working BroadcastChannel. */
 export function watchWorkspaceSession(onChange: (source: "focus" | "restore" | "selection") => void) {
@@ -58,7 +70,7 @@ export function watchWorkspaceSession(onChange: (source: "focus" | "restore" | "
   window.addEventListener("pageshow", restore);
   document.addEventListener("visibilitychange", visible);
   return {
-    notify: () => channel?.postMessage("changed"),
+    channel,
     close() {
       channel?.close();
       window.removeEventListener("focus", focus);

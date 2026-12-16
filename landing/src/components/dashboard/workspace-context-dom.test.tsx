@@ -19,9 +19,9 @@ vi.mock("@/lib/page-guards", () => ({ requireWorkspacePage: () => page() }));
 const scope: WorkspaceContext = {
   workspaceId: "a", userId: "creator", name: "Sample Studio A", role: "owner", state: "active",
 };
-const session = (activeWorkspaceId = "a") => Response.json({
+const session = (activeWorkspaceId = "a", name = scope.name) => Response.json({
   user: { userId: scope.userId, activeWorkspaceId, workspaces: [
-    { id: "a", name: scope.name, role: "owner", state: "active" },
+    { id: "a", name, role: "owner", state: "active" },
     { id: "b", name: "Sample Studio B", role: "member", state: "active" },
   ] },
 });
@@ -30,6 +30,7 @@ let host: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  router.refresh.mockClear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("BroadcastChannel", undefined);
   // jsdom has no layout. Radix scrolls the current option into view.
@@ -92,6 +93,30 @@ describe("restoring the dashboard", () => {
     await act(async () => check.resolve(session()));
     expect(host.textContent).not.toContain("Checking");
     expect(draft().closest("[hidden]")).toBeNull();
+  });
+
+  it("holds a draft after a focus read sees a rename until both refreshed names agree", async () => {
+    const renamed = { ...scope, name: "New studio name" };
+    fetchSession.mockResolvedValueOnce(session("a", renamed.name)).mockResolvedValueOnce(session("b"));
+    await render();
+    draft().value = "unsaved schedule";
+    await act(async () => { focus(); });
+    expect(draft()?.closest("[hidden][inert]")).toBeTruthy();
+    expect(host.querySelector("header")?.textContent).not.toContain(scope.name);
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+    // Neither stale props nor just one updated segment can release the hold.
+    await render();
+    await render(null, renamed, scope);
+    expect(draft().closest("[hidden][inert]")).toBeTruthy();
+    await render(null, renamed);
+    expect(draft().closest("[hidden]")).toBeNull();
+    expect(draft().value).toBe("unsaved schedule");
+    expect(host.textContent).toContain("New studio name · Owner");
+    expect(host.querySelector("header")?.textContent).toContain(renamed.name);
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+    await act(async () => { focus(); });
+    expect(draft()).toBeNull();
+    expect(host.textContent).toContain("Your workspace or role changed");
   });
 
   it("keeps inline drafts across a rename but resets them on a role change", async () => {
