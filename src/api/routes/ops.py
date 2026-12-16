@@ -22,10 +22,17 @@ import datetime as dt
 import uuid
 from typing import Any, Optional
 
+from asyncpg.exceptions import (
+    CannotConnectNowError,
+    PostgresConnectionError,
+    TooManyConnectionsError,
+)
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse
-from sqlalchemy.exc import SQLAlchemyError
+from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
+from sqlalchemy.exc import DBAPIError, DisconnectionError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from src.api.principal import (
     Principal,
@@ -37,6 +44,7 @@ from src.api.principal import (
 from src.api import principal as principal_mod
 from src.api.routes import health
 from src.services.target import enrollment, ops_views, signup_admissions, vocabulary
+from src.services.target._dbapi import driver_error_is
 
 router = APIRouter(tags=["ops"])
 
@@ -210,7 +218,46 @@ def _enrollment_error(reason: str) -> JSONResponse:
     )
 
 
-@router.get("/ops/enrollment")
+_CONNECTION_FAILURES = (
+    OSError,
+    PostgresConnectionError,
+    CannotConnectNowError,
+    TooManyConnectionsError,
+)
+
+
+class _EnrollmentRoute(APIRoute):
+    """Handle unavailable database connections during dependency resolution."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except (PoolTimeout, DisconnectionError, *_CONNECTION_FAILURES):
+                return _enrollment_error(enrollment.HOLD)
+            except DBAPIError as exc:
+                if not exc.connection_invalidated and not driver_error_is(
+                    exc, *_CONNECTION_FAILURES
+                ):
+                    raise
+                return _enrollment_error(enrollment.HOLD)
+            except HTTPException as exc:
+                if (
+                    exc.status_code != 503
+                    or getattr(request.app.state, "engine", None) is not None
+                ):
+                    raise
+                return _enrollment_error(enrollment.HOLD)
+
+        return handle
+
+
+_enrollment_router = APIRouter(route_class=_EnrollmentRoute)
+
+
+@_enrollment_router.get("/ops/enrollment")
 async def enrollment_policy(
     request: Request, principal: Principal = Depends(require_ops)
 ):
@@ -230,7 +277,7 @@ async def enrollment_policy(
     return JSONResponse(data, headers=enrollment.NO_STORE)
 
 
-@router.post("/ops/enrollment")
+@_enrollment_router.post("/ops/enrollment")
 async def change_enrollment(
     request: Request, principal: Principal = Depends(require_ops)
 ):
@@ -278,3 +325,6 @@ async def change_enrollment(
     return JSONResponse(
         enrollment.with_actions(result, role), headers=enrollment.NO_STORE
     )
+
+
+router.include_router(_enrollment_router)

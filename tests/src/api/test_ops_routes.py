@@ -7,10 +7,14 @@ replayed schema by the gate.
 from __future__ import annotations
 
 import datetime as dt
+from contextlib import asynccontextmanager
 
 import pytest
+from asyncpg.exceptions import CannotConnectNowError
+from fastapi.testclient import TestClient
+from sqlalchemy.exc import DBAPIError, ProgrammingError, TimeoutError as PoolTimeout
 
-from src.api.principal import TOKEN_ROUTES, current_principal
+from src.api.principal import COOKIE, TOKEN_ROUTES, current_principal
 from src.api.routes import ops as ops_routes
 from src.config.settings import settings
 from src.services.target import backpressure, ops_views
@@ -18,6 +22,26 @@ from tests.src.api.conftest import INTENT, PRINCIPAL, WS
 from tests.src.api.test_token_principal import PERSON_TOKEN, SERVICE_TOKEN
 
 OTHER_WS = "55555555-5555-4555-8555-555555555555"
+
+
+@pytest.fixture
+def failed_auth_checkout(engine, monkeypatch):
+    """Keep both real auth dependencies and fail the engine's first checkout."""
+
+    def install(error):
+        checkouts = []
+
+        @asynccontextmanager
+        async def begin():
+            checkouts.append("begin")
+            if len(checkouts) == 1:
+                raise error
+            yield engine.session
+
+        monkeypatch.setattr(engine, "begin", begin)
+        return checkouts
+
+    return install
 
 
 @pytest.fixture
@@ -478,3 +502,100 @@ class TestEnrollmentPolicy:
             assert response.headers["cache-control"] == "no-store"
             assert response.json()["reason"] == "enrollment_unavailable"
             assert "synthetic connection failure" not in response.text
+
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    @pytest.mark.parametrize(
+        ("credential", "failure"),
+        [
+            ("session", ConnectionRefusedError("synthetic DB connection refusal")),
+            ("token", TimeoutError("synthetic DB connection timeout")),
+            ("token", PoolTimeout("synthetic pool checkout timeout")),
+            ("session", CannotConnectNowError("synthetic database startup")),
+            ("token", DBAPIError(None, None, OSError("synthetic transport error"))),
+            (
+                "session",
+                DBAPIError(
+                    None,
+                    None,
+                    Exception("synthetic disconnect"),
+                    connection_invalidated=True,
+                ),
+            ),
+        ],
+    )
+    def test_first_auth_checkout_failure_returns_named_uncached_503(
+        self, app, failed_auth_checkout, request_fields, method, credential, failure
+    ):
+        checkouts = failed_auth_checkout(failure)
+        client = TestClient(app, raise_server_exceptions=False)
+        if credential == "session":
+            client.cookies.set(COOKIE, "synthetic-owner-session")
+            headers = {"Origin": str(client.base_url).rstrip("/")}
+        else:
+            headers = {"Authorization": "Bearer sdt_synthetic-owner-token"}
+
+        response = client.request(
+            method, self.path, json=request_fields, headers=headers
+        )
+        assert checkouts == ["begin"]
+        assert response.status_code == 503
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {
+            "reason": "enrollment_unavailable",
+            "detail": "the enrollment policy could not be confirmed",
+        }
+
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    def test_auth_with_no_database_configured_has_the_same_unavailable_answer(
+        self, app, client, request_fields, method
+    ):
+        app.state.engine = None
+        response = client.request(
+            method,
+            self.path,
+            json=request_fields,
+            headers={"Authorization": "Bearer sdt_synthetic-owner-token"},
+        )
+        assert (response.status_code, response.json()["reason"]) == (
+            503,
+            "enrollment_unavailable",
+        )
+        assert response.headers["cache-control"] == "no-store"
+
+    def test_auth_guard_short_circuits_before_checkout(
+        self, client, failed_auth_checkout, request_fields
+    ):
+        checkouts = failed_auth_checkout(ConnectionRefusedError())
+        assert client.get(self.path).status_code == 401
+        client.cookies.set(COOKIE, "synthetic-owner-session")
+        response = client.post(
+            self.path,
+            json=request_fields,
+            headers={"Origin": "https://other.example.test"},
+        )
+        assert (response.status_code, response.json()["reason"]) == (403, "cross_site")
+        assert checkouts == []
+
+    @pytest.mark.parametrize(
+        ("path", "failure"),
+        [
+            ("/api/v1/ops/waitlist", ConnectionRefusedError()),
+            (
+                "/api/v1/ops/enrollment",
+                ProgrammingError(
+                    None, None, Exception("synthetic non-connectivity error")
+                ),
+            ),
+        ],
+    )
+    def test_other_routes_and_non_connection_failures_keep_original_handling(
+        self, app, failed_auth_checkout, path, failure
+    ):
+        checkouts = failed_auth_checkout(failure)
+        client = TestClient(app, raise_server_exceptions=False)
+        response = client.get(
+            path, headers={"Authorization": "Bearer sdt_synthetic-owner-token"}
+        )
+        assert checkouts == ["begin"]
+        assert response.status_code == 500
+        assert "enrollment_unavailable" not in response.text
