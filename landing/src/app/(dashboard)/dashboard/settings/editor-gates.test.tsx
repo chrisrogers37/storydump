@@ -1,0 +1,280 @@
+/**
+ * Exercise the Settings page's own reads, schedule owner and General tab.
+ * Like approvals-card.test.ts, drive returned controls without a DOM. Keep
+ * only the provider's state between reads, even when the whole tab disappears.
+ * Calling Save directly also exercises its guard independently of disabled.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isValidElement, type ReactElement } from "react";
+
+const env = vi.hoisted(() => ({
+  guard: vi.fn(),
+  workspaceFetch: vi.fn(),
+  refresh: vi.fn(),
+  editor: undefined as unknown,
+  inProvider: false,
+  draft: null as unknown,
+  latest: { current: null as unknown },
+  transitions: [] as Promise<unknown>[],
+}));
+
+vi.mock("@/lib/page-guards", () => ({ requireWorkspacePage: env.guard }));
+vi.mock("@/lib/workspaces", () => ({ workspaceFetch: env.workspaceFetch }));
+vi.mock("@/lib/target-api", () => ({ targetFetch: async () => ({ ok: true, data: { tokens: [] } }) }));
+vi.mock("@/lib/session", () => ({ isUuid: () => false, getSessionToken: async () => null }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: env.refresh }) }));
+vi.mock("react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react")>()),
+  useContext: () => env.editor,
+  useRef: () => env.latest,
+  useLayoutEffect: (commit: () => void) => commit(),
+  useState: (initial: unknown) => {
+    if (!env.inProvider) return [typeof initial === "function" ? initial() : initial, vi.fn()];
+    return [env.draft, (next: unknown) => {
+      env.draft = typeof next === "function" ? next(env.draft) : next;
+    }];
+  },
+  useTransition: () => [false, (action: () => unknown) => env.transitions.push(Promise.resolve(action()))],
+}));
+
+import SettingsPage from "./page";
+import { GeneralTab } from "@/components/dashboard/settings/general-tab";
+import { RetrySettings, ScheduleDraftProvider } from "@/components/dashboard/settings/schedule-draft";
+import { RouterUnavailable } from "@/components/workspace/router-unavailable";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+
+const saved = { posts_per_day: 3, posting_hours_start: 0, posting_hours_end: 6, tz: "UTC" };
+const proxy = vi.fn();
+
+beforeEach(() => {
+  env.draft = null;
+  env.transitions.length = 0;
+  vi.clearAllMocks();
+  vi.stubGlobal("fetch", proxy.mockImplementation(async () => Response.json({ outcome: "executed" })));
+});
+afterEach(() => { vi.unstubAllGlobals(); });
+
+function* walk(tree: unknown): Generator<ReactElement<Record<string, unknown>>> {
+  if (Array.isArray(tree)) {
+    for (const child of tree) yield* walk(child);
+  } else if (isValidElement<Record<string, unknown>>(tree)) {
+    yield tree;
+    yield* walk(tree.props.children);
+  }
+}
+
+function text(tree: unknown): string {
+  if (Array.isArray(tree)) return tree.map(text).join("");
+  if (isValidElement<{ children: unknown }>(tree)) return text(tree.props.children);
+  return typeof tree === "string" || typeof tree === "number" ? String(tree) : "";
+}
+
+type Read = {
+  config?: Record<string, unknown>;
+  failed?: string;
+  actor?: string;
+  workspace?: string;
+  role?: string | null;
+  membership?: string;
+};
+
+async function page({
+  config, failed, actor = "person", workspace = "ws", role = "admin", membership = workspace,
+}: Read = {}) {
+  env.guard.mockResolvedValue({
+    workspaceId: workspace,
+    session: {
+      userId: actor,
+      workspaces: role === null ? null : [{ id: membership, role }],
+    },
+  });
+  env.workspaceFetch.mockImplementation(async (path: string) => {
+    if (path === failed) return { ok: false, status: 503 };
+    const data = path === "" ? { id: workspace, state: "active", ...saved, ...config } : {};
+    return { ok: true, data };
+  });
+
+  const root = await SettingsPage({ searchParams: Promise.resolve({}) });
+  expect(root.type).toBe(ScheduleDraftProvider);
+  expect(root.key).toBeNull();
+  env.inProvider = true;
+  // A render-time state adjustment restarts the provider before its children render.
+  const previous = env.draft;
+  const draw = () => ScheduleDraftProvider(root.props).props.value;
+  env.editor = draw();
+  if (previous !== env.draft) env.editor = draw();
+  env.inProvider = false;
+  return [...walk(root.props.children)];
+}
+
+async function card(read?: Read) {
+  const general = (await page(read)).find((el) => el.type === GeneralTab)!;
+  const tree = GeneralTab(general.props as Parameters<typeof GeneralTab>[0]);
+  const nodes = [...walk(tree)];
+  const frequency = nodes.find((el) => el.type === Input && el.props.id === "posts-per-day")?.props;
+  const choices = nodes.filter((el) => el.type === Select).map((el) => el.props);
+  const button = (label: string) => nodes.find((el) => el.type === Button && text(el) === label)!.props;
+  const click = async (label: string) => {
+    const { onClick, type } = button(label);
+    expect(type).toBe("button");
+    (onClick as () => void)();
+    await Promise.all(env.transitions);
+  };
+  return {
+    text: text(tree),
+    values: [frequency, ...choices].map((control) => control?.value),
+    editable: !!frequency && [frequency, ...choices].every((control) => !control.disabled),
+    type: (value: string) => (frequency!.onChange as (e: unknown) => void)({ target: { value } }),
+    choose: (index: number, value: string) => (choices[index].onValueChange as (v: string) => void)(value),
+    saveDisabled: button("Save Schedule").disabled,
+    click,
+  };
+}
+
+async function blocked(read?: Read) {
+  const view = await card(read);
+  expect(view.saveDisabled).toBe(true);
+  await view.click("Save Schedule");
+  expect(proxy).not.toHaveBeenCalled();
+  return view;
+}
+
+describe("Settings schedule eligibility", () => {
+  it.each([
+    ["owner", true],
+    ["admin", true],
+    ["member", false],
+    [null, false],
+  ] as const)("uses the same membership for %s as the other admin reads", async (role, allowed) => {
+    const view = await card({ role });
+    expect(view.editable).toBe(allowed);
+    expect(view.saveDisabled).toBe(!allowed);
+    const asked = env.workspaceFetch.mock.calls.map(([path]) => path);
+    for (const resource of ["tokens", "invitations"]) expect(asked.includes(resource)).toBe(allowed);
+    await view.click("Save Schedule");
+    expect(proxy).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  });
+
+  it("requires a known actor, a membership here and the right config", async () => {
+    await blocked({ actor: " " });
+    await blocked({ membership: "elsewhere" });
+    await blocked({ config: { id: "elsewhere" } });
+  });
+
+  it.each(Object.keys(saved))("never fills in missing %s", async (key) => {
+    for (const value of [null, undefined, "", " ", false]) {
+      const view = await blocked({ config: { [key]: value } });
+      expect(view.editable).toBe(false);
+      expect(view.text).not.toContain("Posts go out at");
+    }
+  });
+
+  it.each([
+    { posts_per_day: 0 }, { posts_per_day: 51 }, { posts_per_day: 2.5 },
+    { posting_hours_end: 24 }, { posting_hours_start: -1 }, { posting_hours_start: "0" },
+    { tz: "Not/AZone" }, { tz: "+02:00" },
+  ])("rejects malformed schedule reads %o", async (config) => { await blocked({ config }); });
+
+  it("checks the raw fields again on Save, before coercing anything", async () => {
+    for (const value of ["", " ", "0", "51", "1e1", "1.2", "5x"]) {
+      (await card()).type(value);
+      expect((await blocked()).values[0]).toBe(value);
+    }
+    (await card()).type("4");
+    for (const [index, original] of ["0", "6", "UTC"].entries()) {
+      (await card()).choose(index, "");
+      (await blocked()).choose(index, original);
+    }
+    (await card()).choose(2, "Unknown/Zone");
+    await blocked();
+  });
+
+  it("adopts all four refreshed values while clean and sends sourced midnight in one command", async () => {
+    expect((await card()).values).toEqual(["3", "0", "6", "UTC"]);
+    const read = { config: { posts_per_day: 5, posting_hours_start: 22, posting_hours_end: 0, tz: "Asia/Tokyo" } };
+    const updated = await card(read);
+    expect(updated.values).toEqual(["5", "22", "0", "Asia/Tokyo"]);
+    updated.type("08");
+    await (await card(read)).click("Save Schedule");
+    expect(proxy).toHaveBeenCalledOnce();
+    const [url, init] = proxy.mock.calls[0];
+    expect(url).toBe("/api/workspaces/ws/commands/settings_change");
+    expect(JSON.parse(init.body).settings).toEqual({ ...read.config, posts_per_day: 8 });
+  });
+});
+
+describe("Settings schedule drafts across refreshes", () => {
+  it.each(["", "accounts", "sources", "stats"])("hides the tab on failed '%s' and holds even an unchanged recovery", async (failed) => {
+    (await card()).type("07");
+    const beforeFailure = await card();
+    const fallback = await page({ failed });
+    expect(fallback.some((el) => el.type === RouterUnavailable)).toBe(true);
+    expect(fallback.some((el) => el.type === GeneralTab)).toBe(false);
+    expect(fallback.some((el) => el.type === RetrySettings)).toBe(true);
+    // Even if an old activation reached the handler after the page changed,
+    // it cannot send the draft from before the failed read.
+    await beforeFailure.click("Save Schedule");
+    expect(proxy).not.toHaveBeenCalled();
+    RetrySettings().props.onClick();
+    expect(env.refresh).toHaveBeenCalledOnce();
+    const recovered = await blocked();
+    expect(recovered.values).toEqual(["07", "0", "6", "UTC"]);
+    await recovered.click("Keep my edits");
+    expect(proxy).not.toHaveBeenCalled();
+    await (await card()).click("Save Schedule");
+    expect(proxy).toHaveBeenCalledOnce();
+    expect(JSON.parse(proxy.mock.calls[0][1].body).settings).toEqual({ ...saved, posts_per_day: 7 });
+  });
+
+  it.each([
+    { posts_per_day: 5 }, { posting_hours_start: 23 }, { posting_hours_end: 0 }, { tz: "Asia/Tokyo" },
+  ])("holds a draft after observing %o even if the original tuple returns", async (config) => {
+    (await card()).type("4");
+    expect((await card()).saveDisabled).toBe(false);
+    await blocked({ config });
+    const held = await blocked();
+    expect(held.values[0]).toBe("4");
+    await held.click("Reload saved schedule");
+    expect((await card()).values[0]).toBe("3");
+    expect(proxy).not.toHaveBeenCalled();
+  });
+
+  it("shows the new schedule, keeps raw edits on review and requires review again on another change", async () => {
+    (await card()).type("04");
+    const changed = { config: { tz: "Asia/Tokyo" } };
+    const held = await blocked(changed);
+    expect(held.text).toContain("3 per day · 12 AM to 6 AM (Asia/Tokyo)");
+    expect(held.values).toEqual(["04", "0", "6", "UTC"]);
+    await held.click("Keep my edits");
+    const reviewed = await card(changed);
+    expect(reviewed.values).toEqual(held.values);
+    expect(reviewed.saveDisabled).toBe(false);
+    const newer = { config: { ...changed.config, posting_hours_end: 12 } };
+    const heldAgain = await blocked(newer);
+    await reviewed.click("Save Schedule");
+    expect(proxy).not.toHaveBeenCalled();
+    await heldAgain.click("Reload saved schedule");
+    expect((await card(newer)).values).toEqual(["3", "0", "12", "Asia/Tokyo"]);
+    expect(proxy).not.toHaveBeenCalled();
+  });
+
+  it("hides an unfinished draft on incomplete or unconfirmed reads and revalidates after review", async () => {
+    (await card()).type("1.");
+    expect((await blocked({ config: { tz: null } })).values).not.toContain("1.");
+    expect((await blocked({ role: null })).values).not.toContain("1.");
+    const held = await blocked();
+    expect(held.values[0]).toBe("1.");
+    await held.click("Keep my edits");
+    expect((await blocked()).values[0]).toBe("1.");
+  });
+
+  it.each([{ actor: "another" }, { workspace: "another" }, { role: "member" }])(
+    "discards the draft when identity or confirmed access changes %o", async (change) => {
+      (await card()).type("7");
+      expect((await card(change)).values[0]).toBe("3");
+      expect((await card()).values[0]).toBe("3");
+    },
+  );
+});
