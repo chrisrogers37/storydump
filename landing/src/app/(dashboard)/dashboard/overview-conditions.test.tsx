@@ -492,7 +492,7 @@ describe("a converted workspace's overview (protocol 2)", () => {
     }
   }
 
-  const CHECK = "Next scheduled check is Wednesday, Dec 16 at 9:00 AM EST. A check may find nothing to review.";
+  const CHECK = "Next scheduled check is Wednesday, Dec 16, 2026 at 9:00 AM EST (UTC-05:00). A check may find nothing to review.";
 
   it("routes the owner to the matching workspace controls", async () => {
     scheduledOwner({ destinations: { state: "needs_connection", remedy: "connect", candidates: 0 } });
@@ -594,14 +594,30 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(html).not.toContain("Wednesday, Dec 16");
   });
 
+  it("shows only supported schedule fields alongside the same off-grid cursor after a schedule edit", async () => {
+    const account = {
+      posts_per_day: 2, posting_hours_start: null, posting_hours_end: null,
+      next_slot_at: "2026-12-16T14:37:00Z",
+    };
+    scheduledOwner({ account, config: { posts_per_day: 5, posting_hours_start: 20, posting_hours_end: 2 } });
+    const first = await rendered();
+    expect(first).toContain("2 checks per day · 8:00 PM–2:00 AM next day · America/New_York");
+    expect(first).toContain("Wednesday, Dec 16, 2026 at 9:37 AM EST (UTC-05:00)");
+    scheduledOwner({ account: { ...account, posting_hours_end: undefined }, config: { posting_hours_start: 19, posting_hours_end: 1 } });
+    const changed = await rendered();
+    expect(changed).toContain("2 checks per day · window starts at 7:00 PM · America/New_York");
+    expect(changed).not.toContain("1:00 AM");
+    expect(changed).toContain("Wednesday, Dec 16, 2026 at 9:37 AM EST (UTC-05:00)");
+  });
+
   it("uses account-local date and time even when it is the preceding day", async () => {
     scheduledOwner({ account: { tz: "America/Los_Angeles", next_slot_at: "2026-12-16T01:00:00Z" } });
-    expect(await rendered()).toContain("Tuesday, Dec 15 at 5:00 PM PST");
+    expect(await rendered()).toContain("Tuesday, Dec 15, 2026 at 5:00 PM PST");
   });
 
   it.each([
-    ["2027-11-07T05:30:00Z", "EDT"],
-    ["2027-11-07T06:30:00Z", "EST"],
+    ["2027-11-07T05:30:00Z", "EDT (UTC-04:00)"],
+    ["2027-11-07T06:30:00Z", "EST (UTC-05:00)"],
   ])("distinguishes the repeated fall-back hour for %s", async (next_slot_at, zone) => {
     scheduledOwner({ account: { next_slot_at } });
     expect(await rendered()).toContain(`Sunday, Nov 7, 2027 at 1:30 AM ${zone}`);

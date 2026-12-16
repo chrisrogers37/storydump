@@ -23,7 +23,8 @@ import {
   submitSettingsChange,
 } from "@/lib/command-client";
 import type { SettingsView } from "@/lib/dashboard-payloads";
-import { slotLabels, timeZoneOptions } from "@/lib/schedule";
+import { accountScheduleSummary, PAUSED_CHECKS_COPY, slotLabels, timeZoneOptions } from "@/lib/schedule";
+import type { Destination } from "@/lib/types";
 import { WORKSPACE_NAME_MAX } from "@/lib/workspace-name";
 import { DangerZoneCard } from "./danger-zone-card";
 import { RepostCadenceCard } from "./repost-cadence-card";
@@ -143,7 +144,7 @@ export const TOGGLES: ToggleRow[] = [
     key: "is_paused",
     label: "Pause Posting",
     description:
-      "Hold everything: no new posts are scheduled and approved posts wait until you resume",
+      "Pause new regular checks and hold pending publishing work until the workspace resumes.",
     // Not a `settings_change`: pausing is two commands, one per direction,
     // and the clock, the prompt sweep and the publish leg all read the flag.
     settingsKey: null,
@@ -153,7 +154,7 @@ export const TOGGLES: ToggleRow[] = [
     key: "dry_run_mode",
     label: "Dry Run Mode",
     description:
-      "Rehearse: posts approved from now on complete as if published and are marked dry run; nothing reaches Instagram",
+      "Simulate publishing for new API approvals. Existing jobs keep the mode they were created with.",
     settingsKey: "dry_run_mode",
   },
   {
@@ -162,7 +163,7 @@ export const TOGGLES: ToggleRow[] = [
     // Approvals act only while this is on (`ApprovalsCard`), and the
     // positions and flags people set are kept while it is off.
     description:
-      "Storydump posts each approved story for you, through Instagram’s official API. While it is off every story asks; turning it back on resumes the approvals you set.",
+      "Let Storydump request publishing for eligible approvals. Rules can approve Stories without a tap. With direct publishing off, review waiting Stories and post them yourself in Instagram.",
     // Renamed once at the read seam (`dashboard-payloads.ts`); the port's name
     // is what goes on the wire.
     settingsKey: "api_publishing_enabled",
@@ -171,6 +172,7 @@ export const TOGGLES: ToggleRow[] = [
 
 export function GeneralTab({
   settings,
+  accounts = [],
   workspaceId,
   workspaceName,
   workspaceState,
@@ -182,6 +184,7 @@ export function GeneralTab({
   approvals,
 }: {
   settings: SettingsView;
+  accounts?: Destination[];
   workspaceId: string;
   workspaceName: string;
   /** `workspaces.state`; drives the Delete / Restore card (#1127). */
@@ -214,6 +217,10 @@ export function GeneralTab({
   const savedSlots = current
     ? slotLabels(Number(current.posting_hours_start), Number(current.posting_hours_end), Number(current.posts_per_day))
     : [];
+  const accountSchedules = accounts
+    .filter((account) => account.state === "active" && account.credential_status === "active")
+    .map((account) => ({ id: account.id, summary: accountScheduleSummary(account, settings) }))
+    .filter(({ summary }) => summary && (accounts.length === 1 || summary.hasOverride));
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<
     | { card: "schedule"; text: string; state: string; key: string }
@@ -365,11 +372,11 @@ export function GeneralTab({
                 </div>
               </div>
               <p className="text-sm text-muted-foreground">
-                Saved schedule times are {savedSlots.join(", ")} ({current.tz}).
+                Saved workspace check times are {savedSlots.join(", ")} ({current.tz}).
               </p>
               {hasDraft && preview && (
                 <p className="text-sm text-muted-foreground">
-                  Unsaved draft times are {draftSlots.join(", ")} ({preview.tz}).
+                  Unsaved draft check times are {draftSlots.join(", ")} ({preview.tz}).
                 </p>
               )}
               {!preview && (
@@ -380,6 +387,30 @@ export function GeneralTab({
                 <Notice tone="success">{notice.text}</Notice>
               )}
             </>
+          )}
+          {current && (
+            <p className="text-sm text-muted-foreground">
+              Storydump looks for eligible media when a check is due. A check may find nothing to review.
+            </p>
+          )}
+          {settings.is_paused === true && <Notice>{PAUSED_CHECKS_COPY}</Notice>}
+          {accountSchedules.length > 0 && (
+            <ul className="space-y-1 text-sm text-muted-foreground">
+              {accountSchedules.map(({ id, summary }) => summary && (
+                <li key={id}>
+                  {summary.label}’s {summary.hasOverride ? "account schedule with overrides" : "account schedule"} · {summary.details}.
+                </li>
+              ))}
+            </ul>
+          )}
+          {isOwner && (
+            <details className="rounded-md border p-3 text-sm">
+              <summary className="cursor-pointer font-medium">Starting out?</summary>
+              <p className="mt-2 text-muted-foreground">
+                Try one daily check at 10 AM in your time zone, with a 10 AM–6 PM window.
+                With direct publishing off, review Stories in Queue and post them yourself in Instagram.
+              </p>
+            </details>
           )}
           <Button type="button" onClick={saveSchedule} disabled={held || !preview}>
             {savingSchedule ? "Saving..." : "Save Schedule"}

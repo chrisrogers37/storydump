@@ -134,6 +134,26 @@ describe("QueueView", () => {
     );
   });
 
+  it.each([true, false])("explains series consequences in real review guidance and Reject confirmation (repeating %s)", (repeating) => {
+    const tree = view({
+      intents: [intent({ origin: "planned", repeat: repeating ? { unit: "day", every: 1, days: null, at: "09:00" } : null })],
+      actionsOf: () => ["skip", "reject"],
+      reviewSettings: { apiPublishingEnabled: false, dryRun: false },
+    });
+    const confirmation = text([...walk(tree)].find((el) => el.type === DialogDescription));
+    const guidance = [...walk(tree)].filter((el) => el.type === "p").map(text).join(" ");
+    for (const copy of [guidance, confirmation]) {
+      expect(copy).toContain("rotation across this workspace");
+      if (repeating) {
+        expect(copy).toContain("Reject ends this series");
+        expect(copy).toContain("Skip allows the series to continue");
+      } else {
+        expect(copy).not.toMatch(/series|next occurrence/);
+        expect(copy).toContain("temporarily");
+      }
+    }
+  });
+
   it("hands a plain lever's tap to onAction", () => {
     const onAction = vi.fn();
     const [approve] = levers(view({ actionsOf: () => ["approve"], onAction }));

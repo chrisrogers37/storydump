@@ -1,7 +1,8 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useState, type ReactElement } from "react";
+import { Button } from "@/components/ui/button";
 import { callBff, postJson, type BffResult } from "@/lib/bff";
 import {
   commandPath,
@@ -9,8 +10,9 @@ import {
   submitRescheduleItem,
   type RescheduleChange,
 } from "@/lib/command-client";
-import { QueueView } from "@/components/dashboard/queue/queue-view";
+import { QueueView, type RowNote } from "@/components/dashboard/queue/queue-view";
 import {
+  accountLabel,
   actionsFor,
   refusalCopy,
   requestFor,
@@ -53,21 +55,59 @@ export function sendQueueAction(
   return callBff(commandPath(workspaceId, command), postJson(body));
 }
 
-type Notice = { intentId: string; text: string };
+type Notice = RowNote & { intentId: string; subject?: string };
+
+const UNCERTAIN_APPROVAL = "We couldn’t confirm this approval. Check the Queue and Instagram before posting yourself.";
+
+/** Only a matching enqueued job establishes the mode used at approval. */
+function approvalCopy(result: Record<string, unknown>, intentId: string) {
+  if (result.outcome === "replayed") {
+    return "Storydump already received this request. Check the original result before posting yourself.";
+  }
+  if (result.intent_id !== intentId) return UNCERTAIN_APPROVAL;
+  if (result.outcome === "answered") {
+    return "This Story had already changed. Your tap didn’t queue a new approval.";
+  }
+  if (result.outcome !== "enqueued" || result.job !== "publish_pipeline" ||
+      result.state !== "approved") return UNCERTAIN_APPROVAL;
+  if (typeof result.dry_run !== "boolean") {
+    return `Approval recorded.${result.paused === true ? " The workspace was paused." : ""} We couldn’t confirm the publishing mode.`;
+  }
+  if (result.paused === true) {
+    return `Approval recorded. ${result.dry_run ? "Simulation" : "Publishing"} was on hold because this workspace was paused.`;
+  }
+  return result.dry_run
+    ? "Approval recorded. This Story was queued for simulation only."
+    : "Approval recorded. This Story was queued for Instagram publishing. Check Instagram to confirm it posted.";
+}
+
+export function RefreshQueue() {
+  const router = useRouter();
+  return (
+    <Button size="sm" type="button" variant="outline" onClick={() => router.refresh()}>
+      Refresh Queue
+    </Button>
+  );
+}
 
 export function QueueList({
   workspaceId,
   intents,
   tz,
   apiPublishingEnabled,
+  dryRun,
   truncatedAt,
+  emptyState,
 }: {
   workspaceId: string;
   intents: Intent[];
-  tz: string;
-  apiPublishingEnabled: boolean;
+  tz: string | null;
+  apiPublishingEnabled: boolean | null;
+  dryRun?: boolean | null;
   /** The page limit when the list hit it, so the reader knows it is a page. */
   truncatedAt: number | null;
+  /** Keep the last approval visible when a fresh read removes the final row. */
+  emptyState?: ReactElement;
 }) {
   const router = useRouter();
   const [pending, setPending] = useState<string | null>(null);
@@ -86,17 +126,27 @@ export function QueueList({
           ? await submitRescheduleItem(workspaceId, intent.id, { repeat: null })
           : await sendQueueAction(workspaceId, intent, action);
 
+      const subject = action === "approve" ? `${intent.file_name} · ${accountLabel(intent)}` : undefined;
       if (!result.ok) {
-        setNotice({ intentId: intent.id, text: refusalCopy(result.error) });
+        const uncertain = action === "approve" &&
+          (result.status === 0 || result.status === 408 || result.status >= 500);
+        setNotice(uncertain
+          ? { intentId: intent.id, subject, text: UNCERTAIN_APPROVAL, tone: "alert" }
+          : { intentId: intent.id, text: refusalCopy(result.error), tone: "alert" });
         // A refusal about the ROW (already moved on, no longer here) means the
         // list is stale; a refusal about the request or the session does not.
-        // `unreachable` carries status 0, so it correctly refreshes nothing —
-        // and `refusalCopy` answers it with the same sentence as
-        // `target_router_unreachable`.
         if (result.status === 409 || result.status === 404) router.refresh();
         return;
       }
 
+      if (action === "approve") {
+        setNotice({
+          intentId: intent.id,
+          subject,
+          text: approvalCopy(result.data, intent.id),
+          tone: "status",
+        });
+      }
       router.refresh();
     } finally {
       setPending(null);
@@ -126,21 +176,35 @@ export function QueueList({
     }
   }
 
-  return (
+  const queue = intents.length === 0 && emptyState ? emptyState : (
     <QueueView
       intents={intents}
       workspaceId={workspaceId}
       tz={tz}
       truncatedAt={truncatedAt}
       pending={pending}
-      actionsOf={(intent) => actionsFor(intent, apiPublishingEnabled)}
+      actionsOf={(intent) => actionsFor(intent, apiPublishingEnabled === true)}
+      reviewSettings={{ apiPublishingEnabled, dryRun: dryRun ?? null }}
       noteFor={(intent) =>
         notice?.intentId === intent.id
-          ? { text: notice.text, tone: "alert" }
+          ? { text: notice.text, tone: notice.tone }
           : null
       }
       onAction={(intent, action) => void run(intent, action)}
       onReschedule={reschedule}
     />
+  );
+  // Keep the list in the same position as notices appear and disappear so
+  // other Stories keep their previews and open dialogs.
+  const showAbove = notice?.subject && !intents.some((intent) => intent.id === notice.intentId);
+  return (
+    <>
+      {showAbove && (
+        <p role={notice.tone} className="wrap-anywhere text-sm">
+          <strong>{notice.subject}</strong> {notice.text}
+        </p>
+      )}
+      {queue}
+    </>
   );
 }

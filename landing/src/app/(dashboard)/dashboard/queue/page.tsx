@@ -1,7 +1,8 @@
-import { CalendarClock } from "lucide-react";
+import { CalendarClock, ListChecks } from "lucide-react";
 import { requireWorkspacePage } from "@/lib/page-guards";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { workspaceFetch } from "@/lib/workspaces";
+import { workspaceEditorKey } from "@/lib/workspace-context";
 import type { WorkspaceConfig } from "@/lib/dashboard-payloads";
 import {
   LIST_LIMIT_MAX,
@@ -12,8 +13,10 @@ import {
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { QueueFilter } from "@/components/dashboard/queue/queue-filter";
-import { QueueList } from "@/components/dashboard/queue/queue-list";
+import { QueueList, RefreshQueue } from "@/components/dashboard/queue/queue-list";
 import { QueueHeader } from "@/components/dashboard/page-headers";
+import { PAUSED_CHECKS_COPY } from "@/lib/schedule";
+import { knownTimeZone } from "@/lib/zoned-dates";
 
 /**
  * Every list is bounded. This asks for the API's ceiling; the
@@ -52,7 +55,8 @@ export default async function QueuePage({
     ),
   ]);
 
-  if (!configResult.ok || !intentsResult.ok) {
+  if (!configResult.ok || configResult.data?.id !== workspaceId ||
+      !intentsResult.ok || !Array.isArray(intentsResult.data?.intents)) {
     return (
       <WorkspacePageScope scope={context}>
         <RouterUnavailable what="The queue" />
@@ -62,30 +66,46 @@ export default async function QueuePage({
 
   const config = configResult.data;
   const { intents, limit } = intentsResult.data;
-  const tz = config.tz ?? "UTC";
+  const tz = knownTimeZone(config.tz);
 
   const content = (
     <div className="space-y-6">
       <QueueHeader tz={tz} />
 
-      <QueueFilter origin={origin} />
-
-      {origin === "planned" && intents.length === 0 ? (
-        <EmptyState
-          icon={CalendarClock}
-          title="Nothing is planned"
-          description="Schedule a story from the Media library to post it at a time you pick."
-          action={{ label: "Open the Media library", href: "/dashboard/media" }}
-        />
-      ) : (
-        <QueueList
-          workspaceId={workspaceId}
-          intents={intents}
-          tz={tz}
-          apiPublishingEnabled={config.api_publishing_enabled === true}
-          truncatedAt={intents.length >= limit ? limit : null}
-        />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <QueueFilter origin={origin} />
+        <RefreshQueue />
+      </div>
+      {config.is_paused === true && (
+        <p className="text-sm text-muted-foreground">
+          {PAUSED_CHECKS_COPY}
+        </p>
       )}
+
+      <QueueList
+        key={workspaceEditorKey(context) + (origin ?? "")}
+        workspaceId={workspaceId}
+        intents={intents}
+        tz={tz}
+        apiPublishingEnabled={typeof config.api_publishing_enabled === "boolean" ? config.api_publishing_enabled : null}
+        dryRun={typeof config.dry_run_mode === "boolean" ? config.dry_run_mode : null}
+        truncatedAt={intents.length >= limit ? limit : null}
+        emptyState={intents.length > 0 ? undefined : origin === "planned" ? (
+          <EmptyState
+            icon={CalendarClock}
+            title="Nothing is planned"
+            description="Plan a Story from the Media library to choose its scheduled time."
+            action={{ label: "Open the Media library", href: "/dashboard/media" }}
+          />
+        ) : (
+          <EmptyState
+            icon={ListChecks}
+            title="Nothing to review is visible here"
+            description="A scheduled check may find no match, and a review can close before you return. Check Overview for the next scheduled check."
+            action={{ label: "Open Overview", href: "/dashboard" }}
+          />
+        )}
+      />
     </div>
   );
   return <WorkspacePageScope scope={context}>{content}</WorkspacePageScope>;

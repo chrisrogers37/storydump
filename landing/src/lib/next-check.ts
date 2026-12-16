@@ -14,10 +14,11 @@ import {
 import type { RunwayAccount } from "./runway";
 import type { SourceMix } from "./source-mix";
 import type { Destination } from "./types";
-import { instant } from "./zoned-dates";
+import { accountScheduleSummary, accountScheduleZone, PAUSED_CHECKS_COPY } from "./schedule";
+import { CHECK_DATE_OPTIONS, formatScheduleTime, scheduleInstant } from "./zoned-dates";
 
 const QUEUE = { href: RESOLVED_IN.queue.href, label: RESOLVED_IN.queue.action };
-const SCHEDULE = "/dashboard/settings?tab=general";
+const SCHEDULE = RESOLVED_IN.schedule.href;
 const CHECK_SCHEDULE = { href: SCHEDULE, label: "Check schedule" };
 const REFRESH = { href: "/dashboard", label: "Refresh status" };
 
@@ -25,6 +26,7 @@ export type NextCheck = {
   title: string;
   details: string[];
   actions: ReadinessLink[];
+  checkClock?: { instant: string; zone: string };
 };
 
 function nextCheckTime(
@@ -37,33 +39,11 @@ function nextCheckTime(
       account.credential_status !== "active" || runway?.posting !== true || runway.state !== "active") {
     return null;
   }
-  const { next_slot_at: cursor } = account;
-  // An unzoned value would be read in the process's local zone.
-  if (typeof cursor !== "string" || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(cursor)) {
-    return null;
-  }
-  const localDate = cursor.slice(0, 10);
-  const calendarDate = new Date(`${localDate}T00:00:00Z`);
-  // Date normalizes some impossible days (for example February 30).
-  if (!Number.isFinite(calendarDate.getTime()) || calendarDate.toISOString().slice(0, 10) !== localDate) return null;
-  const at = instant(cursor);
-  if (!(at.getTime() > now.getTime())) return null;
-  const zone = account.tz === null ? config.tz : account.tz;
-  if (typeof zone !== "string" || !/^[A-Za-z]/.test(zone)) return null;
-
-  try {
-    const date = at.toLocaleDateString("en-US", {
-      timeZone: zone, weekday: "long", month: "short", day: "numeric",
-      ...(at.getUTCFullYear() === now.getUTCFullYear() ? {} : { year: "numeric" }),
-    });
-    const time = at.toLocaleTimeString("en-US", {
-      timeZone: zone, hour: "numeric", minute: "2-digit", timeZoneName: "short",
-    });
-    return `${date} at ${time}`;
-  } catch {
-    // Bad settings should stay unknown. Do not silently offer a time in UTC.
-    return null;
-  }
+  const at = scheduleInstant(account.next_slot_at);
+  const zone = accountScheduleZone(account, config);
+  if (!at || !zone || at <= now) return null;
+  const text = formatScheduleTime(at, zone, CHECK_DATE_OPTIONS);
+  return { text, zone, instant: at.toISOString() };
 }
 
 function publishingCopy(config: WorkspaceConfig, hasOpenWork: boolean) {
@@ -110,7 +90,7 @@ export function describeNextCheck({
     actions.push({ href: condition.href, label: condition.action });
   }
   if (config.is_paused === true) {
-    details.push("This workspace is paused. New scheduled checks are on hold.");
+    details.push(PAUSED_CHECKS_COPY);
     actions.push(CHECK_SCHEDULE);
   }
 
@@ -162,9 +142,11 @@ export function describeNextCheck({
   // Parallel reads can straddle an account change. Supply alone never decides timing.
   const inactive = destination?.state === "inactive" || destination?.state === "needs_connection" ||
     destination?.state === "needs_reconnect";
+  const configured = accountScheduleSummary(account, config);
+  if (configured) details.push(`${configured.label}’s saved schedule · ${configured.details}.`);
   const time = inactive ? null : nextCheckTime(config, account, runway, now);
   if (time) {
-    details.push(`Next scheduled check is ${time}. A check may find nothing to review.`);
+    details.push(`Next scheduled check is ${time.text}. A check may find nothing to review.`);
   } else if (config.is_paused !== true) {
     details.push("We can’t confirm the next scheduled check.");
   }
@@ -177,6 +159,7 @@ export function describeNextCheck({
   return {
     title: config.name?.trim() ? `Next step for ${config.name}` : "Next step",
     details,
+    ...(time && { checkClock: { instant: time.instant, zone: time.zone } }),
     actions: actions.filter((action, index) => actions.findIndex(({ href }) => href === action.href) === index),
   };
 }

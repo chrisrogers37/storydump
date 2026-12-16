@@ -35,6 +35,7 @@ export function MediaThumbnail({
   video,
   fallback,
   pastPosts,
+  onUnavailableChange,
 }: {
   src: string;
   /** The file's name. */
@@ -43,11 +44,16 @@ export function MediaThumbnail({
   /** What the box shows when the picture fails: the glyph, or nothing. */
   fallback: ReactNode;
   pastPosts?: PastPostsPreview;
+  onUnavailableChange?: (unavailable: boolean) => void;
 }) {
   const [state, setState] = useState<ThumbnailState>("loading");
+  const update = useCallback((next: ThumbnailState) => {
+    setState(next);
+    onUnavailableChange?.(next === "failed");
+  }, [onUnavailableChange]);
   const settle = useCallback((img: HTMLImageElement | null) => {
-    settleOnMount(img, setState);
-  }, []);
+    settleOnMount(img, update);
+  }, [update]);
 
   if (pastPosts) {
     return (
@@ -56,6 +62,7 @@ export function MediaThumbnail({
         alt={alt}
         video={video}
         fallback={fallback}
+        onUnavailableChange={onUnavailableChange}
         {...pastPosts}
       />
     );
@@ -74,8 +81,8 @@ export function MediaThumbnail({
         alt={alt}
         loading="lazy"
         decoding="async"
-        onLoad={() => setState("loaded")}
-        onError={() => setState("failed")}
+        onLoad={() => update("loaded")}
+        onError={() => update("failed")}
         className="absolute inset-0 h-full w-full object-cover"
       />
       {video ? (

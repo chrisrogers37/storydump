@@ -54,7 +54,7 @@ import { parseCommand } from "@/lib/commands";
 import { submitRescheduleItem } from "@/lib/command-client";
 import { QUEUE_ACTIONS, type Intent, type IntentKeyedAction } from "@/lib/intents";
 import { QueueView } from "./queue-view";
-import { QueueList, sendQueueAction } from "./queue-list";
+import { QueueList, RefreshQueue, sendQueueAction } from "./queue-list";
 
 const WS = "11111111-1111-4111-8111-111111111111";
 const INTENT_ID = "22222222-2222-4222-8222-222222222222";
@@ -230,7 +230,7 @@ describe("QueueList: the wiring", () => {
       tz: "UTC",
       apiPublishingEnabled,
       truncatedAt: null,
-    }) as ReactElement<Parameters<typeof QueueView>[0]>;
+    }).props.children[1] as ReactElement<Parameters<typeof QueueView>[0]>;
 
   it("draws its rows with QueueView", () => {
     expect(list().type).toBe(QueueView);
@@ -301,6 +301,7 @@ describe("QueueList: the wiring", () => {
     expect(hoisted.setters[1]).toHaveBeenLastCalledWith({
       intentId: INTENT_ID,
       text: "This post already moved on — the list has been refreshed.",
+      tone: "alert",
     });
   });
 
@@ -322,7 +323,56 @@ describe("QueueList: the wiring", () => {
     expect(setNotice).toHaveBeenLastCalledWith({
       intentId: INTENT_ID,
       text: "This post already moved on — the list has been refreshed.",
+      tone: "alert",
     });
+  });
+
+  it.each([
+    [false, "Approval recorded. Publishing was on hold because this workspace was paused."],
+    [true, "Approval recorded. Simulation was on hold because this workspace was paused."],
+    [undefined, "Approval recorded. The workspace was paused. We couldn’t confirm the publishing mode."],
+  ])("uses fresh paused approval evidence with dry run %s", async (dry_run, text) => {
+    stubFetch({ outcome: "enqueued", state: "approved", intent_id: INTENT_ID,
+      job: "publish_pipeline", paused: true, dry_run }, 202);
+    // The old config and the server's answer can disagree by the time a tap reaches the port.
+    const props = list(true).props;
+    expect(props.reviewSettings?.dryRun).toBeNull();
+    props.onAction(intent(), "approve");
+
+    await vi.waitFor(() => expect(hoisted.refresh).toHaveBeenCalledTimes(1));
+    expect(hoisted.setters[1]).toHaveBeenLastCalledWith(expect.objectContaining({ intentId: INTENT_ID, text, tone: "status" }));
+    expect(captured).toHaveLength(1);
+  });
+
+  it.each([
+    { status: 200, body: { outcome: "replayed" } },
+    { status: 200, body: {} },
+    { status: 503, body: { error: "target_router_unreachable" } },
+    { status: 200, body: { outcome: "enqueued", state: "approved", intent_id: "another-story", job: "publish_pipeline", paused: true, dry_run: true } },
+    { status: 200, body: { outcome: "answered", state: "skipped", intent_id: "another-story" } },
+  ])("never infers an approval or mode from an uncertain reply %j", async ({ body, status }) => {
+    stubFetch(body, status);
+    list().props.onAction(intent(), "approve");
+    await vi.waitFor(() => expect(hoisted.setters[0]).toHaveBeenLastCalledWith(null));
+    expect(hoisted.refresh).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    const notice = hoisted.setters[1].mock.lastCall![0];
+    expect(notice.text).toMatch(/check/i);
+    expect(notice.text).not.toMatch(/Approval recorded|paused|simulation|queued for|Nothing changed|already changed/i);
+  });
+
+  it.each([false, "true"])("reports missing mode evidence without guessing a pause (%s)", async (paused) => {
+    stubFetch({ outcome: "enqueued", state: "approved", intent_id: INTENT_ID, job: "publish_pipeline", paused, dry_run: "false" });
+    list().props.onAction(intent(), "approve");
+    await vi.waitFor(() => expect(hoisted.refresh).toHaveBeenCalledTimes(1));
+    expect(hoisted.setters[1].mock.lastCall![0].text).toBe("Approval recorded. We couldn’t confirm the publishing mode.");
+  });
+
+  it("refreshes the current page without sending a command", () => {
+    stubFetch();
+    const button = RefreshQueue();
+    button.props.onClick();
+    expect(hoisted.refresh).toHaveBeenCalledTimes(1);
+    expect(captured).toHaveLength(0);
   });
 
   it("does not re-read after a refusal about the request", async () => {
@@ -337,7 +387,7 @@ describe("QueueList: the wiring", () => {
   });
 
   it("puts a refusal under its own row as an alert, and nothing under the others", () => {
-    hoisted.presets.push(null, { intentId: INTENT_ID, text: "Refused." });
+    hoisted.presets.push(null, { intentId: INTENT_ID, text: "Refused.", tone: "alert" });
     const props = list().props;
 
     expect(props.noteFor(intent())).toEqual({ text: "Refused.", tone: "alert" });

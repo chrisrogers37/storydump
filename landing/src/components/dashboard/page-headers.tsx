@@ -22,8 +22,9 @@ export function QueueHeader({ tz }: { tz: React.ReactNode }) {
       title="Queue"
       description={
         <>
-          Every post that is not done yet, in slot order. Times are in{" "}
-          {tz}.
+          Stories in progress, in slot order. {tz == null
+            ? "The workspace time zone could not be confirmed."
+            : <>Workspace time uses {tz}.</>}
         </>
       }
     />

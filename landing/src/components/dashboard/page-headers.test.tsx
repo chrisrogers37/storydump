@@ -57,7 +57,7 @@ describe("dashboard loading placeholders render their page's header", () => {
 describe("QueueHeader", () => {
   it("names the zone once the config has loaded", () => {
     const header = QueueHeader({ tz: "Europe/Paris" }) as ReactElement<{ description: ReactNode }>;
-    expect(textOf(header.props.description)).toMatch(/Times are in Europe\/Paris\.$/);
+    expect(textOf(header.props.description)).toMatch(/Workspace time uses Europe\/Paris\.$/);
   });
 
   it("holds the zone's place with an inline bar, and words for a screen reader, while loading", () => {

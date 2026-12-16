@@ -1,5 +1,6 @@
 "use client";
 
+import { useState, type ReactNode } from "react";
 import { ListChecks, Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,6 +32,8 @@ import {
   type RowAction,
   type TapAction,
 } from "@/lib/intents";
+import { formatScheduleTime, knownTimeZone, scheduleInstant } from "@/lib/zoned-dates";
+import { thumbnailFor } from "@/lib/thumbnails";
 import { describeRepeat } from "@/lib/repeat";
 import { cn } from "@/lib/utils";
 
@@ -183,6 +186,85 @@ function askFirst(
  */
 export type RowNote = { text: string; tone: "alert" | "status" };
 
+type ReviewSettings = {
+  apiPublishingEnabled: boolean | null;
+  dryRun: boolean | null;
+};
+
+const SERIES_SKIP = "Skip allows the series to continue and holds the item temporarily.";
+const SERIES_REJECT = "Reject ends this series and excludes the item from rotation across this workspace.";
+
+function reviewGuidance(intent: Intent, actions: RowAction[], settings?: ReviewSettings): string[] | null {
+  if (!settings || intent.state !== "awaiting_approval" || intent.approval_rule ||
+      intent.cancel_requested || !actions.some((action) =>
+        action === "approve" || action === "mark_posted" || action === "skip" || action === "reject")) return null;
+
+  const lines: string[] = [];
+  const offersApprove = actions.includes("approve");
+  if (offersApprove && settings.apiPublishingEnabled === true) {
+    lines.push(settings.dryRun === true
+      ? "With the current settings, Approve would simulate publishing. If dry run is off at approval, Storydump can publish to Instagram."
+      : settings.dryRun === false
+        ? "With the current settings, Approve would queue this Story for Instagram. If dry run is on at approval, Storydump only simulates publishing."
+        : "Check publishing settings. If dry run is off at approval, Storydump can publish to Instagram.");
+  } else if (settings.apiPublishingEnabled === null) {
+    lines.push("Check publishing settings.");
+  }
+  if (actions.includes("mark_posted")) {
+    lines.push(offersApprove || (settings.apiPublishingEnabled === null && !intent.link_url)
+      ? "If you post it yourself in Instagram, choose Posted myself."
+      : "Post it in Instagram, then choose Posted myself.");
+  }
+  if (actions.includes("skip")) lines.push(intent.repeat ? SERIES_SKIP : "Skip ends this Story and holds the item temporarily.");
+  if (actions.includes("reject")) lines.push(intent.repeat ? SERIES_REJECT : "Reject excludes the item from rotation across this workspace.");
+  return lines;
+}
+
+function RealSlot({ intent, workspaceZone }: { intent: Intent; workspaceZone: string | null }) {
+  const at = scheduleInstant(intent.schedule_slot_at);
+  const accountZone = knownTimeZone(intent.tz);
+  if (!at || (!workspaceZone && !accountZone)) return <>Slot time unavailable</>;
+  const date = { weekday: "short", month: "short", day: "numeric", year: "numeric" } as const;
+  return (
+    <>
+      {workspaceZone && <span className="inline-block">{formatScheduleTime(at, workspaceZone, date)} · workspace time</span>}
+      {accountZone && accountZone !== workspaceZone && (
+        <span className={workspaceZone ? "block" : "inline-block"}>
+          {formatScheduleTime(at, accountZone, date)} · account time ({accountZone})
+        </span>
+      )}
+    </>
+  );
+}
+
+const identityClass = "min-w-0 grow basis-56";
+const tileSize = { box: "h-10 w-10 rounded-md", glyph: "h-5 w-5" };
+
+/** Scope fallback guidance to an actual actionable row and its current image. */
+function ReviewPreview({ intent, workspaceId, children }: {
+  intent: Intent;
+  workspaceId: string | null;
+  children: ReactNode;
+}) {
+  const [failed, setFailed] = useState(false);
+  const pastPosts = pastPostsProvenance(intent);
+  return (
+    <>
+      {mediaTile({ media: intent, workspaceId, ...tileSize, onUnavailableChange: setFailed })}
+      <div className={identityClass}>
+        {children}
+        {(failed || !thumbnailFor(intent, workspaceId)) && (
+          <p role="status" className="mt-1 text-xs text-muted-foreground">
+            {pastPosts
+              ? "Preview unavailable. Find the original in Instagram before posting, or come back to this Story."
+              : "Preview unavailable. Check the original before posting, or come back to this Story."}
+          </p>
+        )}
+      </div>
+    </>
+  );
+}
+
 export function QueueView({
   intents,
   workspaceId,
@@ -193,6 +275,7 @@ export function QueueView({
   noteFor,
   onAction,
   onReschedule,
+  reviewSettings,
 }: {
   intents: Intent[];
   /**
@@ -200,7 +283,7 @@ export function QueueView({
    * is no media, as in the sample workspace, and every row draws its glyph.
    */
   workspaceId: string | null;
-  tz: string;
+  tz: string | null;
   /** The page limit when the list hit it, so the reader knows it is a page. */
   truncatedAt: number | null;
   /** The row whose action is in flight; every button waits while one is. */
@@ -217,6 +300,8 @@ export function QueueView({
    * Reschedule nor Edit series, whatever `actionsOf` says.
    */
   onReschedule?: (intent: Intent, change: RescheduleChange) => Promise<string | null>;
+  /** Real Queue only. Its existing config describes new approvals. */
+  reviewSettings?: ReviewSettings;
 }) {
   if (intents.length === 0) {
     return (
@@ -230,6 +315,8 @@ export function QueueView({
 
   // Every lever waits while one is in flight.
   const disabled = pending !== null;
+  // Planner names and rule labels can run to several lines on a phone.
+  const detailBadgeClass = reviewSettings ? "max-w-full rounded-lg whitespace-normal wrap-anywhere" : undefined;
 
   return (
     <div className="space-y-3">
@@ -243,6 +330,28 @@ export function QueueView({
           // The rule's words, once for the row: its badge and its questions.
           const repeats = intent.repeat ? describeRepeat(intent.repeat) : null;
           const origin = pastPostsProvenance(intent);
+          const review = reviewGuidance(intent, actions, reviewSettings);
+          const provenanceZone = tz ?? knownTimeZone(intent.tz);
+          const identity = (
+            <>
+              <p className="truncate font-medium">{intent.file_name}</p>
+              <p className="text-sm text-muted-foreground">
+                {accountLabel(intent)} ·{" "}
+                {reviewSettings ? <RealSlot intent={intent} workspaceZone={tz} /> : (
+                  <span className="whitespace-nowrap">{formatSlot(intent.schedule_slot_at, tz ?? "UTC")}</span>
+                )}
+                {intent.category ? ` · ${intent.category}` : ""}
+              </p>
+              {origin && (
+                <p className="text-xs text-muted-foreground">
+                  {reviewSettings && !provenanceZone
+                    ? provenanceLabel({ ...origin, original_at: null })
+                    : provenanceLabel(origin, reviewSettings ? provenanceZone ?? "UTC" : tz ?? "UTC")}
+                </p>
+              )}
+              {intent.link_url && <ItemLink link={intent.link_url} className="mt-0.5" />}
+            </>
+          );
           return (
             <li
               key={intent.id}
@@ -250,38 +359,20 @@ export function QueueView({
               className="scroll-mt-6 p-4"
             >
               <div className="flex flex-wrap items-center gap-4">
-                {mediaTile({
-                  media: intent,
-                  workspaceId,
-                  box: "h-10 w-10 rounded-md",
-                  glyph: "h-5 w-5",
-                })}
+                {review ? (
+                  <ReviewPreview key={thumbnailFor(intent, workspaceId) ?? "missing"} intent={intent} workspaceId={workspaceId}>
+                    {identity}
+                  </ReviewPreview>
+                ) : (
+                  <>
+                    {mediaTile({ media: intent, workspaceId, ...tileSize })}
+                    <div className={identityClass}>{identity}</div>
+                  </>
+                )}
 
-                {/* Wide enough for the line under the name: on a phone the
-                    badge wraps below it rather than squeezing it. */}
-                <div className="min-w-0 grow basis-56">
-                  <p className="truncate font-medium">{intent.file_name}</p>
-                  <p className="text-sm text-muted-foreground">
-                    {accountLabel(intent)} ·{" "}
-                    {/* One piece: a narrow row breaks the line beside the date, never inside it. */}
-                    <span className="whitespace-nowrap">
-                      {formatSlot(intent.schedule_slot_at, tz)}
-                    </span>
-                    {intent.category ? ` · ${intent.category}` : ""}
-                  </p>
-                  {origin && (
-                    <p className="text-xs text-muted-foreground">
-                      {provenanceLabel(origin, tz)}
-                    </p>
-                  )}
-                  {intent.link_url && (
-                    <ItemLink link={intent.link_url} className="mt-0.5" />
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                   {intent.origin === "planned" && (
-                    <Badge variant="outline">
+                    <Badge variant="outline" className={detailBadgeClass}>
                       {intent.scheduled_by ? `Planned by ${intent.scheduled_by}` : "Planned"}
                       {repeats &&
                         // The rule's time is the story's own; say whose when it is not the page's.
@@ -302,7 +393,7 @@ export function QueueView({
                       ? "dry run"
                       : (STATE_LABELS[intent.state] ?? intent.state)}
                   </Badge>
-                  {byline && <Badge variant="outline">{byline}</Badge>}
+                  {byline && <Badge variant="outline" className={detailBadgeClass}>{byline}</Badge>}
                   {intent.cancel_requested && (
                     <Badge
                       variant="secondary"
@@ -334,9 +425,17 @@ export function QueueView({
                           />
                         ) : null;
                       }
-                      const ask = ASK[action];
-                      return ask ? (
-                        askFirst(action, disabled, ask(intent, repeats), (answer) =>
+                      const question: Question | undefined = reviewSettings && action === "reject"
+                        ? {
+                            title: "Reject this Story?",
+                            body: repeats
+                              ? `${intent.file_name} repeats ${repeats}. ${SERIES_REJECT} ${SERIES_SKIP}`
+                              : `${intent.file_name} will be excluded from rotation across this workspace. Choose Skip to hold it temporarily.`,
+                            answers: [{ text: "Reject", variant: "destructive", action: "reject" }],
+                          }
+                        : ASK[action]?.(intent, repeats);
+                      return question ? (
+                        askFirst(action, disabled, question, (answer) =>
                           onAction(intent, answer),
                         )
                       ) : (
@@ -354,6 +453,13 @@ export function QueueView({
                   </div>
                 )}
               </div>
+
+              {review && (
+                <div className="mt-2 space-y-1 text-sm text-muted-foreground">
+                  <p className="font-medium text-foreground">Review this Story</p>
+                  {review.map((line) => <p key={line}>{line}</p>)}
+                </div>
+              )}
 
               {note && (
                 <p
