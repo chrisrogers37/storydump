@@ -320,8 +320,9 @@ export function ScheduleDialog({
           {phase.outcome.noChat && (
             <p id={`${ids}-no-chat`} className="text-sm text-muted-foreground">
               Telegram notifications are unavailable for this workspace. Web Queue is available without a chat.{" "}
+              An owner or admin can{" "}
               <Link href={`/dashboard/settings?tab=connections#${TELEGRAM_ID}`} className="underline">
-                Link one in Settings
+                link a Telegram group in Settings
               </Link>
               .
             </p>

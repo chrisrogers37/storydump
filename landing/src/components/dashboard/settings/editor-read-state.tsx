@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useLayoutEffect, useRef, useState, useTransition, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { PortalScope } from "@/components/ui/portal-scope";
@@ -28,6 +28,7 @@ type ReadState = {
   retire: (key: string, receipt: Receipt) => void;
   retry: (key: string) => Promise<void>;
   requestResumeFocus: (previousFocus: Element | null) => void;
+  isResuming: () => boolean;
 };
 const EditorReads = createContext<ReadState | null>(null);
 
@@ -62,6 +63,7 @@ export function SettingsEditorReads({ scope, revision, ready, fromReceipt = fals
   function requestResumeFocus(previousFocus: Element | null) {
     resumeFocus.current = { editorKey, sourceUrl: window.location.href, previousFocus };
   }
+  const isResuming = useCallback(() => resumeFocus.current !== null, []);
 
   useLayoutEffect(() => {
     const request = resumeFocus.current;
@@ -147,7 +149,7 @@ export function SettingsEditorReads({ scope, revision, ready, fromReceipt = fals
 
   const unresolved = Object.values(receipts).filter((receipt) => receipt && !receipt.resolution);
   return (
-    <EditorReads.Provider value={{ revision, held, refreshing, receipts, retry, submit, reconcile, retire, requestResumeFocus }}>
+    <EditorReads.Provider value={{ revision, held, refreshing, receipts, retry, submit, reconcile, retire, requestResumeFocus, isResuming }}>
       {!ready && fallback}
       {!ready && unresolved.some((receipt) => receipt?.phase === "accepted") && (
         <p role="status" className="text-sm text-muted-foreground">{ACCEPTED_UNCONFIRMED}</p>
@@ -164,6 +166,10 @@ export function SettingsEditorReads({ scope, revision, ready, fromReceipt = fals
 
 export function useSettingsResumeFocus() {
   return useContext(EditorReads)?.requestResumeFocus;
+}
+
+export function useSettingsResumeCheck() {
+  return useContext(EditorReads)?.isResuming;
 }
 
 const ACCEPTED_UNCONFIRMED = "The change was accepted but the saved value isn’t confirmed yet.";

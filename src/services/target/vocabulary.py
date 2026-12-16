@@ -565,10 +565,7 @@ REASON_SENTENCES: Mapping[str, str] = {
     "invalid_args": "the arguments were refused",
     "illegal_transition": "the story is not in a state this command applies to",
     "not_found": "no such story in this workspace",
-    "manual_mode": (
-        "Post to Instagram for me is off for this workspace: turn it on in"
-        " Settings, or approve on the web"
-    ),
+    "manual_mode": "Post to Instagram for me is off for this workspace",
     "cancelling": "the story is being cancelled",
     "not_connected": "this workspace has no connected Instagram account",
     "media_unsuitable": "the selected media is not currently authorized or ready",

@@ -8,6 +8,7 @@ import { SETTINGS_SECTIONS, settingsSection, type SettingsSection } from "@/lib/
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RESOLVED_IN } from "@/lib/conditions";
 import { useMixDeparture } from "./mix-departure";
+import { useSettingsResumeCheck } from "./editor-read-state";
 
 const Selection = createContext<{
   tab: string;
@@ -39,6 +40,7 @@ export function SettingsTabSelection({ initialTab, children }: { initialTab: str
   // Next can restore a cached page after popstate or reuse this one when
   // the primary Settings link clears the query. Read the actual address.
   const search = useSearchParams()?.toString();
+  const isResuming = useSettingsResumeCheck();
   useLayoutEffect(() => {
     function restore() {
       const url = settingsUrl();
@@ -46,10 +48,12 @@ export function SettingsTabSelection({ initialTab, children }: { initialTab: str
       const tabs = url.searchParams.getAll("tab");
       setTab(settingsSection(tabs.length === 1 ? tabs[0] : null));
     }
-    restore();
+    // Clearing an expired receipt deliberately returns to the mounted
+    // editor. Its active tab receives focus once the replacement read lands.
+    if (search || !isResuming?.()) restore();
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [search]);
+  }, [search, isResuming]);
 
   const [scheduleRequest, requestSchedule] = useState(0);
   const handledRequest = useRef(0);

@@ -4,10 +4,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import Link from "next/link";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DashboardHeader } from "@/components/dashboard/header";
 import { MobileNavigation } from "@/components/dashboard/sidebar";
 import { NavDrawer } from "@/components/dashboard/nav-drawer";
-import { WorkspaceContextBoundary } from "@/components/dashboard/workspace-context-boundary";
+import { ScopedDashboardHeader, WorkspaceContextBoundary } from "@/components/dashboard/workspace-context-boundary";
 import type { WorkspaceContext } from "@/lib/workspace-context";
 import { WORKSPACE_COOKIE } from "@/lib/workspace-selection";
 import type { SettingsSearch } from "@/lib/dashboard-links";
@@ -23,7 +22,11 @@ vi.mock("@/lib/target-api", () => ({ targetFetch: async () => ({ ok: true, data:
 vi.mock("@/lib/session", async (actual) => ({
   ...(await actual<typeof import("@/lib/session")>()), getSessionToken: async () => null,
 }));
-vi.mock("next/navigation", () => ({ useSearchParams: () => null, useRouter: () => ({ refresh, push, replace }), usePathname: () => "/dashboard/settings" }));
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(window.location.search),
+  useRouter: () => ({ refresh, push, replace }),
+  usePathname: () => "/dashboard/settings",
+}));
 vi.mock("@/lib/workspace-context-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/workspace-context-client")>()),
   watchWorkspaceSession: (callback: typeof watcher.current) => {
@@ -139,7 +142,10 @@ async function draw(mix: unknown, { scope = A, failed, plain = false, fromAddres
       {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
       <a id="callback" href="/dashboard/settings?tab=general#posting-mix">Open current mix</a>
       <NavDrawer />
-      <DashboardHeader user={{ displayName: "Example", isOps: false }} />
+      <ScopedDashboardHeader user={{
+        displayName: "Example", isOps: false, userId: scope.userId, activeWorkspaceId: scope.workspaceId,
+        workspaces: [{ ...scope, id: scope.workspaceId }], degraded: [], telegramLinked: false, telegramDisplayName: null,
+      }} />
       <MobileNavigation />
       {page}
     </WorkspaceContextBoundary>,
@@ -1084,6 +1090,24 @@ describe("scope and deliberate departure", () => {
     await click(button("Discard and continue"));
     expect(followed).toHaveBeenCalledOnce();
     expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
+  });
+
+  it("retains edits when an account check withdraws the pending sign-out action", async () => {
+    await draw(v2());
+    await editV2();
+    await click(document.querySelector("header summary")!);
+    await click(document.querySelector("header details details summary")!);
+    const trigger = button("Sign out of all devices");
+    await click(trigger);
+    const pending = Promise.withResolvers<Response>();
+    sessionOverride = () => pending.promise;
+    await act(async () => watcher.current?.("selection"));
+    expect(trigger.isConnected).toBe(false);
+    await act(async () => pending.resolve(currentSessionReply()));
+    await click(button("Discard and continue"));
+    expect(request).not.toHaveBeenCalled();
+    expect(field("Event photos")?.value).toBe("60.");
+    expect(visibleStatus()).toContain("Your edits are still here");
   });
 
   it.each(["Sign out", "Sign out of all devices"])("guards %s before the sign-out POST", async (label) => {

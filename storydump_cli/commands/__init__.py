@@ -32,7 +32,8 @@ FIXES: Mapping[str, str] = {
     "not_a_member": "check the workspace id, and this token's workspaces with storydump whoami",
     # the command port's refusals: the fixing verb, named
     "manual_mode": (
-        "if you posted the Story on Instagram, choose Posted myself in Queue."
+        "check the Story in Queue. Only use Posted myself for a Story awaiting"
+        " approval that you already posted on Instagram."
         " An owner or admin can turn on Post to Instagram for me under Settings › Publishing"
     ),
     "not_connected": "connect the Instagram account under Settings › Connections",
