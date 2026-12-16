@@ -137,15 +137,16 @@ export function positionSavedNotice(position: ApprovalPosition): string {
 /**
  * The library's Auto-approve toggle, explained on hover: what the flag does,
  * then what still asks. The toggle shows whatever the workspace's posting, as
- * Configure does on the card. A posting setting that could not be read adds no
- * sentence, since it may be on.
+ * Configure does on the card. An unread posting setting is conditional.
  */
 export function autoApproveHint(
   item: { link_url: string | null },
   apiPublishing: boolean | null,
 ): string {
   return [
-    `Each story of this item is approved automatically, even in a folder set to ${POSITION_LABELS.manual}.`,
+    apiPublishing === null
+      ? `If Post to Instagram for me is on, each story of this item is approved automatically, even in a folder set to ${POSITION_LABELS.manual}.`
+      : `Each story of this item is approved automatically, even in a folder set to ${POSITION_LABELS.manual}.`,
     ...(apiPublishing === false ? ["It takes effect once Post to Instagram for me is on."] : []),
     ...(item.link_url ? ["This item has a link to add, and items with a link to add still ask."] : []),
   ].join(" ");

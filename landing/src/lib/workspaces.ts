@@ -72,6 +72,7 @@ export async function listMyInvitations(): Promise<MyInvitations | null> {
 export async function workspaceFetch<T = unknown>(
   path: string,
   workspaceId: string,
+  options?: { signal?: AbortSignal; errorDetails?: readonly string[] },
 ): Promise<TargetResult<T>> {
   const token = await getSessionToken();
   if (!token) return { ok: false, status: 401, error: "unauthenticated" };
@@ -82,5 +83,6 @@ export async function workspaceFetch<T = unknown>(
   // redirect rather than the row — a failure that would look like an
   // unreachable router rather than a malformed path.
   const suffix = path ? `/${path}` : "";
-  return targetFetch<T>(`/workspaces/${workspaceId}${suffix}`, token);
+  const endpoint = `/workspaces/${workspaceId}${suffix}`;
+  return options ? targetFetch<T>(endpoint, token, options) : targetFetch<T>(endpoint, token);
 }

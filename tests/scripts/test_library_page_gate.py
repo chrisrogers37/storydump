@@ -430,3 +430,81 @@ async def test_exact_drive_category_round_trips_long_labels_without_truncation(
             assert not _items(await _get(client, origin, category=label[:-1] + "b"))
         too_long = await client.get(_url(origin), params={"category": labels[-1] + "x"})
         assert too_long.status_code == 422
+
+
+async def test_library_options_are_bounded_scoped_and_exclude_removed_sources(
+    ingress, origin, sync_conn
+):
+    other = seed_workspace_chain(sync_conn, "library-options-other")
+    with sync_conn, sync_conn.cursor() as cur:
+        cur.execute(
+            'UPDATE media_sources SET config = config || \'{"folder_name":"Visible folder",'
+            '"folder_ref":"private-provider-ref"}\'::jsonb WHERE id = %s',
+            (origin["src"],),
+        )
+        cur.execute(
+            "INSERT INTO media_sources (workspace_id, provider, config)"
+            " SELECT %s,'gdrive',jsonb_build_object('folder_name','Fixture folder ' || i)"
+            " FROM generate_series(1, 103) AS i",
+            (origin["ws"],),
+        )
+        cur.execute(
+            "INSERT INTO media_sources (workspace_id, provider, config)"
+            ' VALUES (%s,\'gdrive\',\'{"removed":true,"folder_name":"Removed folder"}\')',
+            (origin["ws"],),
+        )
+        for n in range(103):
+            _insert_drive(
+                cur, origin, f"category-{n}", "2020-01-01", category=f"Choice {n:03}"
+            )
+        _insert_drive(
+            cur, origin, "category-duplicate", "2020-01-01", category="Choice 001"
+        )
+        _insert_drive(cur, other, "foreign", "2020-01-01", category="Foreign choice")
+    async with preview.api(ingress, origin["user"], preview.unreachable()) as client:
+        response = await client.get(f"{_url(origin)}/options")
+        assert response.status_code == 200, response.json()
+        assert response.headers["Cache-Control"] == "private, no-store"
+        body = response.json()
+        assert body["sources_truncated"] and body["categories_truncated"]
+        assert len(body["sources"]) == 100
+        assert body["categories"] == [f"Choice {n:03}" for n in range(100)]
+        assert body["sources"][0] == {
+            "id": origin["src"],
+            "provider": "gdrive",
+            "label": "Visible folder",
+            "status": "connected",
+        }
+        assert "private-provider-ref" not in response.text
+        assert "Removed folder" not in response.text
+        assert "Foreign choice" not in response.text
+        assert (await client.get(f"{_url(other)}/options")).status_code == 404
+
+
+async def test_library_options_name_off_sources_without_reporting_coverage(
+    ingress, origin, sync_conn
+):
+    source = await obs.enabled(ingress, origin)
+    await preview.switch(ingress, origin, source, 0)
+    with sync_conn, sync_conn.cursor() as cur:
+        cur.execute(
+            "UPDATE media_sources SET config = config || '{\"removed\":true}'::jsonb"
+            " WHERE id = %s",
+            (origin["src"],),
+        )
+    async with preview.api(ingress, origin["user"], preview.unreachable()) as client:
+        response = await client.get(f"{_url(origin)}/options")
+        assert response.status_code == 200, response.json()
+        assert response.json() == {
+            "sources": [
+                {
+                    "id": source["source_id"],
+                    "provider": "instagram_past_posts",
+                    "label": "Instagram past posts",
+                    "status": "off",
+                }
+            ],
+            "sources_truncated": False,
+            "categories": [],
+            "categories_truncated": False,
+        }

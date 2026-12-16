@@ -65,8 +65,10 @@ vi.mock("react", async (importOriginal) => {
       },
     ],
     // The grid's own hooks, so it can be read as a tree too.
+    useContext: () => () => true,
     useMemo: (factory: () => unknown) => factory(),
     useRef: (initial: unknown) => ({ current: initial }),
+    useEffect: () => {},
   };
 });
 
@@ -75,6 +77,7 @@ import { Button } from "@/components/ui/button";
 import { parseCommand } from "@/lib/commands";
 import type { MediaRow } from "@/lib/dashboard-payloads";
 import { MediaCard } from "./media-card";
+import { createLibraryPreviewBudget } from "@/lib/library-previews";
 import { MediaGrid, MediaGridView } from "./media-grid";
 
 const WS = "11111111-1111-4111-8111-111111111111";
@@ -141,6 +144,7 @@ const card = (row: MediaRow = item(), apiPublishing: boolean | null = true) =>
     tz: "UTC",
     apiPublishing,
     onSchedule: () => {},
+    previewBudget: createLibraryPreviewBudget(),
   }) as ReactElement;
 
 /** The Auto-approve toggle: the one button that says whether it is pressed. */
@@ -313,7 +317,7 @@ describe("Auto-approve: the badge follows the flag", () => {
       [...walk((group!.props as { children?: unknown }).children)]
         .filter((el) => el.type === Badge)
         .map(text),
-    ).toEqual(["🔁Auto-approve is on", "Posted once"]);
+    ).toEqual(["🔁Auto-approve is on", "Workspace rotation · 1 use"]);
   });
 
   it("shows none while the flag is off", () => {
@@ -334,15 +338,11 @@ describe("Auto-approve: the badge follows the flag", () => {
     const rows = [item(), item({ id: "33333333-3333-4333-8333-333333333333", auto_approve: true })];
     const stateful = MediaGrid({
       items: rows,
-      limit: 100,
       workspaceId: WS,
-      targets: null,
-      apiPublishing: true,
+      tz: "UTC",
     }) as ReactElement<Parameters<typeof MediaGridView>[0]>;
-    // The grid holds the state and hands the cards' drawing to `MediaGridView`,
-    // which holds none: its output is the tree the cards are keyed in.
-    expect(stateful.type).toBe(MediaGridView);
-    const grid = MediaGridView(stateful.props) as ReactElement;
+    const view = [...walk(stateful)].find((el) => el.type === MediaGridView);
+    const grid = MediaGridView(view!.props as Parameters<typeof MediaGridView>[0]) as ReactElement;
     const keys = [...walk(grid)].filter((el) => el.type === MediaCard).map((el) => el.key);
     expect(keys).toEqual([ITEM_ID, "33333333-3333-4333-8333-333333333333"]);
   });
@@ -357,8 +357,12 @@ describe("Auto-approve: the tooltip says when it acts", () => {
   it("says it takes effect once API posting is on, while posting is off", () => {
     expect(title(item(), false)).toContain(OFF);
     expect(title(item(), true)).not.toContain(OFF);
-    // Unread is not off: nothing is said about posting.
     expect(title(item(), null)).not.toContain(OFF);
+  });
+
+  it("makes automatic approval conditional while the workspace posting setting is unknown", () => {
+    expect(title(item(), null)).toContain("If Post to Instagram for me is on");
+    expect(title(item({ link_url: "https://example.com/menu" }), null)).toContain(LINKED);
   });
 
   it("says items with a link to add still ask, on a linked item", () => {

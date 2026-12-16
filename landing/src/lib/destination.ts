@@ -104,6 +104,10 @@ const STATE_BADGE: Record<DestinationState, DestinationStateBadge> = {
   moved: { label: "Moved", tone: "inert" },
 };
 
+export function isDestinationState(state: unknown): state is DestinationState {
+  return typeof state === "string" && Object.hasOwn(STATE_BADGE, state);
+}
+
 export function destinationStateBadge(
   state: string | null | undefined,
 ): DestinationStateBadge {
