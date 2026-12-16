@@ -32,12 +32,13 @@ from `app.actor_user_id` and answers under the production role.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import json
 import uuid
 from contextlib import asynccontextmanager
 from datetime import date
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -720,6 +721,82 @@ async def list_media(
             limit=limit,
         )
     return {"media": rows, "limit": limit}
+
+
+LIBRARY_READ_SECONDS = 1.0
+_LIBRARY_DATE_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+
+
+@router.get("/workspaces/{ws}/library")
+async def library_page(
+    ws: uuid.UUID,
+    request: Request,
+    response: Response,
+    principal: Principal = Depends(require_session),
+    provider: Optional[Literal["gdrive", "instagram_past_posts"]] = Query(None),
+    source: Optional[uuid.UUID] = Query(None),
+    kind: Optional[Literal["image", "video"]] = Query(None),
+    category: Optional[str] = Query(None, min_length=1, max_length=256),
+    date_mode: Optional[Literal["original", "added", "unknown"]] = Query(
+        None, alias="date"
+    ),
+    from_: Optional[str] = Query(None, alias="from", pattern=_LIBRARY_DATE_PATTERN),
+    to: Optional[str] = Query(None, pattern=_LIBRARY_DATE_PATTERN),
+    use: Optional[Literal["workspace_unused", "workspace_used"]] = Query(None),
+    limit: int = Query(24, ge=1, le=24),
+    cursor: Optional[str] = Query(
+        None, min_length=1, max_length=workspaces.LIBRARY_CURSOR_MAX
+    ),
+):
+    """Search available, indexed media with session membership and keyset paging."""
+    # An empty category is invalid. Whitespace in a stored category remains
+    # significant, so preserve the original string for matching and cursor scope.
+    if category is not None and (not category.strip() or "\x00" in category):
+        raise HTTPException(status_code=422, detail="invalid category")
+    try:
+        start = date.fromisoformat(from_) if from_ is not None else None
+        end = date.fromisoformat(to) if to is not None else None
+    except ValueError:
+        raise HTTPException(status_code=422, detail="invalid library date") from None
+    if (start is not None or end is not None) and date_mode not in (
+        "original",
+        "added",
+    ):
+        raise HTTPException(
+            status_code=422, detail="library date bounds require original or added"
+        )
+    if start is not None and end is not None and start >= end:
+        raise HTTPException(status_code=422, detail="invalid library date range")
+
+    try:
+        async with asyncio.timeout(LIBRARY_READ_SECONDS):
+            async with principal_mod.member_session(
+                request, str(ws), principal
+            ) as session:
+                page = await workspaces.library_page(
+                    session,
+                    workspace_id=str(ws),
+                    provider=provider,
+                    source=source,
+                    kind=kind,
+                    category=category,
+                    date_mode=date_mode,
+                    from_date=start,
+                    to_date=end,
+                    use=use,
+                    limit=limit,
+                    cursor=cursor,
+                )
+    except workspaces.InvalidLibraryCursor:
+        raise HTTPException(status_code=422, detail="invalid_library_cursor") from None
+    except TimeoutError:
+        raise HTTPException(
+            status_code=503, detail="library_read_timeout", headers={"Retry-After": "1"}
+        ) from None
+    if page is None:
+        raise principal_mod.not_found()
+    response.headers["Cache-Control"] = "private, no-store"
+    return page
 
 
 @router.get("/workspaces/{ws}/media/{media_id}")

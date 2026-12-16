@@ -31,8 +31,12 @@ free-form keys — and whose validation is a floor: the database's CHECKs
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
+import json
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any, Mapping, Optional, Sequence
 
 from asyncpg.exceptions import CheckViolationError
@@ -977,6 +981,222 @@ async def list_media(
         **params,
     )
     return [_past_posts_row(row) for row in rows]
+
+
+# The Library projects only fields needed for a card, scoped thumbnail and its
+# existing actions. In particular, link_url is the item's user-entered Story
+# link. No provider file reference, thumbnail URL, caption or raw post ID.
+_LIBRARY_COLUMNS = (
+    "m.id, m.source_id, m.file_name, m.media_kind, m.mime_type, m.file_size,"
+    " m.category, m.link_url, m.state, m.times_posted, m.created_at, m.auto_approve,"
+    f" {_picture_sql('m.')}"
+)
+_LIBRARY_CONTEXT = (
+    "SELECT w.tz, statement_timestamp() AS as_of,"
+    " (CAST(:source AS uuid) IS NULL OR EXISTS ("
+    "   SELECT 1 FROM media_sources s WHERE s.workspace_id = w.id"
+    "    AND s.id = CAST(:source AS uuid))) AS source_found"
+    " FROM workspaces w WHERE w.id = :ws"
+)
+LIBRARY_CURSOR_MAX = 1024
+_LIBRARY_CURSOR_VERSION = 1
+
+
+class InvalidLibraryCursor(ValueError):
+    """The caller can start a new traversal with the same filters."""
+
+
+def _library_scope(**filters) -> str:
+    encoded = json.dumps(filters, default=str, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def _library_timestamp(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def _read_library_timestamp(value: str) -> datetime:
+    stamp = datetime.fromisoformat(value)
+    if stamp.utcoffset() is None or _library_timestamp(stamp) != value:
+        raise ValueError("noncanonical timestamp")
+    return stamp
+
+
+def _library_cursor(
+    scope: str, as_of: datetime, boundary: Optional[tuple[datetime, uuid.UUID]] = None
+) -> str:
+    payload = [
+        _LIBRARY_CURSOR_VERSION,
+        scope,
+        _library_timestamp(as_of),
+        [_library_timestamp(boundary[0]), str(boundary[1])] if boundary else None,
+    ]
+    packed = json.dumps(payload, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(packed).decode().rstrip("=")
+
+
+def _read_library_cursor(
+    cursor: str, *, scope: str, now: datetime
+) -> tuple[datetime, Optional[tuple[datetime, uuid.UUID]]]:
+    # This token is a navigation hint, not a bearer credential or a signature.
+    # Bind it to normalized context and apply the tenant predicates on every read.
+    try:
+        if not 1 <= len(cursor) <= LIBRARY_CURSOR_MAX:
+            raise ValueError("invalid length")
+        packed = base64.b64decode(
+            cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
+        )
+        version, digest, cutoff, seek = json.loads(packed)
+        if type(version) is not int or version != _LIBRARY_CURSOR_VERSION:
+            raise ValueError("unsupported version")
+        if digest != scope:
+            raise ValueError("different scope")
+        as_of = _read_library_timestamp(cutoff)
+        if as_of > now:
+            raise ValueError("future cutoff")
+        boundary = None
+        if seek is not None:
+            at, item = seek
+            boundary = (_read_library_timestamp(at), uuid.UUID(item))
+            if boundary[0] > as_of:
+                raise ValueError("boundary beyond cutoff")
+        if _library_cursor(scope, as_of, boundary) != cursor:
+            raise ValueError("noncanonical cursor")
+    except (
+        ValueError,
+        TypeError,
+        AttributeError,
+        OverflowError,
+        binascii.Error,
+        RecursionError,
+    ):
+        raise InvalidLibraryCursor("invalid library cursor") from None
+    return as_of, boundary
+
+
+async def library_page(
+    executor,
+    *,
+    workspace_id: str,
+    provider: Optional[str] = None,
+    source: Optional[uuid.UUID] = None,
+    kind: Optional[str] = None,
+    category: Optional[str] = None,
+    date_mode: Optional[str] = None,
+    from_date: Optional[date] = None,
+    to_date: Optional[date] = None,
+    use: Optional[str] = None,
+    limit: int = 24,
+    cursor: Optional[str] = None,
+) -> Optional[dict]:
+    """Page the available indexed archive in a single stable order.
+
+    This is a live view with a creation-time fence. The cursor survives a deleted
+    boundary row, but current observations, item state and filters still decide
+    membership. The adapter supplies validated filters and an authorized session.
+    """
+    context = await readers.row(
+        executor, _LIBRARY_CONTEXT, ws=workspace_id, source=source
+    )
+    if context is None or not context["source_found"]:
+        return None
+    zone, now = context["tz"], context["as_of"]
+    scope = _library_scope(
+        workspace_id=workspace_id,
+        zone=zone,
+        order="created_at_desc_id_asc",
+        provider=provider,
+        source=source,
+        kind=kind,
+        category=category,
+        date_mode=date_mode,
+        from_date=from_date,
+        to_date=to_date,
+        use=use,
+        limit=limit,
+    )
+    as_of, boundary = (
+        (now, None)
+        if cursor is None
+        else _read_library_cursor(cursor, scope=scope, now=now)
+    )
+
+    params = {"ws": workspace_id, "as_of": as_of, "limit": limit, "probe": limit + 1}
+    filters = [
+        "m.workspace_id = :ws",
+        "m.state = 'available'",
+        "NOT m.source_projection_redacted",
+        "m.created_at <= :as_of",
+    ]
+    joins = ""
+    if date_mode in {"original", "unknown"}:
+        joins = thumbnail_joins("m.")
+    elif provider is not None:
+        joins = " JOIN media_sources ms ON ms.workspace_id = m.workspace_id AND ms.id = m.source_id"
+
+    for name, column, value in (
+        ("provider", "ms.provider", provider),
+        ("source", "m.source_id", source),
+        ("kind", "m.media_kind", kind),
+        ("category", "m.category", category),
+    ):
+        if value is not None:
+            filters.append(f"{column} = :{name}")
+            params[name] = value
+    if date_mode == "unknown":
+        filters.extend(
+            ("ms.provider = 'instagram_past_posts'", "mi.original_at IS NULL")
+        )
+    elif from_date is not None or to_date is not None:
+        stamp = "mi.original_at" if date_mode == "original" else "m.created_at"
+        params["zone"] = zone
+        for name, op, value in (("start", ">=", from_date), ("end", "<", to_date)):
+            if value is not None:
+                filters.append(f"CAST({stamp} AT TIME ZONE :zone AS date) {op} :{name}")
+                params[name] = value
+    elif date_mode == "original":
+        filters.append("mi.original_at IS NOT NULL")
+    if use == "workspace_unused":
+        filters.append("m.times_posted = 0")
+    elif use == "workspace_used":
+        filters.append("m.times_posted > 0")
+    if boundary is not None:
+        filters.append("(m.created_at < :at OR (m.created_at = :at AND m.id > :item))")
+        params["at"], params["item"] = boundary
+
+    # Take one extra key to tell whether a continuation exists. Hydrate only
+    # the kept keys, within this same statement's snapshot.
+    rows = await readers.rows(
+        executor,
+        "WITH page_keys AS MATERIALIZED ("
+        " SELECT m.workspace_id, m.id, m.created_at FROM media_items m"
+        f"{joins} WHERE {' AND '.join(filters)}"
+        " ORDER BY m.created_at DESC, m.id LIMIT :probe)"
+        f" SELECT {_LIBRARY_COLUMNS},"
+        " EXISTS (SELECT 1 FROM page_keys OFFSET :limit) AS has_next"
+        " FROM (SELECT * FROM page_keys ORDER BY created_at DESC, id LIMIT :limit) k"
+        " JOIN media_items m ON m.workspace_id = k.workspace_id AND m.id = k.id"
+        f"{picture_joins('m.')} ORDER BY k.created_at DESC, k.id",
+        **params,
+    )
+    next_cursor = None
+    if rows and rows[-1]["has_next"]:
+        last = rows[-1]
+        next_cursor = _library_cursor(scope, as_of, (last["created_at"], last["id"]))
+    for row in rows:
+        row.pop("has_next")
+        # Legacy reads preserve a stored slide label while provenance is absent.
+        # The archive only labels slides whose current observation supports it.
+        if row["source_provider"] == "instagram_past_posts":
+            row["file_name"] = vocabulary.PAST_POSTS_ITEM_NAME
+        _past_posts_row(row)
+    return {
+        "items": rows,
+        "next": next_cursor,
+        "first": _library_cursor(scope, as_of),
+        "as_of": as_of,
+        "workspace_tz": zone,
+    }
 
 
 async def get_media(executor, *, workspace_id: str, media_id: str) -> Optional[dict]:

@@ -10,11 +10,14 @@ raise to its status in `src/api/app.py`. The database path is
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 import pytest
 
+from src.api.principal import Principal, current_principal
 from src.exceptions.tenancy import TenantResolutionError
 from src.services.target import (
     bindings,
@@ -2488,3 +2491,95 @@ class TestVersionedMixResource:
             response.status_code == 400
             and response.json()["required_protocol_version"] == 2
         )
+
+
+class TestLibraryPage:
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "provider=photos",
+            "kind=carousel",
+            "date=created",
+            "use=never_posted",
+            "source=invalid",
+            "from=2026-04-18",
+            "date=unknown&to=2026-04-19",
+            "date=added&from=20260418",
+            "date=added&from=2026-02-30",
+            "date=original&from=2026-04-19&to=2026-04-18",
+            "date=original&from=2026-04-19&to=2026-04-19",
+            "category=%20",
+            "category=%00",
+            "limit=0",
+            "limit=25",
+            "cursor=",
+            "cursor=" + "a" * 1025,
+        ],
+    )
+    def test_bad_input_refuses_without_opening_tenant(
+        self, client, signed_in, tenant, query
+    ):
+        response = client.get(f"/api/v1/workspaces/{WS}/library?{query}")
+        assert response.status_code == 422
+        assert not tenant
+
+    def test_forwards_exact_filters_after_membership(
+        self, client, signed_in, tenant, monkeypatch
+    ):
+        async def library_page(session, **kwargs):
+            assert tenant[-1] == ("gate", WS, PRINCIPAL.user_id, "member")
+            assert kwargs == {
+                "workspace_id": WS,
+                "provider": "instagram_past_posts",
+                "source": UUID(INTENT),
+                "kind": "image",
+                "category": " Travel ",
+                "date_mode": "original",
+                "from_date": date(2026, 4, 18),
+                "to_date": None,
+                "use": "workspace_used",
+                "limit": 3,
+                "cursor": "opaque",
+            }
+            return {"items": [], "next": None}
+
+        monkeypatch.setattr(workspaces, "library_page", library_page)
+        response = client.get(
+            f"/api/v1/workspaces/{WS}/library",
+            params={
+                "provider": "instagram_past_posts",
+                "source": INTENT,
+                "kind": "image",
+                "category": " Travel ",
+                "date": "original",
+                "from": "2026-04-18",
+                "use": "workspace_used",
+                "limit": 3,
+                "cursor": "opaque",
+            },
+        )
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "private, no-store"
+        assert response.json() == {"items": [], "next": None}
+
+    def test_needs_web_session(self, client, app, tenant):
+        assert client.get(f"/api/v1/workspaces/{WS}/library").status_code == 401
+        app.dependency_overrides[current_principal] = lambda: Principal(
+            session_id=None, user_id=PRINCIPAL.user_id, kind="token", channel="cli"
+        )
+        response = client.get(f"/api/v1/workspaces/{WS}/library")
+        assert response.status_code == 403
+        assert not tenant
+
+    def test_read_timeout_is_retriable(self, client, signed_in, tenant, monkeypatch):
+        from src.api.routes import v1
+
+        async def library_page(session, **kwargs):
+            await asyncio.sleep(60)
+
+        monkeypatch.setattr(workspaces, "library_page", library_page)
+        monkeypatch.setattr(v1, "LIBRARY_READ_SECONDS", 0.01)
+        response = client.get(f"/api/v1/workspaces/{WS}/library")
+        assert response.status_code == 503
+        assert response.headers["Retry-After"] == "1"
+        assert response.json() == {"detail": "library_read_timeout"}
