@@ -48,8 +48,9 @@ describe("the manual Story example", () => {
       "6 months ago",
       "Story preview",
       "Example only",
-      "You or a teammate choose what to share",
-      "You post the Story in Instagram",
+      "We bring back an old post.",
+      "Story it or skip it?",
+      "You or a teammate decide.",
       'id="waitlist"',
     ]
     let last = -1

@@ -24,8 +24,11 @@ export function Hero() {
         </div>
         <StoryPair />
         <p id="hero-review" className="max-w-lg leading-snug lg:text-lg">
-          You or a teammate choose what to share.{" "}
-          <strong className="block font-semibold tracking-[-0.015em]">You post the Story in Instagram.</strong>
+          We bring back an old post.{" "}
+          <strong className="block font-semibold tracking-[-0.015em]">
+            Story it or skip it?{" "}
+            <span className="inline-block">You or a teammate decide.</span>
+          </strong>
         </p>
         <div className="min-w-0 self-start">
           <HeroSignup compact />
