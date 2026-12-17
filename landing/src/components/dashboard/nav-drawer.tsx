@@ -8,7 +8,7 @@ import { Sidebar, type SidebarItem } from "@/components/dashboard/sidebar";
 import { workspaceRoleLabels, type WorkspaceContext } from "@/lib/workspace-context";
 
 /** The sidebar's entries: the dashboard's own unless a caller has others. */
-type Entries = { items?: SidebarItem[]; home?: string; workspace?: WorkspaceContext };
+type Entries = { items?: SidebarItem[]; home?: string; workspace?: WorkspaceContext; disabled?: boolean };
 
 /**
  * The navigation drawer: below `lg`, where the sidebar's aside is hidden, a
@@ -34,6 +34,7 @@ export function NavDrawerView({
   items,
   home,
   workspace,
+  disabled,
   open,
   onOpenChange,
 }: Entries & { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -44,6 +45,7 @@ export function NavDrawerView({
           variant="ghost"
           size="icon"
           className="lg:hidden"
+          disabled={disabled}
           aria-label="Open navigation"
         >
           <Menu className="h-5 w-5" />

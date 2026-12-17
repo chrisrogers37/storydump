@@ -300,7 +300,7 @@ export function QueueView({
    * Reschedule nor Edit series, whatever `actionsOf` says.
    */
   onReschedule?: (intent: Intent, change: RescheduleChange) => Promise<string | null>;
-  /** Real Queue only. Its existing config describes new approvals. */
+  /** Guide new approvals and confirm decisions in both the live and sample queues. */
   reviewSettings?: ReviewSettings;
 }) {
   if (intents.length === 0) {

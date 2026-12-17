@@ -8,14 +8,15 @@ import type { demoNavigation } from "@/components/demo/nav";
 import { Button } from "@/components/ui/button";
 
 /** Persistent even while the browser is building a new sample. */
-export function DemoHeader({ onReset, navigation }: {
+export function DemoHeader({ onReset, navigation, ready }: {
+  ready: boolean;
   onReset: () => void;
   navigation: ReturnType<typeof demoNavigation>;
 }) {
   return (
     <header className="flex max-h-[40dvh] shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 overflow-y-auto border-b bg-background px-4 py-2 lg:px-6">
       <div className="flex w-full items-center gap-2 sm:w-auto">
-        <NavDrawer {...navigation} />
+        <NavDrawer {...navigation} disabled={!ready} />
         <p className="text-sm">
           <strong className="block font-semibold">Sample workspace</strong>
           <span className="block text-balance text-muted-foreground">No account needed. Nothing posts.</span>
@@ -29,7 +30,7 @@ export function DemoHeader({ onReset, navigation }: {
         </Link>
       </div>
       <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:gap-4">
-        <Button type="button" size="sm" variant="ghost" onClick={onReset}>
+        <Button type="button" size="sm" variant="ghost" disabled={!ready} onClick={onReset}>
           <RotateCcw aria-hidden />
           <span>Reset<span className="max-[360px]:sr-only"> sample</span></span>
         </Button>

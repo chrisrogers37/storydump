@@ -11,7 +11,10 @@ import { describe, expect, it, vi } from "vitest";
 import Link from "next/link";
 import { isValidElement, type ReactElement } from "react";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/demo" }));
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/demo",
+  useSearchParams: () => new URLSearchParams(),
+}));
 
 import { NavDrawer } from "@/components/dashboard/nav-drawer";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -40,7 +43,7 @@ function text(node: unknown): string {
   return "";
 }
 
-const header = () => DemoHeader({ onReset: vi.fn(), navigation: demoNavigation(null) }) as ReactElement;
+const header = () => DemoHeader({ ready: false, onReset: vi.fn(), navigation: demoNavigation(null) }) as ReactElement;
 
 describe("the sample's drawer", () => {
   it("is the dashboard's drawer, handed the sample's entries", () => {
@@ -80,7 +83,9 @@ describe("the sample's shell", () => {
       expect(html).toContain(`href="${path}"`);
     }
     expect(html).toMatch(/<aside[^>]* inert=""[^>]*>.*href="\/demo\/queue".*<\/aside>/);
-    expect(html.slice(html.indexOf("<header"), html.indexOf("</header>"))).not.toContain("inert");
+    const header = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
+    expect(header).not.toContain("inert");
+    expect(header.match(/<button[^>]* disabled=""/g)).toHaveLength(2);
     expect(html).toContain("Library");
     expect(html).not.toContain("/dashboard");
     expect(html).toContain("Loading the sample workspace");

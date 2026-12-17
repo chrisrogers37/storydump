@@ -11,7 +11,10 @@ import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { DemoShell } from "./demo-shell";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/demo" }));
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/demo",
+  useSearchParams: () => new URLSearchParams(),
+}));
 
 describe("the sample's state, as the server renders it", () => {
   const html = renderToString(<DemoShell><p>the page beneath</p></DemoShell>);

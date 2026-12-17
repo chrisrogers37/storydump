@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import { act, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { renderToString } from "react-dom/server";
+import { createRoot, hydrateRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DemoQueue } from "./demo-queue";
 import { DemoShell } from "./demo-shell";
@@ -56,6 +57,18 @@ async function press(label: string, within?: ParentNode) {
 const invitation = () => host.querySelector('section[role="status"]');
 const example = () => host.querySelector('section[aria-labelledby="sample-review"]')!;
 const frames = () => [...example().querySelectorAll("img")].map((img) => img.src);
+
+it("retains keyboard focus on Exit as the sample takes over the static header", async () => {
+  await act(async () => root.unmount());
+  const page = <DemoShell><FeedReviewExample overview /></DemoShell>;
+  host.innerHTML = renderToString(page);
+  const exit = host.querySelector<HTMLAnchorElement>('header a[href="/"]')!;
+  exit.focus();
+  expect(document.activeElement).toBe(exit);
+  await act(async () => { root = hydrateRoot(host, page); });
+  expect(document.activeElement).toBe(exit);
+  expect(host.querySelectorAll("header button:enabled")).toHaveLength(2);
+});
 
 it.each(["art", "photography", "strings", "fashion"])("keeps the selected %s image while reviewing", async (id) => {
   window.history.replaceState(null, "", `/demo?example=${id}`);
