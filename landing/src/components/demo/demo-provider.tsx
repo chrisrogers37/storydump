@@ -6,10 +6,9 @@ import {
   useMemo,
   useReducer,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { exampleById, examples, type CreatorExample } from "@/lib/demo/creator-examples";
+import { examples, type CreatorExample } from "@/lib/demo/creator-examples";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Intent, QueueAction } from "@/lib/intents";
 import { sampleNow, type SampleWorkspace } from "@/lib/demo/fixtures";
@@ -32,18 +31,6 @@ type DemoContextValue = DemoActions & {
 };
 
 const DemoContext = createContext<DemoContextValue | null>(null);
-
-/** Nothing to subscribe to: the answer differs only between the server and the browser. */
-const never = () => () => {};
-
-/** Read the allowlisted photo once per visit, even when Calendar changes the URL.
- * The server and first hydration pass both show the default navigation. */
-export function useVisitPhoto() {
-  const [initial] = useState(() => typeof window === "undefined"
-    ? null
-    : exampleById(new URLSearchParams(window.location.search).get("example")));
-  return useSyncExternalStore(never, () => initial, () => null);
-}
 
 /**
  * The sample workspace's state, held by its layout (#1480). A layout survives

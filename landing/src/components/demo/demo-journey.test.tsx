@@ -7,9 +7,10 @@ import { DemoQueue } from "./demo-queue";
 import { DemoShell } from "./demo-shell";
 import { FeedReviewExample } from "./feed-review-example";
 
+const route = vi.hoisted(() => ({ pending: "" }));
 vi.mock("next/navigation", () => ({
   usePathname: () => "/demo/queue",
-  useSearchParams: () => new URLSearchParams(window.location.search),
+  useSearchParams: () => new URLSearchParams(route.pending || window.location.search),
 }));
 vi.mock("@/lib/posthog", () => ({ capture: vi.fn() }));
 import { capture } from "@/lib/posthog";
@@ -29,6 +30,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  route.pending = "";
   window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
   expect(request).not.toHaveBeenCalled();
@@ -63,6 +65,12 @@ it.each(["art", "photography", "strings", "fashion"])("keeps the selected %s ima
   await press("Use this photo");
   const url = new URL(`/examples/${id}.webp`, location.origin).href;
   expect(frames()).toEqual([url, url]);
+});
+
+it("uses the destination query before a client transition updates the address bar", async () => {
+  route.pending = "?example=art";
+  await render(<FeedReviewExample overview />);
+  expect(new URL(frames()[0]).pathname).toBe("/examples/art.webp");
 });
 
 it("opens the chosen example in a fresh Queue tab without carrying decisions", async () => {

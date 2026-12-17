@@ -1,19 +1,35 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useSearchParams } from "next/navigation";
+import { exampleById, type CreatorExample } from "@/lib/demo/creator-examples";
 import { Sidebar } from "@/components/dashboard/sidebar";
 import { DemoEndPanel } from "@/components/demo/demo-end-panel";
 import { DemoHeader } from "@/components/demo/demo-header";
-import { DemoProvider, useVisitPhoto } from "@/components/demo/demo-provider";
+import { DemoProvider } from "@/components/demo/demo-provider";
 import { demoNavigation } from "@/components/demo/nav";
+
+const never = () => () => {};
+
+export function DemoShell({ children }: { children: ReactNode }) {
+  const inBrowser = useSyncExternalStore(never, () => true, () => false);
+  return inBrowser ? <DemoVisit>{children}</DemoVisit> : <DemoFrame photo={null} />;
+}
+
+function DemoVisit({ children }: { children: ReactNode }) {
+  // On a client transition the router knows the new query before the address bar does.
+  // Hold the initial photo for this visit even as the Calendar changes the query.
+  const params = useSearchParams();
+  const [photo] = useState(() => exampleById(params.get("example")));
+  return <DemoFrame photo={photo}>{children}</DemoFrame>;
+}
 
 /**
  * Keep the navigation and banner in the prerendered page. Reset remounts
  * only the in-memory sample, without changing the URL or reloading the site.
  */
-export function DemoShell({ children }: { children: ReactNode }) {
+function DemoFrame({ photo, children }: { photo: CreatorExample | null; children?: ReactNode }) {
   const [visit, setVisit] = useState(0);
-  const photo = useVisitPhoto();
   const navigation = demoNavigation(photo);
   return (
     <div className="flex h-dvh bg-background">
