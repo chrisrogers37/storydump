@@ -1,5 +1,5 @@
 import { siteConfig } from "@/config/site"
-import { homeFaqs } from "./home-copy"
+import { faqs } from "@/config/faqs"
 import { JsonLd } from "@/components/seo/json-ld"
 import { absoluteUrl } from "@/lib/seo"
 
@@ -35,7 +35,7 @@ const organizationSchema = {
 const faqSchema = {
   "@context": "https://schema.org",
   "@type": "FAQPage",
-  mainEntity: homeFaqs.map((faq) => ({
+  mainEntity: faqs.map((faq) => ({
     "@type": "Question",
     name: faq.question,
     acceptedAnswer: {

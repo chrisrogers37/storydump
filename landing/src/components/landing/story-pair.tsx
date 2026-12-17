@@ -15,7 +15,8 @@ export function ReviewPhoto() {
 export function StoryPair() {
   const { example, select } = useExample()
   const panel = useRef<HTMLDivElement>(null)
-  const [playing, setPlaying] = useState(false)
+  // Until the browser has read the motion preference, the controls are inert.
+  const [playing, setPlaying] = useState<boolean | null>(null)
   const [visible, setVisible] = useState(false)
   const [hover, setHover] = useState(false)
   const current = examples.indexOf(example)
@@ -70,6 +71,7 @@ export function StoryPair() {
         {examples.map((item) => (
           <button
             type="button"
+            disabled={playing === null}
             key={item.id}
             aria-label={item.label}
             title={item.label}
@@ -82,6 +84,7 @@ export function StoryPair() {
         ))}
         <button
           type="button"
+          disabled={playing === null}
           className={styles.play}
           aria-label={playing ? "Pause examples" : "Play examples"}
           onClick={() => { setHover(false); setPlaying(!playing) }}

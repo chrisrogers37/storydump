@@ -4,12 +4,12 @@ export const faqs = [
   {
     question: "What is Storydump?",
     answer:
-      "Storydump is an Instagram Story scheduling tool that automatically rotates your content library. Connect your Google Drive, set a posting schedule, and approve each story in the dashboard or in Telegram, or let a rule you set approve it.",
+      "Storydump helps creators find older photos to share in Instagram Stories. In the manual example, you or a teammate review a photo in Queue and you post in Instagram. Access is by invitation in small batches.",
   },
   {
     question: "Do I need Telegram?",
     answer:
-      "No. You sign in with Google and do everything from the web dashboard, including deciding on each story in the Queue. If you also link the Storydump Telegram bot, each story arrives in your chat as a card with one-tap actions.",
+      "No. Review Stories in Queue on the web. A linked Telegram group can also receive review cards.",
   },
   {
     question: "Do I need to give you my Instagram password?",
@@ -19,22 +19,22 @@ export const faqs = [
   {
     question: "What content types are supported?",
     answer:
-      "Images and videos from the Google Drive folders you connect. Before a story posts, Storydump frames it to Instagram's 9:16 story format without cropping. An image can be up to 8 MB and a video up to 40 MB.",
+      "Where available, past posts can include eligible photos and videos from your own professional Instagram feed. Age, credit and reuse settings affect what comes up. You can also use an optional Google Drive folder.",
   },
   {
     question: "Can I manage multiple Instagram accounts?",
     answer:
-      "Yes. Add each one in the dashboard under Settings › Connections with Connect Instagram. The accounts in a workspace share its schedule and posting mix, so use a workspace per client, each with its own schedule.",
+      "Yes. Accounts share a workspace schedule and posting targets. Each account draws from its own eligible past posts. Use separate workspaces for clients who need different schedules.",
   },
   {
     question: "What happens if I skip or reject a story?",
     answer:
-      "Skipped stories go back in the queue for later. Rejected stories are permanently excluded so they never come up again. You have full control over what gets posted.",
+      "Both close the review for the whole workspace. Skip pauses selection of this item temporarily. Reject excludes the item from future selection with no expiration.",
   },
   {
     question: "Is my content stored on your servers?",
     answer:
-      "Not permanently. Your media stays in your Google Drive. To post a story, Storydump uploads a copy of the file to its media processor, which frames it for Instagram; the copy is deleted as soon as the story posts or is cancelled, and any copy left over is deleted once it is 48 hours old. If you link the Telegram bot, each approval card also carries a copy of the story's photo or video into your chat, where it stays like any other message. What we keep is a reference to each file (its Drive ID, name, type, folder and checksum), not the file.",
+      "Storydump keeps information about the media in your library and a record of decisions. Preparing media can involve temporary copies. Review cards sent to a linked Telegram group can leave a copy in the chat.",
   },
   {
     question: "Who built this?",

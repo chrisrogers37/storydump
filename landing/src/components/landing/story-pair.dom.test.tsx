@@ -1,0 +1,74 @@
+// @vitest-environment jsdom
+
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { Header } from "@/components/layout/header"
+import { ExampleSelection } from "./example-selection"
+import { Hero } from "./hero"
+
+vi.mock("next/navigation", () => ({ usePathname: () => "/" }))
+
+let host: HTMLDivElement
+let root: Root
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+  vi.stubGlobal("IntersectionObserver", class {
+    observe() {}
+    disconnect() {}
+  })
+  host = document.createElement("div")
+  document.body.append(host)
+  root = createRoot(host)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+function mount(reducedMotion: boolean) {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: reducedMotion,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+  act(() => root.render(<ExampleSelection><Header /><Hero /></ExampleSelection>))
+}
+
+function select(label: string) {
+  const button = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+  expect(button.disabled).toBe(false)
+  act(() => button.click())
+}
+
+function checkSelection(label: string, href: string) {
+  expect(host.querySelector('[aria-pressed="true"]')?.getAttribute("aria-label")).toBe(label)
+  const links = [...host.querySelectorAll('a[href^="/demo"]')]
+  expect(links.map(link => link.getAttribute("href"))).toEqual([href, href])
+}
+
+it("rotates both links with the photo and stops on a manual choice", () => {
+  mount(false)
+  checkSelection("DJ", "/demo")
+  act(() => { vi.advanceTimersByTime(5500) })
+  checkSelection("Art", "/demo?example=art")
+  select("Cello")
+  act(() => { vi.advanceTimersByTime(5500) })
+  checkSelection("Cello", "/demo?example=strings")
+})
+
+it("waits for Play with reduced motion and respects Pause", () => {
+  mount(true)
+  act(() => { vi.advanceTimersByTime(5500) })
+  checkSelection("DJ", "/demo")
+  select("Play examples")
+  act(() => { vi.advanceTimersByTime(5500) })
+  select("Pause examples")
+  act(() => { vi.advanceTimersByTime(5500) })
+  checkSelection("Art", "/demo?example=art")
+})

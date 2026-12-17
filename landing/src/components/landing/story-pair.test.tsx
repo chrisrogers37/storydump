@@ -7,7 +7,7 @@ import { exampleAsset, examples } from "@/lib/demo/creator-examples"
 import { faqs } from "@/config/faqs"
 import { ACTION_LABELS, actionsFor } from "@/lib/intents"
 import { Hero } from "./hero"
-import { homeFaqs } from "./home-copy"
+import { StoryPair } from "./story-pair"
 import { StoryReview } from "./story-review"
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/" }))
@@ -34,6 +34,12 @@ describe("the manual Story example", () => {
       expect(file.byteLength).toBeLessThanOrEqual(100 * 1024)
       expect(hero).toContain(`aria-label="${item.label}"`)
     }
+  })
+
+  it("keeps the gallery controls disabled until the browser can handle a choice", () => {
+    const buttons = renderToStaticMarkup(<StoryPair />).match(/<button\b[^>]*>/g) ?? []
+    expect(buttons).toHaveLength(examples.length + 1)
+    for (const button of buttons) expect(button).toContain('disabled=""')
   })
 
   it("explains the source, example and decision before the waitlist even without JS", () => {
@@ -66,12 +72,12 @@ describe("the manual Story example", () => {
   })
 
   it("keeps the FAQ, its analytics labels and the page description in step", () => {
-    expect(homeFaqs.map((item) => item.question)).toEqual(faqs.map((item) => item.question))
+    for (const { question } of faqs) expect(page).toContain(question)
     const schema = [...page.matchAll(/<script type="application\/ld\+json">([^<]+)<\/script>/g)]
       .map((m) => JSON.parse(m[1]))
     expect(schema.find((entry) => entry["@type"] === "SoftwareApplication").description).toBe(metadata.description)
     expect(schema.find((entry) => entry["@type"] === "FAQPage").mainEntity).toEqual(
-      homeFaqs.map(({ question, answer }) => ({
+      faqs.map(({ question, answer }) => ({
         "@type": "Question", name: question, acceptedAnswer: { "@type": "Answer", text: answer },
       })),
     )

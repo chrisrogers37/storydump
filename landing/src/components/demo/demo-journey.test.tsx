@@ -65,6 +65,20 @@ it.each(["art", "photography", "strings", "fashion"])("keeps the selected %s ima
   expect(frames()).toEqual([url, url]);
 });
 
+it("opens the chosen example in a fresh Queue tab without carrying decisions", async () => {
+  window.history.replaceState(null, "", "/demo?example=art");
+  await render(<FeedReviewExample overview />);
+  const href = example().querySelector("a")!.getAttribute("href")!;
+  await render(<DemoQueue />);
+  expect(host.textContent).not.toContain("Preview unavailable");
+  await press("Use this photo");
+  await act(async () => root.render(null));
+  window.history.replaceState(null, "", href);
+  await render(<DemoQueue />);
+  expect(new URL(frames()[0]).pathname).toBe("/examples/art.webp");
+  expect(buttons("Use this photo")).toHaveLength(1);
+});
+
 it("uses a local default for any unknown example", async () => {
   window.history.replaceState(null, "", "/demo?example=../other");
   await render(<FeedReviewExample overview />);

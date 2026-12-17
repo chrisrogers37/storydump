@@ -5,7 +5,7 @@ import styles from "./hero.module.css"
 export function Hero() {
   return (
     <section aria-labelledby="hero-heading" className={`${styles.hero} text-ink motion-reduce:[&_*]:transition-none`}>
-      <div className="mx-auto grid max-w-6xl gap-y-3 px-4 pt-4 pb-10 sm:max-lg:max-w-xl sm:py-10 lg:grid-cols-[1.1fr_1fr] lg:gap-x-10 lg:gap-y-6 lg:[@media(height>=832px)]:py-20">
+      <div className="mx-auto grid max-w-6xl grid-cols-1 gap-y-3 px-4 pt-4 pb-10 sm:max-lg:max-w-xl sm:py-10 lg:grid-cols-[1.1fr_1fr] lg:gap-x-10 lg:gap-y-6 lg:[@media(height>=832px)]:py-20">
         <div className="self-end">
           <p className="kicker mb-4 hidden items-center gap-2 lg:flex">
             <span aria-hidden="true" className="size-2 rounded-full bg-tap" />

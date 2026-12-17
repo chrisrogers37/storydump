@@ -4,6 +4,7 @@ import { CreatorFrames } from "./creator-frames";
 import Link from "next/link";
 import { useEffect, useRef } from "react";
 import { ArrowRight } from "lucide-react";
+import { demoFor } from "@/lib/demo/creator-examples";
 import { Button } from "@/components/ui/button";
 import { useDemo } from "./demo-provider";
 import { DEMO_QUEUE } from "./nav";
@@ -52,7 +53,7 @@ export function FeedReviewExample({ overview = false }: { overview?: boolean }) 
               post the Story in Instagram.
             </p>
             <Button asChild size="xl">
-              <Link href={DEMO_QUEUE}>
+              <Link href={demoFor(photo, DEMO_QUEUE)}>
                 {example === "review" ? "Review in Queue" : "See your choice in Queue"}
                 <ArrowRight aria-hidden />
               </Link>

@@ -12,8 +12,8 @@ export function exampleById(id: string | null) {
   return examples.find((item) => item.id === id) ?? examples[0]
 }
 
-export function demoFor(example: CreatorExample) {
-  return example === examples[0] ? "/demo" : `/demo?example=${example.id}`
+export function demoFor(example: CreatorExample, path = "/demo") {
+  return example === examples[0] ? path : `${path}?example=${example.id}`
 }
 
 export function exampleAsset(example: CreatorExample) {

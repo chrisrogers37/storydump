@@ -2,7 +2,7 @@
 
 import { TextLink } from "@/components/landing/text-link"
 import { siteConfig } from "@/config/site"
-import { homeFaqs } from "./home-copy"
+import { faqs } from "@/config/faqs"
 import {
   Accordion,
   AccordionItem,
@@ -33,12 +33,12 @@ export function FAQ() {
           onValueChange={(value) => {
             if (value) {
               const idx = parseInt(value.replace("faq-", ""), 10)
-              const faq = homeFaqs[idx]
+              const faq = faqs[idx]
               if (faq) trackEvent("FAQ Expanded", { question: faq.question })
             }
           }}
         >
-          {homeFaqs.map((faq, i) => (
+          {faqs.map((faq, i) => (
             <AccordionItem key={i} value={`faq-${i}`}>
               <AccordionTrigger className="text-base font-semibold text-ink md:text-lg">
                 {faq.question}

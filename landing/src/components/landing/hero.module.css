@@ -11,6 +11,7 @@ main:has(> .hero) {
 }
 .controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 0.25rem;
@@ -21,9 +22,13 @@ main:has(> .hero) {
   display: grid;
   flex-shrink: 0;
   place-items: center;
-  width: 2.75rem;
-  height: 2.75rem;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
+}
+.controls button:disabled {
+  cursor: default;
+  opacity: 0.55;
 }
 .controls button:focus-visible {
   outline: 2px solid var(--color-ink);
@@ -37,6 +42,9 @@ main:has(> .hero) {
 }
 .thumb[aria-pressed="true"] span {
   box-shadow: 0 0 0 2px white, 0 0 0 4px var(--color-tap);
+}
+@media (forced-colors: active) {
+  .thumb[aria-pressed="true"] span { outline: 3px solid Highlight; }
 }
 .play svg {
   color: var(--color-ink);
@@ -70,5 +78,5 @@ main:has(> .hero) {
 }
 @media (max-width: 359px) {
   .controls { gap: 0; }
-  .gallery { width: 17rem; }
+  .gallery { width: min(100%, 17rem); }
 }

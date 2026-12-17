@@ -253,7 +253,7 @@ function ReviewPreview({ intent, workspaceId, children }: {
       {mediaTile({ media: intent, workspaceId, ...tileSize, onUnavailableChange: setFailed })}
       <div className={identityClass}>
         {children}
-        {(failed || !thumbnailFor(intent, workspaceId)) && (
+        {workspaceId !== null && (failed || !thumbnailFor(intent, workspaceId)) && (
           <p role="status" className="mt-1 text-xs text-muted-foreground">
             {pastPosts
               ? "Preview unavailable. Find the original in Instagram before posting, or come back to this Story."
