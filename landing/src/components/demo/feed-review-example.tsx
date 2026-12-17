@@ -8,6 +8,13 @@ import { Button } from "@/components/ui/button";
 import { useDemo } from "./demo-provider";
 import { DEMO_QUEUE } from "./nav";
 
+const TITLES = {
+  intro: "From feed post to Story",
+  review: "Use this photo for a Story?",
+  handoff: "You post it in Instagram",
+  skipped: "You skipped this photo",
+};
+
 /** A guided choice, never a Queue action or a story in the sample's history. */
 export function FeedReviewExample({ overview = false }: { overview?: boolean }) {
   const { state, showExample, photo } = useDemo();
@@ -22,12 +29,6 @@ export function FeedReviewExample({ overview = false }: { overview?: boolean }) 
   }, [example]);
 
   const step = overview ? "intro" : example;
-  const titles = {
-    intro: "From feed post to Story",
-    review: "Use this photo for a Story?",
-    handoff: "You post it in Instagram",
-    skipped: "You skipped this photo",
-  };
 
   return (
     <section
@@ -40,7 +41,7 @@ export function FeedReviewExample({ overview = false }: { overview?: boolean }) 
       <div className="max-w-md space-y-3 text-sm leading-relaxed sm:text-base">
         <p className="kicker text-tap-ink">Manual review · Simulation</p>
         <h2 id="sample-review" tabIndex={-1} ref={title} className="page-title text-2xl sm:text-3xl">
-          {titles[step]}
+          {TITLES[step]}
         </h2>
 
         {step === "intro" && (
