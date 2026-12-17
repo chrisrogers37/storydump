@@ -48,10 +48,12 @@ const navItems = [
  */
 export function Sidebar({
   mobile,
+  inert,
   items = navItems,
   home = "/dashboard",
 }: {
   mobile?: boolean;
+  inert?: boolean;
   /** The entries, in order: the dashboard's own unless a caller has others. */
   items?: SidebarItem[];
   /** Where the name links to, and the one entry matched exactly rather than by prefix. */
@@ -61,7 +63,13 @@ export function Sidebar({
   const current = activeHref(pathname, items, home);
 
   return (
-    <aside className={mobile ? "w-56 bg-card" : "hidden w-56 shrink-0 overflow-y-auto border-r bg-card lg:block"}>
+    <aside
+      inert={inert}
+      className={cn(
+        mobile ? "w-56 bg-card" : "hidden w-56 shrink-0 overflow-y-auto border-r bg-card lg:block",
+        inert && "opacity-50"
+      )}
+    >
       <div className="flex h-16 items-center px-6">
         <Link href={home} onNavigate={leaveLibrary(home)} className="text-xl">
           <Wordmark markClassName="size-6" />

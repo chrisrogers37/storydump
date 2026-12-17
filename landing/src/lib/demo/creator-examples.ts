@@ -13,7 +13,8 @@ export function exampleById(id: string | null) {
 }
 
 export function demoFor(example: CreatorExample, path = "/demo") {
-  return example === examples[0] ? path : `${path}?example=${example.id}`
+  if (example.id === examples[0].id) return path
+  return `${path}${path.includes("?") ? "&" : "?"}example=${example.id}`
 }
 
 export function exampleAsset(example: CreatorExample) {

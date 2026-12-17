@@ -6,6 +6,7 @@ import { CalendarDay } from "@/components/dashboard/media/calendar-day";
 import { ContentCalendar } from "@/components/dashboard/media/content-calendar";
 import { useDemo } from "@/components/demo/demo-provider";
 import { monthParam } from "@/lib/calendar-month";
+import { demoFor } from "@/lib/demo/creator-examples";
 import { demoCalendarLanes, demoDayStories, demoOpenDay } from "@/lib/demo/calendar";
 
 /**
@@ -15,12 +16,13 @@ import { demoCalendarLanes, demoDayStories, demoOpenDay } from "@/lib/demo/calen
  * read.
  */
 export function DemoCalendar() {
-  const { state, sample, tz } = useDemo();
+  const { state, sample, photo, tz } = useDemo();
   const params = useSearchParams();
   const lanes = useMemo(
     () => demoCalendarLanes(state.queue, sample.history),
     [state.queue, sample.history],
   );
+  const monthHref = demoFor(photo, `?month=${monthParam(lanes.month)}`);
   const day = demoOpenDay(params.get("day"), lanes.month);
   const stories = useMemo(
     () => (day === null ? [] : demoDayStories(state.queue, sample.history, day)),
@@ -36,7 +38,14 @@ export function DemoCalendar() {
         </p>
       </div>
 
-      <ContentCalendar {...lanes} tz={tz} navigable monthLinks={false} selected={day} />
+      <ContentCalendar
+        {...lanes}
+        tz={tz}
+        navigable
+        monthLinks={false}
+        monthHref={monthHref}
+        selected={day}
+      />
 
       {day !== null && (
         <CalendarDay
@@ -48,7 +57,7 @@ export function DemoCalendar() {
           repeatingCut={false}
           tz={tz}
           workspaceId={null}
-          closeHref={`?month=${monthParam(lanes.month)}`}
+          closeHref={monthHref}
           truncatedAt={null}
         />
       )}

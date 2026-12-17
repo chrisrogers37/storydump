@@ -74,11 +74,13 @@ describe("the sample's banner", () => {
 });
 
 describe("the sample's shell", () => {
-  it("prerenders the sample navigation and exit before a visit builds its sample", () => {
+  it("keeps sample navigation inert while the exit and signup links remain available", () => {
     const html = renderToStaticMarkup(<DemoShell>Sample content</DemoShell>);
     for (const path of ["/demo", "/demo/queue", "/demo/calendar", "/", "/#waitlist", "/login"]) {
       expect(html).toContain(`href="${path}"`);
     }
+    expect(html).toMatch(/<aside[^>]* inert=""[^>]*>.*href="\/demo\/queue".*<\/aside>/);
+    expect(html.slice(html.indexOf("<header"), html.indexOf("</header>"))).not.toContain("inert");
     expect(html).toContain("Library");
     expect(html).not.toContain("/dashboard");
     expect(html).toContain("Loading the sample workspace");

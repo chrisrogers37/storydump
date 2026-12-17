@@ -33,7 +33,8 @@ function DemoFrame({ photo, children }: { photo: CreatorExample | null; children
   const navigation = demoNavigation(photo);
   return (
     <div className="flex h-dvh bg-background">
-      <Sidebar {...navigation} />
+      {/* The static links don't know which photo to carry until the router is ready. */}
+      <Sidebar {...navigation} inert={photo === null} />
       <div className="flex flex-1 flex-col overflow-hidden">
         <DemoHeader navigation={navigation} onReset={() => setVisit((n) => n + 1)} />
         <DemoProvider photo={photo} key={visit}>
