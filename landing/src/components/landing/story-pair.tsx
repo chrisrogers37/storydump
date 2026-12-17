@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react"
 import { Pause, Play } from "lucide-react"
 import { CreatorFrames, FeedPhoto } from "@/components/demo/creator-frames"
+import { trackEvent } from "@/lib/analytics"
 import { exampleAsset, examples } from "@/lib/demo/creator-examples"
 import { useExample } from "./example-selection"
 import styles from "./hero.module.css"
@@ -77,7 +78,13 @@ export function StoryPair() {
             title={item.label}
             aria-pressed={item === example}
             className={styles.thumb}
-            onClick={() => { setPlaying(false); select(item) }}
+            onClick={() => {
+              setPlaying(false)
+              if (item !== example) {
+                select(item)
+                trackEvent("Demo Tap", { action: "another" })
+              }
+            }}
           >
             <span style={{ backgroundImage: `url(${exampleAsset(item)})` }} />
           </button>

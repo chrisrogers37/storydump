@@ -3,16 +3,19 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { capture } from "@/lib/posthog"
 import { Header } from "@/components/layout/header"
 import { ExampleSelection } from "./example-selection"
 import { Hero } from "./hero"
 
+vi.mock("@/lib/posthog", () => ({ capture: vi.fn() }))
 vi.mock("next/navigation", () => ({ usePathname: () => "/" }))
 
 let host: HTMLDivElement
 let root: Root
 
 beforeEach(() => {
+  vi.clearAllMocks()
   vi.useFakeTimers()
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   vi.stubGlobal("IntersectionObserver", class {
@@ -57,7 +60,11 @@ it("rotates both links with the photo and stops on a manual choice", () => {
   checkSelection("DJ", "/demo")
   act(() => { vi.advanceTimersByTime(5500) })
   checkSelection("Art", "/demo?example=art")
+  expect(capture).not.toHaveBeenCalled()
   select("Cello")
+  select("Cello")
+  expect(capture).toHaveBeenCalledTimes(1)
+  expect(capture).toHaveBeenCalledWith("Demo Tap", { action: "another" })
   act(() => { vi.advanceTimersByTime(5500) })
   checkSelection("Cello", "/demo?example=strings")
 })
