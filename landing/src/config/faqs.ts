@@ -24,7 +24,7 @@ export const faqs = [
   {
     question: "Can I manage multiple Instagram accounts?",
     answer:
-      "Yes. Accounts share a workspace schedule and posting targets. Each account draws from its own eligible past posts. Use separate workspaces for clients who need different schedules.",
+      "Yes. Accounts use the workspace schedule and posting targets by default. Each account draws from its own eligible past posts. Use separate workspaces for clients who need different schedules.",
   },
   {
     question: "What happens if I skip or reject a story?",

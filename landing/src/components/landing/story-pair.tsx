@@ -24,7 +24,8 @@ export function StoryPair() {
 
   useEffect(() => {
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)")
-    const syncMotion = () => setPlaying(!motion.matches)
+    // A preference change may stop motion. Only Play can undo a deliberate stop.
+    const syncMotion = () => setPlaying(current => motion.matches ? false : (current ?? true))
     syncMotion()
     motion.addEventListener("change", syncMotion)
 

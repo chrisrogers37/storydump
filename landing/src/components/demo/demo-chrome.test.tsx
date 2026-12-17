@@ -19,7 +19,7 @@ import { DEMO_SIGN_IN_HREF, DEMO_WAITLIST_HREF } from "@/lib/demo/cta";
 import { DemoCta } from "./demo-cta";
 import { DemoHeader } from "./demo-header";
 import { DemoShell } from "./demo-shell";
-import { DEMO_HOME, DEMO_NAV } from "./nav";
+import { DEMO_HOME, DEMO_NAV, demoNavigation } from "./nav";
 
 /** Every element in a returned tree, depth-first. */
 function* walk(node: unknown): Generator<ReactElement> {
@@ -40,7 +40,7 @@ function text(node: unknown): string {
   return "";
 }
 
-const header = () => DemoHeader({ onReset: vi.fn() }) as ReactElement;
+const header = () => DemoHeader({ onReset: vi.fn(), navigation: demoNavigation(null) }) as ReactElement;
 
 describe("the sample's drawer", () => {
   it("is the dashboard's drawer, handed the sample's entries", () => {

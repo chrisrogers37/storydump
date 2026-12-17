@@ -69,6 +69,10 @@ it("opens the chosen example in a fresh Queue tab without carrying decisions", a
   window.history.replaceState(null, "", "/demo?example=art");
   await render(<FeedReviewExample overview />);
   const href = example().querySelector("a")!.getAttribute("href")!;
+  const nav = [...host.querySelectorAll("aside nav a")];
+  expect(nav.map(a => a.getAttribute("href"))).toEqual([
+    "/demo?example=art", href, "/demo/calendar?example=art",
+  ]);
   await render(<DemoQueue />);
   expect(host.textContent).not.toContain("Preview unavailable");
   await press("Use this photo");
@@ -76,6 +80,7 @@ it("opens the chosen example in a fresh Queue tab without carrying decisions", a
   window.history.replaceState(null, "", href);
   await render(<DemoQueue />);
   expect(new URL(frames()[0]).pathname).toBe("/examples/art.webp");
+  expect(host.querySelector('nav a[aria-current="page"]')?.textContent).toBe("Queue");
   expect(buttons("Use this photo")).toHaveLength(1);
 });
 

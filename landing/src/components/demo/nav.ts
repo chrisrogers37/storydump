@@ -5,6 +5,7 @@ import {
   ListChecks,
   Settings,
 } from "lucide-react";
+import { demoFor, type CreatorExample } from "@/lib/demo/creator-examples";
 import type { SidebarItem } from "@/components/dashboard/sidebar";
 
 /** The sample workspace's home, and the one entry its sidebar matches exactly. */
@@ -26,3 +27,12 @@ export const DEMO_NAV: SidebarItem[] = [
   { href: `${DEMO_HOME}/calendar`, label: "Calendar", icon: CalendarDays },
   { label: "Settings", icon: Settings, note: ELSEWHERE },
 ];
+
+/** Keep the chosen photo when a visitor opens any sample link in a fresh tab. */
+export function demoNavigation(photo: CreatorExample | null) {
+  if (!photo) return { home: DEMO_HOME, items: DEMO_NAV };
+  return {
+    home: demoFor(photo, DEMO_HOME),
+    items: DEMO_NAV.map(item => "href" in item ? { ...item, href: demoFor(photo, item.href) } : item),
+  };
+}

@@ -9,8 +9,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { useSearchParams } from "next/navigation";
-import { exampleById, type CreatorExample } from "@/lib/demo/creator-examples";
+import { exampleById, examples, type CreatorExample } from "@/lib/demo/creator-examples";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Intent, QueueAction } from "@/lib/intents";
 import { sampleNow, type SampleWorkspace } from "@/lib/demo/fixtures";
@@ -37,6 +36,15 @@ const DemoContext = createContext<DemoContextValue | null>(null);
 /** Nothing to subscribe to: the answer differs only between the server and the browser. */
 const never = () => () => {};
 
+/** Read the allowlisted photo once per visit, even when Calendar changes the URL.
+ * The server and first hydration pass both show the default navigation. */
+export function useVisitPhoto() {
+  const [initial] = useState(() => typeof window === "undefined"
+    ? null
+    : exampleById(new URLSearchParams(window.location.search).get("example")));
+  return useSyncExternalStore(never, () => initial, () => null);
+}
+
 /**
  * The sample workspace's state, held by its layout (#1480). A layout survives
  * navigation between the pages beneath it, so a decision in the Queue reaches
@@ -49,13 +57,8 @@ const never = () => () => {};
  * page is the browser's, the sample is built from the visitor's own clock, the
  * clock their taps are timed by.
  */
-export function DemoProvider({ children }: { children: ReactNode }) {
-  const inBrowser = useSyncExternalStore(
-    never,
-    () => true,
-    () => false,
-  );
-  return inBrowser ? <DemoSession>{children}</DemoSession> : <DemoPlaceholder />;
+export function DemoProvider({ photo, children }: { photo: CreatorExample | null; children: ReactNode }) {
+  return photo ? <DemoSession photo={photo}>{children}</DemoSession> : <DemoPlaceholder />;
 }
 
 /**
@@ -63,12 +66,8 @@ export function DemoProvider({ children }: { children: ReactNode }) {
  * them. Exported so the pages can be rendered over a built sample in tests,
  * where no browser takes the page over.
  */
-export function DemoSession({ children }: { children: ReactNode }) {
+export function DemoSession({ photo = examples[0], children }: { photo?: CreatorExample; children: ReactNode }) {
   const [sample] = useState(sampleNow);
-  // Keep the chosen example across Overview, Queue and Calendar even as
-  // the query string changes. Only local example IDs are recognized.
-  const params = useSearchParams();
-  const [photo] = useState(() => exampleById(params.get("example")));
   const [state, dispatch] = useReducer(demoReducer, sample.queue, initialDemoState);
 
   const actions = useMemo<DemoActions>(

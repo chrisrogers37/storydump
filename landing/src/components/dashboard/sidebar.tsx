@@ -146,6 +146,7 @@ export function activeHref(
 ): string | undefined {
   return items
     .flatMap((item) => ("href" in item ? [item.href] : []))
-    .filter((href) => pathname === href || (href !== home && pathname.startsWith(href + "/")))
-    .sort((a, b) => b.length - a.length)[0];
+    .map(href => ({ href, path: href.split("?")[0] }))
+    .filter(({ href, path }) => pathname === path || (href !== home && pathname.startsWith(path + "/")))
+    .sort((a, b) => b.path.length - a.path.length)[0]?.href;
 }

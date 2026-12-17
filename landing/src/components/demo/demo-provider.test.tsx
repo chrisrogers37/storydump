@@ -7,15 +7,15 @@
  * string, which is all the prerendered page can ever hold.
  */
 
-import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { DemoProvider } from "./demo-provider";
+import { DemoProvider, useVisitPhoto } from "./demo-provider";
 
 describe("the sample's state, as the server renders it", () => {
-  const html = renderToString(
-    createElement(DemoProvider, null, createElement("p", null, "the page beneath")),
-  );
+  function Visit() {
+    return <DemoProvider photo={useVisitPhoto()}><p>the page beneath</p></DemoProvider>;
+  }
+  const html = renderToString(<Visit />);
 
   it("draws a placeholder that says what is loading", () => {
     expect(html).toContain('role="status"');

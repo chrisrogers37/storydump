@@ -35,12 +35,13 @@ afterEach(() => {
 })
 
 function mount(reducedMotion: boolean) {
-  vi.stubGlobal("matchMedia", () => ({
-    matches: reducedMotion,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  }))
+  const motion = Object.assign(new EventTarget(), { matches: reducedMotion })
+  vi.stubGlobal("matchMedia", () => motion)
   act(() => root.render(<ExampleSelection><Header /><Hero /></ExampleSelection>))
+  return (matches: boolean) => act(() => {
+    motion.matches = matches
+    motion.dispatchEvent(new Event("change"))
+  })
 }
 
 function select(label: string) {
@@ -76,6 +77,15 @@ it("waits for Play with reduced motion and respects Pause", () => {
   select("Play examples")
   act(() => { vi.advanceTimersByTime(5500) })
   select("Pause examples")
+  act(() => { vi.advanceTimersByTime(5500) })
+  checkSelection("Art", "/demo?example=art")
+})
+
+it("keeps an explicit photo choice when motion preferences change", () => {
+  const setReducedMotion = mount(false)
+  select("Art")
+  setReducedMotion(true)
+  setReducedMotion(false)
   act(() => { vi.advanceTimersByTime(5500) })
   checkSelection("Art", "/demo?example=art")
 })

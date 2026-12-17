@@ -4,15 +4,18 @@ import Link from "next/link";
 import { RotateCcw } from "lucide-react";
 import { NavDrawer } from "@/components/dashboard/nav-drawer";
 import { DemoCta } from "@/components/demo/demo-cta";
-import { DEMO_HOME, DEMO_NAV } from "@/components/demo/nav";
+import type { demoNavigation } from "@/components/demo/nav";
 import { Button } from "@/components/ui/button";
 
 /** Persistent even while the browser is building a new sample. */
-export function DemoHeader({ onReset }: { onReset: () => void }) {
+export function DemoHeader({ onReset, navigation }: {
+  onReset: () => void;
+  navigation: ReturnType<typeof demoNavigation>;
+}) {
   return (
     <header className="flex max-h-[40dvh] shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 overflow-y-auto border-b bg-background px-4 py-2 lg:px-6">
       <div className="flex w-full items-center gap-2 sm:w-auto">
-        <NavDrawer items={DEMO_NAV} home={DEMO_HOME} />
+        <NavDrawer {...navigation} />
         <p className="text-sm">
           <strong className="block font-semibold">Sample workspace</strong>
           <span className="block text-balance text-muted-foreground">No account needed. Nothing posts.</span>
