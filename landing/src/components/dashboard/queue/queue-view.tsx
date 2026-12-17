@@ -253,7 +253,7 @@ function ReviewPreview({ intent, workspaceId, children }: {
       {mediaTile({ media: intent, workspaceId, ...tileSize, onUnavailableChange: setFailed })}
       <div className={identityClass}>
         {children}
-        {(failed || !thumbnailFor(intent, workspaceId)) && (
+        {workspaceId !== null && (failed || !thumbnailFor(intent, workspaceId)) && (
           <p role="status" className="mt-1 text-xs text-muted-foreground">
             {pastPosts
               ? "Preview unavailable. Find the original in Instagram before posting, or come back to this Story."
@@ -300,7 +300,7 @@ export function QueueView({
    * Reschedule nor Edit series, whatever `actionsOf` says.
    */
   onReschedule?: (intent: Intent, change: RescheduleChange) => Promise<string | null>;
-  /** Real Queue only. Its existing config describes new approvals. */
+  /** Guide new approvals and confirm decisions in both the live and sample queues. */
   reviewSettings?: ReviewSettings;
 }) {
   if (intents.length === 0) {

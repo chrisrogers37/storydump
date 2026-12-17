@@ -7,15 +7,17 @@
  * string, which is all the prerendered page can ever hold.
  */
 
-import { createElement } from "react";
 import { renderToString } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import { DemoProvider } from "./demo-provider";
+import { describe, expect, it, vi } from "vitest";
+import { DemoShell } from "./demo-shell";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/demo",
+  useSearchParams: () => new URLSearchParams(),
+}));
 
 describe("the sample's state, as the server renders it", () => {
-  const html = renderToString(
-    createElement(DemoProvider, null, createElement("p", null, "the page beneath")),
-  );
+  const html = renderToString(<DemoShell><p>the page beneath</p></DemoShell>);
 
   it("draws a placeholder that says what is loading", () => {
     expect(html).toContain('role="status"');

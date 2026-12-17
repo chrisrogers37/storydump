@@ -1,29 +1,41 @@
 "use client";
 
+import Link from "next/link";
+import { RotateCcw } from "lucide-react";
 import { NavDrawer } from "@/components/dashboard/nav-drawer";
 import { DemoCta } from "@/components/demo/demo-cta";
-import { DEMO_HOME, DEMO_NAV } from "@/components/demo/nav";
+import type { demoNavigation } from "@/components/demo/nav";
+import { Button } from "@/components/ui/button";
 
-/**
- * The sample's header: the persistent banner where the dashboard's header has
- * the workspace link and Sign out. No session, so nothing here names a person.
- *
- * The drawer is the dashboard's own (`NavDrawer`) with the sample's entries:
- * the navigation below the breakpoint, the aside above it (#1363).
- */
-export function DemoHeader() {
+/** Persistent even while the browser is building a new sample. */
+export function DemoHeader({ onReset, navigation, ready }: {
+  ready: boolean;
+  onReset: () => void;
+  navigation: ReturnType<typeof demoNavigation>;
+}) {
   return (
-    <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b bg-background px-4 py-2 lg:px-6">
-      <div className="flex min-w-0 items-center gap-3">
-        <NavDrawer items={DEMO_NAV} home={DEMO_HOME} />
-
-        <p className="text-sm text-muted-foreground">
-          <span className="font-medium text-foreground">Sample workspace.</span>{" "}
-          Nothing here is real, nothing is saved, nothing posts.
+    <header className="flex max-h-[40dvh] shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 overflow-y-auto border-b bg-background px-4 py-2 lg:px-6">
+      <div className="flex w-full items-center gap-2 sm:w-auto">
+        <NavDrawer {...navigation} disabled={!ready} />
+        <p className="text-sm">
+          <strong className="block font-semibold">Sample workspace</strong>
+          <span className="block text-balance text-muted-foreground">No account needed. Nothing posts.</span>
         </p>
+        <Link
+          href="/"
+          prefetch={false}
+          className="ml-auto shrink-0 text-sm underline underline-offset-4 sm:ml-3"
+        >
+          Exit sample
+        </Link>
       </div>
-
-      <DemoCta />
+      <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:gap-4">
+        <Button type="button" size="sm" variant="ghost" disabled={!ready} onClick={onReset}>
+          <RotateCcw aria-hidden />
+          <span>Reset<span className="max-[360px]:sr-only"> sample</span></span>
+        </Button>
+        <DemoCta />
+      </div>
     </header>
   );
 }

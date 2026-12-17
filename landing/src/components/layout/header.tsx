@@ -1,3 +1,4 @@
+import { SampleLink } from "@/components/landing/example-selection"
 import Link from "next/link"
 import { TrackedLink } from "@/components/analytics/tracked-link"
 import { buttonVariants } from "@/components/ui/button"
@@ -17,11 +18,11 @@ export function Header() {
       >
         Skip to content
       </a>
-      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4">
+      <div className="mx-auto flex min-h-16 max-w-6xl flex-wrap items-center justify-between px-4 py-1">
         <Link href="/" className="flex shrink-0 pr-2 text-lg sm:pr-0 sm:text-xl">
           <Wordmark />
         </Link>
-        <div className="flex items-center gap-2 sm:gap-4">
+        <div className="ml-auto flex flex-wrap items-center gap-2 sm:gap-4">
           {/*
             Demo waits for sm: a fifth item overflows even a 390px phone. The
             other four fit from 360px, with no collision between the wordmark
@@ -29,13 +30,12 @@ export function Header() {
             338px, so below 360px Blog is left out, and the footer carries it
             on every page.
           */}
-          <TrackedLink
-            href="/demo"
+          <SampleLink
             track={{ event: "Sample Workspace Click", props: { location: "header" } }}
             className={`hidden sm:inline ${navLinkClass}`}
           >
             Demo
-          </TrackedLink>
+          </SampleLink>
           <Link href="/blog" className={`hidden min-[360px]:inline ${navLinkClass}`}>
             Blog
           </Link>

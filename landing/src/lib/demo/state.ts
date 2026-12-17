@@ -43,11 +43,7 @@ export function demoActionsFor(intent: Pick<Intent, "state">): DemoAction[] {
   return actionsFor({ state: intent.state }, SAMPLE_API_PUBLISHING).filter(isDemoAction);
 }
 
-/**
- * What the tap would have done in a real workspace, in the product's own
- * words (the Queue's Reject dialog: a skipped story comes back later, a
- * rejected one is never offered again).
- */
+/** A local outcome explains what the corresponding workspace decision means. */
 export function outcomeFor(
   intent: Pick<Intent, "account_handle" | "account_display_name">,
   action: DemoAction,
@@ -55,15 +51,19 @@ export function outcomeFor(
   const account = accountLabel(intent);
   switch (action) {
     case "mark_posted":
-      return `Marked as posted. In your workspace, this would record that you posted it to ${account}'s Story yourself.`;
+      return `Sample only. Posted myself records that you shared the Story on ${account} in Instagram.`;
     case "skip":
-      return "Skipped. In your workspace, this would come back later.";
+      return "Skipped in this sample. The item can be offered again after a temporary hold across the workspace.";
     case "reject":
-      return `Rejected. In your workspace, this would never be offered again for ${account}.`;
+      return "Rejected in this sample. The item is excluded from future selection across the workspace.";
   }
 }
 
+/** A walkthrough step, separate from the practice rows and all their counts. */
+export type ExampleStep = "review" | "handoff" | "skipped";
+
 export type DemoState = {
+  example: ExampleStep;
   /** The Queue's stories, each decided one in its new state since the tap. */
   queue: Intent[];
   /** The line under each story the visitor decided, by story id. */
@@ -75,14 +75,17 @@ export type DemoState = {
 export type DemoEvent =
   /** `at` is when the visitor tapped: the decided story entered its state then. */
   | { type: "act"; intentId: string; action: QueueAction; at: string }
+  | { type: "example"; step: ExampleStep }
   | { type: "dismiss" };
 
 export function initialDemoState(queue: Intent[]): DemoState {
-  return { queue, outcomes: {}, dismissed: false };
+  return { example: "review", queue, outcomes: {}, dismissed: false };
 }
 
 export function demoReducer(state: DemoState, event: DemoEvent): DemoState {
   switch (event.type) {
+    case "example":
+      return { ...state, example: event.step };
     case "act": {
       const intent = state.queue.find((i) => i.id === event.intentId);
       // A story is decided once, and only with a lever it offers.
@@ -112,10 +115,7 @@ export function demoReducer(state: DemoState, event: DemoEvent): DemoState {
 /** Stories decided before the end panel shows. */
 export const DECISIONS_BEFORE_END = 3;
 
-/**
- * The end panel's moment: three stories decided. It waits for the taps, because
- * its line is about them ("That's the job: one tap per Story").
- */
+/** Only decisions on the practice rows count towards the close. */
 export function endPanelDue(state: DemoState): boolean {
   return !state.dismissed && Object.keys(state.outcomes).length >= DECISIONS_BEFORE_END;
 }

@@ -11,13 +11,15 @@ export function DemoCta({ className }: { className?: string }) {
   return (
     <div className={cn("flex flex-wrap items-center gap-x-4 gap-y-2", className)}>
       <Button asChild size="sm">
-        <Link href={DEMO_WAITLIST_HREF}>Join the waitlist</Link>
+        <Link href={DEMO_WAITLIST_HREF} prefetch={false}>Join the waitlist</Link>
       </Button>
       <Link
         href={DEMO_SIGN_IN_HREF}
+        prefetch={false}
+        title="For invited and returning users"
         className="text-sm text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
       >
-        Already invited? Sign in
+        Sign in
       </Link>
     </div>
   );

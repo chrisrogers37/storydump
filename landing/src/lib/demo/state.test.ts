@@ -77,11 +77,11 @@ describe("a decision in the sample", () => {
     expect(a?.state).toBe("posted");
     expect(a?.entered_state_at).toBe(AT);
     expect(next.outcomes).toEqual({
-      a: "Marked as posted. In your workspace, this would record that you posted it to example.brand's Story yourself.",
+      a: "Sample only. Posted myself records that you shared the Story on example.brand in Instagram.",
     });
   });
 
-  it("skips and rejects in the product's own words", () => {
+  it("explains a temporary hold and an exclusion across the workspace", () => {
     const next = decide(decide(start(), "a", "skip"), "b", "reject");
     expect(next.queue.map((i) => i.state)).toEqual([
       "skipped",
@@ -91,8 +91,8 @@ describe("a decision in the sample", () => {
       "scheduled",
     ]);
     expect(next.outcomes).toEqual({
-      a: "Skipped. In your workspace, this would come back later.",
-      b: "Rejected. In your workspace, this would never be offered again for example.brand.",
+      a: "Skipped in this sample. The item can be offered again after a temporary hold across the workspace.",
+      b: "Rejected in this sample. The item is excluded from future selection across the workspace.",
     });
   });
 
@@ -109,10 +109,19 @@ describe("a decision in the sample", () => {
   });
 });
 
+it("replays the illustrated example without changing any story, count or dismissal", () => {
+  const original = decide(start(), "a", "skip");
+  let state = original;
+  for (const step of ["handoff", "review", "skipped", "review"] as const) {
+    state = demoReducer(state, { type: "example", step });
+    expect(state).toEqual({ ...original, example: step });
+    expect(state.queue).toBe(original.queue);
+    expect(endPanelDue(state)).toBe(false);
+  }
+});
+
 describe("the end panel", () => {
   it(`waits for ${DECISIONS_BEFORE_END} decisions, because its line is about the taps`, () => {
-    // Nothing else brings it up, not even opening the three pages: its
-    // "That's the job: one tap per Story." speaks of taps (#1649).
     expect(endPanelDue(start())).toBe(false);
     const two = decide(decide(start(), "a", "mark_posted"), "b", "skip");
     expect(endPanelDue(two)).toBe(false);

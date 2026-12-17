@@ -6,31 +6,31 @@ import {
   useMemo,
   useReducer,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { examples, type CreatorExample } from "@/lib/demo/creator-examples";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Intent, QueueAction } from "@/lib/intents";
 import { sampleNow, type SampleWorkspace } from "@/lib/demo/fixtures";
-import { demoReducer, initialDemoState, type DemoState } from "@/lib/demo/state";
+import { demoReducer, initialDemoState, type DemoState, type ExampleStep } from "@/lib/demo/state";
 
 type DemoActions = {
-  /** Every decision a visitor makes lands here, and only here. */
+  /** Decisions on the six practice rows. */
   act: (intent: Intent, action: QueueAction) => void;
+  /** The illustrated review never acts on a row. */
+  showExample: (step: ExampleStep) => void;
   dismiss: () => void;
 };
 
 type DemoContextValue = DemoActions & {
   state: DemoState;
+  photo: CreatorExample;
   /** The sample as it was built when this visit opened it, before any tap. */
   sample: SampleWorkspace;
   tz: string;
 };
 
 const DemoContext = createContext<DemoContextValue | null>(null);
-
-/** Nothing to subscribe to: the answer differs only between the server and the browser. */
-const never = () => () => {};
 
 /**
  * The sample workspace's state, held by its layout (#1480). A layout survives
@@ -44,13 +44,8 @@ const never = () => () => {};
  * page is the browser's, the sample is built from the visitor's own clock, the
  * clock their taps are timed by.
  */
-export function DemoProvider({ children }: { children: ReactNode }) {
-  const inBrowser = useSyncExternalStore(
-    never,
-    () => true,
-    () => false,
-  );
-  return inBrowser ? <DemoSession>{children}</DemoSession> : <DemoPlaceholder />;
+export function DemoProvider({ photo, children }: { photo: CreatorExample | null; children: ReactNode }) {
+  return photo ? <DemoSession photo={photo}>{children}</DemoSession> : <DemoPlaceholder />;
 }
 
 /**
@@ -58,7 +53,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
  * them. Exported so the pages can be rendered over a built sample in tests,
  * where no browser takes the page over.
  */
-export function DemoSession({ children }: { children: ReactNode }) {
+export function DemoSession({ photo = examples[0], children }: { photo?: CreatorExample; children: ReactNode }) {
   const [sample] = useState(sampleNow);
   const [state, dispatch] = useReducer(demoReducer, sample.queue, initialDemoState);
 
@@ -66,14 +61,15 @@ export function DemoSession({ children }: { children: ReactNode }) {
     () => ({
       act: (intent, action) =>
         dispatch({ type: "act", intentId: intent.id, action, at: new Date().toISOString() }),
+      showExample: (step) => dispatch({ type: "example", step }),
       dismiss: () => dispatch({ type: "dismiss" }),
     }),
     [],
   );
 
   const value = useMemo(
-    () => ({ ...actions, state, sample, tz: sample.config.tz ?? "UTC" }),
-    [actions, state, sample],
+    () => ({ ...actions, state, photo, sample, tz: sample.config.tz ?? "UTC" }),
+    [actions, state, photo, sample],
   );
 
   return <DemoContext.Provider value={value}>{children}</DemoContext.Provider>;
@@ -82,7 +78,7 @@ export function DemoSession({ children }: { children: ReactNode }) {
 /** A page's title, its line and its content, before there is a sample to draw. */
 function DemoPlaceholder() {
   return (
-    <div role="status" aria-label="Loading the sample workspace" className="space-y-6">
+    <div role="status" aria-label="Loading the sample workspace" className="space-y-6 p-4 sm:p-6">
       <div className="space-y-2">
         <Skeleton className="h-8 w-40" />
         <Skeleton className="h-4 w-72 max-w-full" />

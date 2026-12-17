@@ -8,7 +8,7 @@ import "./globals.css"
 export const metadata: Metadata = {
   title: {
     template: "%s | Storydump",
-    default: siteConfig.name + " — Instagram Stories from Google Drive, on tap",
+    default: homeSocial.openGraph.title,
   },
   description: siteConfig.description,
   authors: [{ name: siteConfig.author.name, url: siteConfig.contact.portfolio }],

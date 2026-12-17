@@ -6,6 +6,7 @@ import { ConditionsPanel } from "@/components/dashboard/conditions-panel";
 import { PostingChart } from "@/components/dashboard/posting-chart";
 import { PostingMixCard } from "@/components/dashboard/posting-mix-card";
 import { RecentActivity } from "@/components/dashboard/recent-activity";
+import { FeedReviewExample } from "@/components/demo/feed-review-example";
 import { useDemo } from "@/components/demo/demo-provider";
 import { deriveConditions } from "@/lib/conditions";
 import { deriveFolderMix, deriveSummary } from "@/lib/dashboard-payloads";
@@ -29,12 +30,10 @@ export function DemoOverview() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Overview</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Last 30 days of posting activity.
-        </p>
-      </div>
+      <h1 className="text-2xl font-bold tracking-tight">Overview</h1>
+      <FeedReviewExample overview />
+
+      <h2 className="text-lg font-semibold">Sample activity · Last 30 days</h2>
 
       <ConditionsPanel
         conditions={deriveConditions({

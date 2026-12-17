@@ -353,6 +353,7 @@ export function ContentCalendar({
   tz = "UTC",
   navigable = false,
   monthLinks = true,
+  monthHref = `?month=${monthParam(month)}`,
   selected = null,
   workspaceId = null,
 }: {
@@ -392,6 +393,8 @@ export function ContentCalendar({
    * workspace opens its days and draws one month, so it turns them off.
    */
   monthLinks?: boolean;
+  /** The open month's query, retained when a day opens. */
+  monthHref?: string;
   /** The day whose list is open, marked on the grid. */
   selected?: string | null;
   /**
@@ -408,7 +411,7 @@ export function ContentCalendar({
 
   const weekDays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
   const listed = listedDays(days);
-  const dayHref = (date: string) => `?month=${monthParam(month)}&day=${date}`;
+  const dayHref = (date: string) => `${monthHref}&day=${date}`;
   const cellClass = (day: CalendarDay) =>
     cn(
       "block min-h-[80px] border rounded-sm p-1",

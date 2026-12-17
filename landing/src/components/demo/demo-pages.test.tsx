@@ -19,6 +19,7 @@ vi.mock("next/navigation", async (original) => ({
   useSearchParams: () => new URLSearchParams(search.value),
 }));
 
+import { examples } from "@/lib/demo/creator-examples";
 import { DemoCalendar } from "./demo-calendar";
 import { DemoOverview } from "./demo-overview";
 import { DemoSession } from "./demo-provider";
@@ -97,6 +98,15 @@ describe("the sample's Calendar opens its days", () => {
     expect(html).not.toContain("Previous month");
     expect(html).not.toContain("Next month");
     expect(html).not.toContain(HEADING);
+  });
+
+  it("carries the selected photo in both day links and Close without copying other parameters", () => {
+    search.value = "month=2026-10&day=2026-10-10&example=art&ignore=1";
+    const html = renderToString(<DemoSession photo={examples[1]}><DemoCalendar /></DemoSession>);
+    const month = "?month=2026-10&amp;example=art";
+    expect(html.split(`href="${month}&amp;day=2026-10-10"`)).toHaveLength(3);
+    expect(html).toContain(`href="${month}"`);
+    expect(html).not.toContain("ignore=1");
   });
 
   it("lists every story of the open day, so each one the Queue names can be reached", () => {

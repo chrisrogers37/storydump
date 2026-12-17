@@ -1,7 +1,9 @@
 export const siteConfig = {
   name: "Storydump",
+  homeTitle: "Give past Instagram posts another Story",
+  socialSubtitle: "Review a photo from your feed. Create and post your Story in Instagram.",
   description:
-    "Storydump turns your Google Drive folder into daily Instagram Stories and brings each one to your team in Telegram or on the web. One tap posts it.",
+    "Find older photos from your professional Instagram feed for another Story. Review them with your team and post in Instagram. Join the waitlist.",
   url: "https://storydump.app",
   author: {
     name: "Chris Rogers",
