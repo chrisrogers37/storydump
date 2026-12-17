@@ -2,7 +2,7 @@
 
 import { TextLink } from "@/components/landing/text-link"
 import { siteConfig } from "@/config/site"
-import { faqs } from "@/config/faqs"
+import { homeFaqs } from "./home-copy"
 import {
   Accordion,
   AccordionItem,
@@ -13,26 +13,32 @@ import { trackEvent } from "@/lib/analytics"
 
 export function FAQ() {
   return (
-    <section aria-labelledby="faq-heading" className="py-16 md:py-24">
+    <section aria-labelledby="faq-heading" className="py-16 motion-reduce:[&_*]:animate-none motion-reduce:[&_*]:transition-none md:py-24">
       <div className="mx-auto grid max-w-6xl gap-8 px-4 md:grid-cols-[1fr_1.6fr] md:gap-16">
-        <h2
-          id="faq-heading"
-          className="section-title"
-        >
-          Questions
-        </h2>
+        <div>
+          <h2 id="faq-heading" className="section-title md:text-5xl lg:text-[4.25rem]">
+            Questions
+          </h2>
+          <p className="mt-5 max-w-xs text-sm leading-relaxed text-ink-muted">
+            Read more about{" "}
+            <TextLink href="/blog/automate-instagram-stories">scheduling Stories</TextLink>
+            {" "}and{" "}
+            <TextLink href="/blog/telegram-instagram-approval-workflow">reviewing photos in Telegram</TextLink>
+            .
+          </p>
+        </div>
         <Accordion
           type="single"
           collapsible
           onValueChange={(value) => {
             if (value) {
               const idx = parseInt(value.replace("faq-", ""), 10)
-              const faq = faqs[idx]
+              const faq = homeFaqs[idx]
               if (faq) trackEvent("FAQ Expanded", { question: faq.question })
             }
           }}
         >
-          {faqs.map((faq, i) => (
+          {homeFaqs.map((faq, i) => (
             <AccordionItem key={i} value={`faq-${i}`}>
               <AccordionTrigger className="text-base font-semibold text-ink md:text-lg">
                 {faq.question}
@@ -65,13 +71,6 @@ export function FAQ() {
             </AccordionItem>
           ))}
         </Accordion>
-        <p className="mt-8 text-sm text-ink/70">
-          Read more on the blog:{" "}
-          <TextLink href="/blog/automate-instagram-stories">how to automate Instagram Stories</TextLink>
-          {" "}and{" "}
-          <TextLink href="/blog/telegram-instagram-approval-workflow">approving Instagram Stories in Telegram</TextLink>
-          .
-        </p>
       </div>
     </section>
   )

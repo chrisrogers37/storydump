@@ -1,0 +1,135 @@
+// @vitest-environment jsdom
+
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DemoQueue } from "./demo-queue";
+import { DemoShell } from "./demo-shell";
+import { FeedReviewExample } from "./feed-review-example";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/demo/queue",
+  useSearchParams: () => new URLSearchParams(window.location.search),
+}));
+vi.mock("@/lib/posthog", () => ({ capture: vi.fn() }));
+import { capture } from "@/lib/posthog";
+
+let host: HTMLDivElement;
+let root: Root;
+const request = vi.fn();
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("fetch", request.mockRejectedValue(new Error("Network in sample")));
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  window.history.replaceState(null, "", "/");
+  vi.unstubAllGlobals();
+  expect(request).not.toHaveBeenCalled();
+  expect(capture).not.toHaveBeenCalled();
+});
+
+const render = async (page: ReactNode) => {
+  await act(async () => root.render(<DemoShell>{page}</DemoShell>));
+};
+
+function buttons(label: string, within: ParentNode = host) {
+  return [...within.querySelectorAll("button")].filter(
+    (button) => (button.getAttribute("aria-label") ?? button.textContent).trim() === label,
+  );
+}
+
+async function press(label: string, within?: ParentNode) {
+  const button = buttons(label, within)[0];
+  expect(button, label).toBeDefined();
+  await act(async () => button.click());
+}
+
+const invitation = () => host.querySelector('section[role="status"]');
+const example = () => host.querySelector('section[aria-labelledby="sample-review"]')!;
+const frames = () => [...example().querySelectorAll("img")].map((img) => img.src);
+
+it.each(["art", "photography", "strings", "fashion"])("keeps the selected %s image while reviewing", async (id) => {
+  window.history.replaceState(null, "", `/demo?example=${id}`);
+  await render(<FeedReviewExample overview />);
+  window.history.replaceState(null, "", "/demo/queue");
+  await render(<DemoQueue />);
+  await press("Use this photo");
+  const url = new URL(`/examples/${id}.webp`, location.origin).href;
+  expect(frames()).toEqual([url, url]);
+});
+
+it("uses a local default for any unknown example", async () => {
+  window.history.replaceState(null, "", "/demo?example=../other");
+  await render(<FeedReviewExample overview />);
+  expect(new URL(frames()[0]).pathname).toBe("/examples/dj.webp");
+});
+
+it("carries one illustration into a local manual handoff and retains it across navigation", async () => {
+  await render(<FeedReviewExample overview />);
+  const source = frames()[0];
+  expect(source.startsWith("data:image/") || new URL(source).origin === location.origin).toBe(true);
+  expect(frames()).toEqual([source, source]);
+  expect(example().querySelector("a")?.getAttribute("href")).toBe("/demo/queue");
+  expect(example().textContent).toContain("6 months ago");
+  expect(example().textContent).toContain("Story preview");
+  expect(example().querySelector("[data-story-frame]")?.textContent).toBe("");
+  expect(example().textContent).toContain("Feed sync runs separately");
+  expect(example().textContent).toContain("Sometimes it finds none");
+
+  await render(<DemoQueue />);
+  expect(frames()).toEqual([source, source]);
+  expect(example().textContent).toContain("Simulation");
+  expect(example().textContent).toContain("You create and post the Story in Instagram");
+  expect(example().querySelector("a, form")).toBeNull();
+  await press("Use this photo");
+  expect(document.activeElement?.textContent).toBe("You post it in Instagram");
+  expect(example().textContent).toContain("Nothing was sent");
+  expect(example().textContent).toMatch(/share your Story in Instagram.*Posted myself.*record it/);
+  await render(<FeedReviewExample overview />);
+  expect(example().textContent).toContain("See your choice in Queue");
+  await render(<DemoQueue />);
+  expect(example().textContent).toContain("Nothing was sent");
+  await press("Review again");
+  await press("Skip for now");
+  expect(example().textContent).toContain("could suggest it again");
+  expect(buttons("Posted myself")).toHaveLength(6);
+  expect(invitation()).toBeNull();
+  await press("Reset sample");
+  expect(buttons("Use this photo")).toHaveLength(1);
+});
+
+it("counts only practice decisions, keeps the close dismissed and resets the whole visit", async () => {
+  await render(<DemoQueue />);
+  await press("Use this photo");
+  await press("Posted myself");
+  expect(document.activeElement?.textContent).toContain("Sample only");
+  await press("Skip");
+  expect(invitation()).toBeNull();
+  await press("Reject");
+  const dialog = () => document.querySelector('[role="dialog"]')!;
+  expect(dialog().textContent).toContain("across this workspace");
+  await press("Keep it", dialog());
+  expect(buttons("Reject")).toHaveLength(4);
+  await press("Reject");
+  await press("Reject", dialog());
+  expect(invitation()?.textContent).toContain("small batches");
+  expect([...invitation()!.querySelectorAll("a")].map((a) => a.getAttribute("href")))
+    .toEqual(["/#waitlist", "/login"]);
+  await press("Close sample invitation");
+  await render(<FeedReviewExample overview />);
+  await render(<DemoQueue />);
+  await press("Skip");
+  expect(invitation()).toBeNull();
+  await press("Reset sample");
+  expect(buttons("Posted myself")).toHaveLength(6);
+  expect(buttons("Use this photo")).toHaveLength(1);
+  for (let n = 0; n < 3; n++) await press("Skip");
+  expect(invitation()).not.toBeNull();
+});

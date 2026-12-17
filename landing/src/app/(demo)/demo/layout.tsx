@@ -19,7 +19,7 @@ import { noindexMetadata } from "@/lib/seo";
 export const metadata: Metadata = {
   title: "Sample workspace",
   description:
-    "Mark sample Stories posted, skip them or reject them in a made-up workspace. Nothing here is real, nothing is saved, nothing posts.",
+    "Try a manual Story review with an older Instagram feed photo. The sample runs in your browser. No account needed. Nothing posts.",
   ...noindexMetadata,
   alternates: { canonical: null },
 };

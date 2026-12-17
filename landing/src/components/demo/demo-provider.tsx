@@ -9,19 +9,24 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { useSearchParams } from "next/navigation";
+import { exampleById, type CreatorExample } from "@/lib/demo/creator-examples";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Intent, QueueAction } from "@/lib/intents";
 import { sampleNow, type SampleWorkspace } from "@/lib/demo/fixtures";
-import { demoReducer, initialDemoState, type DemoState } from "@/lib/demo/state";
+import { demoReducer, initialDemoState, type DemoState, type ExampleStep } from "@/lib/demo/state";
 
 type DemoActions = {
-  /** Every decision a visitor makes lands here, and only here. */
+  /** Decisions on the six practice rows. */
   act: (intent: Intent, action: QueueAction) => void;
+  /** The illustrated review never acts on a row. */
+  showExample: (step: ExampleStep) => void;
   dismiss: () => void;
 };
 
 type DemoContextValue = DemoActions & {
   state: DemoState;
+  photo: CreatorExample;
   /** The sample as it was built when this visit opened it, before any tap. */
   sample: SampleWorkspace;
   tz: string;
@@ -60,20 +65,25 @@ export function DemoProvider({ children }: { children: ReactNode }) {
  */
 export function DemoSession({ children }: { children: ReactNode }) {
   const [sample] = useState(sampleNow);
+  // Keep the chosen example across Overview, Queue and Calendar even as
+  // the query string changes. Only local example IDs are recognized.
+  const params = useSearchParams();
+  const [photo] = useState(() => exampleById(params.get("example")));
   const [state, dispatch] = useReducer(demoReducer, sample.queue, initialDemoState);
 
   const actions = useMemo<DemoActions>(
     () => ({
       act: (intent, action) =>
         dispatch({ type: "act", intentId: intent.id, action, at: new Date().toISOString() }),
+      showExample: (step) => dispatch({ type: "example", step }),
       dismiss: () => dispatch({ type: "dismiss" }),
     }),
     [],
   );
 
   const value = useMemo(
-    () => ({ ...actions, state, sample, tz: sample.config.tz ?? "UTC" }),
-    [actions, state, sample],
+    () => ({ ...actions, state, photo, sample, tz: sample.config.tz ?? "UTC" }),
+    [actions, state, photo, sample],
   );
 
   return <DemoContext.Provider value={value}>{children}</DemoContext.Provider>;
@@ -82,7 +92,7 @@ export function DemoSession({ children }: { children: ReactNode }) {
 /** A page's title, its line and its content, before there is a sample to draw. */
 function DemoPlaceholder() {
   return (
-    <div role="status" aria-label="Loading the sample workspace" className="space-y-6">
+    <div role="status" aria-label="Loading the sample workspace" className="space-y-6 p-4 sm:p-6">
       <div className="space-y-2">
         <Skeleton className="h-8 w-40" />
         <Skeleton className="h-4 w-72 max-w-full" />

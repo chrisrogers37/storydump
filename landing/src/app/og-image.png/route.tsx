@@ -1,5 +1,7 @@
 import { ImageResponse } from "next/og"
 import type { NextRequest } from "next/server"
+import { siteConfig } from "@/config/site"
+import { BrandLettering, BrandMark } from "@/design/brand"
 import { palette } from "@/design/palette"
 
 export const runtime = "edge"
@@ -11,10 +13,9 @@ export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl
   // Capped so a hand-made URL can't overflow the card; the site's own
   // titles and subtitles fit well inside these.
-  const title = (searchParams.get("title") || "Instagram Stories, on tap").slice(0, 70)
+  const title = (searchParams.get("title") || siteConfig.homeTitle).slice(0, 70)
   const subtitle = (
-    searchParams.get("subtitle") ||
-    "Stories from your Google Drive, brought to your team and posted with one tap."
+    searchParams.get("subtitle") || siteConfig.socialSubtitle
   ).slice(0, 110)
 
   return new ImageResponse(
@@ -31,30 +32,9 @@ export async function GET(request: NextRequest) {
           color: palette.ink,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-          <div
-            style={{
-              width: "44px",
-              height: "44px",
-              borderRadius: "9999px",
-              border: `8px solid ${palette.tap}`,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <div
-              style={{
-                width: "12px",
-                height: "12px",
-                borderRadius: "9999px",
-                backgroundColor: palette.ink,
-              }}
-            />
-          </div>
-          <div style={{ fontSize: "36px", fontWeight: 800, letterSpacing: "-0.03em" }}>
-            Storydump
-          </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "9px" }}>
+          <BrandMark width={60} height={60} fill={palette.tap} />
+          <BrandLettering width={216} height={39} fill={palette.ink} style={{ marginTop: 5 }} />
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: "28px" }}>
           <div
