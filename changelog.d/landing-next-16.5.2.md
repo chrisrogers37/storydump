@@ -1,0 +1,3 @@
+### Security
+
+- **The web app takes next 16.5.2.** It was 16.4.5, and 16.5.2 carries the fixes for upstream's advisories https://github.com/vercel/next.js/security/advisories/GHSA-4f2j-f7g9-g3gf, https://github.com/vercel/next.js/security/advisories/GHSA-7v27-pfr2-q832, https://github.com/vercel/next.js/security/advisories/GHSA-8887-pcm3-cj28, https://github.com/vercel/next.js/security/advisories/GHSA-88fg-wmqf-r2vf, https://github.com/vercel/next.js/security/advisories/GHSA-ccxq-p9j9-rxm5, https://github.com/vercel/next.js/security/advisories/GHSA-rq6j-fh97-5944, https://github.com/vercel/next.js/security/advisories/GHSA-v3w4-h9c5-whmh and https://github.com/vercel/next.js/security/advisories/GHSA-v7pf-f7p7-pj9g.
