@@ -7,8 +7,8 @@ import { cn } from "@/lib/utils"
 interface CopyButtonProps {
   value: string
   className?: string
+  /** Names the button and lets a long value wrap instead of truncating. */
   label?: string
-  wrap?: boolean
 }
 
 type CopyState = "idle" | "copied" | "failed"
@@ -25,7 +25,7 @@ function copyFailedCopy(): string {
   return "The browser refused to copy — select the text and copy it by hand."
 }
 
-export function CopyButton({ value, className, label, wrap }: CopyButtonProps) {
+export function CopyButton({ value, className, label }: CopyButtonProps) {
   const [state, setState] = useState<CopyState>("idle")
 
   async function handleCopy() {
@@ -46,11 +46,11 @@ export function CopyButton({ value, className, label, wrap }: CopyButtonProps) {
       className={cn(
         "inline-flex max-w-full flex-wrap items-center gap-2 rounded-md bg-muted px-3 py-1.5 font-mono text-sm",
         // A wrapped value takes several lines; on narrow screens the button goes below it.
-        wrap && "flex-col items-start sm:flex-row sm:items-center",
+        label && "flex-col items-start sm:flex-row sm:items-center",
         className
       )}
     >
-      <span className={cn("min-w-0 flex-1", wrap ? "select-all break-all" : "truncate")}>{value}</span>
+      <span className={cn("min-w-0 flex-1", label ? "select-all break-all" : "truncate")}>{value}</span>
       <button
         type="button"
         onClick={handleCopy}

@@ -119,9 +119,8 @@ export default function ConnectTelegram() {
           </ol>
           <Callout type="tip" className="mt-3">
             No confirmation from Storydump? If the group has never belonged to
-            another workspace, choose <UiTerm>Get a new link</UiTerm>, then{" "}
-            <UiTerm>Copy command</UiTerm>. Paste the command into the group and
-            send it with its <code>bind-</code> code.
+            another workspace, choose <UiTerm>Get a new link</UiTerm>, then copy
+            and send the new command the same way.
           </Callout>
         </StepCard>
 

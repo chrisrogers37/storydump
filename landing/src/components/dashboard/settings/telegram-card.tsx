@@ -8,6 +8,7 @@ import { CopyButton } from "@/components/setup/copy-button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Notice } from "@/components/ui/notice";
 import {
   LINK_TTL_MINUTES_FALLBACK,
   removeTelegramGroup,
@@ -53,6 +54,11 @@ import { TONE_CLASS } from "@/components/dashboard/tone";
  * queued for it; adding the group again brings it back.
  */
 import { SettingWriteStatus, useSettingsWrite } from "./editor-read-state";
+
+/** Whole minutes a minted link lasts; the fallback when the reply gave none. */
+function ttlMinutes(seconds = 0) {
+  return Math.round(seconds / 60) || LINK_TTL_MINUTES_FALLBACK;
+}
 
 export function TelegramCard({
   workspaceId,
@@ -248,9 +254,7 @@ export function TelegramCard({
               Link your Telegram account to approve posts and receive
               notifications there. Linking is per person, not per workspace, and
               the link below works once and expires after{" "}
-              {telegramLink?.expiresInSeconds
-                ? Math.round(telegramLink.expiresInSeconds / 60)
-                : LINK_TTL_MINUTES_FALLBACK}{" "}
+              {ttlMinutes(telegramLink?.expiresInSeconds)}{" "}
               minutes.
             </p>
             {telegramLink ? (
@@ -435,7 +439,6 @@ export function TelegramCard({
                   key={groupLink.link}
                   value={startCommandFor(groupLink.link)}
                   label="Copy command"
-                  wrap
                   className="w-full"
                 />
               </div>
@@ -451,17 +454,17 @@ export function TelegramCard({
                 </a>
               </Button>
               {groupLink.pickerOpened && (
-                <p role="status" className="rounded-lg border p-3 text-sm">
+                <Notice>
                   <strong>No confirmation from Storydump?</strong> If this group
                   was connected to another workspace, use a different group.
                   Otherwise, get a new link and send the full command above
                   from your linked account.
-                </p>
+                </Notice>
               )}
               <p className="select-all break-all font-mono text-xs text-muted-foreground">{groupLink.link}</p>
               <p className="text-sm text-muted-foreground">
                 The link and command share a single-use code that expires after{" "}
-                {Math.round(groupLink.expiresInSeconds / 60) || LINK_TTL_MINUTES_FALLBACK} minutes.
+                {ttlMinutes(groupLink.expiresInSeconds)} minutes.
                 Once the bot confirms in the group, reload this page.
               </p>
               <Button
