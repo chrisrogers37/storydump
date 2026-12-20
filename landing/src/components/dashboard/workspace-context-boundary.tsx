@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { readWorkspaceSession, watchWorkspaceSession } from "@/lib/workspace-context-client";
+import { selectionIsCurrent } from "@/lib/workspace-selection";
 import {
   resolveWorkspaceContext, sameWorkspace, sameWorkspaceContext, workspaceEditorKey, workspaceRoleLabels,
   type WorkspaceContext,
@@ -12,7 +13,10 @@ import type { SessionUser } from "@/lib/session";
 import { PortalScope } from "@/components/ui/portal-scope";
 import { DashboardHeader } from "./header";
 
-type Status = "ready" | "checking" | "unavailable" | "changed" | "signed_out" | { renamedTo: string };
+type Status = "ready" | "rechecking" | "checking" | "unavailable" | "changed" | "signed_out" | { renamedTo: string };
+
+/** A recheck of the same workspace holds edits without collapsing the view. */
+const showsLayout = (status: Status) => status === "ready" || status === "rechecking";
 
 const ViewContext = createContext<{
   scope: WorkspaceContext;
@@ -44,41 +48,41 @@ export function WorkspaceContextBoundary({ scope, children }: {
     let changed = false;
     let recheck = false;
 
-    const validate = async (switchObserved = false) => {
+    const validate = async (mode: "focus" | "blocking" | "trailing") => {
       if (ended || changed) return;
+      if (mode === "focus" && document.visibilityState === "hidden") return;
+      const expected = currentScope();
+      // A switch or history restore must hide stale content immediately,
+      // even when an earlier focus check is still in flight.
+      const keepLayout = mode !== "blocking" && selectionIsCurrent(expected.workspaceId);
+      setStatus(previous => keepLayout && showsLayout(previous)
+        ? "rechecking" : "checking");
       if (controller) {
         // Even without BroadcastChannel, the selection could have changed
         // since this read started. Coalesce newer signals into one more read.
         recheck = true;
         return;
       }
-      if (!switchObserved && document.visibilityState === "hidden") return;
       controller = new AbortController();
-      setStatus("checking");
-      const expected = currentScope();
       const request = controller;
       const timeout = window.setTimeout(() => request.abort(), 8000);
       const response = await readWorkspaceSession(request.signal);
       window.clearTimeout(timeout);
       controller = null;
       if (ended) return;
+      const app = response.ok ? resolveWorkspaceContext(response.data.user) : null;
       if (recheck || !sameWorkspaceContext(expected, currentScope())) {
         recheck = false;
-        void validate(true);
+        // An outdated response cannot release a hold. If it no longer
+        // confirms this exact view, hide the view during the trailing read.
+        const same = app?.kind === "ready" && sameWorkspaceContext(app.context, currentScope());
+        void validate(same ? "trailing" : "blocking");
         return;
       }
-      if (!switchObserved && document.visibilityState === "hidden") return;
-      if (!response.ok) {
-        setStatus("unavailable");
-        return;
-      }
-      if (response.data.user === null) {
+      if (response.ok && response.data.user === null) {
         changed = true;
         setStatus("signed_out");
-        return;
-      }
-      const app = resolveWorkspaceContext(response.data.user);
-      if (app.kind === "unavailable") {
+      } else if (!app || app.kind === "unavailable") {
         setStatus("unavailable");
       } else if (app.kind === "ready" && workspaceEditorKey(app.context) === workspaceEditorKey(expected)) {
         setStatus(app.context.name === expected.name ? "ready" : { renamedTo: app.context.name });
@@ -88,8 +92,8 @@ export function WorkspaceContextBoundary({ scope, children }: {
       }
     };
 
-    check.current = () => void validate();
-    const watcher = watchWorkspaceSession((source) => void validate(source === "selection"));
+    check.current = () => void validate("blocking");
+    const watcher = watchWorkspaceSession((source) => void validate(source === "focus" ? "focus" : "blocking"));
     return () => {
       ended = true;
       controller?.abort();
@@ -112,8 +116,9 @@ export function WorkspaceContextBoundary({ scope, children }: {
 
 export function ScopedDashboardHeader({ user }: { user: SessionUser }) {
   const view = useContext(ViewContext);
-  const scope = view?.status === "ready" && !view.pageMismatch ? view.scope : null;
-  return <DashboardHeader user={scope ? user : null} workspace={scope} />;
+  const scope = view && !view.pageMismatch && showsLayout(view.status) ? view.scope : null;
+  const ready = view?.status === "ready" && !view.pageMismatch;
+  return <DashboardHeader user={ready ? user : null} workspace={scope} />;
 }
 
 export function WorkspacePageScope({ scope, children }: {
@@ -155,11 +160,13 @@ export function WorkspacePageScope({ scope, children }: {
       />
     );
   }
-  // A name-only mismatch still hides the page until the shell catches up.
+  // Collapsing the page resets the scroll container. An ordinary return
+  // keeps its geometry while controls and portals wait for the session.
+  const hidden = mismatch || !showsLayout(view.status);
   const held = mismatch || view.status !== "ready";
   return (
     <>
-      {held && (
+      {hidden && (
         <WorkspaceContextNotice
           heading={view.status === "checking" || canRefresh ? "Checking workspace access…" : "Workspace access is temporarily unavailable"}
           href="/workspaces"
@@ -167,7 +174,7 @@ export function WorkspacePageScope({ scope, children }: {
           retry={view.status === "unavailable" ? view.retry : undefined}
         />
       )}
-      <div hidden={held} inert={held} className="space-y-4">
+      <div hidden={hidden} inert={held} className="space-y-4">
         {/* The persistent workspace switcher already shows this above the page. */}
         <p className="sr-only">
           {scope.name} · {workspaceRoleLabels[scope.role]}

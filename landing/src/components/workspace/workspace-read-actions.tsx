@@ -7,15 +7,7 @@ import { Button } from "@/components/ui/button";
 import { PortalScope } from "@/components/ui/portal-scope";
 import { resolveWorkspaceContext, workspaceEditorKey, type WorkspaceContext } from "@/lib/workspace-context";
 import { readWorkspaceSession } from "@/lib/workspace-context-client";
-import { isSelectedWorkspace } from "@/lib/workspace-selection";
-
-function selectionIsCurrent(workspaceId: string) {
-  try {
-    return isSelectedWorkspace(document.cookie, workspaceId);
-  } catch {
-    return false;
-  }
-}
+import { selectionIsCurrent } from "@/lib/workspace-selection";
 
 export function WorkspaceReadActions({
   workspaceId, actions, children, navigateInPlace, retry = false, resumeSettings,

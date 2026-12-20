@@ -7,6 +7,7 @@ import DashboardLayout from "@/app/(dashboard)/layout";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { WorkspaceList } from "@/components/workspace/workspace-list";
 import type { WorkspaceContext } from "@/lib/workspace-context";
+import { WORKSPACE_COOKIE } from "@/lib/workspace-selection";
 import { NavDrawer } from "./nav-drawer";
 import { LinkDialog } from "./media/link-dialog";
 import { DangerZoneCard } from "./settings/danger-zone-card";
@@ -83,6 +84,80 @@ it("keeps Account open when WebKit blurs a summary before an inside click", asyn
 });
 
 describe("restoring the dashboard", () => {
+  describe("returning to the selected workspace", () => {
+    beforeEach(() => {
+      document.cookie = `${WORKSPACE_COOKIE}=a; path=/`;
+    });
+    afterEach(() => {
+      document.cookie = `${WORKSPACE_COOKIE}=; path=/; max-age=0`;
+    });
+
+    it("keeps the page and header in place but holds edits through both return events", async () => {
+      const first = Promise.withResolvers<Response>();
+      const last = Promise.withResolvers<Response>();
+      fetchSession.mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise);
+      await render();
+      const input = draft();
+      input.value = "unsaved";
+      const expectStable = () => {
+        expect(draft()).toBe(input);
+        expect(input.closest("[hidden]")).toBeNull();
+        expect(input.closest("[inert]")).toBeTruthy();
+        expect(host.querySelector("header")?.textContent).toContain(scope.name);
+        expect(host.textContent).not.toContain("Checking workspace access");
+      };
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      expectStable();
+      await act(async () => { focus(); });
+      await act(async () => first.resolve(session()));
+      expectStable();
+      await act(async () => last.resolve(session()));
+      expect(draft().closest("[hidden], [inert]")).toBeNull();
+      expect(draft().value).toBe("unsaved");
+    });
+
+    it.each([
+      ["Back", () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))],
+      ["a different selection", () => { document.cookie = `${WORKSPACE_COOKIE}=b; path=/`; focus(); }],
+    ] as const)("immediately hides the old view after %s during a focus check", async (_, interrupt) => {
+      const pending = Promise.withResolvers<Response>();
+      fetchSession.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(session("b"));
+      await render();
+      await act(async () => { focus(); });
+      expect(draft().closest("[hidden]")).toBeNull();
+      await act(async () => { interrupt(); });
+      expect(draft().closest("[hidden][inert]")).toBeTruthy();
+      await act(async () => pending.resolve(session()));
+      expect(draft()).toBeNull();
+      expect(host.textContent).toContain("Your workspace or role changed");
+    });
+
+    it("hides a failed check immediately even with another read queued", async () => {
+      const first = Promise.withResolvers<Response>();
+      const last = Promise.withResolvers<Response>();
+      fetchSession.mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise);
+      await render();
+      await act(async () => { focus(); focus(); });
+      await act(async () => first.resolve(Response.json({ user: null })));
+      expect(draft().closest("[hidden][inert]")).toBeTruthy();
+      await act(async () => last.resolve(Response.json({ user: null })));
+      expect(draft()).toBeNull();
+    });
+
+    it("withholds the page after an unsuccessful check and during retry", async () => {
+      const retry = Promise.withResolvers<Response>();
+      fetchSession.mockResolvedValueOnce(Response.json({}, { status: 503 })).mockReturnValueOnce(retry.promise);
+      await render();
+      await act(async () => { focus(); });
+      expect(draft().closest("[hidden][inert]")).toBeTruthy();
+      await act(async () => host.querySelector<HTMLButtonElement>("main section button")!.click());
+      expect(draft().closest("[hidden][inert]")).toBeTruthy();
+      await act(async () => retry.resolve(Response.json({ user: null })));
+      expect(draft()).toBeNull();
+      expect(host.textContent).toContain("Sign in again");
+    });
+  });
+
   it("withdraws all-device sign-out while checking a changed account", async () => {
     const pending = Promise.withResolvers<Response>();
     fetchSession.mockReturnValueOnce(pending.promise);

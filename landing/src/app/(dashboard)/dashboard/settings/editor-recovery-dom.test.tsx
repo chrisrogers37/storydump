@@ -509,6 +509,23 @@ describe("Telegram identity and group actions", () => {
     expect(command).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the group instructions in place and inert while checking access on return", async () => {
+    command.mockResolvedValueOnce(Response.json({
+      link: "https://t.me/example_test_bot?startgroup=bind-example", expiresInSeconds: 900,
+    }));
+    await draw({ tab: "connections" });
+    await click(button("Add a Telegram group"));
+    const link = container.querySelector('a[href*="startgroup"]')!;
+    const pending = Promise.withResolvers<Response>();
+    vi.stubGlobal("fetch", () => pending.promise);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(link.isConnected).toBe(true);
+    expect(link.closest("[hidden]")).toBeNull();
+    expect(link.closest("[inert]")).not.toBeNull();
+    await act(async () => pending.resolve(Response.json({ user: null })));
+    expect(container.textContent).not.toContain("bind-example");
+  });
+
   it("withholds identity controls and group starts when the identity list is unreadable", async () => {
     await draw({ tab: "integrations", linked: null });
     expect(container.textContent).toContain("Telegram link status is unavailable.");
