@@ -116,9 +116,13 @@ export function WorkspaceContextBoundary({ scope, children }: {
 
 export function ScopedDashboardHeader({ user }: { user: SessionUser }) {
   const view = useContext(ViewContext);
-  const scope = view && !view.pageMismatch && showsLayout(view.status) ? view.scope : null;
-  const ready = view?.status === "ready" && !view.pageMismatch;
-  return <DashboardHeader user={ready ? user : null} workspace={scope} />;
+  const shown = view && !view.pageMismatch ? view : null;
+  return (
+    <DashboardHeader
+      user={shown?.status === "ready" ? user : null}
+      workspace={shown && showsLayout(shown.status) ? shown.scope : null}
+    />
+  );
 }
 
 export function WorkspacePageScope({ scope, children }: {
@@ -132,6 +136,7 @@ export function WorkspacePageScope({ scope, children }: {
   const mismatch = !!view && (renamed || !sameWorkspaceContext(view.scope, scope));
   const samePlace = !!view && sameWorkspace(view.scope, scope);
   const canRefresh = (view?.status === "ready" || renamed) && mismatch && samePlace;
+  const checking = view?.status === "checking" || view?.status === "rechecking";
   const setPageMismatch = view?.setPageMismatch;
   useLayoutEffect(() => {
     if (!setPageMismatch || !mismatch) return;
@@ -168,7 +173,7 @@ export function WorkspacePageScope({ scope, children }: {
     <>
       {hidden && (
         <WorkspaceContextNotice
-          heading={view.status === "checking" || canRefresh ? "Checking workspace access…" : "Workspace access is temporarily unavailable"}
+          heading={checking || canRefresh ? "Checking workspace access…" : "Workspace access is temporarily unavailable"}
           href="/workspaces"
           label="Choose workspace"
           retry={view.status === "unavailable" ? view.retry : undefined}

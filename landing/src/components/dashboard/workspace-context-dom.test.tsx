@@ -132,6 +132,13 @@ describe("restoring the dashboard", () => {
       expect(host.textContent).toContain("Your workspace or role changed");
     });
 
+    it("still says it is checking when a return interrupts a page refresh", async () => {
+      fetchSession.mockReturnValueOnce(Promise.withResolvers<Response>().promise);
+      await render(null, scope, { ...scope, name: "New studio name" });
+      await act(async () => { focus(); });
+      expect(host.textContent).toContain("Checking workspace access");
+    });
+
     it("hides a failed check immediately even with another read queued", async () => {
       const first = Promise.withResolvers<Response>();
       const last = Promise.withResolvers<Response>();
