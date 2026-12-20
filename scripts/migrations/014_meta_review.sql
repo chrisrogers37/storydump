@@ -207,7 +207,8 @@ END $$;
 -- A legacy scope can predate the generation. The final exclusion must
 -- release the exact grant even if a sibling originally froze its import.
 -- Same transition as source_state.apply_past_posts_transition.
--- Only a current live grant may be restored.
+-- Restore only the current active grant. The read authority checks token
+-- expiry separately, including while a refresh is still in flight.
 CREATE FUNCTION fn_meta_review(p_receipt uuid, p_target uuid, p_action text, p_case uuid,
                                p_fulfilled_by uuid DEFAULT NULL)
 RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
@@ -288,7 +289,6 @@ BEGIN
         JOIN ig_accounts a ON a.id = m.ig_account_id AND a.workspace_id = m.workspace_id
         WHERE src.id = g.source_id AND src.workspace_id = v_ws
           AND src.current_authorization_generation_id = g.id AND c.state = 'active'
-          AND (c.expires_at IS NULL OR c.expires_at > clock_timestamp())
           AND c.provider = 'ig_login' AND c.ig_account_id = a.id
           AND a.state = 'active' AND NOT COALESCE((src.config->>'removed')::boolean,false)
       ) THEN 'active' ELSE 'superseded' END

@@ -130,6 +130,16 @@ SELECT fn_meta_review(:receipt, :target, :decision, :case_id, :replacement);
 | `transit_unresolved` | No override. Investigate storage settlement and destruction through the established provider process. Leave cleanup to retry. |
 | `retained_data` | Proceed to the separate owner operation below after verifying the scope and exceptions. |
 
+After the last `exclude_newer`, verify the account and source separately.
+A current source can resume only when its normal read checks pass, including
+token expiry. If a refresh was in progress, check again after it settles.
+A legacy account that had no history source can still lack one if its
+reconciliation ran during the hold. Exclusion does not initiate a provider
+read. The next activated release retries missing sources and creates them
+**Off**. Check **Settings › Publishing › Posting mix** after that release.
+If access is needed sooner, arrange a separately authorized reconnect and
+verify the saved history choice.
+
 Use SQL NULL for the replacement except for `fulfilled`. The result is
 `recorded` or `replay`. Conflicting decisions fail. Make a new decision only
 for a different stage or target. If proof is missing, do nothing.

@@ -129,6 +129,48 @@ def test_exclusion_releases_only_the_last_hold(db, enabled, assigned):
     ) == [(1,)]
 
 
+def test_last_exclusion_does_not_supersede_a_refreshing_current_grant(db):
+    w, _, rid = held(db)
+    ws, source = w["ws"], w["past_posts"]
+    owner(
+        db,
+        "UPDATE workspaces SET source_mix_mode='equal',source_mix_policy_version=1,"
+        " source_membership_policy='reset_equal',source_mix_revision=1,"
+        " source_mix_conversion_version=1,source_mix_converted_at=now() WHERE id=%s",
+        (ws,),
+    )
+    owner(
+        db,
+        "INSERT INTO category_post_case_mix(workspace_id,source_id,category,ratio)"
+        " VALUES (%s,%s,'example',1)",
+        (ws, source),
+    )
+    owner(
+        db,
+        "UPDATE media_sources SET current_authorization_generation_id=%s WHERE id=%s",
+        (w["generation"], source),
+    )
+    doors.set_lifecycle(db, w, "review_hold")
+    # The original token expires while the refresh is in flight.
+    owner(
+        db,
+        "UPDATE oauth_credentials SET expires_at=now() WHERE id=%s",
+        (w["credential"],),
+    )
+    target, _ = case(db, rid)
+    assert review(db, rid, target, "exclude_newer", ref()) == "recorded"
+    authority = "SELECT admitted,reason FROM fn_source_read_authority(%s,%s,true)"
+    assert owner(db, authority, (ws, source)) == [(False, "credential_unavailable")]
+    # Successful refresh writes the replacement on the same grant.
+    owner(
+        db,
+        "UPDATE oauth_credentials SET expires_at=now()+interval '1 day',"
+        " encrypted_payload='refreshed' WHERE id=%s",
+        (w["credential"],),
+    )
+    assert owner(db, authority, (ws, source)) == [(True, None)]
+
+
 def test_unrecognized_app_needs_independent_proof_and_cannot_bind_an_account(db):
     w, who, rid = held(db)
     unknown = doors.receive(db, who, [doors.fingerprint()], app="facebook:legacy")
