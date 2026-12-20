@@ -20,8 +20,7 @@ logger = logging.getLogger("src.services.target.prompts")
 
 INSTAGRAM_DEEPLINK_URL = "https://www.instagram.com/"
 
-_ACTIONS_API = ("post", "posted", "skip", "reject")
-_ACTIONS_MANUAL = ("posted", "skip", "reject")
+APPROVAL_ACTIONS = ("post", "posted", "skip", "reject")
 #: The review card's buttons: a `review_required` card is the
 #: workspace's to resolve — it posted, not there (post again), give up. The
 #: retry button's label is the answer to the review's own question ("is it
@@ -31,7 +30,7 @@ REVIEW_ACTIONS = ("itposted", "notposted", "giveup")
 #: one button opening a menu one level down — the item's Auto-approve
 #: flag, the web's approval settings, Back. Navigation runs no card command.
 MENU_ACTIONS = ("cfg", "back", "aa1", "aa0")
-assert set(_ACTIONS_API) | set(REVIEW_ACTIONS) | set(MENU_ACTIONS) == set(ACTIONS)
+assert set(APPROVAL_ACTIONS) | set(REVIEW_ACTIONS) | set(MENU_ACTIONS) == set(ACTIONS)
 
 #: The word a card shows for each state a tap can find it in — the outcome
 #: line and the answer a repeat tap gets both read from here, so the two
@@ -263,8 +262,7 @@ def card_keyboard(
     item's. A rejected story's card carries no keyboard, and nor does a
     removed item's, except while its story waits in review:
 
-    - a waiting story: the decision buttons (🚀 Post now only where the
-      workspace posts through the API), and Configure beside 📱 Open Instagram
+    - a waiting story: all four decisions and Configure beside 📱 Open Instagram
       — unless its cancel is pending (*cancelling*): it is on its way to
       `cancelled`, so its card shows what a cancelled one does, Configure
       alone, and the cancel's edit never brings the decision buttons back;
@@ -284,10 +282,11 @@ def card_keyboard(
         return None
     configure = _button("cfg", intent_id)
     if state in LIVE_FOR_A_CARD and not cancelling:
-        actions = _ACTIONS_API if api_publishing_enabled else _ACTIONS_MANUAL
+        # The renderer still accepts the api_publishing_enabled snapshot.
+        # It can change while the card waits, so only approve checks it at tap time.
         rows = [
-            [_button(a, intent_id) for a in actions[:2]],
-            [_button(a, intent_id) for a in actions[2:]],
+            [_button(a, intent_id) for a in APPROVAL_ACTIONS[:2]],
+            [_button(a, intent_id) for a in APPROVAL_ACTIONS[2:]],
             [{"text": "📱 Open Instagram", "url": INSTAGRAM_DEEPLINK_URL}, configure],
         ]
     elif state == "review_required":

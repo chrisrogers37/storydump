@@ -150,7 +150,9 @@ ANSWERS: dict[str, tuple[str, bool]] = {
     "insufficient_role": ("Your role in this workspace can't do that.", True),
     # command refusals (`commands.REASONS`)
     "manual_mode": (
-        "This workspace posts by hand — post it on Instagram, then tap ✅ Posted myself.",
+        "Direct publishing is off. Nothing was posted. An owner or admin can turn on"
+        " “Post to Instagram for me” in Settings › Publishing. Or post in Instagram,"
+        " then tap ✅ Posted myself.",
         True,
     ),
     "not_connected": (

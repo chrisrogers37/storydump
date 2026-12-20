@@ -60,24 +60,22 @@ export function TelegramInstagramApproval() {
           Drive library.
         </li>
         <li>
-          The card arrives in your team&apos;s Telegram group: the photo,
-          the account it&apos;s for, its time slot, and the buttons{" "}
-          <strong>Posted myself</strong>, <strong>Skip</strong>,{" "}
-          <strong>Reject</strong> and <strong>Open Instagram</strong>, with{" "}
-          <strong>Post now</strong> when direct posting is switched on for
-          your workspace.
+          The card arrives in your team&apos;s Telegram group with the photo,
+          the account and the time slot. Every waiting card includes{" "}
+          <strong>Post now</strong>. If direct publishing is off, tapping
+          it explains how to turn it on and leaves the Story waiting.
         </li>
         <li>
-          Someone taps. <strong>Post now</strong> publishes it to your Story
-          through Instagram&apos;s official API. Without that button,
-          someone posts the Story by hand (<strong>Open Instagram</strong> is
-          the shortcut) and taps <strong>Posted myself</strong>. <strong>Skip</strong> puts it
+          With direct publishing on, <strong>Post now</strong> requests
+          publishing through Instagram&apos;s official API. To post by hand,
+          tap <strong>Open Instagram</strong>, share the Story, then tap{" "}
+          <strong>Posted myself</strong>. <strong>Skip</strong> puts it
           back for later, and <strong>Reject</strong> means it won&apos;t
           come up again.
         </li>
         <li>
-          The first tap settles it. The card loses its buttons and says what
-          happened, who tapped and when, so nobody posts it twice.
+          Once someone makes a decision, the card shows what happened,
+          who tapped and when.
         </li>
       </ol>
       <p>Nothing posts until you say so.</p>

@@ -276,6 +276,36 @@ def _edit_states(world, intent_id, ref):
 
 
 class TestATapFlipsOnceAndEditsEveryCard:
+    def test_post_now_on_one_card_checks_publishing_on_each_tap(self, world):
+        i = _intent(world, "post-toggle")
+        message_id = int(i["cards"]["a"])
+        jobs = (
+            "SELECT count(*) FROM jobs WHERE kind = 'publish_pipeline'"
+            " AND payload->>'intent_id' = %s"
+        )
+        setting = "UPDATE workspaces SET api_publishing_enabled = %s WHERE id = %s"
+        _write(world, setting, (False, world["ws"]))
+        try:
+            card = tap(world, "back", i["id"], message_id=message_id)
+            button = card.edit_markup["inline_keyboard"][0][0]
+            assert button == {
+                "text": "🚀 Post now",
+                "callback_data": f"v1:post:{i['id']}",
+            }
+            refused = tap(world, "post", i["id"], message_id=message_id)
+            assert refused.outcome == "manual_mode" and refused.show_alert
+            assert _state(world, i["id"]) == "awaiting_approval"
+            assert _audit(world, i["id"]) == [] and _supersedes(world, i["id"]) == []
+            assert _one(world, jobs, (i["id"],)) == (0,)
+        finally:
+            _write(world, setting, (True, world["ws"]))
+
+        # The person taps the very same button again, without refreshing the card.
+        accepted = tap(world, "post", i["id"], message_id=message_id)
+        assert accepted.outcome == "executed"
+        assert _state(world, i["id"]) == "approved"
+        assert _one(world, jobs, (i["id"],)) == (1,)
+
     def test_a_planned_story_is_approved_by_the_tapper_like_any_other(self, world):
         """`post_intents.origin` lets only a person approve a planned story. A tap is a person:
         the dispatcher stamps the tapper as `user` with their linked id, so
