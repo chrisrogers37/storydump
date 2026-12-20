@@ -111,6 +111,7 @@ export function WorkspaceContextBoundary({ scope, children }: {
     <ViewContext.Provider value={{ scope, status, pageMismatch, setPageMismatch, retry: () => check.current() }}>
       <PortalScope.Provider value={{
         held: status !== "ready" || pageMismatch,
+        rechecking: status === "rechecking" && !pageMismatch,
         label: `${scope.name} · ${workspaceRoleLabels[scope.role]}`,
       }}>
         {children}

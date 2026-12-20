@@ -64,10 +64,11 @@ afterEach(() => {
 
 async function draw({
   name = SCOPE.name, ttl = 30, failed = false, tab, linked = true, role = SCOPE.role, drive = "none",
-  bound = false, state = SCOPE.state, restorableUntil = null, receipt,
+  bound = false, state = SCOPE.state, restorableUntil = null, receipt, mix = { protocol_version: 1, rows: [] },
 }: {
   name?: string; ttl?: number; failed?: boolean; tab?: string; linked?: boolean | null; role?: WorkspaceContext["role"];
   drive?: "none" | "empty" | "connected";
+  mix?: unknown;
   bound?: boolean; state?: WorkspaceContext["state"]; restorableUntil?: unknown;
   receipt?: "available" | 404 | 503;
 } = {}) {
@@ -100,7 +101,7 @@ async function draw({
       id: "binding-fixture", channel: "telegram_group", state: "active", external_ref: "fixture",
     }] : [] },
     members: { members: [] },
-    "category-mix": { protocol_version: 1, rows: [] },
+    "category-mix": mix,
     tokens: { tokens: [] },
     invitations: { invitations: [] },
   };
@@ -612,6 +613,26 @@ describe("Telegram identity and group actions", () => {
 });
 
 describe("Drive writes with missing successful response bodies", () => {
+  it("keeps a pending folder removal confirmation in place but disabled on refocus", async () => {
+    const mix = {
+      protocol_version: 2, revision: 1, mode: "equal", supported_actions: ["set_enabled"],
+      rows: [{ source_id: "source-fixture", name: "Example folder", provider: "gdrive",
+        state: "active", enabled: true, ratio: "1", target_share: "1" }],
+      destinations: [],
+    };
+    await draw({ tab: "connections", drive: "connected", mix });
+    await click(button("Remove"));
+    const confirm = button("Confirm remove");
+    const pending = Promise.withResolvers<Response>();
+    vi.stubGlobal("fetch", () => pending.promise);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(button("Confirm remove")).toBe(confirm);
+    expect(confirm.disabled).toBe(true);
+    expect(command).not.toHaveBeenCalled();
+    await act(async () => pending.resolve(Response.json({ user: null })));
+    expect(confirm.isConnected).toBe(false);
+  });
+
   it("holds another add until actual source data returns", async () => {
     command.mockResolvedValueOnce(Response.json({
       parent: "root", truncated: false, folders: [{ id: "folder-fixture", name: "Example folder" }],

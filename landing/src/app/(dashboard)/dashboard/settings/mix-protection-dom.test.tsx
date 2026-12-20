@@ -14,7 +14,7 @@ import SettingsPage from "./page";
 
 const { guard, workspaceFetch, refresh, push, replace, watcher } = vi.hoisted(() => ({
   guard: vi.fn(), workspaceFetch: vi.fn(), refresh: vi.fn(), push: vi.fn(), replace: vi.fn(),
-  watcher: { current: undefined as undefined | ((source: "selection") => void) },
+  watcher: { current: undefined as undefined | ((source: "selection" | "focus") => void) },
 }));
 vi.mock("@/lib/page-guards", () => ({ requireWorkspacePage: guard }));
 vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
@@ -209,6 +209,24 @@ async function setLegacyMode(name: string, value: string) {
 }
 
 const writes = () => request.mock.calls.filter(([, init]) => init?.method === "PUT");
+
+it.each([1, 2])("keeps the protocol %i mix mounted but inert while refocusing", async version => {
+  await draw(version === 1 ? v1() : v2());
+  if (version === 2) await click(button("Edit percentages"));
+  await enter("Event photos", "60.");
+  const input = field("Event photos")!;
+  const pending = Promise.withResolvers<Response>();
+  sessionOverride = () => pending.promise;
+  await act(async () => watcher.current?.("focus"));
+  expect(field("Event photos")).toBe(input);
+  expect(input.closest("[inert]")).toBeTruthy();
+  expect(visibleStatus()).not.toContain("unavailable");
+  await act(async () => pending.resolve(currentSessionReply()));
+  expect(field("Event photos")).toBe(input);
+  expect(input.closest("[inert]")).toBeNull();
+  expect(input.value).toBe("60.");
+  expect(writes()).toHaveLength(0);
+});
 
 describe("provider receipt recovery with mounted drafts", () => {
   function openReceipt() {

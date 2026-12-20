@@ -28,7 +28,7 @@ import {
 } from "@/lib/drive";
 import { onReturnAfterHandoff } from "@/lib/handoff-return";
 import { PROVIDER_SETTINGS } from "@/lib/provider-settings";
-import { isSelectedWorkspace } from "@/lib/workspace-selection";
+import { selectionIsCurrent } from "@/lib/workspace-selection";
 import type { SourceMix } from "@/lib/source-mix";
 import { settingsRefusalCopy, submitCommand } from "@/lib/command-client";
 import { DriveFolderPickerDialog } from "./drive-folder-picker";
@@ -80,7 +80,8 @@ export function DriveCard({
   const [connecting, setConnecting] = useState(false);
   const [checkingReturn, checkReturn] = useTransition();
   const pendingGrant = useRef(false);
-  const scopeHeld = useContext(PortalScope)?.held ?? false;
+  const portal = useContext(PortalScope);
+  const scopeHeld = portal?.held ?? false;
   const view = useRef<symbol | null>(null);
   useLayoutEffect(() => {
     view.current = scopeHeld ? null : Symbol();
@@ -127,11 +128,7 @@ export function DriveCard({
     confirmingId === source.id && removalWarning(source) !== null;
 
   function sameSelection() {
-    try {
-      return isSelectedWorkspace(document.cookie, workspaceId);
-    } catch {
-      return false;
-    }
+    return selectionIsCurrent(workspaceId);
   }
 
   function recheckDrive() {
@@ -404,7 +401,7 @@ export function DriveCard({
                       </Button>
                     )}
                   </div>
-                  {canChangeFolders && isConfirming(source) && (
+                  {isAdmin && mixEstablished && (canChangeFolders || portal?.rechecking) && isConfirming(source) && (
                     <div
                       role="group"
                       aria-labelledby={`${confirmId}-${source.id}`}
