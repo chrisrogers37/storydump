@@ -292,7 +292,7 @@ export function InviteMember({
             />
             <Select value={role} onValueChange={(v) => setRole(v === "admin" ? "admin" : "member")}>
               <SelectTrigger aria-label="Role" className="w-full">
-                <SelectValue />
+                <SelectValue>{role === "admin" ? "Admin" : "Member"}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="member">Member</SelectItem>

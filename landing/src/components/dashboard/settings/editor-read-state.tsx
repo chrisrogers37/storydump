@@ -179,13 +179,18 @@ const UNKNOWN_OUTCOME = "We couldn’t confirm whether the change went through."
 export function useSettingsWrite(key: string, saved: Value | undefined) {
   const context = useContext(EditorReads);
   const receipt = context?.receipts[key];
-  const readable = saved !== undefined && !context?.held && !context?.refreshing;
+  const rechecking = useContext(PortalScope)?.rechecking === true;
+  const hasValue = saved !== undefined && !context?.refreshing;
+  const readable = hasValue && !context?.held;
   const checked = !!receipt?.readFrom && receipt.readFrom.revision !== context?.revision && readable &&
     (!receipt.check?.sessionValue || saved === receipt.readFrom.sessionValue);
   const matches = saved === receipt?.expected;
-  const confirmed = readable && receipt?.resolution === "confirmed" && matches;
+  // Keep an existing confirmation in place during a focus check. Only a
+  // readable value can settle a receipt or retire a draft.
+  const confirmed = hasValue && (!context?.held || rechecking) && receipt?.resolution === "confirmed" && matches;
   const waiting = !!receipt && !receipt.resolution;
-  const blocked = !context || context.held || waiting || saved === undefined;
+  const needsCheck = !context || waiting || saved === undefined;
+  const blocked = needsCheck || context.held;
 
   useLayoutEffect(() => {
     if (receipt && (checked || (readable && receipt.resolution === "confirmed" && !matches))) {
@@ -195,9 +200,10 @@ export function useSettingsWrite(key: string, saved: Value | undefined) {
 
   return {
     blocked,
+    needsCheck,
     sending: receipt?.phase === "sending",
     confirmed,
-    confirmedDraft: confirmed ? receipt?.check?.draft : undefined,
+    confirmedDraft: readable && confirmed ? receipt?.check?.draft : undefined,
     reviewDraft: receipt?.resolution === "review" ? receipt.check?.draft : undefined,
     message: !receipt || receipt.phase === "sending" ? null
       : waiting ? receipt.phase === "accepted" ? ACCEPTED_UNCONFIRMED : UNKNOWN_OUTCOME

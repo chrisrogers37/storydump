@@ -612,7 +612,47 @@ describe("Telegram identity and group actions", () => {
   });
 });
 
-describe("Drive writes with missing successful response bodies", () => {
+describe("Settings display during a focus check", () => {
+  it("does not turn the temporary edit lock into a publishing warning", async () => {
+    await draw({ tab: "general" });
+    const warning = "Check the saved publishing setting before changing approvals.";
+    const labels = () => ["posting_hours_start", "posting_hours_end", "schedule-zone"].map(
+      id => container.querySelector(`#${id}`)?.textContent,
+    );
+    expect(labels()).toEqual(["12 AM", "6 AM", "UTC"]);
+    expect(container.textContent).not.toContain(warning);
+    const pending = Promise.withResolvers<Response>();
+    vi.stubGlobal("fetch", () => pending.promise);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(field("approval-position-returning").closest("[inert]")).toBeTruthy();
+    expect(labels()).toEqual(["12 AM", "6 AM", "UTC"]);
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    expect(container.textContent).not.toContain(warning);
+    await act(async () => pending.resolve(Response.json({ user: null })));
+  });
+
+  it("keeps a confirmed folder change and its saved shares visible", async () => {
+    await draw({ tab: "connections", drive: "connected" });
+    command.mockResolvedValueOnce(Response.json({ sourceId: "source-fixture", state: "paused" }));
+    await click(button("Remove"));
+    const mix = {
+      protocol_version: 2, revision: 2, mode: "equal", supported_actions: ["set_enabled"],
+      rows: [{ source_id: "remaining", name: "Remaining folder", provider: "gdrive",
+        state: "active", enabled: true, ratio: "1", target_share: "1" }],
+      destinations: [],
+    };
+    await draw({ tab: "connections", drive: "empty", mix });
+    const summary = [...container.querySelectorAll("p")].find(p => p.textContent?.startsWith("Posting mix:"));
+    expect(summary?.textContent).toContain("Remaining folder");
+    const pending = Promise.withResolvers<Response>();
+    vi.stubGlobal("fetch", () => pending.promise);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(summary?.isConnected).toBe(true);
+    expect(summary?.closest("[inert]")).toBeTruthy();
+    expect(button("Add folder").disabled).toBe(true);
+    await act(async () => pending.resolve(Response.json({ user: null })));
+  });
+
   it("keeps a pending folder removal confirmation in place but disabled on refocus", async () => {
     const mix = {
       protocol_version: 2, revision: 1, mode: "equal", supported_actions: ["set_enabled"],
@@ -632,7 +672,9 @@ describe("Drive writes with missing successful response bodies", () => {
     await act(async () => pending.resolve(Response.json({ user: null })));
     expect(confirm.isConnected).toBe(false);
   });
+});
 
+describe("Drive writes with missing successful response bodies", () => {
   it("holds another add until actual source data returns", async () => {
     command.mockResolvedValueOnce(Response.json({
       parent: "root", truncated: false, folders: [{ id: "folder-fixture", name: "Example folder" }],

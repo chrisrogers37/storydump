@@ -276,7 +276,7 @@ function MintDialog({
                 }}
               >
                 <SelectTrigger id={`${ids}-role`} className="w-full">
-                  <SelectValue />
+                  <SelectValue>{roleCopy(role)}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="operator">
