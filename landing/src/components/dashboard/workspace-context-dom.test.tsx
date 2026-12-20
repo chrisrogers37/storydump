@@ -287,12 +287,16 @@ describe("restoring the dashboard", () => {
     expect(host.textContent).toContain("Your workspace or role changed");
   });
 
-  it("requires a current selection when the last renamed segment arrives", async () => {
+  it.each([false, true])("checks selection on the last renamed segment (extra focus %s)", async refocus => {
     const renamed = { ...scope, name: "New studio name" };
     fetchSession.mockResolvedValueOnce(session("a", renamed.name));
     await render();
     await act(async () => { focus(); });
     await render(null, renamed, scope);
+    if (refocus) {
+      fetchSession.mockResolvedValueOnce(session("a", renamed.name));
+      await act(async () => { focus(); });
+    }
     expect(draft().closest("[hidden][inert]")).toBeTruthy();
     document.cookie = `${WORKSPACE_COOKIE}=b; path=/`;
     await render(null, renamed);
