@@ -189,6 +189,18 @@ def apply_legacy_holds(db):
     )
 
 
+def test_upgrade_fences_a_legacy_hold_missing_its_later_generation(db):
+    w, _, rid = held(db)
+    owner(
+        db, "DELETE FROM meta_deletion_receipt_generations WHERE receipt_id=%s", (rid,)
+    )
+    assert not doors.frozen(db, rid)
+    apply_legacy_holds(db)
+    apply_legacy_holds(db)
+    assert doors.frozen(db, rid) == {w["generation"]}
+    assert case(db, rid)[1] == "ordering_ambiguous"
+
+
 def test_legacy_pending_replay_held_but_cleaning_preserved(db):
     w = doors.world(db)
     who = doors.subject()
@@ -296,7 +308,7 @@ def test_legacy_cleaning_finishes_before_order_review_and_exclusion(db):
         db, who, [doors.fingerprint()], issued=doors.T0 + timedelta(days=1)
     )
     rid = r["id"]
-    # Before 014, the first undated request could reach cleaning on its own.
+    # Before ordering review, the first undated request could reach cleaning on its own.
     owner(db, "UPDATE meta_deletion_receipts SET issued_at=NULL WHERE id=%s", (rid,))
     doors.progress(db, rid, w, "cleaning")
     apply_legacy_holds(db)
@@ -323,6 +335,47 @@ def test_legacy_cleaning_finishes_before_order_review_and_exclusion(db):
         " JOIN meta_identity_mappings m ON m.credential_id=c.id WHERE c.id=%s",
         (w["credential"],),
     ) == [("active", "synthetic", True)]
+
+
+@pytest.mark.parametrize("legacy_first", [True, False])
+@pytest.mark.parametrize("completed", [True, False])
+def test_last_exclusion_releases_generation_omitted_by_legacy_scope(
+    db, legacy_first, completed
+):
+    w, who, legacy = held(db)
+    # Before the generation guard, a receipt could predate the first import.
+    owner(
+        db,
+        "DELETE FROM meta_deletion_receipt_generations WHERE receipt_id=%s",
+        (legacy,),
+    )
+    if completed:
+        owner(
+            db,
+            "UPDATE meta_deletion_receipt_scopes SET state='completed', disposition='in_scope' WHERE receipt_id=%s",
+            (legacy,),
+        )
+        owner(
+            db,
+            "UPDATE meta_deletion_receipts SET state='completed', review_reason=NULL, completed_at=now() WHERE id=%s",
+            (legacy,),
+        )
+    other = doors.receive(db, who, [doors.fingerprint()])["id"]
+    assert not doors.frozen(db, legacy)
+    assert doors.frozen(db, other) == {w["generation"]}
+    owner(
+        db,
+        "UPDATE media_sources SET current_authorization_generation_id=%s WHERE id=%s",
+        (w["generation"], w["past_posts"]),
+    )
+    doors.set_lifecycle(db, w, "review_hold")
+    first, last = (legacy, other) if legacy_first else (other, legacy)
+    for receipt, expected in ((first, "review_hold"), (last, "active")):
+        target, reason = case(db, receipt)
+        assert reason == "ordering_ambiguous"
+        assert review(db, receipt, target, "exclude_newer", ref()) == "recorded"
+        assert doors.lifecycles(db, w)[w["generation"]] == expected
+        assert doors.receipt(db, receipt)["state"] == "completed"
 
 
 def test_legacy_completed_scope_requires_its_own_inclusion_before_erasure(db):
@@ -404,6 +457,37 @@ def test_newer_authorization_on_same_credential_survives(db):
         " JOIN meta_identity_mappings m ON m.credential_id=c.id WHERE c.id=%s",
         (w["credential"],),
     ) == [("active", True, "sample", True)]
+
+
+@pytest.mark.parametrize("state", ["ready", "leased"])
+def test_current_grant_waits_for_credential_refresh(db, state):
+    w, who = no_history(db)
+    receipt, target = completed_import(db, w, who)
+    proof = ref()
+    [(job,)] = owner(
+        db,
+        "INSERT INTO jobs(workspace_id,kind,lane,serialization_key,max_attempts,payload)"
+        " VALUES (%s,'refresh_credential','bulk','cred:' || %s::uuid,5,"
+        " jsonb_build_object('v',1,'credential_id',%s::uuid)) RETURNING id",
+        (w["ws"], w["credential"], w["credential"]),
+    )
+    if state == "leased":
+        owner(
+            db,
+            "UPDATE jobs SET state='leased', locked_by='test', lease_token=gen_random_uuid(),"
+            " locked_until=now()+interval '1 minute' WHERE id=%s",
+            (job,),
+        )
+    with pytest.raises(psycopg2.errors.RaiseException, match="unresolved work"):
+        erase(db, receipt["id"], target, proof)
+    assert doors.status(db, receipt["capability"]) == [("in_progress",)]
+    owner(
+        db,
+        "UPDATE jobs SET state='succeeded', locked_by=NULL, lease_token=NULL,"
+        " locked_until=NULL WHERE id=%s",
+        (job,),
+    )
+    assert erase(db, receipt["id"], target, proof) == "erased_current"
 
 
 def test_unresolved_work_blocks_and_terminal_records_are_minimized(db):

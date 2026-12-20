@@ -227,7 +227,7 @@ export const INSTAGRAM: Record<InstagramReason | "generic", Content> = {
   },
   already_connected: {
     heading: "That Instagram account is already a destination here.",
-    body: "The account you signed in with is already connected to another destination in this workspace, so Storydump did not save a second connection. Remove the duplicate destination, or connect a different account.",
+    body: "This workspace already has a destination for that Instagram account. Storydump didn’t save a second connection. Check Instagram accounts under Settings › Connections. To renew or restore the existing destination, choose Connect Instagram at the top of the section. If you’re unsure, contact us before making changes.",
     ...instagramStatus,
   },
   wrong_account: {

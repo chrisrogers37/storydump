@@ -35,8 +35,9 @@ A receipt freezes its scope on first delivery. A mapping discovered later
 does not amend that receipt, even on replay. Escalate affected cases to the
 privacy owner and arrange a fresh verified request where needed.
 
-Deployment applies migrations 014 and 015 automatically. Confirm both have
-completed and the API and worker run the new version before any decisions.
+Deployment applies the review and erasure migrations automatically. Confirm
+that both `fn_meta_review` and `fn_meta_erase` are installed and the API and
+worker run the new version before any decisions.
 An older worker can abort reconciliation when it encounters the new generation
 guard. Check for interrupted batches and verify progress with the updated
 worker. Keep both migrations in any corrective release.
@@ -58,8 +59,10 @@ worker. Keep both migrations in any corrective release.
 3. Check the installation has durable receipt support and the original
    digest versions. A status of `received` alone needs manual follow-up
    and a fresh verified request. Store no customer data in the case UUID.
-   Migrations 014 and 015 hold pending undated work and expose previously
-   completed scopes for review. An existing cleanup in progress continues.
+   The upgrade holds pending undated work and exposes previously
+   completed scopes for review. For held requests, it links any missed
+   imports from the same authorization so the worker can suspend their use
+   during review. An existing cleanup in progress continues.
    Installation never erases grants. Older links can return to
    `in_progress` until review finishes.
 
@@ -170,7 +173,9 @@ result = await erase_reviewed(
 - `requeued` means a previously uncounted generation requires cleanup.
   Wait for a new review entry. `replay` means the same case already ran.
 - A refusal rolls back all local changes, including source retirement.
-  Resolve unfinished work through its normal owner. Never force a story,
+  Resolve unfinished work through its normal owner. For a current grant,
+  let queued or running credential refreshes settle and verify that the
+  same authorization is still in scope. Never force a story,
   an ambiguous operation or an outstanding message to a terminal state.
   If the response was lost, check the queue, scope and decision history
   first. A requeue records no final erasure decision. Once cleanup finishes,

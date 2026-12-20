@@ -180,7 +180,7 @@ A failed callback lands on the web's `/auth/error?reason=<reason>&flow=instagram
 | `reason=exchange_failed` | The provider response, exchange or identity check failed | Check the saved connection and the API’s refusal reason before retrying. Keep provider responses private. |
 | `reason=history_setup_failed` | The history setup transaction rolled back | Verify the source setup before retrying. This callback saved no new connection |
 | `reason=wrong_account` | A row's connect or reconnect was authorized while signed in to a different Instagram account than the row names (`attach_connected_identity`, `src/services/target/provisioning.py`) | Sign in to the right Instagram account and try again, or use the header's **Connect Instagram** to add the other account as its own destination |
-| `reason=already_connected` | The account is already another destination in this workspace | Reconnect that row instead |
+| `reason=already_connected` | The account is already another destination in this workspace | Check the existing destination. To renew or restore it, use **Connect Instagram** at the top of the section |
 | `reason=destination_gone` / `workspace_closing` | The row was removed, or the workspace is being offboarded | — |
 | Consent is unavailable | Incorrect login, pending invitation or wrong app | Check the exact account, app and accepted Instagram Tester role in Step 5 |
 | Instagram refuses the account as *ineligible* | Account type, account restrictions or access level may prevent authorization | Verify professional status and eligibility with Meta. Review the dashboard and Step 7 before promising access |

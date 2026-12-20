@@ -29,11 +29,11 @@ BEGIN
   RETURN NULL;
 END $$;
 
+-- Owner-only, one-way minimization after the account is erased.
+-- Keep all state, timestamps, caps and repeat history untouched.
 CREATE FUNCTION trg_intent_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF OLD.state IN ('posted','skipped','rejected','expired','failed','cancelled') THEN
-    -- Owner-only, one-way minimization after the account is erased.
-    -- Keep all state, timestamps, caps and repeat history untouched.
     IF current_user = pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid = TG_RELID))
        AND NEW.provider_account_ref = 'erased:' || OLD.ig_account_id
        AND NEW.ig_container_id IS NOT DISTINCT FROM
@@ -2266,6 +2266,8 @@ $$;
 -- Review reasons: app_unrecognized, ordering_ambiguous. Stores no raw payload,
 -- subject or secret. SECURITY DEFINER owned by svc_maintenance; EXECUTE for
 -- svc_ingress.
+-- Erasure can remove evidence of an earlier grant. Never treat the
+-- only remaining mapping as proof of the order of an undated request.
 CREATE FUNCTION fn_meta_deletion_receive(p_app_identity text, p_fingerprints text[], p_key_version int,
   p_subject text, p_issued_at timestamptz, p_capability_hash text, p_skew_seconds int)
 RETURNS TABLE (o_receipt_id uuid, o_replay boolean, o_state text)
@@ -2311,8 +2313,6 @@ BEGIN
     FOR m IN SELECT * FROM meta_identity_mappings
               WHERE workspace_id = v_ws AND app_identity = p_app_identity AND subject_ref = p_subject
               ORDER BY ig_account_id, verified_at, authorization_id LOOP
-      -- Erasure can remove evidence of an earlier grant. Never treat the
-      -- only remaining mapping as proof of the order of an undated request.
       IF v_issued IS NULL THEN
         v_disposition := 'held';
       ELSIF COALESCE(m.authorized_at, m.verified_at) <= v_issued - v_skew THEN
@@ -2359,11 +2359,11 @@ END $$;
 -- The public status of the receipt a capability names: completed or
 -- in_progress, nothing else; an unknown capability returns no row. SECURITY
 -- DEFINER owned by svc_maintenance; EXECUTE for svc_ingress.
+-- A worker can attest to import cleanup only. Owner review compacts the
+-- last scope after retained-data cleanup or verified workspace removal.
 CREATE FUNCTION fn_meta_deletion_status(p_capability_hash text)
 RETURNS TABLE (o_state text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
-  -- A worker can attest to import cleanup only. Owner review compacts the
-  -- last scope after retained-data cleanup or verified workspace removal.
   SELECT CASE WHEN r.state = 'completed' AND NOT EXISTS
     (SELECT 1 FROM meta_deletion_receipt_scopes s WHERE s.receipt_id = r.id)
     THEN 'completed' ELSE 'in_progress' END
@@ -2638,6 +2638,8 @@ END $$;
 
 -- Operator functions are invokers with no runtime grants. Only opaque
 -- references and ordering evidence appear in the bounded review list.
+-- Before ordering review, the first undated request could start cleanup without
+-- a decision. Finish that work, then review before erasing a grant.
 CREATE FUNCTION fn_meta_review_queue(p_after uuid DEFAULT NULL, p_limit int DEFAULT 25)
 RETURNS TABLE(receipt_id uuid, target_id uuid, reason text, received_at timestamptz,
               issued_at timestamptz, authorized_at timestamptz, verified_at timestamptz,
@@ -2646,8 +2648,6 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, public, pg_te
   SELECT r.id, COALESCE(s.scope_id, r.id),
     CASE WHEN s.state = 'workspace_purged' OR (s.state = 'completed' AND NOT EXISTS
            (SELECT 1 FROM workspaces WHERE id = s.workspace_id)) THEN 'purged'
-         -- Before 014 the first undated request could start cleanup without
-         -- a decision. Finish that work, then review before erasing a grant.
          WHEN s.state = 'held' OR (s.state = 'completed' AND r.issued_at IS NULL AND NOT EXISTS
            (SELECT 1 FROM meta_deletion_decisions d WHERE d.target_id = s.scope_id
               AND d.receipt_id = r.id AND d.stage = 'order' AND d.decision = 'include'))
@@ -2685,6 +2685,11 @@ BEGIN
   END IF;
 END $$;
 
+-- Never restart legacy import cleanup that already finished.
+-- A legacy scope can predate the generation. The final exclusion must
+-- release the exact grant even if a sibling originally froze its import.
+-- Same transition as source_state.apply_past_posts_transition.
+-- Only a current live grant may be restored.
 CREATE FUNCTION fn_meta_review(p_receipt uuid, p_target uuid, p_action text, p_case uuid,
                                p_fulfilled_by uuid DEFAULT NULL)
 RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
@@ -2746,18 +2751,14 @@ BEGIN
   ELSIF p_action NOT IN ('include','exclude_newer')
         OR NOT EXISTS (SELECT 1 FROM workspaces WHERE id = v_ws) THEN
     RAISE EXCEPTION 'ordering review unavailable';
-  ELSIF s.state = 'completed' AND r.issued_at IS NULL THEN
-    -- Record the decision below. Never restart or undo legacy import cleanup.
-    NULL;
-  ELSIF s.state <> 'held' OR r.review_reason IS DISTINCT FROM 'ordering_ambiguous' THEN
+  ELSIF NOT (s.state = 'completed' AND r.issued_at IS NULL)
+        AND (s.state <> 'held' OR r.review_reason IS DISTINCT FROM 'ordering_ambiguous') THEN
     RAISE EXCEPTION 'ordering review unavailable';
   ELSIF p_action = 'include' THEN
     UPDATE meta_deletion_receipt_scopes
        SET state = 'pending', disposition = 'in_scope', next_attempt_at = now()
-     WHERE scope_id = p_target;
+     WHERE scope_id = p_target AND state = 'held';
   ELSE
-    -- A second request may still need this fence. Only the still-current
-    -- generation of the same active grant can return to service.
     FOR v_source IN
       WITH released AS (
       UPDATE instagram_past_posts_generations g SET lifecycle = CASE WHEN EXISTS (
@@ -2775,16 +2776,13 @@ BEGIN
       ) THEN 'active' ELSE 'superseded' END
       WHERE g.workspace_id = v_ws AND g.credential_id = s.credential_id
         AND g.authorization_id = s.authorization_id AND g.lifecycle = 'review_hold'
-        AND EXISTS (SELECT 1 FROM meta_deletion_receipt_generations x
-          WHERE x.receipt_id = p_receipt AND x.workspace_id = v_ws AND x.generation_id = g.id)
+        AND g.origin_ig_account_id = s.ig_account_id
         AND NOT EXISTS (SELECT 1 FROM meta_deletion_receipt_scopes other
           WHERE other.workspace_id = v_ws AND other.credential_id = s.credential_id
             AND other.authorization_id = s.authorization_id AND other.scope_id <> p_target)
       RETURNING source_id,lifecycle
       ) SELECT source_id FROM released WHERE lifecycle = 'active'
     LOOP
-      -- Same transition as source_state.apply_past_posts_transition.
-      -- Only the current live grant passed the release check above.
       UPDATE media_sources SET source_use_epoch = source_use_epoch + 1,
         source_epoch_transaction_id = txid_current()
        WHERE workspace_id = v_ws AND id = v_source
@@ -2817,6 +2815,15 @@ END $$;
 
 -- Retained data review. Consume only the exact, already-cleaned authorization.
 -- Operator executes as schema owner. No service role, provider call or bulk sweep.
+-- The same authorization may be evidence for multiple receipts. All of
+-- them must agree. Lock receipts in a stable order across workspaces.
+-- A dated sibling cannot stand in for a legacy undated scope's decision.
+-- Before the insertion guard a publish-only receipt could miss a later
+-- import. Hand it back to the real cleanup path, never mark it deleted.
+-- The account lock fences new intents via their foreign key. Refuse
+-- outstanding work. Never cancel, settle, schedule or retry a story.
+-- Historical reauthorization notifications were emitted without an intent.
+-- Match only the generated template, never a substring of customer text.
 CREATE FUNCTION fn_meta_erase(p_receipt uuid, p_target uuid, p_case uuid)
 RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
@@ -2849,8 +2856,6 @@ BEGIN
     RAISE EXCEPTION 'erasure scope unavailable';
   END IF;
 
-  -- The same authorization may be evidence for multiple receipts. All of
-  -- them must agree. Lock receipts in a stable order across workspaces.
   PERFORM scope_id FROM meta_deletion_receipt_scopes
     WHERE workspace_id = v_ws AND credential_id = s.credential_id
       AND authorization_id = s.authorization_id ORDER BY scope_id FOR UPDATE;
@@ -2862,7 +2867,6 @@ BEGIN
         AND (ig_account_id <> s.ig_account_id OR state <> 'completed' OR disposition <> 'in_scope')) THEN
     RAISE EXCEPTION 'authorization still under review or cleanup';
   END IF;
-  -- A dated sibling cannot stand in for a legacy undated scope's decision.
   IF EXISTS (
     SELECT 1 FROM meta_deletion_receipt_scopes x
     JOIN meta_deletion_receipts r ON r.id = x.receipt_id
@@ -2895,8 +2899,6 @@ BEGIN
        AND generation_id <> ALL(v_generations)) THEN
     RAISE EXCEPTION 'generation evidence inconsistent';
   END IF;
-  -- Before the insertion guard a publish-only receipt could miss a later
-  -- import. Hand it back to the real cleanup path, never mark it deleted.
   IF EXISTS (SELECT 1 FROM instagram_past_posts_generations
              WHERE id = ANY(v_generations) AND lifecycle <> 'deleted') THEN
     INSERT INTO meta_deletion_receipt_generations(receipt_id,workspace_id,credential_id,
@@ -2936,11 +2938,7 @@ BEGIN
       AND state IN ('succeeded','failed','cancelled','review_required');
 
   IF m.is_current THEN
-    -- The account lock fences new intents via their foreign key. Refuse
-    -- outstanding work. Never cancel, settle, schedule or retry a story.
     PERFORM id FROM post_intents WHERE workspace_id = v_ws AND ig_account_id = s.ig_account_id ORDER BY id FOR UPDATE;
-    -- Historical reauthorization notifications were emitted without an intent.
-    -- Match only the generated template, never a substring of customer text.
     SELECT array_agg(id) INTO v_outbox FROM (
       SELECT o.id FROM channel_outbox o WHERE o.workspace_id = v_ws
         AND (EXISTS (SELECT 1 FROM post_intents i WHERE i.workspace_id = v_ws
@@ -2959,7 +2957,7 @@ BEGIN
                   WHERE i.workspace_id = v_ws AND i.ig_account_id = s.ig_account_id AND o.state IN ('permitted','ambiguous'))
        OR EXISTS (SELECT 1 FROM channel_outbox WHERE id = ANY(v_outbox) AND state IN ('sending','pending','ambiguous'))
        OR EXISTS (SELECT 1 FROM jobs j WHERE j.workspace_id = v_ws
-                  AND (j.serialization_key IN ('ig:' || m.account_ref, 'acct:' || s.ig_account_id)
+                  AND (j.serialization_key IN ('ig:' || m.account_ref, 'acct:' || s.ig_account_id, 'cred:' || s.credential_id)
                        OR EXISTS (SELECT 1 FROM post_intents i WHERE i.workspace_id = v_ws
                          AND i.ig_account_id = s.ig_account_id AND i.id::text = j.payload->>'intent_id'))
                   AND j.state IN ('ready','leased')) THEN

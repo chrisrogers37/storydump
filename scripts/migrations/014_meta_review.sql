@@ -20,6 +20,19 @@ WITH held AS (
 UPDATE meta_deletion_receipts SET state='needs_review',review_reason='ordering_ambiguous',completed_at=NULL
  WHERE id IN (SELECT receipt_id FROM held);
 
+-- Before the insert guard, reconciliation could create a generation after
+-- intake. Let the regular hold worker fence any missing imports for the
+-- exact authorization. Do not expand the scope to a later grant.
+INSERT INTO meta_deletion_receipt_generations
+  (receipt_id,workspace_id,credential_id,authorization_id,source_id,generation_id)
+SELECT s.receipt_id,s.workspace_id,s.credential_id,s.authorization_id,g.source_id,g.id
+  FROM meta_deletion_receipt_scopes s
+  JOIN instagram_past_posts_generations g
+    ON g.workspace_id=s.workspace_id AND g.origin_ig_account_id=s.ig_account_id
+   AND g.credential_id=s.credential_id AND g.authorization_id=s.authorization_id
+ WHERE s.state='held' AND g.lifecycle <> 'deleted'
+ON CONFLICT DO NOTHING;
+
 CREATE TABLE meta_deletion_decisions (
  receipt_id uuid NOT NULL REFERENCES meta_deletion_receipts(id) ON DELETE RESTRICT,
  target_id uuid NOT NULL, stage text NOT NULL, decision text NOT NULL, case_id uuid NOT NULL,
@@ -34,6 +47,8 @@ CREATE TABLE meta_deletion_decisions (
 CREATE INDEX ix_meta_decision_receipt ON meta_deletion_decisions(receipt_id);
 ALTER TABLE meta_deletion_decisions ENABLE ROW LEVEL SECURITY;
 
+-- Erasure can remove evidence of an earlier grant. Never treat the
+-- only remaining mapping as proof of the order of an undated request.
 CREATE OR REPLACE FUNCTION fn_meta_deletion_receive(p_app_identity text, p_fingerprints text[], p_key_version int,
   p_subject text, p_issued_at timestamptz, p_capability_hash text, p_skew_seconds int)
 RETURNS TABLE (o_receipt_id uuid, o_replay boolean, o_state text)
@@ -79,8 +94,6 @@ BEGIN
     FOR m IN SELECT * FROM meta_identity_mappings
               WHERE workspace_id = v_ws AND app_identity = p_app_identity AND subject_ref = p_subject
               ORDER BY ig_account_id, verified_at, authorization_id LOOP
-      -- Erasure can remove evidence of an earlier grant. Never treat the
-      -- only remaining mapping as proof of the order of an undated request.
       IF v_issued IS NULL THEN
         v_disposition := 'held';
       ELSIF COALESCE(m.authorized_at, m.verified_at) <= v_issued - v_skew THEN
@@ -143,6 +156,8 @@ END $$;
 
 -- Operator functions are invokers with no runtime grants. Only opaque
 -- references and ordering evidence appear in the bounded review list.
+-- Before ordering review, the first undated request could start cleanup without
+-- a decision. Finish that work, then review before erasing a grant.
 CREATE FUNCTION fn_meta_review_queue(p_after uuid DEFAULT NULL, p_limit int DEFAULT 25)
 RETURNS TABLE(receipt_id uuid, target_id uuid, reason text, received_at timestamptz,
               issued_at timestamptz, authorized_at timestamptz, verified_at timestamptz,
@@ -151,8 +166,6 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, public, pg_te
   SELECT r.id, COALESCE(s.scope_id, r.id),
     CASE WHEN s.state = 'workspace_purged' OR (s.state = 'completed' AND NOT EXISTS
            (SELECT 1 FROM workspaces WHERE id = s.workspace_id)) THEN 'purged'
-         -- Before 014 the first undated request could start cleanup without
-         -- a decision. Finish that work, then review before erasing a grant.
          WHEN s.state = 'held' OR (s.state = 'completed' AND r.issued_at IS NULL AND NOT EXISTS
            (SELECT 1 FROM meta_deletion_decisions d WHERE d.target_id = s.scope_id
               AND d.receipt_id = r.id AND d.stage = 'order' AND d.decision = 'include'))
@@ -190,6 +203,11 @@ BEGIN
   END IF;
 END $$;
 
+-- Never restart legacy import cleanup that already finished.
+-- A legacy scope can predate the generation. The final exclusion must
+-- release the exact grant even if a sibling originally froze its import.
+-- Same transition as source_state.apply_past_posts_transition.
+-- Only a current live grant may be restored.
 CREATE FUNCTION fn_meta_review(p_receipt uuid, p_target uuid, p_action text, p_case uuid,
                                p_fulfilled_by uuid DEFAULT NULL)
 RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
@@ -251,18 +269,14 @@ BEGIN
   ELSIF p_action NOT IN ('include','exclude_newer')
         OR NOT EXISTS (SELECT 1 FROM workspaces WHERE id = v_ws) THEN
     RAISE EXCEPTION 'ordering review unavailable';
-  ELSIF s.state = 'completed' AND r.issued_at IS NULL THEN
-    -- Record the decision below. Never restart or undo legacy import cleanup.
-    NULL;
-  ELSIF s.state <> 'held' OR r.review_reason IS DISTINCT FROM 'ordering_ambiguous' THEN
+  ELSIF NOT (s.state = 'completed' AND r.issued_at IS NULL)
+        AND (s.state <> 'held' OR r.review_reason IS DISTINCT FROM 'ordering_ambiguous') THEN
     RAISE EXCEPTION 'ordering review unavailable';
   ELSIF p_action = 'include' THEN
     UPDATE meta_deletion_receipt_scopes
        SET state = 'pending', disposition = 'in_scope', next_attempt_at = now()
-     WHERE scope_id = p_target;
+     WHERE scope_id = p_target AND state = 'held';
   ELSE
-    -- A second request may still need this fence. Only the still-current
-    -- generation of the same active grant can return to service.
     FOR v_source IN
       WITH released AS (
       UPDATE instagram_past_posts_generations g SET lifecycle = CASE WHEN EXISTS (
@@ -280,16 +294,13 @@ BEGIN
       ) THEN 'active' ELSE 'superseded' END
       WHERE g.workspace_id = v_ws AND g.credential_id = s.credential_id
         AND g.authorization_id = s.authorization_id AND g.lifecycle = 'review_hold'
-        AND EXISTS (SELECT 1 FROM meta_deletion_receipt_generations x
-          WHERE x.receipt_id = p_receipt AND x.workspace_id = v_ws AND x.generation_id = g.id)
+        AND g.origin_ig_account_id = s.ig_account_id
         AND NOT EXISTS (SELECT 1 FROM meta_deletion_receipt_scopes other
           WHERE other.workspace_id = v_ws AND other.credential_id = s.credential_id
             AND other.authorization_id = s.authorization_id AND other.scope_id <> p_target)
       RETURNING source_id,lifecycle
       ) SELECT source_id FROM released WHERE lifecycle = 'active'
     LOOP
-      -- Same transition as source_state.apply_past_posts_transition.
-      -- Only the current live grant passed the release check above.
       UPDATE media_sources SET source_use_epoch = source_use_epoch + 1,
         source_epoch_transaction_id = txid_current()
        WHERE workspace_id = v_ws AND id = v_source

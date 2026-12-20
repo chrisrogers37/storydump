@@ -5,11 +5,11 @@
 
 SET LOCAL search_path = public, pg_temp;
 
+-- Owner-only, one-way minimization after the account is erased.
+-- Keep all state, timestamps, caps and repeat history untouched.
 CREATE OR REPLACE FUNCTION trg_intent_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF OLD.state IN ('posted','skipped','rejected','expired','failed','cancelled') THEN
-    -- Owner-only, one-way minimization after the account is erased.
-    -- Keep all state, timestamps, caps and repeat history untouched.
     IF current_user = pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid = TG_RELID))
        AND NEW.provider_account_ref = 'erased:' || OLD.ig_account_id
        AND NEW.ig_container_id IS NOT DISTINCT FROM
@@ -48,11 +48,11 @@ BEGIN
   RETURN NEW;
 END; $$;
 
+-- A worker can attest to import cleanup only. Owner review compacts the
+-- last scope after retained-data cleanup or verified workspace removal.
 CREATE OR REPLACE FUNCTION fn_meta_deletion_status(p_capability_hash text)
 RETURNS TABLE (o_state text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
-  -- A worker can attest to import cleanup only. Owner review compacts the
-  -- last scope after retained-data cleanup or verified workspace removal.
   SELECT CASE WHEN r.state = 'completed' AND NOT EXISTS
     (SELECT 1 FROM meta_deletion_receipt_scopes s WHERE s.receipt_id = r.id)
     THEN 'completed' ELSE 'in_progress' END
@@ -63,6 +63,15 @@ $$;
 
 -- Retained data review. Consume only the exact, already-cleaned authorization.
 -- Operator executes as schema owner. No service role, provider call or bulk sweep.
+-- The same authorization may be evidence for multiple receipts. All of
+-- them must agree. Lock receipts in a stable order across workspaces.
+-- A dated sibling cannot stand in for a legacy undated scope's decision.
+-- Before the insertion guard a publish-only receipt could miss a later
+-- import. Hand it back to the real cleanup path, never mark it deleted.
+-- The account lock fences new intents via their foreign key. Refuse
+-- outstanding work. Never cancel, settle, schedule or retry a story.
+-- Historical reauthorization notifications were emitted without an intent.
+-- Match only the generated template, never a substring of customer text.
 CREATE FUNCTION fn_meta_erase(p_receipt uuid, p_target uuid, p_case uuid)
 RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
@@ -95,8 +104,6 @@ BEGIN
     RAISE EXCEPTION 'erasure scope unavailable';
   END IF;
 
-  -- The same authorization may be evidence for multiple receipts. All of
-  -- them must agree. Lock receipts in a stable order across workspaces.
   PERFORM scope_id FROM meta_deletion_receipt_scopes
     WHERE workspace_id = v_ws AND credential_id = s.credential_id
       AND authorization_id = s.authorization_id ORDER BY scope_id FOR UPDATE;
@@ -108,7 +115,6 @@ BEGIN
         AND (ig_account_id <> s.ig_account_id OR state <> 'completed' OR disposition <> 'in_scope')) THEN
     RAISE EXCEPTION 'authorization still under review or cleanup';
   END IF;
-  -- A dated sibling cannot stand in for a legacy undated scope's decision.
   IF EXISTS (
     SELECT 1 FROM meta_deletion_receipt_scopes x
     JOIN meta_deletion_receipts r ON r.id = x.receipt_id
@@ -141,8 +147,6 @@ BEGIN
        AND generation_id <> ALL(v_generations)) THEN
     RAISE EXCEPTION 'generation evidence inconsistent';
   END IF;
-  -- Before the insertion guard a publish-only receipt could miss a later
-  -- import. Hand it back to the real cleanup path, never mark it deleted.
   IF EXISTS (SELECT 1 FROM instagram_past_posts_generations
              WHERE id = ANY(v_generations) AND lifecycle <> 'deleted') THEN
     INSERT INTO meta_deletion_receipt_generations(receipt_id,workspace_id,credential_id,
@@ -182,11 +186,7 @@ BEGIN
       AND state IN ('succeeded','failed','cancelled','review_required');
 
   IF m.is_current THEN
-    -- The account lock fences new intents via their foreign key. Refuse
-    -- outstanding work. Never cancel, settle, schedule or retry a story.
     PERFORM id FROM post_intents WHERE workspace_id = v_ws AND ig_account_id = s.ig_account_id ORDER BY id FOR UPDATE;
-    -- Historical reauthorization notifications were emitted without an intent.
-    -- Match only the generated template, never a substring of customer text.
     SELECT array_agg(id) INTO v_outbox FROM (
       SELECT o.id FROM channel_outbox o WHERE o.workspace_id = v_ws
         AND (EXISTS (SELECT 1 FROM post_intents i WHERE i.workspace_id = v_ws
@@ -205,7 +205,7 @@ BEGIN
                   WHERE i.workspace_id = v_ws AND i.ig_account_id = s.ig_account_id AND o.state IN ('permitted','ambiguous'))
        OR EXISTS (SELECT 1 FROM channel_outbox WHERE id = ANY(v_outbox) AND state IN ('sending','pending','ambiguous'))
        OR EXISTS (SELECT 1 FROM jobs j WHERE j.workspace_id = v_ws
-                  AND (j.serialization_key IN ('ig:' || m.account_ref, 'acct:' || s.ig_account_id)
+                  AND (j.serialization_key IN ('ig:' || m.account_ref, 'acct:' || s.ig_account_id, 'cred:' || s.credential_id)
                        OR EXISTS (SELECT 1 FROM post_intents i WHERE i.workspace_id = v_ws
                          AND i.ig_account_id = s.ig_account_id AND i.id::text = j.payload->>'intent_id'))
                   AND j.state IN ('ready','leased')) THEN

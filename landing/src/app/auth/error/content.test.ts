@@ -154,7 +154,10 @@ describe("the Instagram connect leg has its own table", () => {
     }
   });
 
-  it("says why on already_connected, because retrying identically reproduces it", () => {
-    expect(INSTAGRAM.already_connected.body).toMatch(/already/i);
+  it("helps recover the existing Instagram destination without removing it", () => {
+    const { body } = INSTAGRAM.already_connected;
+    expect(body).toMatch(/already/i);
+    expect(body).toContain("Connect Instagram");
+    expect(body).not.toMatch(/remove|delete|disconnect/i);
   });
 });
