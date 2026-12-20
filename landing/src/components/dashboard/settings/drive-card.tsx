@@ -127,27 +127,23 @@ export function DriveCard({
   const isConfirming = (source: SourceRow) =>
     confirmingId === source.id && removalWarning(source) !== null;
 
-  function sameSelection() {
-    return selectionIsCurrent(workspaceId);
-  }
-
   function recheckDrive() {
     if (!mounted.current) return;
     pendingGrant.current = false;
     setConnecting(false);
-    if (sameSelection()) checkReturn(() => router.refresh());
+    if (selectionIsCurrent(workspaceId)) checkReturn(() => router.refresh());
   }
 
   /** Preserve the normal same-tab provider handoff, and read saved status once on return. */
   async function connectDrive() {
     const startedIn = view.current;
-    if (!startedIn || !connectControl || grantBusy || pendingGrant.current || grantWrite.blocked || !sameSelection()) return;
+    if (!startedIn || !connectControl || grantBusy || pendingGrant.current || grantWrite.blocked || !selectionIsCurrent(workspaceId)) return;
     onError(null);
     onNotice(null);
     pendingGrant.current = true;
     setConnecting(true);
     const result = await requestDriveConnect(workspaceId);
-    if (startedIn !== view.current || !sameSelection()) {
+    if (startedIn !== view.current || !selectionIsCurrent(workspaceId)) {
       recheckDrive();
       return;
     }

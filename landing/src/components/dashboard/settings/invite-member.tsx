@@ -10,6 +10,7 @@ import {
   type ReactElement,
 } from "react";
 import { useRouter } from "next/navigation";
+import { workspaceRoleLabels } from "@/lib/workspace-context";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -292,11 +293,11 @@ export function InviteMember({
             />
             <Select value={role} onValueChange={(v) => setRole(v === "admin" ? "admin" : "member")}>
               <SelectTrigger aria-label="Role" className="w-full">
-                <SelectValue>{role === "admin" ? "Admin" : "Member"}</SelectValue>
+                <SelectValue>{workspaceRoleLabels[role]}</SelectValue>
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="member">Member</SelectItem>
-                <SelectItem value="admin">Admin</SelectItem>
+                <SelectItem value="member">{workspaceRoleLabels.member}</SelectItem>
+                <SelectItem value="admin">{workspaceRoleLabels.admin}</SelectItem>
               </SelectContent>
             </Select>
             <Button type="submit" disabled={busy !== null || email.trim() === ""}>
