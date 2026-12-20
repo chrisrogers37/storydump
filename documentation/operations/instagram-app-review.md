@@ -149,17 +149,18 @@ reconciliation before any retry.
   and deletion independently. Require evidence that
   [deauthorization](meta-callback-endpoints.md#deauthorize-in-detail)
   revoked the intended local grant. An unmatched or ambiguous request can
-  return HTTP 200 with the grant still active. For deletion, follow the
-  [owner review procedure](meta-deletion-review.md). Verify removal of the
-  matching current local grant separately from provider withdrawal.
+  return HTTP 200 with the grant still active.
 - For [deletion](https://developers.facebook.com/docs/development/create-an-app/app-dashboard/data-deletion-callback),
-  start with a known import and an unrelated control. Follow the returned link
-  privately. Require evidence that the request matched, the import and any
-  staged copy were removed, retained records were reviewed, and the control
-  survived. Confirm the same link stays open until the last scope is resolved. A receipt alone cannot
-  establish a match. A held request, unresolved storage removal, or lack of a
-  reviewed process for exceptions blocks sign-off. Keep links, callback data
-  and confirmation codes out of the evidence.
+  follow the [owner review procedure](meta-deletion-review.md). Start with a
+  known import and an unrelated control. Follow the returned link privately.
+  Require evidence that the request matched, the import and any staged copy
+  were removed, retained records were reviewed, and the control survived.
+  Verify removal of the matching current local grant separately from provider
+  withdrawal. Confirm the same link stays open until the last scope is
+  resolved. A receipt alone cannot establish a match. A held request,
+  unresolved storage removal, or lack of a reviewed process for exceptions
+  blocks sign-off. Keep links, callback data and confirmation codes out of
+  the evidence.
 - Compare the full data associated with the subject against Meta's deletion
   expectations. For every retained category, document its basis and deletion
   path or require remediation before review. Scope-limited import cleanup

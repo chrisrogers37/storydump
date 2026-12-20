@@ -33,6 +33,9 @@ from tests.scripts.conftest import (
 )
 
 
+_AUTOMATIC_VERSIONS = [3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15]
+
+
 def _definitions(sql):
     result = []
     for statement in split_statements(sql):
@@ -79,8 +82,13 @@ def test_replaced_functions_are_exact_schema_definitions():
         for name, text in migration
         if (name, text) not in schema
     }
-    assert replaced <= {name for name, _ in rename} | relaned
     migrations = [m for m in discover_migrations(MIGRATIONS_DIR) if m.version >= 3]
+    # Reviewed erasure replaces the terminal intent guard. Verify that the
+    # replacement actually ships and is identical to the current schema.
+    erasure = next(m for m in migrations if m.version == 15)
+    guards = [d for d in _definitions(erasure.sql) if d[0] == "trg_intent_guard"]
+    assert len(guards) == 1 and guards[0] in schema
+    assert replaced <= {name for name, _ in rename} | relaned | {"trg_intent_guard"}
     for index, current in enumerate(migrations):
         superseded = {
             name
@@ -459,17 +467,8 @@ def test_the_rename_carries_stored_jobs_to_the_new_kinds(base_world):
             )
         conn.commit()
 
-    assert [m.version for m in apply_pending(base_world, MIGRATIONS_DIR).applied] == [
-        3,
-        4,
-        5,
-        8,
-        9,
-        10,
-        11,
-        12,
-        13,
-    ]
+    applied = apply_pending(base_world, MIGRATIONS_DIR).applied
+    assert [m.version for m in applied] == _AUTOMATIC_VERSIONS
 
     assert fetch_all(
         base_world,
@@ -489,17 +488,8 @@ def test_base_with_catalog_refresh_equals_current_code(
     from scripts.schema_parity import schema_diff, schema_signature
 
     _through_002(base_world)
-    assert [m.version for m in apply_pending(base_world, MIGRATIONS_DIR).applied] == [
-        3,
-        4,
-        5,
-        8,
-        9,
-        10,
-        11,
-        12,
-        13,
-    ]
+    applied = apply_pending(base_world, MIGRATIONS_DIR).applied
+    assert [m.version for m in applied] == _AUTOMATIC_VERSIONS
     lifecycle = _scratch(admin_conn, owner=owner_actor)
     database = next(lifecycle)
     try:

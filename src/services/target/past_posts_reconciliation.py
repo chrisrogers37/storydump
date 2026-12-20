@@ -44,8 +44,6 @@ from typing import Optional
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from src.services.target._dbapi import constraint_violated
-
 from src.exceptions.base import RefusalError
 from src.services.target import (
     past_posts_lifecycle,
@@ -59,6 +57,7 @@ from src.services.target import (
     source_state,
     versioned_mix,
 )
+from src.services.target._dbapi import constraint_violated
 from src.services.target.instagram_sources import (
     PastPostsAuthorization,
     PastPostsRefused,
