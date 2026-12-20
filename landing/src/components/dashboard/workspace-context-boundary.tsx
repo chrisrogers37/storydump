@@ -84,7 +84,12 @@ export function WorkspaceContextBoundary({ scope, children }: {
         setStatus("signed_out");
       } else if (!app || app.kind === "unavailable") {
         setStatus("unavailable");
-      } else if (app.kind === "ready" && workspaceEditorKey(app.context) === workspaceEditorKey(expected)) {
+      } else if (
+        app.kind === "ready" &&
+        workspaceEditorKey(app.context) === workspaceEditorKey(expected) &&
+        // Another tab can change the cookie during this read without a broadcast.
+        selectionIsCurrent(expected.workspaceId)
+      ) {
         setStatus(app.context.name === expected.name ? "ready" : { renamedTo: app.context.name });
       } else {
         changed = true;

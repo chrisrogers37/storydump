@@ -118,9 +118,9 @@ export default function ConnectTelegram() {
             </li>
           </ol>
           <Callout type="tip" className="mt-3">
-            No confirmation from Storydump? If the group has never belonged to
-            another workspace, choose <UiTerm>Get a new link</UiTerm>, then copy
-            and send the new command the same way.
+            No confirmation from Storydump? Choose <UiTerm>Get a new link</UiTerm>{" "}
+            before retrying, even if you’re switching to a different group.
+            Each code works once.
           </Callout>
         </StepCard>
 

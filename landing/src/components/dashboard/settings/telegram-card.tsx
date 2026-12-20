@@ -455,10 +455,11 @@ export function TelegramCard({
               </Button>
               {groupLink.pickerOpened && (
                 <Notice>
-                  <strong>No confirmation from Storydump?</strong> If this group
+                  <strong>No confirmation from Storydump?</strong> Select{" "}
+                  <strong>Get a new link</strong> before retrying. If this group
                   was connected to another workspace, use a different group.
-                  Otherwise, get a new link and send the full command above
-                  from your linked account.
+                  If the bot is already in the group you want, copy and send the
+                  new command from your linked account.
                 </Notice>
               )}
               <p className="select-all break-all font-mono text-xs text-muted-foreground">{groupLink.link}</p>

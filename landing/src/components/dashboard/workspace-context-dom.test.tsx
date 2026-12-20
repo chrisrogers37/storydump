@@ -33,6 +33,7 @@ let root: Root;
 
 beforeEach(() => {
   router.refresh.mockClear();
+  document.cookie = `${WORKSPACE_COOKIE}=a; path=/`;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("BroadcastChannel", undefined);
   // jsdom has no layout. Radix scrolls the current option into view.
@@ -45,6 +46,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  document.cookie = `${WORKSPACE_COOKIE}=; path=/; max-age=0`;
   host.remove();
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
@@ -85,13 +87,6 @@ it("keeps Account open when WebKit blurs a summary before an inside click", asyn
 
 describe("restoring the dashboard", () => {
   describe("returning to the selected workspace", () => {
-    beforeEach(() => {
-      document.cookie = `${WORKSPACE_COOKIE}=a; path=/`;
-    });
-    afterEach(() => {
-      document.cookie = `${WORKSPACE_COOKIE}=; path=/; max-age=0`;
-    });
-
     it("keeps the page and header in place but holds edits through both return events", async () => {
       const first = Promise.withResolvers<Response>();
       const last = Promise.withResolvers<Response>();
@@ -127,6 +122,18 @@ describe("restoring the dashboard", () => {
       expect(draft().closest("[hidden]")).toBeNull();
       await act(async () => { interrupt(); });
       expect(draft().closest("[hidden][inert]")).toBeTruthy();
+      await act(async () => pending.resolve(session()));
+      expect(draft()).toBeNull();
+      expect(host.textContent).toContain("Your workspace or role changed");
+    });
+
+    it.each(["b", "; max-age=0"])("does not release a stale reply after a silent cookie change to %s", async value => {
+      const pending = Promise.withResolvers<Response>();
+      fetchSession.mockReturnValueOnce(pending.promise);
+      await render();
+      await act(async () => { focus(); });
+      expect(draft().closest("[inert]")).toBeTruthy();
+      document.cookie = `${WORKSPACE_COOKIE}=${value}; path=/`;
       await act(async () => pending.resolve(session()));
       expect(draft()).toBeNull();
       expect(host.textContent).toContain("Your workspace or role changed");
@@ -189,6 +196,8 @@ describe("restoring the dashboard", () => {
     ["visibility", () => document.dispatchEvent(new Event("visibilitychange"))],
     ["history", () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))],
   ] as const)("waits for one trailing read after a later %s event", async (_, restore) => {
+    // An unconfirmed preference keeps the view hidden through both reads.
+    document.cookie = `${WORKSPACE_COOKIE}=; path=/; max-age=0`;
     const first = Promise.withResolvers<Response>();
     const last = Promise.withResolvers<Response>();
     fetchSession.mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise);
@@ -312,7 +321,8 @@ describe("portaled controls", () => {
     expect(dialog()!.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(false);
     await act(async () => { focus(); });
     expect(dialog()).toBeNull();
-    expect(draft().closest("[hidden][inert]")).toBeTruthy();
+    expect(draft().closest("[inert]")).toBeTruthy();
+    expect(draft().closest("[hidden]")).toBeNull();
     await act(async () => pending.resolve(Response.json({}, { status: 503 })));
     expect(dialog()).toBeNull();
     expect(host.closest("[aria-hidden=true]")).toBeNull();

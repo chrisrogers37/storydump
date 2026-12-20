@@ -155,8 +155,9 @@ async def handle_bind(conn, ctx: StartContext) -> StartResult:
             handled=True,
             reply=(
                 "This group already belongs to another Storydump workspace."
-                " Nothing changed. Choose a different group, even if you own both"
-                " workspaces. Removing this group won’t transfer it."
+                " Removing this group won’t transfer it, even if you own both"
+                " workspaces. This code has been used. In Settings, select"
+                " Get a new link, then choose a different group."
             ),
         )
     named = await readers.row(

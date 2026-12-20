@@ -166,7 +166,8 @@ class TestOnceTheTapperIsProvenRefusalsAreAnswered:
         result = await channel_bind.handle_bind(object(), ctx())
         assert result.outcome == "taken" and result.handled
         assert "another Storydump workspace" in result.reply
-        assert "Choose a different group" in result.reply
+        assert "Get a new link" in result.reply
+        assert "choose a different group" in result.reply
         assert "won’t transfer" in result.reply
         assert patched.name not in result.reply
 

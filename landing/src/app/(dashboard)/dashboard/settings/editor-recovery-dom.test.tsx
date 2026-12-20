@@ -497,6 +497,7 @@ describe("Telegram identity and group actions", () => {
     picker.addEventListener("click", event => event.preventDefault());
     await click(picker);
     expect(container.textContent).toContain("No confirmation from Storydump?");
+    expect(container.textContent).toContain("Get a new link before retrying");
     expect(container.textContent).toContain("use a different group");
     await click(button("Copy command"));
     expect(writeText).toHaveBeenCalledExactlyOnceWith("/start@example_test_bot bind-first");
