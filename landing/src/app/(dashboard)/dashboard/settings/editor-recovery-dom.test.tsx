@@ -13,6 +13,7 @@ const { requirePage, workspaceFetch, refresh } = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/page-guards", () => ({ requireWorkspacePage: requirePage }));
 vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
+vi.mock("@/lib/telegram-bot", () => ({ botName: "example_test_bot" }));
 vi.mock("@/lib/target-api", () => ({ targetFetch: async () => ({ ok: true, data: { tokens: [] } }) }));
 vi.mock("@/lib/session", async (actual) => ({
   ...(await actual<typeof import("@/lib/session")>()), getSessionToken: async () => null,
@@ -481,6 +482,33 @@ describe("Settings retained during receipt or provider recovery", () => {
 });
 
 describe("Telegram identity and group actions", () => {
+  it("copies the full group command and replaces it when a new link is issued", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const link = (payload: string) => Response.json({
+      link: `https://t.me/example_test_bot?startgroup=bind-${payload}`, expiresInSeconds: 900,
+    });
+    command.mockResolvedValueOnce(link("first")).mockResolvedValueOnce(link("second"));
+    await draw({ tab: "connections" });
+    expect(container.textContent).toContain("Removing a group won’t transfer it");
+    await click(button("Add a Telegram group"));
+    expect(container.textContent).toContain("/start@example_test_bot bind-first");
+    const picker = container.querySelector<HTMLAnchorElement>('a[href*="startgroup"]')!;
+    picker.addEventListener("click", event => event.preventDefault());
+    await click(picker);
+    expect(container.textContent).toContain("No confirmation from Storydump?");
+    expect(container.textContent).toContain("use a different group");
+    await click(button("Copy command"));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("/start@example_test_bot bind-first");
+    expect(command).toHaveBeenCalledOnce();
+    await click(button("Get a new link"));
+    expect(container.textContent).not.toContain("bind-first");
+    expect(container.textContent).not.toContain("No confirmation from Storydump?");
+    await click(button("Copy command"));
+    expect(writeText).toHaveBeenLastCalledWith("/start@example_test_bot bind-second");
+    expect(command).toHaveBeenCalledTimes(2);
+  });
+
   it("withholds identity controls and group starts when the identity list is unreadable", async () => {
     await draw({ tab: "integrations", linked: null });
     expect(container.textContent).toContain("Telegram link status is unavailable.");

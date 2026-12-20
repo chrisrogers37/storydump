@@ -154,8 +154,9 @@ async def handle_bind(conn, ctx: StartContext) -> StartResult:
             outcome="taken",
             handled=True,
             reply=(
-                "This group already belongs to another Storydump workspace, so"
-                " nothing changed. A group can be bound to one workspace only."
+                "This group already belongs to another Storydump workspace."
+                " Nothing changed. Choose a different group, even if you own both"
+                " workspaces. Removing this group won’t transfer it."
             ),
         )
     named = await readers.row(
