@@ -61,9 +61,7 @@ export function CopyButton({ value, className, label }: CopyButtonProps) {
         aria-label={
           state === "copied"
             ? "Copied"
-            : state === "failed"
-              ? "Copy failed"
-              : label ?? "Copy to clipboard"
+            : label ?? (state === "failed" ? "Copy failed" : "Copy to clipboard")
         }
       >
         {state === "copied" ? (

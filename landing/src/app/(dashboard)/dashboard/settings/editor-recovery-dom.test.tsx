@@ -511,6 +511,19 @@ describe("Telegram identity and group actions", () => {
     expect(command).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps Copy command accessible when the browser denies clipboard access", async () => {
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
+    command.mockResolvedValueOnce(Response.json({
+      link: "https://t.me/example_test_bot?startgroup=bind-example", expiresInSeconds: 900,
+    }));
+    await draw({ tab: "connections" });
+    await click(button("Add a Telegram group"));
+    await click(button("Copy command"));
+    expect(visibleStatus().join(" ")).toContain("select the text and copy it by hand");
+    expect(button("Copy command").getAttribute("aria-label")).toBe("Copy command");
+    expect(container.textContent).toContain("/start@example_test_bot bind-example");
+  });
+
   it("keeps the group instructions in place and inert while checking access on return", async () => {
     command.mockResolvedValueOnce(Response.json({
       link: "https://t.me/example_test_bot?startgroup=bind-example", expiresInSeconds: 900,
