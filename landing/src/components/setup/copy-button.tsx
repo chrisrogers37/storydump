@@ -7,6 +7,8 @@ import { cn } from "@/lib/utils"
 interface CopyButtonProps {
   value: string
   className?: string
+  /** Names the button and lets a long value wrap instead of truncating. */
+  label?: string
 }
 
 type CopyState = "idle" | "copied" | "failed"
@@ -23,7 +25,7 @@ function copyFailedCopy(): string {
   return "The browser refused to copy — select the text and copy it by hand."
 }
 
-export function CopyButton({ value, className }: CopyButtonProps) {
+export function CopyButton({ value, className, label }: CopyButtonProps) {
   const [state, setState] = useState<CopyState>("idle")
 
   async function handleCopy() {
@@ -43,20 +45,23 @@ export function CopyButton({ value, className }: CopyButtonProps) {
     <span
       className={cn(
         "inline-flex max-w-full flex-wrap items-center gap-2 rounded-md bg-muted px-3 py-1.5 font-mono text-sm",
+        // A wrapped value takes several lines; on narrow screens the button goes below it.
+        label && "flex-col items-start sm:flex-row sm:items-center",
         className
       )}
     >
-      <span className="min-w-0 flex-1 truncate">{value}</span>
+      <span className={cn("min-w-0 flex-1", label ? "select-all break-all" : "truncate")}>{value}</span>
       <button
         type="button"
         onClick={handleCopy}
-        className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+        className={cn(
+          "shrink-0 text-muted-foreground transition-colors hover:text-foreground",
+          label && "inline-flex min-h-9 items-center gap-1.5 font-sans text-sm font-semibold text-foreground hover:underline"
+        )}
         aria-label={
           state === "copied"
             ? "Copied"
-            : state === "failed"
-              ? "Copy failed"
-              : "Copy to clipboard"
+            : label ?? (state === "failed" ? "Copy failed" : "Copy to clipboard")
         }
       >
         {state === "copied" ? (
@@ -64,6 +69,7 @@ export function CopyButton({ value, className }: CopyButtonProps) {
         ) : (
           <Copy className="h-4 w-4" />
         )}
+        {label && (state === "copied" ? "Copied" : label)}
       </button>
       {state === "failed" && (
         <span role="status" className="basis-full font-sans text-xs text-amber-800">

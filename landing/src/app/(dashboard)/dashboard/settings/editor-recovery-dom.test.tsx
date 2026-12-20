@@ -13,6 +13,7 @@ const { requirePage, workspaceFetch, refresh } = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/page-guards", () => ({ requireWorkspacePage: requirePage }));
 vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
+vi.mock("@/lib/telegram-bot", () => ({ botName: "example_test_bot" }));
 vi.mock("@/lib/target-api", () => ({ targetFetch: async () => ({ ok: true, data: { tokens: [] } }) }));
 vi.mock("@/lib/session", async (actual) => ({
   ...(await actual<typeof import("@/lib/session")>()), getSessionToken: async () => null,
@@ -63,10 +64,11 @@ afterEach(() => {
 
 async function draw({
   name = SCOPE.name, ttl = 30, failed = false, tab, linked = true, role = SCOPE.role, drive = "none",
-  bound = false, state = SCOPE.state, restorableUntil = null, receipt,
+  bound = false, state = SCOPE.state, restorableUntil = null, receipt, mix = { protocol_version: 1, rows: [] },
 }: {
   name?: string; ttl?: number; failed?: boolean; tab?: string; linked?: boolean | null; role?: WorkspaceContext["role"];
   drive?: "none" | "empty" | "connected";
+  mix?: unknown;
   bound?: boolean; state?: WorkspaceContext["state"]; restorableUntil?: unknown;
   receipt?: "available" | 404 | 503;
 } = {}) {
@@ -99,7 +101,7 @@ async function draw({
       id: "binding-fixture", channel: "telegram_group", state: "active", external_ref: "fixture",
     }] : [] },
     members: { members: [] },
-    "category-mix": { protocol_version: 1, rows: [] },
+    "category-mix": mix,
     tokens: { tokens: [] },
     invitations: { invitations: [] },
   };
@@ -481,6 +483,64 @@ describe("Settings retained during receipt or provider recovery", () => {
 });
 
 describe("Telegram identity and group actions", () => {
+  it("copies the full group command and replaces it when a new link is issued", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const link = (payload: string) => Response.json({
+      link: `https://t.me/example_test_bot?startgroup=bind-${payload}`, expiresInSeconds: 900,
+    });
+    command.mockResolvedValueOnce(link("first")).mockResolvedValueOnce(link("second"));
+    await draw({ tab: "connections" });
+    expect(container.textContent).toContain("Removing a group won’t transfer it");
+    await click(button("Add a Telegram group"));
+    expect(container.textContent).toContain("/start@example_test_bot bind-first");
+    const picker = container.querySelector<HTMLAnchorElement>('a[href*="startgroup"]')!;
+    picker.addEventListener("click", event => event.preventDefault());
+    await click(picker);
+    expect(container.textContent).toContain("No confirmation from Storydump?");
+    expect(container.textContent).toContain("Get a new link before retrying");
+    expect(container.textContent).toContain("use a different group");
+    await click(button("Copy command"));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("/start@example_test_bot bind-first");
+    expect(command).toHaveBeenCalledOnce();
+    await click(button("Get a new link"));
+    expect(container.textContent).not.toContain("bind-first");
+    expect(container.textContent).not.toContain("No confirmation from Storydump?");
+    await click(button("Copy command"));
+    expect(writeText).toHaveBeenLastCalledWith("/start@example_test_bot bind-second");
+    expect(command).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps Copy command accessible when the browser denies clipboard access", async () => {
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
+    command.mockResolvedValueOnce(Response.json({
+      link: "https://t.me/example_test_bot?startgroup=bind-example", expiresInSeconds: 900,
+    }));
+    await draw({ tab: "connections" });
+    await click(button("Add a Telegram group"));
+    await click(button("Copy command"));
+    expect(visibleStatus().join(" ")).toContain("select the text and copy it by hand");
+    expect(button("Copy command").getAttribute("aria-label")).toBe("Copy command");
+    expect(container.textContent).toContain("/start@example_test_bot bind-example");
+  });
+
+  it("keeps the group instructions in place and inert while checking access on return", async () => {
+    command.mockResolvedValueOnce(Response.json({
+      link: "https://t.me/example_test_bot?startgroup=bind-example", expiresInSeconds: 900,
+    }));
+    await draw({ tab: "connections" });
+    await click(button("Add a Telegram group"));
+    const link = container.querySelector('a[href*="startgroup"]')!;
+    const pending = Promise.withResolvers<Response>();
+    vi.stubGlobal("fetch", () => pending.promise);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(link.isConnected).toBe(true);
+    expect(link.closest("[hidden]")).toBeNull();
+    expect(link.closest("[inert]")).not.toBeNull();
+    await act(async () => pending.resolve(Response.json({ user: null })));
+    expect(container.textContent).not.toContain("bind-example");
+  });
+
   it("withholds identity controls and group starts when the identity list is unreadable", async () => {
     await draw({ tab: "integrations", linked: null });
     expect(container.textContent).toContain("Telegram link status is unavailable.");
@@ -562,6 +622,68 @@ describe("Telegram identity and group actions", () => {
     expect(visibleStatus()).not.toContain("Telegram unlinked. Link it again here whenever you like.");
     expect(container.textContent).not.toContain("Add a Telegram group");
     expect(command).toHaveBeenCalledExactlyOnceWith("/api/me/telegram", { method: "DELETE" });
+  });
+});
+
+describe("Settings display during a focus check", () => {
+  it("does not turn the temporary edit lock into a publishing warning", async () => {
+    await draw({ tab: "general" });
+    const warning = "Check the saved publishing setting before changing approvals.";
+    const labels = () => ["posting_hours_start", "posting_hours_end", "schedule-zone"].map(
+      id => container.querySelector(`#${id}`)?.textContent,
+    );
+    expect(labels()).toEqual(["12 AM", "6 AM", "UTC"]);
+    expect(container.textContent).not.toContain(warning);
+    const pending = Promise.withResolvers<Response>();
+    vi.stubGlobal("fetch", () => pending.promise);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(field("approval-position-returning").closest("[inert]")).toBeTruthy();
+    expect(labels()).toEqual(["12 AM", "6 AM", "UTC"]);
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    expect(container.textContent).not.toContain(warning);
+    await act(async () => pending.resolve(Response.json({ user: null })));
+  });
+
+  it("keeps a confirmed folder change and its saved shares visible", async () => {
+    await draw({ tab: "connections", drive: "connected" });
+    command.mockResolvedValueOnce(Response.json({ sourceId: "source-fixture", state: "paused" }));
+    await click(button("Remove"));
+    const mix = {
+      protocol_version: 2, revision: 2, mode: "equal", supported_actions: ["set_enabled"],
+      rows: [{ source_id: "remaining", name: "Remaining folder", provider: "gdrive",
+        state: "active", enabled: true, ratio: "1", target_share: "1" }],
+      destinations: [],
+    };
+    await draw({ tab: "connections", drive: "empty", mix });
+    const summary = [...container.querySelectorAll("p")].find(p => p.textContent?.startsWith("Posting mix:"));
+    expect(summary?.textContent).toContain("Remaining folder");
+    const pending = Promise.withResolvers<Response>();
+    vi.stubGlobal("fetch", () => pending.promise);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(summary?.isConnected).toBe(true);
+    expect(summary?.closest("[inert]")).toBeTruthy();
+    expect(button("Add folder").disabled).toBe(true);
+    await act(async () => pending.resolve(Response.json({ user: null })));
+  });
+
+  it("keeps a pending folder removal confirmation in place but disabled on refocus", async () => {
+    const mix = {
+      protocol_version: 2, revision: 1, mode: "equal", supported_actions: ["set_enabled"],
+      rows: [{ source_id: "source-fixture", name: "Example folder", provider: "gdrive",
+        state: "active", enabled: true, ratio: "1", target_share: "1" }],
+      destinations: [],
+    };
+    await draw({ tab: "connections", drive: "connected", mix });
+    await click(button("Remove"));
+    const confirm = button("Confirm remove");
+    const pending = Promise.withResolvers<Response>();
+    vi.stubGlobal("fetch", () => pending.promise);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(button("Confirm remove")).toBe(confirm);
+    expect(confirm.disabled).toBe(true);
+    expect(command).not.toHaveBeenCalled();
+    await act(async () => pending.resolve(Response.json({ user: null })));
+    expect(confirm.isConnected).toBe(false);
   });
 });
 

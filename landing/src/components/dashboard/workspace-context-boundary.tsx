@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { readWorkspaceSession, watchWorkspaceSession } from "@/lib/workspace-context-client";
+import { selectionIsCurrent } from "@/lib/workspace-selection";
 import {
   resolveWorkspaceContext, sameWorkspace, sameWorkspaceContext, workspaceEditorKey, workspaceRoleLabels,
   type WorkspaceContext,
@@ -12,13 +13,17 @@ import type { SessionUser } from "@/lib/session";
 import { PortalScope } from "@/components/ui/portal-scope";
 import { DashboardHeader } from "./header";
 
-type Status = "ready" | "checking" | "unavailable" | "changed" | "signed_out" | { renamedTo: string };
+type Status = "ready" | "rechecking" | "checking" | "unavailable" | "changed" | "signed_out" | { renamedTo: string };
+
+/** A recheck of the same workspace holds edits without collapsing the view. */
+const showsLayout = (status: Status) => status === "ready" || status === "rechecking";
 
 const ViewContext = createContext<{
   scope: WorkspaceContext;
   status: Status;
   pageMismatch: boolean;
   setPageMismatch: (mismatch: boolean) => void;
+  finishRefresh: (result: "ready" | "changed") => void;
   retry: () => void;
 } | null>(null);
 
@@ -30,10 +35,6 @@ export function WorkspaceContextBoundary({ scope, children }: {
   const [pageMismatch, setPageMismatch] = useState(false);
   const check = useRef<() => void>(() => {});
 
-  // Keep both the drawer and page held until the shell receives this name.
-  // A later independent rename must not be compared with an old target.
-  if (typeof status === "object" && status.renamedTo === scope.name) setStatus("ready");
-
   // A server refresh can replace the props object during a check. Compare
   // against the latest display facts without cancelling the in-flight read.
   const currentScope = useEffectEvent(() => scope);
@@ -44,43 +45,54 @@ export function WorkspaceContextBoundary({ scope, children }: {
     let changed = false;
     let recheck = false;
 
-    const validate = async (switchObserved = false) => {
+    const validate = async (mode: "focus" | "blocking" | "trailing") => {
       if (ended || changed) return;
+      if (mode === "focus" && document.visibilityState === "hidden") return;
+      const expected = currentScope();
+      // A switch or history restore must hide stale content immediately,
+      // even when an earlier focus check is still in flight.
+      const keepLayout = mode !== "blocking" && selectionIsCurrent(expected.workspaceId);
+      // The inert page loses focus anyway. Blur first so the browser doesn't
+      // scroll an offscreen editor back into view as the window regains focus.
+      const active = document.activeElement;
+      if (mode === "focus" && keepLayout && active instanceof HTMLElement && active.closest("main")) {
+        active.blur();
+      }
+      setStatus(previous => keepLayout && showsLayout(previous)
+        ? "rechecking" : "checking");
       if (controller) {
         // Even without BroadcastChannel, the selection could have changed
         // since this read started. Coalesce newer signals into one more read.
         recheck = true;
         return;
       }
-      if (!switchObserved && document.visibilityState === "hidden") return;
       controller = new AbortController();
-      setStatus("checking");
-      const expected = currentScope();
       const request = controller;
       const timeout = window.setTimeout(() => request.abort(), 8000);
       const response = await readWorkspaceSession(request.signal);
       window.clearTimeout(timeout);
       controller = null;
       if (ended) return;
+      const app = response.ok ? resolveWorkspaceContext(response.data.user) : null;
       if (recheck || !sameWorkspaceContext(expected, currentScope())) {
         recheck = false;
-        void validate(true);
+        // An outdated response cannot release a hold. If it no longer
+        // confirms this exact view, hide the view during the trailing read.
+        const same = app?.kind === "ready" && sameWorkspaceContext(app.context, currentScope());
+        void validate(same ? "trailing" : "blocking");
         return;
       }
-      if (!switchObserved && document.visibilityState === "hidden") return;
-      if (!response.ok) {
-        setStatus("unavailable");
-        return;
-      }
-      if (response.data.user === null) {
+      if (response.ok && response.data.user === null) {
         changed = true;
         setStatus("signed_out");
-        return;
-      }
-      const app = resolveWorkspaceContext(response.data.user);
-      if (app.kind === "unavailable") {
+      } else if (!app || app.kind === "unavailable") {
         setStatus("unavailable");
-      } else if (app.kind === "ready" && workspaceEditorKey(app.context) === workspaceEditorKey(expected)) {
+      } else if (
+        app.kind === "ready" &&
+        workspaceEditorKey(app.context) === workspaceEditorKey(expected) &&
+        // Another tab can change the cookie during this read without a broadcast.
+        selectionIsCurrent(expected.workspaceId)
+      ) {
         setStatus(app.context.name === expected.name ? "ready" : { renamedTo: app.context.name });
       } else {
         changed = true;
@@ -88,8 +100,8 @@ export function WorkspaceContextBoundary({ scope, children }: {
       }
     };
 
-    check.current = () => void validate();
-    const watcher = watchWorkspaceSession((source) => void validate(source === "selection"));
+    check.current = () => void validate("blocking");
+    const watcher = watchWorkspaceSession((source) => void validate(source === "focus" ? "focus" : "blocking"));
     return () => {
       ended = true;
       controller?.abort();
@@ -99,9 +111,10 @@ export function WorkspaceContextBoundary({ scope, children }: {
   }, []);
 
   return (
-    <ViewContext.Provider value={{ scope, status, pageMismatch, setPageMismatch, retry: () => check.current() }}>
+    <ViewContext.Provider value={{ scope, status, pageMismatch, setPageMismatch, finishRefresh: setStatus, retry: () => check.current() }}>
       <PortalScope.Provider value={{
         held: status !== "ready" || pageMismatch,
+        rechecking: status === "rechecking" && !pageMismatch,
         label: `${scope.name} · ${workspaceRoleLabels[scope.role]}`,
       }}>
         {children}
@@ -112,8 +125,13 @@ export function WorkspaceContextBoundary({ scope, children }: {
 
 export function ScopedDashboardHeader({ user }: { user: SessionUser }) {
   const view = useContext(ViewContext);
-  const scope = view?.status === "ready" && !view.pageMismatch ? view.scope : null;
-  return <DashboardHeader user={scope ? user : null} workspace={scope} />;
+  const shown = view && !view.pageMismatch ? view : null;
+  return (
+    <DashboardHeader
+      user={shown?.status === "ready" ? user : null}
+      workspace={shown && showsLayout(shown.status) ? shown.scope : null}
+    />
+  );
 }
 
 export function WorkspacePageScope({ scope, children }: {
@@ -127,7 +145,18 @@ export function WorkspacePageScope({ scope, children }: {
   const mismatch = !!view && (renamed || !sameWorkspaceContext(view.scope, scope));
   const samePlace = !!view && sameWorkspace(view.scope, scope);
   const canRefresh = (view?.status === "ready" || renamed) && mismatch && samePlace;
+  const checking = view?.status === "checking" || view?.status === "rechecking";
   const setPageMismatch = view?.setPageMismatch;
+  // A focus read may already have verified the new shell. The page can arrive
+  // later, so check the selection again whenever the two segments converge.
+  useLayoutEffect(() => {
+    if (!view || !sameWorkspaceContext(view.scope, scope)) return;
+    const verifiedName = typeof view.status === "object" && view.status.renamedTo === scope.name;
+    if (verifiedName || (view.pageMismatch && view.status === "ready")) {
+      view.finishRefresh(selectionIsCurrent(scope.workspaceId) ? "ready" : "changed");
+    }
+  }, [scope, view]);
+
   useLayoutEffect(() => {
     if (!setPageMismatch || !mismatch) return;
     setPageMismatch(true);
@@ -155,19 +184,21 @@ export function WorkspacePageScope({ scope, children }: {
       />
     );
   }
-  // A name-only mismatch still hides the page until the shell catches up.
-  const held = mismatch || view.status !== "ready";
+  // Collapsing the page resets the scroll container. An ordinary return
+  // keeps its geometry while controls and portals wait for the session.
+  const hidden = mismatch || view.pageMismatch || !showsLayout(view.status);
+  const held = hidden || view.status !== "ready";
   return (
     <>
-      {held && (
+      {hidden && (
         <WorkspaceContextNotice
-          heading={view.status === "checking" || canRefresh ? "Checking workspace access…" : "Workspace access is temporarily unavailable"}
+          heading={checking || canRefresh ? "Checking workspace access…" : "Workspace access is temporarily unavailable"}
           href="/workspaces"
           label="Choose workspace"
           retry={view.status === "unavailable" ? view.retry : undefined}
         />
       )}
-      <div hidden={held} inert={held} className="space-y-4">
+      <div hidden={hidden} inert={held} className="space-y-4">
         {/* The persistent workspace switcher already shows this above the page. */}
         <p className="sr-only">
           {scope.name} · {workspaceRoleLabels[scope.role]}

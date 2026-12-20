@@ -4,9 +4,11 @@ import { Send } from "lucide-react";
 
 import { useState } from "react";
 import { TELEGRAM_ID } from "@/lib/fragment-scroll";
+import { CopyButton } from "@/components/setup/copy-button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Notice } from "@/components/ui/notice";
 import {
   LINK_TTL_MINUTES_FALLBACK,
   removeTelegramGroup,
@@ -36,8 +38,8 @@ import { TONE_CLASS } from "@/components/dashboard/tone";
  *
  * A shared `OneShotLinkBlock` would carry everything that differs
  * between them: the anchor label, the resting button's label AND its class,
- * the wrapper's class, the whole explanatory paragraph (the group's carries
- * a `<code>` with the fallback `/start` command), the error slot, and where
+ * the wrapper's class, the instructions (including a copyable group
+ * command), the error slot, and where
  * the TTL sentence goes — the identity half states it up front, before any
  * link exists, and the group half states it inside the explanation
  * afterwards. Seven props is the same duplication with indirection in front
@@ -52,6 +54,11 @@ import { TONE_CLASS } from "@/components/dashboard/tone";
  * queued for it; adding the group again brings it back.
  */
 import { SettingWriteStatus, useSettingsWrite } from "./editor-read-state";
+
+/** Whole minutes a minted link lasts; the fallback when the reply gave none. */
+function ttlMinutes(seconds = 0) {
+  return Math.round(seconds / 60) || LINK_TTL_MINUTES_FALLBACK;
+}
 
 export function TelegramCard({
   workspaceId,
@@ -84,6 +91,7 @@ export function TelegramCard({
   const [groupLink, setGroupLink] = useState<{
     link: string;
     expiresInSeconds: number;
+    pickerOpened: boolean;
   } | null>(null);
   const [mintingGroupLink, setMintingGroupLink] = useState(false);
   const [groupLinkError, setGroupLinkError] = useState<string | null>(null);
@@ -158,6 +166,7 @@ export function TelegramCard({
     setGroupLink({
       link: result.link,
       expiresInSeconds: result.expiresInSeconds,
+      pickerOpened: false,
     });
   }
 
@@ -245,9 +254,7 @@ export function TelegramCard({
               Link your Telegram account to approve posts and receive
               notifications there. Linking is per person, not per workspace, and
               the link below works once and expires after{" "}
-              {telegramLink?.expiresInSeconds
-                ? Math.round(telegramLink.expiresInSeconds / 60)
-                : LINK_TTL_MINUTES_FALLBACK}{" "}
+              {ttlMinutes(telegramLink?.expiresInSeconds)}{" "}
               minutes.
             </p>
             {telegramLink ? (
@@ -298,11 +305,16 @@ export function TelegramCard({
         <div className="border-t pt-3">
           <p className="text-sm font-medium">Telegram groups</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            Approval cards and notices for this workspace go to every group
-            listed here. Adding one opens Telegram&apos;s group picker; the
-            group you choose is bound to this workspace. A group can belong to
-            one workspace only.
+            Every group listed here receives this workspace&apos;s approval cards
+            and notices.
           </p>
+          {canRemoveGroups && (
+            <p className="mt-2 text-sm">
+              <strong>Used this group in another workspace?</strong> Choose a
+              different group. Removing a group won’t transfer it, even if you
+              own both workspaces.
+            </p>
+          )}
           {bindings === null ? (
             <p className="mt-2 text-sm text-muted-foreground">
               Bound groups could not be loaded just now. Reload to try again.
@@ -397,7 +409,7 @@ export function TelegramCard({
             </ul>
           ) : (
             <p className="mt-2 text-sm text-muted-foreground">
-              No Telegram group is bound yet.
+              No Telegram group is connected to this workspace yet.
             </p>
           )}
           <SettingWriteStatus write={groupWrite} />
@@ -414,30 +426,47 @@ export function TelegramCard({
                     ? "Link your Telegram account before adding a group."
                     : "Check the current groups before adding another."}
             </p>
-          ) : groupLink && !groupStartHeld ? (
-            <div className="mt-3 space-y-2">
+          ) : groupLink && !confirmingUnlink ? (
+            <div className="mt-3 space-y-3" inert={groupStartHeld || mintingGroupLink}>
+              <div className="space-y-2 rounded-lg border p-3">
+                <p className="text-sm font-semibold">Bot already in the group?</p>
+                <p className="text-sm text-muted-foreground">
+                  Copy this command and paste it into the group from your linked
+                  account. Check that it includes the <code>bind-</code> code
+                  before sending.
+                </p>
+                <CopyButton
+                  key={groupLink.link}
+                  value={startCommandFor(groupLink.link)}
+                  label="Copy command"
+                  className="w-full"
+                />
+              </div>
+              <p className="text-sm font-semibold">Need to add the bot?</p>
               <Button asChild>
                 <a
                   href={groupLink.link}
+                  onClick={() => setGroupLink({ ...groupLink, pickerOpened: true })}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
                   Open Telegram to choose a group
                 </a>
               </Button>
-              <p className="break-all font-mono text-xs text-muted-foreground">
-                {groupLink.link}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                Only you can use this link, from the Telegram account linked to
-                your Storydump user. It works once and expires after{" "}
-                {Math.round(groupLink.expiresInSeconds / 60)} minutes; the bot
-                confirms in the group, then reload this page. If the bot is
-                already in the group and nothing arrives, send this in the group
-                instead:{" "}
-                <code className="break-all">
-                  {startCommandFor(groupLink.link)}
-                </code>
+              {groupLink.pickerOpened && (
+                <Notice>
+                  <strong>No confirmation from Storydump?</strong> Select{" "}
+                  <strong>Get a new link</strong> before retrying. If this group
+                  was connected to another workspace, use a different group.
+                  If the bot is already in the group you want, copy and send the
+                  new command from your linked account.
+                </Notice>
+              )}
+              <p className="select-all break-all font-mono text-xs text-muted-foreground">{groupLink.link}</p>
+              <p className="text-sm text-muted-foreground">
+                The link and command share a single-use code that expires after{" "}
+                {ttlMinutes(groupLink.expiresInSeconds)} minutes.
+                Once the bot confirms in the group, reload this page.
               </p>
               <Button
                 variant="ghost"

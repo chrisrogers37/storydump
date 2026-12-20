@@ -140,7 +140,7 @@ export function ApprovalsCard({
   const chosen = asApprovalPosition(draft.value);
   const held = approvalsHeldBy(apiPublishing, editable);
   const locked = held.length > 0 || publishing.blocked;
-  const describedBy = locked ? HELD_ID : undefined;
+  const describedBy = held.length > 0 || publishing.needsCheck ? HELD_ID : undefined;
   const canSave = !locked && !write.blocked && !draft.review && chosen !== null && chosen !== position;
 
   function ask(yolo: YoloAsk) {
@@ -187,7 +187,7 @@ export function ApprovalsCard({
           Whether a story waits for a tap or is approved as soon as it is due. A
           change applies from the next story; one already waiting keeps waiting.
         </p>
-        {locked && (
+        {describedBy && (
           <p id={HELD_ID} className="text-sm text-muted-foreground">
             {held.join(" ") || "Check the saved publishing setting before changing approvals."}
           </p>
@@ -421,7 +421,7 @@ export function FolderApprovalRow({
                 if (write.blocked && event.key.length === 1) event.preventDefault();
               }}
             >
-              <SelectValue />
+              <SelectValue>{shown === null ? "Workspace default" : POSITION_LABELS[shown]}</SelectValue>
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={WORKSPACE_DEFAULT}>Workspace default</SelectItem>

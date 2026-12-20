@@ -90,7 +90,7 @@ export function SourceMixCard({
   const [viewAs, setViewAs] = useState<string | null>(null);
   const ids = useId();
   const behind = owner.behind;
-  const current = owner.held || behind || flow.unconfirmed ? null : data;
+  const current = !owner.readAvailable || behind || flow.unconfirmed ? null : data;
   const canAct = editable && owner.usable && !owner.busy && !owner.foreignDraft && current !== null;
 
   async function requestChange(action: ChangeAction) {

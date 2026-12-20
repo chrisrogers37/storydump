@@ -18,7 +18,7 @@ export function CategoryWeightsCard({ data, editable }: {
   const owner = useMixDrafts();
   const { weights } = owner;
   if (owner.foreignDraft) return <MixProtocolChanged discard={owner.discard} busy={owner.busy} />;
-  if (data === null || owner.held || owner.v1Waiting) {
+  if (data === null || !owner.readAvailable || owner.v1Waiting) {
     return (
       <Card><CardContent className="space-y-2">
         <p role="status" className="text-sm text-muted-foreground">
@@ -33,7 +33,7 @@ export function CategoryWeightsCard({ data, editable }: {
   const draft = weights.draft ?? openLegacyDraft(data);
   const check = checkLegacyDraft(draft);
   const dirty = legacyDraftDirty(weights.draft);
-  const disabled = !editable || owner.busy || owner.v1Review;
+  const disabled = !editable || !owner.usable || owner.busy || owner.v1Review;
 
   function update(sourceId: string, value: LegacyDraft["values"][string]) {
     owner.updateLegacy((previous) => ({ ...previous, values: { ...previous.values, [sourceId]: value } }));

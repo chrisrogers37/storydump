@@ -342,7 +342,7 @@ export function GeneralTab({
                       onValueChange={(value) => schedule.change({ [key]: value })}
                     >
                       <SelectTrigger id={key} className="w-full gap-1 px-2 sm:px-3">
-                        <SelectValue />
+                        <SelectValue>{HOUR_OPTIONS[Number(fields[key])]?.label}</SelectValue>
                       </SelectTrigger>
                       <SelectContent>
                         {HOUR_OPTIONS.map((h) => (
@@ -362,7 +362,7 @@ export function GeneralTab({
                     onValueChange={(tz) => schedule.change({ tz })}
                   >
                     <SelectTrigger id="schedule-zone" className="w-full">
-                      <SelectValue />
+                      <SelectValue>{fields.tz}</SelectValue>
                     </SelectTrigger>
                     <SelectContent>
                       {timeZoneOptions(fields.tz).map((zone) => (

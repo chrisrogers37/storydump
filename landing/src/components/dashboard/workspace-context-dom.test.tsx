@@ -7,6 +7,7 @@ import DashboardLayout from "@/app/(dashboard)/layout";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { WorkspaceList } from "@/components/workspace/workspace-list";
 import type { WorkspaceContext } from "@/lib/workspace-context";
+import { WORKSPACE_COOKIE } from "@/lib/workspace-selection";
 import { NavDrawer } from "./nav-drawer";
 import { LinkDialog } from "./media/link-dialog";
 import { DangerZoneCard } from "./settings/danger-zone-card";
@@ -32,6 +33,7 @@ let root: Root;
 
 beforeEach(() => {
   router.refresh.mockClear();
+  document.cookie = `${WORKSPACE_COOKIE}=a; path=/`;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("BroadcastChannel", undefined);
   // jsdom has no layout. Radix scrolls the current option into view.
@@ -44,6 +46,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  document.cookie = `${WORKSPACE_COOKIE}=; path=/; max-age=0`;
   host.remove();
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
@@ -83,6 +86,94 @@ it("keeps Account open when WebKit blurs a summary before an inside click", asyn
 });
 
 describe("restoring the dashboard", () => {
+  describe("returning to the selected workspace", () => {
+    it("keeps the page and header in place but holds edits through both return events", async () => {
+      const first = Promise.withResolvers<Response>();
+      const last = Promise.withResolvers<Response>();
+      fetchSession.mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise);
+      await render();
+      const input = draft();
+      input.value = "unsaved";
+      input.focus();
+      const expectStable = () => {
+        expect(draft()).toBe(input);
+        expect(input.closest("[hidden]")).toBeNull();
+        expect(input.closest("[inert]")).toBeTruthy();
+        expect(host.querySelector("header")?.textContent).toContain(scope.name);
+        expect(host.textContent).not.toContain("Checking workspace access");
+      };
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      expectStable();
+      expect(document.activeElement).not.toBe(input);
+      await act(async () => { focus(); });
+      await act(async () => first.resolve(session()));
+      expectStable();
+      await act(async () => last.resolve(session()));
+      expect(draft().closest("[hidden], [inert]")).toBeNull();
+      expect(draft().value).toBe("unsaved");
+    });
+
+    it.each([
+      ["Back", () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))],
+      ["a different selection", () => { document.cookie = `${WORKSPACE_COOKIE}=b; path=/`; focus(); }],
+    ] as const)("immediately hides the old view after %s during a focus check", async (_, interrupt) => {
+      const pending = Promise.withResolvers<Response>();
+      fetchSession.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(session("b"));
+      await render();
+      await act(async () => { focus(); });
+      expect(draft().closest("[hidden]")).toBeNull();
+      await act(async () => { interrupt(); });
+      expect(draft().closest("[hidden][inert]")).toBeTruthy();
+      await act(async () => pending.resolve(session()));
+      expect(draft()).toBeNull();
+      expect(host.textContent).toContain("Your workspace or role changed");
+    });
+
+    it.each(["b", "; max-age=0"])("does not release a stale reply after a silent cookie change to %s", async value => {
+      const pending = Promise.withResolvers<Response>();
+      fetchSession.mockReturnValueOnce(pending.promise);
+      await render();
+      await act(async () => { focus(); });
+      expect(draft().closest("[inert]")).toBeTruthy();
+      document.cookie = `${WORKSPACE_COOKIE}=${value}; path=/`;
+      await act(async () => pending.resolve(session()));
+      expect(draft()).toBeNull();
+      expect(host.textContent).toContain("Your workspace or role changed");
+    });
+
+    it("still says it is checking when a return interrupts a page refresh", async () => {
+      fetchSession.mockReturnValueOnce(Promise.withResolvers<Response>().promise);
+      await render(null, scope, { ...scope, name: "New studio name" });
+      await act(async () => { focus(); });
+      expect(host.textContent).toContain("Checking workspace access");
+    });
+
+    it("hides a failed check immediately even with another read queued", async () => {
+      const first = Promise.withResolvers<Response>();
+      const last = Promise.withResolvers<Response>();
+      fetchSession.mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise);
+      await render();
+      await act(async () => { focus(); focus(); });
+      await act(async () => first.resolve(Response.json({ user: null })));
+      expect(draft().closest("[hidden][inert]")).toBeTruthy();
+      await act(async () => last.resolve(Response.json({ user: null })));
+      expect(draft()).toBeNull();
+    });
+
+    it("withholds the page after an unsuccessful check and during retry", async () => {
+      const retry = Promise.withResolvers<Response>();
+      fetchSession.mockResolvedValueOnce(Response.json({}, { status: 503 })).mockReturnValueOnce(retry.promise);
+      await render();
+      await act(async () => { focus(); });
+      expect(draft().closest("[hidden][inert]")).toBeTruthy();
+      await act(async () => host.querySelector<HTMLButtonElement>("main section button")!.click());
+      expect(draft().closest("[hidden][inert]")).toBeTruthy();
+      await act(async () => retry.resolve(Response.json({ user: null })));
+      expect(draft()).toBeNull();
+      expect(host.textContent).toContain("Sign in again");
+    });
+  });
+
   it("withdraws all-device sign-out while checking a changed account", async () => {
     const pending = Promise.withResolvers<Response>();
     fetchSession.mockReturnValueOnce(pending.promise);
@@ -107,6 +198,8 @@ describe("restoring the dashboard", () => {
     ["visibility", () => document.dispatchEvent(new Event("visibilitychange"))],
     ["history", () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))],
   ] as const)("waits for one trailing read after a later %s event", async (_, restore) => {
+    // An unconfirmed preference keeps the view hidden through both reads.
+    document.cookie = `${WORKSPACE_COOKIE}=; path=/; max-age=0`;
     const first = Promise.withResolvers<Response>();
     const last = Promise.withResolvers<Response>();
     fetchSession.mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise);
@@ -194,6 +287,23 @@ describe("restoring the dashboard", () => {
     expect(host.textContent).toContain("Your workspace or role changed");
   });
 
+  it.each([false, true])("checks selection on the last renamed segment (extra focus %s)", async refocus => {
+    const renamed = { ...scope, name: "New studio name" };
+    fetchSession.mockResolvedValueOnce(session("a", renamed.name));
+    await render();
+    await act(async () => { focus(); });
+    await render(null, renamed, scope);
+    if (refocus) {
+      fetchSession.mockResolvedValueOnce(session("a", renamed.name));
+      await act(async () => { focus(); });
+    }
+    expect(draft().closest("[hidden][inert]")).toBeTruthy();
+    document.cookie = `${WORKSPACE_COOKIE}=b; path=/`;
+    await render(null, renamed);
+    expect(draft()).toBeNull();
+    expect(host.textContent).toContain("Your workspace or role changed");
+  });
+
   it("keeps inline drafts across a rename but resets them on a role change", async () => {
     await render();
     draft().value = "unsaved schedule";
@@ -230,7 +340,8 @@ describe("portaled controls", () => {
     expect(dialog()!.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(false);
     await act(async () => { focus(); });
     expect(dialog()).toBeNull();
-    expect(draft().closest("[hidden][inert]")).toBeTruthy();
+    expect(draft().closest("[inert]")).toBeTruthy();
+    expect(draft().closest("[hidden]")).toBeNull();
     await act(async () => pending.resolve(Response.json({}, { status: 503 })));
     expect(dialog()).toBeNull();
     expect(host.closest("[aria-hidden=true]")).toBeNull();

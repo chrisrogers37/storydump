@@ -98,15 +98,19 @@ export default function ConnectTelegram() {
 
         <StepCard number={3} title="Add your team's Telegram group">
           <p>
-            A workspace admin does this once, after linking. On the same card,
-            under <UiTerm>Telegram groups</UiTerm>:
+            Each group stays with its original workspace, even after removal.
+            If you used a group in another workspace, choose a different group
+            even if you own both. After linking your account, open{" "}
+            <UiTerm>Telegram groups</UiTerm> as a workspace admin.
           </p>
           <ol className="mt-2 list-inside list-decimal space-y-1">
+            <li>Tap <UiTerm>Add a Telegram group</UiTerm>.</li>
             <li>
-              Tap <UiTerm>Add a Telegram group</UiTerm>, then{" "}
-              <UiTerm>Open Telegram to choose a group</UiTerm>
+              If the bot is already in the group, choose <UiTerm>Copy command</UiTerm>.
+              Paste the full command in that group and send it from your linked
+              account. Otherwise, tap <UiTerm>Open Telegram to choose a group</UiTerm>{" "}
+              and pick your team&apos;s group to add the bot.
             </li>
-            <li>Pick your team&apos;s group. Telegram adds the bot to it.</li>
             <li>
               The bot says in the group that it now receives your approval
               cards. Reload the page and the group shows{" "}
@@ -114,9 +118,9 @@ export default function ConnectTelegram() {
             </li>
           </ol>
           <Callout type="tip" className="mt-3">
-            Bot already in the group? Send the start command the card shows in
-            the group instead. A group belongs to one workspace, and a
-            workspace can have more than one group.
+            No confirmation from Storydump? Choose <UiTerm>Get a new link</UiTerm>{" "}
+            before retrying, even if you’re switching to a different group.
+            Each code works once.
           </Callout>
         </StepCard>
 

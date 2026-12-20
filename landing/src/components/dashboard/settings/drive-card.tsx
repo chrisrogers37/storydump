@@ -28,7 +28,7 @@ import {
 } from "@/lib/drive";
 import { onReturnAfterHandoff } from "@/lib/handoff-return";
 import { PROVIDER_SETTINGS } from "@/lib/provider-settings";
-import { isSelectedWorkspace } from "@/lib/workspace-selection";
+import { selectionIsCurrent } from "@/lib/workspace-selection";
 import type { SourceMix } from "@/lib/source-mix";
 import { settingsRefusalCopy, submitCommand } from "@/lib/command-client";
 import { DriveFolderPickerDialog } from "./drive-folder-picker";
@@ -80,7 +80,8 @@ export function DriveCard({
   const [connecting, setConnecting] = useState(false);
   const [checkingReturn, checkReturn] = useTransition();
   const pendingGrant = useRef(false);
-  const scopeHeld = useContext(PortalScope)?.held ?? false;
+  const portal = useContext(PortalScope);
+  const scopeHeld = portal?.held ?? false;
   const view = useRef<symbol | null>(null);
   useLayoutEffect(() => {
     view.current = scopeHeld ? null : Symbol();
@@ -126,31 +127,23 @@ export function DriveCard({
   const isConfirming = (source: SourceRow) =>
     confirmingId === source.id && removalWarning(source) !== null;
 
-  function sameSelection() {
-    try {
-      return isSelectedWorkspace(document.cookie, workspaceId);
-    } catch {
-      return false;
-    }
-  }
-
   function recheckDrive() {
     if (!mounted.current) return;
     pendingGrant.current = false;
     setConnecting(false);
-    if (sameSelection()) checkReturn(() => router.refresh());
+    if (selectionIsCurrent(workspaceId)) checkReturn(() => router.refresh());
   }
 
   /** Preserve the normal same-tab provider handoff, and read saved status once on return. */
   async function connectDrive() {
     const startedIn = view.current;
-    if (!startedIn || !connectControl || grantBusy || pendingGrant.current || grantWrite.blocked || !sameSelection()) return;
+    if (!startedIn || !connectControl || grantBusy || pendingGrant.current || grantWrite.blocked || !selectionIsCurrent(workspaceId)) return;
     onError(null);
     onNotice(null);
     pendingGrant.current = true;
     setConnecting(true);
     const result = await requestDriveConnect(workspaceId);
-    if (startedIn !== view.current || !sameSelection()) {
+    if (startedIn !== view.current || !selectionIsCurrent(workspaceId)) {
       recheckDrive();
       return;
     }
@@ -404,7 +397,7 @@ export function DriveCard({
                       </Button>
                     )}
                   </div>
-                  {canChangeFolders && isConfirming(source) && (
+                  {isAdmin && mixEstablished && (canChangeFolders || portal?.rechecking) && isConfirming(source) && (
                     <div
                       role="group"
                       aria-labelledby={`${confirmId}-${source.id}`}
