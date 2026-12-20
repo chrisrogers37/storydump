@@ -23,6 +23,7 @@ const ViewContext = createContext<{
   status: Status;
   pageMismatch: boolean;
   setPageMismatch: (mismatch: boolean) => void;
+  finishRename: (result: "ready" | "changed") => void;
   retry: () => void;
 } | null>(null);
 
@@ -33,10 +34,6 @@ export function WorkspaceContextBoundary({ scope, children }: {
   const [status, setStatus] = useState<Status>("ready");
   const [pageMismatch, setPageMismatch] = useState(false);
   const check = useRef<() => void>(() => {});
-
-  // Keep both the drawer and page held until the shell receives this name.
-  // A later independent rename must not be compared with an old target.
-  if (typeof status === "object" && status.renamedTo === scope.name) setStatus("ready");
 
   // A server refresh can replace the props object during a check. Compare
   // against the latest display facts without cancelling the in-flight read.
@@ -55,6 +52,12 @@ export function WorkspaceContextBoundary({ scope, children }: {
       // A switch or history restore must hide stale content immediately,
       // even when an earlier focus check is still in flight.
       const keepLayout = mode !== "blocking" && selectionIsCurrent(expected.workspaceId);
+      // The inert page loses focus anyway. Blur first so the browser doesn't
+      // scroll an offscreen editor back into view as the window regains focus.
+      const active = document.activeElement;
+      if (mode === "focus" && keepLayout && active instanceof HTMLElement && active.closest("main")) {
+        active.blur();
+      }
       setStatus(previous => keepLayout && showsLayout(previous)
         ? "rechecking" : "checking");
       if (controller) {
@@ -108,7 +111,7 @@ export function WorkspaceContextBoundary({ scope, children }: {
   }, []);
 
   return (
-    <ViewContext.Provider value={{ scope, status, pageMismatch, setPageMismatch, retry: () => check.current() }}>
+    <ViewContext.Provider value={{ scope, status, pageMismatch, setPageMismatch, finishRename: setStatus, retry: () => check.current() }}>
       <PortalScope.Provider value={{
         held: status !== "ready" || pageMismatch,
         rechecking: status === "rechecking" && !pageMismatch,
@@ -144,6 +147,15 @@ export function WorkspacePageScope({ scope, children }: {
   const canRefresh = (view?.status === "ready" || renamed) && mismatch && samePlace;
   const checking = view?.status === "checking" || view?.status === "rechecking";
   const setPageMismatch = view?.setPageMismatch;
+  // The page and shell may refresh separately. Recheck the browser's selection
+  // when both have the verified name, before releasing the inert page.
+  useLayoutEffect(() => {
+    if (typeof view?.status === "object" && view.status.renamedTo === scope.name &&
+        sameWorkspaceContext(view.scope, scope)) {
+      view.finishRename(selectionIsCurrent(scope.workspaceId) ? "ready" : "changed");
+    }
+  }, [scope, view]);
+
   useLayoutEffect(() => {
     if (!setPageMismatch || !mismatch) return;
     setPageMismatch(true);

@@ -94,6 +94,7 @@ describe("restoring the dashboard", () => {
       await render();
       const input = draft();
       input.value = "unsaved";
+      input.focus();
       const expectStable = () => {
         expect(draft()).toBe(input);
         expect(input.closest("[hidden]")).toBeNull();
@@ -103,6 +104,7 @@ describe("restoring the dashboard", () => {
       };
       await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
       expectStable();
+      expect(document.activeElement).not.toBe(input);
       await act(async () => { focus(); });
       await act(async () => first.resolve(session()));
       expectStable();
@@ -281,6 +283,19 @@ describe("restoring the dashboard", () => {
     expect(host.querySelector("header")?.textContent).toContain(renamed.name);
     expect(router.refresh).toHaveBeenCalledTimes(1);
     await act(async () => { focus(); });
+    expect(draft()).toBeNull();
+    expect(host.textContent).toContain("Your workspace or role changed");
+  });
+
+  it("requires a current selection when the last renamed segment arrives", async () => {
+    const renamed = { ...scope, name: "New studio name" };
+    fetchSession.mockResolvedValueOnce(session("a", renamed.name));
+    await render();
+    await act(async () => { focus(); });
+    await render(null, renamed, scope);
+    expect(draft().closest("[hidden][inert]")).toBeTruthy();
+    document.cookie = `${WORKSPACE_COOKIE}=b; path=/`;
+    await render(null, renamed);
     expect(draft()).toBeNull();
     expect(host.textContent).toContain("Your workspace or role changed");
   });

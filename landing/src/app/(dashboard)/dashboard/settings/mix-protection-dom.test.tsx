@@ -566,6 +566,28 @@ describe("mounted protocol 2", () => {
     expect(writes()).toHaveLength(1);
   });
 
+  it.each([true, false])("keeps preview rows through refocus and requires verified access (success %s)", async ok => {
+    request.mockResolvedValueOnce(Response.json(v2(8, "0", "1")));
+    await draw(v2());
+    await click(container.querySelector<HTMLElement>('[role="switch"][aria-label="Event photos (Google Drive)"]')!);
+    const confirm = button("Confirm");
+    const pending = Promise.withResolvers<Response>();
+    sessionOverride = () => pending.promise;
+    await act(async () => watcher.current?.("focus"));
+    expect(button("Confirm")).toBe(confirm);
+    expect(confirm.closest("[inert]")).toBeTruthy();
+    await act(async () => pending.resolve(ok ? currentSessionReply() : Response.json({}, { status: 503 })));
+    if (ok) {
+      expect(button("Confirm")).toBe(confirm);
+      expect(confirm.closest("[inert]")).toBeNull();
+    } else {
+      sessionOverride = null;
+      await act(async () => watcher.current?.("focus"));
+      expect(button("Preview again")).toBeDefined();
+    }
+    expect(writes()).toHaveLength(0);
+  });
+
   it("invalidates a confirmed preview after an intervening workspace hold, even with the same page read", async () => {
     const access = Promise.withResolvers<Response>();
     request.mockResolvedValueOnce(Response.json(v2(8, "0", "1")));

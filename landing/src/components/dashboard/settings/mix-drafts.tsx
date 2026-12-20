@@ -69,7 +69,7 @@ function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<Read
   const [activeOperation, setActiveOperation] = useState<MixOperation | null>(null);
   const busy = activeOperation !== null;
   const [observed, setObserved] = useState({
-    readId, protocol, lastProtocol: protocol, editable, held, revision: source?.revision ?? 0,
+    readId, protocol, lastProtocol: protocol, editable, held, readAvailable, revision: source?.revision ?? 0,
   });
   const operation = useRef<MixOperation | null>(null);
   const current = useRef<{ readId: string; usable: boolean } | null>(null);
@@ -85,10 +85,10 @@ function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<Read
     awaitingReload(flow, source));
   // Record each committed server snapshot or workspace hold once. Render
   // reconciliation keeps an outdated draft out of the interactive frame.
-  if (observed.readId !== readId || observed.held !== held ||
+  if (observed.readId !== readId || observed.held !== held || observed.readAvailable !== readAvailable ||
       observed.editable !== editable || observed.protocol !== protocol) {
     setObserved({
-      readId, protocol, editable, held,
+      readId, protocol, editable, held, readAvailable,
       lastProtocol: usable ? protocol : observed.lastProtocol,
       revision: usable ? Math.max(observed.revision, source?.revision ?? 0) : observed.revision,
     });
@@ -96,7 +96,9 @@ function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<Read
       setWeights(EMPTY_LEGACY);
       dispatch({ type: "discard" });
     } else if (!usable) {
-      dispatch({ type: "read_unavailable" });
+      // A same-selection check can keep an idle preview. A failed check,
+      // a switch or an interrupted operation must still invalidate it.
+      if (!readAvailable || busy) dispatch({ type: "read_unavailable" });
     } else {
       const formatChanged = observed.lastProtocol !== null && observed.lastProtocol !== protocol;
       if (formatChanged) {
