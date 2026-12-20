@@ -1,25 +1,24 @@
+// @vitest-environment jsdom
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 import PrivacyPolicy from "./page"
 
 describe("Privacy disclosures", () => {
   const html = renderToStaticMarkup(<PrivacyPolicy />)
-  const text = html.replace(/<[^>]*>/g, "").replace(/\s+/g, " ")
+  const page = new DOMParser().parseFromString(html, "text/html")
+  const text = page.body.textContent.replace(/\s+/g, " ")
 
   it("identifies the email processor and makes the deletion contact actionable", () => {
-    expect(html).toContain('href="https://resend.com/legal/privacy-policy"')
+    expect(page.querySelector('a[href="https://resend.com/legal/privacy-policy"]')).not.toBeNull()
     expect(text).toContain("verification codes")
     expect(text).toContain("If setup reminders are enabled")
     expect(text).toContain("Google display name, if available")
-    const deletion = html.split('id="instagram-deletion"')[1]?.split("</p>")[0]
-    expect(deletion).toContain('href="mailto:')
+    expect(page.querySelector('#instagram-deletion a[href^="mailto:"]')).not.toBeNull()
   })
 
   it("explains the default, metadata and media use at the connection link", () => {
-    expect(html).toContain('id="instagram-history"')
+    expect(page.querySelector('#instagram-history a[href="#instagram-deletion"]')).not.toBeNull()
     expect(text).toContain("on by default when offered")
-    expect(html).toContain('href="#instagram-deletion"')
-    expect(html).toContain('id="instagram-deletion"')
     expect(text).toContain("like and comment counts")
     expect(text).toContain("without saving the caption")
     expect(text).toContain("preview or select")
