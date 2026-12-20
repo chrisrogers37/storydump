@@ -82,6 +82,7 @@ beforeEach(() => {
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Storage denied"); });
   vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("Storage denied"); });
   session = A;
+  document.cookie = `${WORKSPACE_COOKIE}=${A.workspaceId}; path=/`;
   unreadSession = false;
   sessionOverride = null;
   request.mockResolvedValue(Response.json({}, { status: 503 }));
@@ -211,7 +212,6 @@ const writes = () => request.mock.calls.filter(([, init]) => init?.method === "P
 
 describe("provider receipt recovery with mounted drafts", () => {
   function openReceipt() {
-    document.cookie = `${WORKSPACE_COOKIE}=${A.workspaceId}; path=/`;
     window.history.replaceState(null, "", FINAL_SETTINGS);
     // Simulate only the router's history commit. The next draw reads the
     // resulting URL and invokes the real Settings server component again.
