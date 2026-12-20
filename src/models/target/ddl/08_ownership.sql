@@ -123,4 +123,6 @@ ALTER FUNCTION fn_enrollment_change(uuid, text, uuid, integer, text, text, text,
   OWNER TO svc_membership;
 ALTER FUNCTION fn_signup_admit(text, boolean, integer) OWNER TO svc_membership;
 
+ALTER FUNCTION trg_meta_generation_guard() OWNER TO svc_maintenance;
+
 REVOKE CREATE ON SCHEMA public FROM svc_claim, svc_clock, svc_maintenance, svc_membership;

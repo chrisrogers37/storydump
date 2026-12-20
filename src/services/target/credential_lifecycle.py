@@ -377,7 +377,11 @@ async def reauth_prompt(deps, session, job) -> str:
             " reconnect it from the dashboard."
         )
         await outbox.fanout_notification(
-            s, workspace_id=str(row["workspace_id"]), bindings=bindings, text=body
+            s,
+            workspace_id=str(row["workspace_id"]),
+            bindings=bindings,
+            text=body,
+            ig_account_id=account_id,
         )
         await s.commit()
     return "prompted"

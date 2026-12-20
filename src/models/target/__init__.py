@@ -53,6 +53,7 @@ from src.models.target.identity_and_tenancy import (
 )
 
 from src.models.target.meta_receipts import (
+    MetaDeletionDecision,
     MetaDeletionReceipt,
     MetaDeletionReceiptCapability,
     MetaDeletionReceiptGeneration,
@@ -81,6 +82,7 @@ __all__ = [
     "InstagramArtifact",
     "InstagramIntentProvenance",
     "InstagramOperationProvenance",
+    "MetaDeletionDecision",
     "MetaDeletionReceipt",
     "MetaDeletionReceiptCapability",
     "MetaDeletionReceiptGeneration",

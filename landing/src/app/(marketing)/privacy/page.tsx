@@ -4,7 +4,7 @@ import { pageMetadata } from "@/lib/seo"
 import Link from "next/link"
 import { siteConfig } from "@/config/site"
 
-const LAST_UPDATED = "October 19, 2026"
+const LAST_UPDATED = "December 20, 2026"
 
 const linkClass = "underline underline-offset-4 hover:text-foreground"
 const email = siteConfig.contact.email
@@ -37,7 +37,7 @@ function Label({ children }: { children: ReactNode }) {
 
 function Code({ children }: { children: ReactNode }) {
   return (
-    <code className="whitespace-nowrap rounded bg-muted px-1 py-0.5 text-[0.85em]">
+    <code className="break-all rounded bg-muted px-1 py-0.5 text-[0.85em]">
       {children}
     </code>
   )
@@ -63,13 +63,17 @@ export default function PrivacyPolicy() {
         <ul className="mt-3 list-disc space-y-2 pl-6">
           <li>We never sell your data, and none of it is used for advertising.</li>
           <li>
-            Our Google Drive access is read-only. We keep references to your
-            files, not the files; the only lasting copies are the approval
-            cards in the Telegram chats you link.
+            Our Google Drive access is read-only. We keep file references.
+            Approval cards can stay in linked Telegram chats.
           </li>
           <li>
-            The copy of a Story we make for posting is deleted as soon as the
-            Story is done, and a cleanup removes any copy older than 48 hours.
+            When we offer to use past Instagram posts for Stories, you can
+            turn this off before connecting.{" "}
+            <a className={linkClass} href="#instagram-history">What we read and keep</a>
+          </li>
+          <li>
+            We use temporary copies for posting. Section 9 explains how we
+            clean them up and what can delay deletion.
           </li>
           <li>
             We encrypt your Google and Instagram access tokens before storing
@@ -112,7 +116,8 @@ export default function PrivacyPolicy() {
             </ExternalLink>
             ,{" "}
             <ExternalLink href="https://policies.google.com/privacy">Google</ExternalLink>,{" "}
-            <ExternalLink href="https://cloudinary.com/privacy">Cloudinary</ExternalLink>{" "}
+            <ExternalLink href="https://cloudinary.com/privacy">Cloudinary</ExternalLink>,{" "}
+            <ExternalLink href="https://resend.com/legal/privacy-policy">Resend</ExternalLink>{" "}
             and{" "}
             <ExternalLink href="https://posthog.com/privacy">PostHog</ExternalLink>.
           </p>
@@ -211,10 +216,8 @@ export default function PrivacyPolicy() {
                 <li>
                   We download a file when we send its approval card and when we
                   post it. To post a Story, we upload a copy to our media
-                  processor, Cloudinary, which frames it for Instagram. We
-                  delete that copy as soon as the Story posts, fails or is
-                  cancelled, and a cleanup that runs every 6 hours deletes any
-                  copy older than 48 hours.
+                  processor, Cloudinary, which frames it for Instagram.
+                  Section 9 describes cleanup.
                 </li>
                 <li>
                   If you link the Storydump Telegram bot, each approval card it
@@ -223,14 +226,40 @@ export default function PrivacyPolicy() {
                 </li>
               </ul>
             </li>
-            <li>
-              <Label>Instagram data</Label> — for the Instagram professional
-              account you connect, with the{" "}
-              <Code>instagram_business_basic</Code> and{" "}
-              <Code>instagram_business_content_publish</Code> permissions: an
-              encrypted long-lived access token, the account ID and username,
-              and posting history (Instagram media IDs and links, times,
-              results and any error).
+            <li id="instagram-history" className="scroll-mt-24">
+              <Label>Instagram data</Label> — we use{" "}
+              <Code>instagram_business_basic</Code> to identify the professional
+              account you connect. We store its username, account and app-specific
+              IDs, and an encrypted access token. With{" "}
+              <Code>instagram_business_content_publish</Code> we can publish
+              Stories under your workspace&apos;s settings. We keep a record of
+              those attempts, including media IDs, links, times, results and errors.
+              <ul className="mt-2 list-disc space-y-2 pl-5">
+                <li>
+                  <Label>Past posts</Label> — “Use my past posts as a content
+                  source” is on by default when offered for a new account.
+                  If you turn it off or don&apos;t see the choice, we skip the
+                  import for that new account. You can change it later in
+                  Settings under Posting mix. Renewing an existing connection
+                  keeps your saved choice. After erasure you start with a new choice.
+                </li>
+                <li>
+                  When it&apos;s on, we use basic access to find posts from
+                  your own feed to reuse as Stories, even if automatic publishing
+                  is off. We store post and slide IDs, dates, links, media types,
+                  availability and available like and comment counts. We can
+                  check captions for credits and keep the result without saving the caption.
+                </li>
+                <li>
+                  We fetch media only when you or your workspace preview or select
+                  a post. That can include a video thumbnail, a photo or video
+                  for an approval card in your linked Telegram chats, or a
+                  temporary copy for Cloudinary to prepare for Instagram.
+                  <a href="#instagram-deletion" className={`mt-2 block w-fit ${linkClass}`}>
+                    How to delete Instagram data
+                  </a>
+                </li>
+              </ul>
             </li>
             <li>
               <Label>Operational data</Label> — queues, schedules, posting
@@ -290,7 +319,18 @@ export default function PrivacyPolicy() {
             How Storydump uses Google user data:
           </p>
           <ul className="mt-2 list-disc space-y-1 pl-6">
-            <li>Your Google account ID, email address and name, only to identify your account.</li>
+            <li>
+              Your Google account ID, email address and name to identify your
+              account. When we need to verify your email address, we use
+              Resend to send a one-time code to that address. If setup
+              reminders are enabled and you haven&apos;t finished setup, we
+              may also use Resend to send one reminder to your verified address.
+            </li>
+            <li>
+              When you invite someone by email, we include your Google
+              display name, if available, in the invitation we send through
+              Resend so the recipient knows who invited them.
+            </li>
             <li>
               Listing the folder names in your My Drive and Shared with me so you
               can pick a folder, then the photos and videos in that folder and
@@ -379,9 +419,8 @@ export default function PrivacyPolicy() {
           <ul className="mt-3 list-disc space-y-2 pl-6">
             <li>
               <Label>Contract</Label> — delivering the service you signed up
-              for, including connecting Google Drive and Instagram, which
-              Storydump cannot work without. Disconnecting them stops that
-              processing.
+              for, including the Instagram and Google Drive features you
+              choose to use.
             </li>
             <li>
               <Label>Consent</Label> — joining the waitlist. You can withdraw
@@ -455,7 +494,8 @@ export default function PrivacyPolicy() {
                 <tr className="border-b">
                   <td className="py-2 pr-4">Meta (Instagram)</td>
                   <td className="py-2 pr-4">
-                    Connecting your Instagram account and posting your Stories
+                    Connecting your Instagram account, reading your own feed
+                    when past posts are on, and publishing your Stories
                   </td>
                   <td className="py-2">Global</td>
                 </tr>
@@ -473,6 +513,15 @@ export default function PrivacyPolicy() {
                     for Instagram
                   </td>
                   <td className="py-2">Global</td>
+                </tr>
+                <tr className="border-b">
+                  <td className="py-2 pr-4">Resend</td>
+                  <td className="py-2 pr-4">
+                    Sending invitations, signup links, verification codes and
+                    optional setup reminders. Resend receives the recipient address,
+                    subject and message.
+                  </td>
+                  <td className="py-2">US</td>
                 </tr>
                 <tr>
                   <td className="py-2 pr-4">PostHog</td>
@@ -622,22 +671,24 @@ export default function PrivacyPolicy() {
               days.
             </li>
             <li>
-              <Label>Copies for posting</Label> — deleted when the Story posts,
-              fails or is cancelled; any left over are deleted once they are 48
-              hours old, by a cleanup that runs every 6 hours.
+              <Label>Copies for posting</Label> — we request removal from
+              Cloudinary when a Story finishes. A separate cleanup looks for
+              copies older than 48 hours. If we can&apos;t confirm removal,
+              retries or manual review can take longer.
             </li>
             <li>
               <Label>Workspace data, queue, media references and posting history</Label>{" "}
-              — kept while the workspace exists. Removing a folder or
-              disconnecting Google Drive pauses them. When an owner deletes a
-              workspace, it and everything in it is permanently deleted 30 days
-              later; the log of actions taken in it is kept.
+              — generally kept for the life of the workspace. Turning off past posts
+              stops new reads from that source. Previously indexed details can
+              remain until a deletion request covers them or workspace cleanup
+              finishes. Section 14 explains what remains after deletion.
             </li>
             <li>
               <Label>Access tokens</Label> — when you disconnect Google Drive or
               remove an Instagram account, that workspace stops using its token
-              at once. We keep the token encrypted until a reconnect replaces
-              it or the workspace is deleted. To cut off access at Instagram,
+              at once. We keep it encrypted until a reconnect replaces it,
+              the workspace is deleted or a verified Instagram deletion request
+              removes the matching grant. To cut off access at Instagram,
               remove Storydump under Apps and websites in your Instagram
               settings.
             </li>
@@ -721,9 +772,10 @@ export default function PrivacyPolicy() {
           </h2>
           <p className="mt-3">
             Our database, our servers and our analytics provider, PostHog, are
-            in the US, and Telegram, Meta, Google and Cloudinary process data
-            worldwide. Where a provider offers the EU&apos;s Standard Contractual Clauses in its
-            data processing terms, those terms cover the transfer. Telegram
+            in the US. Resend stores email data in the US. Telegram, Meta,
+            Google and Cloudinary process data worldwide. Where a provider
+            offers the EU&apos;s Standard Contractual Clauses in its data
+            processing terms, those terms cover the transfer. Telegram
             offers no such terms, so messages sent through our bot are covered
             by Telegram&apos;s own privacy policy.
           </p>
@@ -791,12 +843,48 @@ export default function PrivacyPolicy() {
             To delete your Storydump account and the data tied to it, email{" "}
             <EmailLink /> from the email address on your account. We do this by
             hand and complete it within 30 days of your request, including
-            removing your details from the workspace action log; deleted data
-            then drops out of our
-            database backups as they roll forward. In the
-            dashboard, a workspace owner can delete a workspace under Settings ›
-            Workspace, and it is permanently deleted 30 days later. You can
-            unlink Telegram under Settings › Connections at any time.
+            removing your details from the workspace action log. Deleted data
+            drops out of backups as they roll forward.
+          </p>
+          <p id="instagram-deletion" className="mt-3 scroll-mt-24">
+            <Label>Instagram data</Label> — email <EmailLink /> to request
+            deletion of your Instagram data. If Meta sends us a deletion
+            request, follow the status link Meta provides. If the status
+            only says “received”, email us so we can follow up. Keep your
+            status link private. A request stays in progress while we verify
+            which connection it covers, remove matching imports and temporary
+            copies, or review retained data. We may need your help to distinguish
+            a newer connection. “Completed” also covers requests with no matches.
+          </p>
+          <p className="mt-3">
+            When the request covers your current connection, we remove the
+            stored Instagram token and profile details for that connection.
+            Removing an enabled source gives the remaining enabled sources
+            equal shares. To use the account again, make a fresh connection
+            and check your past-posts choice. Previously removed posts may
+            stay excluded to prevent repeats. A newer connection can
+            stay active and import posts again. To withdraw access at Instagram,
+            remove Storydump under Apps and websites. This may affect other
+            workspaces using the same account.
+          </p>
+          <p className="mt-3">
+            We keep coded records of requests and decisions so we can answer
+            status checks and recognize retries. Internal account and item IDs,
+            publishing history and activity logs help us document actions and
+            prevent repeat posts. These records have no automatic expiry.
+            Older notifications may contain a previous username. If we can’t
+            verify which account a notice belongs to, it needs separate review.
+            Deleting Instagram data leaves your Storydump account and workspace
+            in place. It cannot take back copies already delivered to a browser
+            or Telegram chat, or remove Stories from Instagram.
+          </p>
+          <p className="mt-3">
+            <Label>Workspace deletion</Label> — owners can start deletion in
+            Settings › Workspace. The workspace has a 30-day grace period for
+            restoration. Final removal can take longer if a Story or a temporary
+            upload still needs attention. We retain the action log and deletion
+            receipts to document what happened. You can unlink Telegram in
+            Settings › Connections at any time.
           </p>
         </section>
 

@@ -27,9 +27,9 @@ from tests.unreadable_urls import (
 def healthy_snapshot():
     catalog = {dimension: {} for dimension in parity.DIMENSIONS}
     catalog["relations"] = {
-        f"public.table_{n}": {"kind": "r", "rls_enabled": True} for n in range(46)
+        f"public.table_{n}": {"kind": "r", "rls_enabled": True} for n in range(47)
     }
-    for dimension, count in (("functions", 91), ("policies", 117), ("triggers", 53)):
+    for dimension, count in (("functions", 96), ("policies", 117), ("triggers", 54)):
         catalog[dimension] = {f"public.object_{n}": {} for n in range(count)}
     return {"format_version": parity.FORMAT_VERSION, "catalog": catalog, "reported": {}}
 

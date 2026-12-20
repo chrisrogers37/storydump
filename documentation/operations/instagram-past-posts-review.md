@@ -132,7 +132,9 @@ Any real check requires separate explicit owner approval.
    `not found`, and the removal of the derived frame.
 8. **Privacy review of what a deletion keeps.** The retention allowlist is in
    [`meta-callback-endpoints.md`](meta-callback-endpoints.md#what-a-completed-deletion-leaves).
-   Require a reviewed resolution process for held scopes before external reuse.
+   The [owner procedure](meta-deletion-review.md) covers held grants,
+   verified no-match decisions and retained data. An unresolved upload still
+   requires cleanup. Verify the evidence and the operator process before external reuse.
 
 Keep observations private and free of account and post identifiers.
 
@@ -280,10 +282,14 @@ observations and stop conditions. Recheck eligibility at start, exchange
 and commit. An app role proves only its path. Each grant proves only its case.
 Keep wider access closed if any required check is missing or deletion is held.
 
-- [ ] **Granted.** Verify that the `permissions` field confirms each requested
-  scope. Storydump's exchange discards that result. Connection alone
-  proves neither scope. Withhold access on missing, partial, declined,
-  mismatched or unobservable evidence. Explain how to recover safely.
+- [ ] **Granted.** Verify both requested scopes on a fresh grant with the
+  deployed client. The exchange checks the comma-separated `permissions`
+  field on the same row as the short-lived credential and discards the list.
+  Missing, partial or malformed evidence stops the connection before the
+  long-lived exchange. Check the saved account separately. An earlier
+  connection cannot prove a new grant or current provider access. Follow
+  the [unsaved grant procedure](instagram-app-review.md#establish-the-scope)
+  before deciding how to recover.
 - [ ] **Operational.** Verify the use with that grant, including controls and
   deletion. A readable record can lack usable media. For discovery alone,
   limit wording to “Find eligible older posts and review on the web.”
@@ -361,7 +367,7 @@ API and the worker. Set it on both services: it is what arms the past-posts sour
 **With no keys.**
 
 - The API's data-deletion route answers with the plain receipt: no error and no 503.
-  The receipt is the 16-hex code derived from the app secret, logged and not stored,
+  The API returns a 16-hex code without logging or storing it,
   and its status page says only that the request was received.
 - The worker parks `meta_deletion_cleanup`, which needs the ring.
 - The past-posts source does not arm.

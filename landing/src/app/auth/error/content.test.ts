@@ -113,9 +113,23 @@ describe("the Instagram connect leg has its own table", () => {
       "destination_gone",
       "workspace_closing",
       "history_setup_failed",
+      "permissions_unconfirmed",
     ]) {
       expect(resolveContent("instagram", reason)).not.toBe(INSTAGRAM.generic);
     }
+  });
+
+  it("distinguishes an unsaved connection from access Instagram may have granted", () => {
+    const reason = "permissions_unconfirmed";
+    const content = resolveContent("instagram", reason);
+    expect(content.body).toMatch(/didn’t save|did not save/i);
+    expect(content.body).toMatch(/Instagram may have granted access/i);
+    expect(content.body).toContain("Settings › Connections");
+    expect(content.body).toMatch(/account access and content publishing/i);
+    expect(content.primary).toBe("Check Instagram status");
+    expect(content.secondary).toMatch(/contact/i);
+    expect(resolveContent("drive", reason)).toBe(DRIVE.generic);
+    expect(resolveContent("signin", reason)).toBe(SIGNIN.generic);
   });
 
   it("says a failed past-posts setup left nothing connected, and to try again (#1644)", () => {
@@ -125,8 +139,8 @@ describe("the Instagram connect leg has its own table", () => {
     expect(content).toBe(INSTAGRAM.history_setup_failed);
     const prose = `${content.heading} ${content.body}`;
     expect(prose).toMatch(/past posts/i);
-    expect(prose).toMatch(/not connected/i);
-    expect(prose).toMatch(/nothing was changed/i);
+    expect(prose).toContain("Instagram granted access");
+    expect(prose).toContain("Storydump didn’t save this connection");
     expect(content.primary).toBe("Check Instagram status");
     // The reason is the Instagram leg's alone: the other legs fall back.
     expect(resolveContent("drive", "history_setup_failed")).toBe(DRIVE.generic);

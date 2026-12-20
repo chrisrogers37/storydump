@@ -33,11 +33,11 @@ from src.config.db_url import DATABASE_URL_NAME
 FORMAT_VERSION = 2
 MEMBERSHIP_OPTIONS = ("admin_option", "inherit_option", "set_option")
 FLOORS = {
-    "tables": 46,
-    "functions": 91,
+    "tables": 47,
+    "functions": 96,
     "policies": 117,
-    "triggers": 53,
-    "rls_tables": 46,
+    "triggers": 54,
+    "rls_tables": 47,
 }
 DIMENSIONS = (
     "schemas",

@@ -455,7 +455,7 @@ def test_cleanup_completes_resolved_transit_review_after_workspace_purge(db):
     facts = receipts.receipt(db, request["id"])
     assert (facts["state"], facts["reason"]) == ("completed", None)
     assert facts["completed"] is not None
-    assert receipts.status(db, request["capability"]) == [("completed",)]
+    assert receipts.status(db, request["capability"]) == [("in_progress",)]
     assert cleanup(db, 0) == 0, "the completed receipt stays completed"
 
 
@@ -492,7 +492,7 @@ def test_cleanup_waits_for_every_scope_of_a_transit_review_receipt(db):
     assert receipts.status(db, request["capability"]) == [("in_progress",)]
     receipts.set_lifecycle(db, second, "deleted")
     assert receipts.progress(db, request["id"], second, "completed") == "completed"
-    assert receipts.status(db, request["capability"]) == [("completed",)]
+    assert receipts.status(db, request["capability"]) == [("in_progress",)]
 
 
 def test_cleanup_keeps_unverified_review_reasons_after_purge(db):

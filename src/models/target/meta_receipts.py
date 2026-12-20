@@ -21,7 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from src.models.target.base import TargetBase
-from src.models.target.columns import NOW, TZ, pk
+from src.models.target.columns import GEN_UUID, NOW, TZ, pk
 
 
 class MetaIdentityMapping(TargetBase):
@@ -144,7 +144,16 @@ class MetaDeletionReceiptScope(TargetBase):
     next_attempt_at = Column(TZ, nullable=False, server_default=NOW)
     updated_at = Column(TZ, nullable=False, server_default=NOW)
 
+    scope_id = Column(UUID(as_uuid=True), nullable=False, server_default=GEN_UUID)
+
     __table_args__ = (
+        UniqueConstraint("scope_id", name="uq_meta_scope_id"),
+        Index(
+            "ix_meta_scope_authorization",
+            "workspace_id",
+            "credential_id",
+            "authorization_id",
+        ),
         CheckConstraint(
             "disposition IN ('in_scope','held')", name="ck_meta_scope_disposition"
         ),
@@ -209,4 +218,35 @@ class MetaDeletionReceiptCapability(TargetBase):
             "capability_hash ~ '^[0-9a-f]{64}$'", name="ck_meta_capability_hash"
         ),
         Index("ix_meta_capability_receipt", "receipt_id"),
+    )
+
+
+class MetaDeletionDecision(TargetBase):
+    """Owner-only decisions survive removal of the corresponding scope."""
+
+    __tablename__ = "meta_deletion_decisions"
+
+    receipt_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("meta_deletion_receipts.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    # Scope UUID, or the receipt UUID itself for a decision with no mapping.
+    target_id = Column(UUID(as_uuid=True), primary_key=True)
+    stage = Column(Text, primary_key=True)
+    decision = Column(Text, nullable=False)
+    case_id = Column(UUID(as_uuid=True), nullable=False)
+    fulfilled_by = Column(UUID(as_uuid=True), nullable=True)
+    actor = Column(Text, nullable=False, server_default=text("session_user"))
+    decided_at = Column(TZ, nullable=False, server_default=NOW)
+
+    __table_args__ = (
+        CheckConstraint(
+            "(stage = 'order' AND decision IN ('include','exclude_newer'))"
+            " OR (stage = 'purge' AND decision = 'purged')"
+            " OR (stage = 'identity' AND decision IN ('no_match','fulfilled'))"
+            " OR (stage = 'retention' AND decision IN ('erased_current','erased_past'))",
+            name="ck_meta_decision",
+        ),
+        Index("ix_meta_decision_receipt", "receipt_id"),
     )

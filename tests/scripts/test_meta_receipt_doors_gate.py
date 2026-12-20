@@ -437,7 +437,7 @@ def test_each_mapping_is_classified_by_its_authorization_against_issued_at(
         assert (r["state"], facts["reason"]) == ("pending", None)
 
 
-def test_without_order_evidence_only_the_accounts_first_episode_is_in_scope(db):
+def test_without_order_evidence_even_a_sole_mapping_is_held(db):
     w = world(db)
     who = subject()
     map_identity(db, w, who)
@@ -446,9 +446,7 @@ def test_without_order_evidence_only_the_accounts_first_episode_is_in_scope(db):
         db, who, [fingerprint()], issued=datetime.now(timezone.utc) + timedelta(days=1)
     )
     assert receipt(db, first["id"])["issued"] is None
-    assert scopes(db, first["id"]) == [
-        (w["ws"], w["authorization"], "in_scope", "pending")
-    ]
+    assert scopes(db, first["id"]) == [(w["ws"], w["authorization"], "held", "held")]
     second = receive(db, who, [fingerprint()], issued=None)
     assert scopes(db, second["id"]) == [(w["ws"], w["authorization"], "held", "held")]
     assert (second["state"], receipt(db, second["id"])["reason"]) == (
@@ -461,8 +459,7 @@ def test_without_order_evidence_a_reauthorized_account_holds_every_grant(db):
     """Nothing says which of two grants an undated request reached, and a
     boundary never expands to a newer grant for want of evidence: both are held,
     the receipt needs review, no generation is frozen into an in-scope scope and
-    nothing is fenced. The same request on an account with one grant is the
-    positive control: it is in scope."""
+    nothing is fenced yet. A sole remaining mapping is held too."""
     w = world(db)
     who = subject()
     map_identity(db, w, who, current=False)
@@ -500,10 +497,13 @@ def test_without_order_evidence_a_reauthorized_account_holds_every_grant(db):
     map_identity(db, single, only)
     c = receive(db, only, [fingerprint()], issued=None)
     assert scopes(db, c["id"]) == [
-        (single["ws"], single["authorization"], "in_scope", "pending")
+        (single["ws"], single["authorization"], "held", "held")
     ]
     assert frozen(db, c["id"]) == {single["generation"]}
-    assert (c["state"], receipt(db, c["id"])["reason"]) == ("pending", None)
+    assert (c["state"], receipt(db, c["id"])["reason"]) == (
+        "needs_review",
+        "ordering_ambiguous",
+    )
 
 
 def test_a_frozen_scope_never_takes_a_newer_grant_or_a_deleted_generation(db):
@@ -707,7 +707,7 @@ def test_progress_moves_a_scope_and_completes_the_receipt_from_the_database(db):
     assert progress(db, r["id"], second, "completed") == "completed"
     facts = receipt(db, r["id"])
     assert facts["state"] == "completed" and facts["completed"] is not None
-    assert status(db, r["capability"]) == [("completed",)]
+    assert status(db, r["capability"]) == [("in_progress",)]
 
 
 def test_progress_refuses_every_move_it_does_not_name(db):
@@ -785,7 +785,7 @@ def test_completion_is_structural_generations_deleted_and_uploads_resolved(db):
     assert scopes(db, r["id"]) == [
         (w["ws"], w["authorization"], "in_scope", "completed")
     ]
-    assert status(db, r["capability"]) == [("completed",)]
+    assert status(db, r["capability"]) == [("in_progress",)]
 
 
 def test_a_scope_that_froze_nothing_completes(db):
@@ -816,7 +816,7 @@ def test_an_unresolved_transit_puts_the_receipt_in_review_until_its_evidence_com
     facts = receipt(db, r["id"])
     assert (facts["state"], facts["reason"]) == ("completed", None)
     assert facts["completed"] is not None
-    assert status(db, r["capability"]) == [("completed",)]
+    assert status(db, r["capability"]) == [("in_progress",)]
 
 
 def test_a_receipt_in_review_for_ordering_never_completes_from_a_report(db):

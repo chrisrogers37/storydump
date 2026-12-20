@@ -22,7 +22,7 @@ What is asserted is what the tables hold, read as the migration actor:
 * no raw payload, secret, capability or (outside the mapping itself) subject is
   stored anywhere, or logged.
 
-Without `PAST_POSTS_HMAC_KEYS` the route answers with the logged 16-hex receipt
+Without `PAST_POSTS_HMAC_KEYS` the route answers with the non-durable 16-hex receipt
 and stores nothing.
 """
 
@@ -35,6 +35,7 @@ import hmac
 import json
 import logging
 import time
+import uuid
 from types import SimpleNamespace
 
 import httpx
@@ -124,6 +125,26 @@ async def request_deletion(scene, secret, user_id, **kw):
 
 async def status_of(scene, code):
     return await scene.client.get(STATUS, params={"code": code})
+
+
+def include_held(world, rid):
+    """Supply independent ordering evidence for an undated synthetic request."""
+    for row in rows(
+        world,
+        "SELECT scope_id FROM meta_deletion_receipt_scopes"
+        " WHERE receipt_id=%s AND state='held'",
+        rid,
+    ):
+        assert (
+            one(
+                world,
+                "SELECT fn_meta_review(%s,%s,'include',%s) AS result",
+                rid,
+                row["scope_id"],
+                str(uuid.uuid4()),
+            )["result"]
+            == "recorded"
+        )
 
 
 def receipt_of(world, code):
@@ -246,7 +267,10 @@ async def test_a_mapped_subject_gets_a_durable_receipt_read_back_through_its_cap
 
     receipt = receipt_of(world, code)
     expected = meta_callbacks.request_fingerprints(KEYS_V2, APP, segment)[0]
-    assert (receipt["state"], receipt["review_reason"]) == ("pending", None)
+    assert (receipt["state"], receipt["review_reason"]) == (
+        "needs_review",
+        "ordering_ambiguous",
+    )
     assert (receipt["app_identity"], receipt["version"], receipt["issued_at"]) == (
         APP,
         2,
@@ -268,8 +292,8 @@ async def test_a_mapped_subject_gets_a_durable_receipt_read_back_through_its_cap
             "account": landed.account,
             "credential": credential,
             "authorization": generation["authorization"],
-            "disposition": "in_scope",
-            "state": "pending",
+            "disposition": "held",
+            "state": "held",
         }
     ]
     assert frozen_of(world, receipt["id"]) == {generation["id"]}
@@ -387,7 +411,7 @@ async def test_a_request_after_a_reconnect_is_a_new_receipt_and_the_first_scope_
     before, _, _ = await request_deletion(scene, SECRET, subject)
     r1 = receipt_of(world, before.json()["confirmation_code"])
     (old,) = generations_of(world, ws)
-    assert r1["state"] == "pending" and frozen_of(world, r1["id"]) == {old["id"]}
+    assert r1["state"] == "needs_review" and frozen_of(world, r1["id"]) == {old["id"]}
 
     # The person reconnects: a new authorization, a new generation, a new current
     # mapping (the OAuth secret is the callback's, then the route's again).
@@ -440,7 +464,7 @@ async def test_the_legacy_facebook_secret_is_held_for_review_never_aliased_onto_
     # The control: the Instagram app's request for the same subject finds it.
     instagram, _, _ = await request_deletion(scene, SECRET, subject)
     found = receipt_of(world, instagram.json()["confirmation_code"])
-    assert (found["app_identity"], found["state"]) == (APP, "pending")
+    assert (found["app_identity"], found["state"]) == (APP, "needs_review")
     assert len(scopes_of(world, found["id"])) == 1
 
 
@@ -491,7 +515,7 @@ async def test_equal_app_secrets_cannot_name_the_app_so_the_request_is_held_for_
         )
         distinct, _, _ = await request_deletion(scene, SECRET, subject)
         found = receipt_of(world, distinct.json()["confirmation_code"])
-        assert (found["app_identity"], found["state"]) == (APP, "pending")
+        assert (found["app_identity"], found["state"]) == (APP, "needs_review")
         assert len(scopes_of(world, found["id"])) == 1
         assert [w for w in warnings if "hold the same app secret" in w] == []
     finally:

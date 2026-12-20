@@ -11,7 +11,8 @@ The flow is the target tier's (`src/services/target/ig_login_oauth.py`).
 ## What This Enables
 
 A workspace admin, signed in on the web, opens **Settings › Connections** and
-presses **Connect Instagram**. Then:
+presses **Connect Instagram**. Review the requested permissions and the
+past-posts choice when offered. **Continue to Instagram** starts the exchange.
 
 1. The API mints a one-shot state row in `oauth_states` and answers with
    Instagram's authorization URL (`POST /api/v1/workspaces/{ws}/accounts/connect`,
@@ -21,16 +22,17 @@ presses **Connect Instagram**. Then:
 2. The person authorizes the app on Instagram's consent screen.
 3. Instagram returns to `GET /auth/instagram-login/callback`
    (`src.api.routes.auth.instagram_login_callback`). The API consumes the state, checks the
-   returning browser carries the session of the user who started, exchanges the
-   code for a long-lived token, and reads the account's id and username
+   returning browser carries the session of the user who started and checks both
+   permissions on the short-lived grant. Only then does it request a long-lived
+   token and read the account's id and username
    (`exchange_code`, `ig_login_oauth.py`).
 4. The account lands in `ig_accounts` — the row the state named, the row this
    account already has in the workspace, or a new scheduled one
    (`provisioning.connect_destination`, `src/services/target/provisioning.py`)
    — and the token is written to `oauth_credentials`, encrypted under the
    Fernet key ring (`store_credential`, `ig_login_oauth.py`).
-5. The browser is sent back to the web's settings screen
-   (`/dashboard/settings?connected=instagram`).
+5. The browser returns to Settings. Check the account and any connection
+   result as described in Step 6.
 
 The worker keeps the token alive: a `refresh_credential` job comes due 7 days
 after the connect and every 7 days after (`FIRST_REFRESH_INTERVAL`,
@@ -54,9 +56,7 @@ chats (`reauth_prompt`, `src/services/target/credential_lifecycle.py`).
 5. Enter app name (e.g., "Storydump") and contact email
 6. Click **Create App**
 
-**Save these values:**
-- **App ID** — shown at top of the app dashboard
-- **App Secret** — found in App Settings → Basic → App Secret (click "Show")
+Use the Instagram product's credentials for Instagram Login. See Step 4.
 
 ---
 
@@ -93,9 +93,12 @@ sends the token alone (`refresh_params`, `ig_login_oauth.py`).
 
 | Variable | Value | Where to find it |
 |----------|-------|-------------------|
-| `INSTAGRAM_APP_ID` | Your Meta App ID | App Dashboard → top of page |
-| `INSTAGRAM_APP_SECRET` | Your Meta App Secret | App Settings → Basic → App Secret |
+| `INSTAGRAM_APP_ID` | Instagram App ID | Instagram → API setup with Instagram login → Business login settings |
+| `INSTAGRAM_APP_SECRET` | Instagram App Secret | The same Instagram product's API setup |
 | `WEB_APP_URL` | `https://storydump.app` | the canonical web origin |
+
+Use the Instagram values from [Meta's Instagram Login setup](https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/business-login/).
+The parent app's identifiers can differ.
 
 Those three are everything the connect route reads
 (`src.api.instagram_client.configured`). With any of them unset it answers
@@ -116,6 +119,10 @@ first and then against it (`app_secrets`,
 URLs are registered under a Meta app whose secret differs. See
 [`meta-callback-endpoints.md`](../operations/meta-callback-endpoints.md).
 
+Before testing imports and durable deletion, check
+[past-posts activation on both services](../operations/instagram-past-posts-review.md#3-turning-it-on).
+Instagram Login can succeed without those features.
+
 ### How to set on Railway:
 
 1. Go to [railway.app](https://railway.app) → your project
@@ -125,20 +132,21 @@ URLs are registered under a Meta app whose secret differs. See
 
 ---
 
-## Step 5: Add Test Users
+## Step 5: Add an Instagram tester
 
-Your app starts in **Testing mode**, limited to users with explicit roles. To let testers use the OAuth flow:
+Check the access level of each permission, even if the app is published.
+For a professional account you own or manage under Standard Access, use the
+Instagram tester invitation in the correct app.
 
-1. Go to **App Roles** → **Roles** in the app dashboard
-2. Click **Add People**
-3. Add each tester's Facebook account (they need a Facebook account, even though the OAuth itself uses Instagram Login)
-4. Assign the **Tester** role
-5. Each tester must accept the invitation from their Facebook notifications
+1. Open **App roles → Roles → Add People** and choose **Instagram Tester**.
+2. Search for the exact Instagram username. Check the account before inviting it.
+3. While signed into that account on Instagram, open **Apps and websites →
+   Tester Invites** and accept the invitation for the intended app.
+4. Verify the role is no longer pending before testing. A Facebook tester
+   role alone does not establish that this Instagram account accepted.
 
-**Limits in Testing mode:**
-- Up to 4 users with roles (Admin, Developer, Tester, Analytics User)
-- Only these users can authorize the app
-- No App Review required
+The tester role does not create a Storydump login or workspace membership.
+For accounts belonging to other businesses, see Step 7.
 
 ---
 
@@ -147,11 +155,12 @@ Your app starts in **Testing mode**, limited to users with explicit roles. To le
 After setting the variables and the redeploy:
 
 1. Sign in on the web as an admin of the workspace
-2. Open **Settings › Connections** and press **Connect Instagram**
-3. You should see Instagram's OAuth consent screen
-4. Authorize the app
-5. You land back on Settings with `?connected=instagram`, and the account is
-   listed as connected
+2. Open **Settings › Connections › Instagram accounts** and press **Connect Instagram**.
+3. When offered, review the past-posts choice and use **Continue to Instagram**.
+   Confirm the correct professional account on Instagram's consent screen.
+4. Authorize the app only for an approved test account and workspace.
+5. Verify the account in Settings and the actual choice in **Settings › Publishing › Posting mix**.
+   A result banner can report a successful connection with history left off.
 6. From a terminal, `storydump account <handle>` shows the account's cap, zone
    and next slot
 
@@ -167,24 +176,30 @@ A failed callback lands on the web's `/auth/error?reason=<reason>&flow=instagram
 | `reason=denied` | The person, or Instagram, declined on the consent screen | Start again |
 | `reason=missing_params` | Instagram returned without a `state` or a `code` — a hand-edited or truncated return URL (`src/api/routes/auth.py`) | Press Connect again |
 | `reason=state_refused` | The state is unknown, already used, or older than 15 minutes (`STATE_TTL_SECONDS`, `ig_login_oauth.py`); or the returning browser is not signed in as the user who pressed Connect; or that user is no longer an admin | Press Connect again, in the browser you are signed in with, and finish within 15 minutes |
-| `reason=exchange_failed` | One of the three provider calls failed — the code exchange, the long-lived exchange, or the profile read | The API's log names which, with the status Instagram answered (`instagram connect: exchange refused: …`) |
+| `reason=permissions_unconfirmed` | Instagram did not confirm both required permissions on the short-lived grant | Check the saved connection in Settings › Connections. Review both permissions on Instagram before reconnecting. Contact support if this persists. |
+| `reason=exchange_failed` | The provider response, exchange or identity check failed | Check the saved connection and the API’s refusal reason before retrying. Keep provider responses private. |
+| `reason=history_setup_failed` | The history setup transaction rolled back | Verify the source setup before retrying. This callback saved no new connection |
 | `reason=wrong_account` | A row's connect or reconnect was authorized while signed in to a different Instagram account than the row names (`attach_connected_identity`, `src/services/target/provisioning.py`) | Sign in to the right Instagram account and try again, or use the header's **Connect Instagram** to add the other account as its own destination |
 | `reason=already_connected` | The account is already another destination in this workspace | Reconnect that row instead |
 | `reason=destination_gone` / `workspace_closing` | The row was removed, or the workspace is being offboarded | — |
-| User can't see consent screen | Not added as a tester | Add them via App Roles → Roles → Add People |
-| Instagram refuses the account as *ineligible* | Until App Review grants Advanced Access, every account Meta has not allowlisted is refused at Meta's eligibility gate | Complete App Review for Advanced Access (Step 7) |
+| Consent is unavailable | Incorrect login, pending invitation or wrong app | Check the exact account, app and accepted Instagram Tester role in Step 5 |
+| Instagram refuses the account as *ineligible* | Account type, account restrictions or access level may prevent authorization | Verify professional status and eligibility with Meta. Review the dashboard and Step 7 before promising access |
 | A connected account reads **Reconnect needed** | A refresh was definitively rejected, or the stored token decrypts under no key in the ring (`load_credential`, `ig_login_oauth.py`) | Press **Reconnect Instagram** on the row |
 
 ---
 
 ## Step 7: Going Live (App Review)
 
-To move beyond users with a role on the Meta app, the app needs **Advanced
-Access** on the two scopes this flow requests
-(`REQUIRED_SCOPES`, `ig_login_oauth.py`):
+For service to other businesses, prepare Advanced Access for the two scopes
+requested by `REQUIRED_SCOPES` in `ig_login_oauth.py`.
 
 - `instagram_business_basic`
 - `instagram_business_content_publish`
+
+Use the [App Review checklist](../operations/instagram-app-review.md) for
+reviewer access, permission demonstrations, deletion evidence and separate
+business and access verification. Publishing the app alone does not grant
+Advanced Access.
 
 ---
 
@@ -197,7 +212,7 @@ Access** on the two scopes this flow requests
 | Refresh | `GET https://graph.instagram.com/refresh_access_token` — the token alone, no app secret |
 | Scopes | `instagram_business_basic`, `instagram_business_content_publish` |
 | Facebook Page required | **No** |
-| Account discovery | Direct — `user_id` and `username` from the profile read |
+| Account discovery | The profile supplies the account’s `user_id` and `username` and the app-scoped `id` used to match callbacks |
 | Variables | `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, `WEB_APP_URL` |
 | Start routes | `POST /api/v1/workspaces/{ws}/accounts/connect`, `POST /api/v1/workspaces/{ws}/accounts/{account_id}/connect` |
 | Callback route | `GET /auth/instagram-login/callback` |
@@ -209,7 +224,11 @@ Access** on the two scopes this flow requests
 `REFRESH_URL` and `PROFILE_URL`. Every provider call goes through the
 egress floor (`src/services/target/egress.py`) and none runs inside a database
 transaction: the state is consumed and committed before Instagram is contacted,
-so a failed exchange costs a fresh click and nothing else.
+so a failed attempt cannot be replayed. If permissions cannot be confirmed,
+Storydump discards the response and leaves the saved connection untouched.
+Instagram may still have issued access. Verify that separately before any
+recovery decision. The saved status cannot establish that an earlier
+connection still works at Instagram.
 
 There is one flow, so there is no routing between flows: a deployment without
 `INSTAGRAM_APP_ID` cannot connect an account at all.

@@ -24,7 +24,16 @@ REDIRECT = "https://api.test/auth/instagram-login/callback"
 APP_ID = "1234567890"
 APP_SECRET = "shh"
 
-SHORT = {"data": [{"access_token": "IGQVJ-short", "user_id": 17841400000000001}]}
+PERMISSIONS = "instagram_business_basic,instagram_business_content_publish"
+SHORT = {
+    "data": [
+        {
+            "permissions": PERMISSIONS,
+            "access_token": "IGQVJ-short",
+            "user_id": 17841400000000001,
+        }
+    ]
+}
 LONG = {"access_token": "IGQVJ-long", "token_type": "bearer", "expires_in": 5184000}
 PROFILE = {"user_id": "17841400000000001", "username": "example.brand", "id": "9"}
 
@@ -32,6 +41,7 @@ PROFILE = {"user_id": "17841400000000001", "username": "example.brand", "id": "9
 SENT_CODE = "code-sentinel"
 SENT_SECRET = "secret-sentinel"
 SENT_TOKEN = "IGQVJ-sentinel"
+SENT_SHORT = {"data": [{"access_token": SENT_TOKEN, "permissions": PERMISSIONS}]}
 META_TEXT = "message-text-sentinel"
 #: A refused call's body as Meta shapes it, its message echoing the request.
 META_REFUSAL = {
@@ -110,6 +120,88 @@ class TestExchangeCode:
         assert grant.app_scoped_id == "9"
         assert grant.expires_at is not None and grant.expires_at > before
 
+    async def test_flat_grant_allows_order_spaces_duplicates_and_extra_names(
+        self, monkeypatch
+    ):
+        short = {
+            **SHORT["data"][0],
+            "permissions": "instagram_business_content_publish, extra_permission, instagram_business_basic,instagram_business_basic",
+        }
+        calls = queued_egress(monkeypatch, [(200, short), (200, LONG), (200, PROFILE)])
+        await _exchange()
+        assert len(calls) == 3
+
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {},
+            {"permissions": None},
+            {"permissions": ""},
+            {"permissions": "instagram_business_basic"},
+            {"permissions": "instagram_business_content_publish"},
+            {"permissions": PERMISSIONS + "_other"},
+            {"permissions": PERMISSIONS.upper()},
+            {"permissions": PERMISSIONS + ", "},
+            {"permissions": PERMISSIONS + ",invalid name"},
+            {"permissions": PERMISSIONS.split(",")},
+            {"permissions": {"granted": PERMISSIONS}},
+        ],
+    )
+    async def test_requires_both_permissions_on_the_issued_grant(
+        self, monkeypatch, fields
+    ):
+        calls = queued_egress(
+            monkeypatch, [(200, {"access_token": SENT_TOKEN, **fields})]
+        )
+        with pytest.raises(ig.IgOAuthRefused) as info:
+            await _exchange()
+        assert info.value.reason == "permissions_unconfirmed"
+        assert info.value.detail == ""
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {**SHORT, "permissions": PERMISSIONS},
+            {**SHORT, "access_token": SENT_TOKEN},
+            {**SHORT["data"][0], "data": []},
+            {"data": [{**SHORT["data"][0], **SENT_SHORT}]},
+            {**SHORT, **META_REFUSAL},
+            {**SHORT["data"][0], "error_type": "OAuthException"},
+            {"data": [{**SHORT["data"][0], "error_message": META_TEXT}]},
+            {**SHORT["data"][0], "access_token": " \t"},
+            {"data": SHORT["data"] * 2},
+            {"data": [{"access_token": SENT_TOKEN}, {"permissions": PERMISSIONS}]},
+            {"data": [None]},
+            {"data": SHORT["data"][0]},
+        ],
+    )
+    async def test_rejects_ambiguous_or_malformed_grant_envelopes(
+        self, monkeypatch, body
+    ):
+        calls = queued_egress(monkeypatch, [(200, body)])
+        with pytest.raises(ig.IgOAuthRefused) as info:
+            await _exchange()
+        assert info.value.reason == "malformed_response"
+        assert META_TEXT not in str(info.value)
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {**LONG, "access_token": " \t"},
+            {**LONG, **META_REFUSAL},
+            {**LONG, **SENT_SHORT},
+        ],
+    )
+    async def test_malformed_long_grant_stops_before_profile(self, monkeypatch, body):
+        calls = queued_egress(monkeypatch, [(200, SHORT), (200, body)])
+        with pytest.raises(ig.IgOAuthRefused) as info:
+            await _exchange()
+        assert info.value.reason == "malformed_response"
+        assert META_TEXT not in str(info.value)
+        assert len(calls) == 2
+
     async def test_only_the_literal_fragment_suffix_is_stripped_from_the_code(
         self, monkeypatch
     ):
@@ -171,16 +263,9 @@ class TestExchangeCode:
         "granted, call, sent",
         [
             ([], "token endpoint", (SENT_SECRET, SENT_CODE)),
+            ([SENT_SHORT], "long-lived exchange", (SENT_SECRET, SENT_TOKEN)),
             (
-                [{"data": [{"access_token": SENT_TOKEN}]}],
-                "long-lived exchange",
-                (SENT_SECRET, SENT_TOKEN),
-            ),
-            (
-                [
-                    {"data": [{"access_token": SENT_TOKEN}]},
-                    {"access_token": SENT_TOKEN},
-                ],
+                [SENT_SHORT, {"access_token": SENT_TOKEN}],
                 "profile read",
                 (SENT_TOKEN, SENT_TOKEN),
             ),
@@ -235,6 +320,7 @@ class TestExchangeCode:
         for reason in (
             "exchange_failed",
             "malformed_response",
+            "permissions_unconfirmed",
             "long_lived_failed",
             "profile_failed",
         ):

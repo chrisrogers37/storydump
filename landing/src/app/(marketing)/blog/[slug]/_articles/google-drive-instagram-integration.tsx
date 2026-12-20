@@ -85,9 +85,10 @@ export function GoogleDriveInstagramIntegration() {
       </p>
       <p>
         For the API step, a private, temporary copy, framed to the 9:16 Story
-        size, sits on Cloudinary until the Story posts, fails or is
-        cancelled, and is then deleted; any copy left over is deleted once it
-        is 48 hours old. A Telegram card carries a copy of the photo too, and
+        size, goes to Cloudinary. We request deletion when the Story posts,
+        fails or is cancelled. We check for copies older than 48 hours.
+        Retries or manual review can take longer.
+        A Telegram card carries a copy of the photo too, and
         it stays in the chat. For how your data is handled, see the{" "}
         <Link href="/privacy">Privacy page</Link>.
       </p>

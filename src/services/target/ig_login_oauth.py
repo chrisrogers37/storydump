@@ -310,13 +310,13 @@ async def mark_dead(
 # three-way "which state do I mint" — the Drive leg's shape, on Instagram.
 # ---------------------------------------------------------------------------
 
-#: The closed set of exchange refusals. They stay distinct in the LOG — which
-#: of the three provider calls failed, and how — and all collapse to one
-#: `exchange_failed` on the error page, because to the person every one of
-#: them is "the last step did not complete" (the callback does that collapse).
+#: Only the permission check has its own recovery instructions. Other
+#: failures stay distinct in diagnostics and share the exchange error page.
+PERMISSIONS_UNCONFIRMED = "permissions_unconfirmed"
 REASONS = (
     "exchange_failed",
     "malformed_response",
+    PERMISSIONS_UNCONFIRMED,
     "long_lived_failed",
     "profile_failed",
 )
@@ -375,6 +375,50 @@ def _json_object(response: httpx.Response, *, reason: str) -> dict:
     return body
 
 
+_GRANT_ERROR_FIELDS = frozenset({"error", "error_type", "error_message"})
+
+
+def _grant_token(row: dict, *, exchange: str) -> str:
+    """A grant must contain one token, without another grant or a refusal."""
+    if "data" in row or _GRANT_ERROR_FIELDS.intersection(row):
+        raise IgOAuthRefused("malformed_response", f"ambiguous {exchange} response")
+    token = row.get("access_token")
+    if not isinstance(token, str) or not token.strip():
+        raise IgOAuthRefused("malformed_response", f"no access token in the {exchange}")
+    return token
+
+
+def _short_token(body: dict) -> str:
+    """Require Meta's permission evidence on the same row as the credential.
+
+    Accept a flat response or one wrapped grant. Never combine rows, use
+    requested scopes as a fallback, or retain the returned permission list.
+    """
+    if "data" in body:
+        rows = body["data"]
+        if (
+            "access_token" in body
+            or "permissions" in body
+            or _GRANT_ERROR_FIELDS.intersection(body)
+            or not isinstance(rows, list)
+            or len(rows) != 1
+            or not isinstance(rows[0], dict)
+        ):
+            raise IgOAuthRefused("malformed_response", "expected one Instagram grant")
+        body = rows[0]
+
+    token = _grant_token(body, exchange="code exchange")
+    permissions = body.get("permissions")
+    if not isinstance(permissions, str):
+        raise IgOAuthRefused(PERMISSIONS_UNCONFIRMED)
+    granted = {name.strip() for name in permissions.split(",")}
+    if not granted.issuperset(REQUIRED_SCOPES) or not all(
+        re.fullmatch(r"[a-zA-Z0-9_]+", name) for name in granted
+    ):
+        raise IgOAuthRefused(PERMISSIONS_UNCONFIRMED)
+    return token
+
+
 async def exchange_code(
     client: httpx.AsyncClient,
     *,
@@ -388,6 +432,7 @@ async def exchange_code(
     transaction (the caller commits the state consume first).
 
     1. ``POST api.instagram.com/oauth/access_token`` — code → short-lived token.
+       Check both granted permissions before continuing.
        Instagram appends ``#_`` to the code it hands back; it is stripped here.
     2. ``GET graph.instagram.com/access_token?grant_type=ig_exchange_token`` —
        short-lived → long-lived (60 days; `expires_in` is relative, so the
@@ -425,18 +470,7 @@ async def exchange_code(
         raise IgOAuthRefused(
             "exchange_failed", f"token endpoint answered {short.status_code}; {meta}"
         )
-    body = _json_object(short, reason="malformed_response")
-    # Instagram Login wraps the answer in a one-element `data` list.
-    token_data = (
-        body["data"][0] if isinstance(body.get("data"), list) and body["data"] else body
-    )
-    short_token = (
-        token_data.get("access_token") if isinstance(token_data, dict) else None
-    )
-    if not isinstance(short_token, str) or not short_token:
-        raise IgOAuthRefused(
-            "malformed_response", "no access token in the code exchange"
-        )
+    short_token = _short_token(_json_object(short, reason="malformed_response"))
 
     long_lived = await egress.request(
         client,
@@ -458,11 +492,7 @@ async def exchange_code(
             f"long-lived exchange answered {long_lived.status_code}; {meta}",
         )
     body = _json_object(long_lived, reason="malformed_response")
-    token = body.get("access_token")
-    if not isinstance(token, str) or not token:
-        raise IgOAuthRefused(
-            "malformed_response", "no access token in the long-lived exchange"
-        )
+    token = _grant_token(body, exchange="long-lived exchange")
     expires_at = egress.expires_at_from(body.get("expires_in"))
 
     identity = await read_identity(client, token, policy=policy)

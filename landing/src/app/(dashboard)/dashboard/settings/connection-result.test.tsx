@@ -254,9 +254,19 @@ describe("passive Settings entry", () => {
     expect(workspaceFetch).not.toHaveBeenCalled();
   });
 
+  it("offers a read-only check of saved Instagram status after an incomplete grant", async () => {
+    const error = renderToStaticMarkup(await AuthErrorPage({
+      searchParams: Promise.resolve({ flow: "instagram", reason: "permissions_unconfirmed" }),
+    }));
+    expect(error).toContain("Instagram may have granted access");
+    expect(error).toContain('href="/dashboard/settings?task=instagram"');
+    expect(error).not.toMatch(/\/callback|\/connect\b/);
+    expect(workspaceFetch).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["drive", "Google Drive", "Current Google Drive status · Connected", "drive"],
-    ["instagram", "Instagram", "Example creator · Current access is active", "accounts"],
+    ["instagram", "Instagram", "Example creator · Saved connection is active", "accounts"],
   ] as const)("offers read-only access to an active %s grant after an unavailable return", async (flow, label, current, resource) => {
     const error = renderToStaticMarkup(await AuthErrorPage({
       searchParams: Promise.resolve({ flow, reason: "unavailable" }),

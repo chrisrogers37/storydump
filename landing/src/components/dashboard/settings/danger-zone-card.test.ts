@@ -70,6 +70,10 @@ describe("the card's button", () => {
     return end < 0 ? "" : html.slice(html.lastIndexOf("<button", end), end + 1);
   };
 
+  it.each(["active", "offboarding"])("explains pending work while %s", (state) => {
+    expect(card(state)).toContain("Pending Stories or past-post upload cleanup can delay final removal.");
+  });
+
   it("opens the confirmation as its trigger, which is where Radix returns focus on close", () => {
     expect(button(card("active"), "Delete this workspace...")).toContain('aria-haspopup="dialog"');
   });

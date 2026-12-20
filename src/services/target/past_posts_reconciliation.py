@@ -42,6 +42,9 @@ import uuid
 from typing import Optional
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+
+from src.services.target._dbapi import constraint_violated
 
 from src.exceptions.base import RefusalError
 from src.services.target import (
@@ -284,6 +287,12 @@ async def _record(deps, job, ws, account, credential, digest, identity, app) -> 
                     capability=deps.past_posts_capability,
                 )
                 outcome = SOURCE_CREATED_OFF
+            except IntegrityError as exc:
+                if not constraint_violated(exc, "ck_meta_generation_review"):
+                    raise
+                # The savepoint rolled back source creation. One held grant
+                # must not prevent the other accounts from reconciling.
+                outcome = MAPPED
             except PastPostsRefused as exc:
                 # The savepoint inside `connect_past_posts` took its writes back;
                 # the mapping, which stands on its own evidence, is kept.

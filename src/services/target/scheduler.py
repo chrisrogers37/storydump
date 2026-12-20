@@ -322,6 +322,7 @@ async def _notice_no_media(
         session,
         workspace_id=workspace_id,
         bindings=bindings,
+        ig_account_id=ig_account_id,
         text=(
             f"\U0001f4ed No media was available for {label}'s scheduled slot,"
             " so nothing was queued. Add media to this workspace's Drive"

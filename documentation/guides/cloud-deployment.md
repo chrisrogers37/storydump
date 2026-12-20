@@ -493,11 +493,10 @@ an OAuth callback's code and state reach neither the access line, the trace
 line nor a refusal line, and an invitation token reaches them only in a path
 that carries neither prefix before it.
 
-One deliberate exception: a deployment without the `PAST_POSTS_HMAC_KEYS` ring
-logs each Meta data-deletion request's receipt code
-(`src/api/routes/meta.py`). It is that deployment's only record of the
-request, and the code's status page says only `received`. A deployment with
-the ring never logs it.
+When the past-posts key ring is unavailable the Meta data-deletion route
+logs only that it received the request without durable storage. The route
+omits the confirmation code from logs in both modes. The non-durable
+status page says only `received` and directs the person to support.
 
 httpx and httpcore log at WARNING in both processes, so neither library prints
 an outbound provider URL. Railway's HTTP logs, and Vercel's for the site, are

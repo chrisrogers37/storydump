@@ -14,9 +14,9 @@ The past-posts capability is injected on `app.state`, as the trusted composition
 root (`past_posts_composition.build_api`) injects it where the past-posts source is armed;
 by default none is injected, and the first test shows that connect leg offers
 no choice and writes no past-posts source, generation or result.
-Instagram is the only stub:
-`ig_login_oauth.exchange_code` hands back the grant a scene names, so no
-request leaves the process. Everything else is real — `oauth_states` and its
+Instagram is the only stub. Most scenes replace `ig_login_oauth.exchange_code`
+with the grant a scene names. The permission checks keep the exchange and
+stub only its outbound requests. Everything else is real — `oauth_states` and its
 CHECKs, `connect_past_posts`, `versioned_mix`'s allocation, the audit triggers, the
 policies on `oauth_connection_results`.
 
@@ -51,11 +51,13 @@ from src.services.target import (
     category_mix,
     connect_choice,
     ig_login_oauth,
+    oauth_states,
     sessions,
     source_membership,
     source_policy,
     versioned_mix,
 )
+from src.services.target.ig_login_oauth import exchange_code as real_exchange_code
 from src.services.target.instagram_sources import PastPostsCapability, PastPostsRefused
 from src.services.target.source_read_admission import (
     SourceReadRefused,
@@ -211,6 +213,25 @@ def landing_of(world, ws):
 
 def jobs_of(world, ws):
     return count(world, "jobs", ws)
+
+
+def watch_current_grants(scene, *, expected):
+    """Keep the encrypted values inside the comparison, out of pytest's diff."""
+
+    def current():
+        return rows(
+            scene.world,
+            "SELECT m.*, c.encrypted_payload, c.expires_at, c.next_refresh_at"
+            " FROM meta_identity_mappings m"
+            " JOIN oauth_credentials c ON c.id = m.credential_id"
+            " WHERE m.workspace_id = %s AND m.is_current ORDER BY m.credential_id",
+            scene.ws,
+        )
+
+    saved = current()
+    size = len(saved)
+    assert size == expected
+    return lambda: current() == saved
 
 
 def state_row(world, state):
@@ -1085,36 +1106,141 @@ async def test_header_add_landing_on_an_existing_account_keeps_what_it_saved(
         await scene.assert_no_history_read(first.source, jobs)
 
 
+@pytest.mark.parametrize("entry", ["add", "reconnect"])
+async def test_partial_permissions_consume_only_the_state(scene, monkeypatch, entry):
+    full = ",".join(ig_login_oauth.REQUIRED_SCOPES)
+    permissions = full
+    long_token = "synthetic-initial"
+    calls = []
+
+    async def request(client, method, url, **kwargs):
+        grant = scene.provider.grant
+        if (method, url) == ("POST", ig_login_oauth.TOKEN_URL):
+            calls.append("short")
+            body = {"access_token": "short", "permissions": permissions}
+        elif (method, url) == ("GET", ig_login_oauth.LONG_LIVED_URL):
+            calls.append("long")
+            body = {"access_token": long_token, "expires_in": 3600}
+        elif (method, url) == ("GET", ig_login_oauth.PROFILE_URL):
+            calls.append("profile")
+            body = {
+                "id": grant.app_scoped_id,
+                "user_id": grant.ig_user_id,
+                "username": grant.username,
+            }
+        else:
+            pytest.fail("unexpected provider request", pytrace=False)
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(ig_login_oauth, "exchange_code", real_exchange_code)
+    monkeypatch.setattr(ig_login_oauth.egress, "request", request)
+    world, ws = scene.world, scene.ws
+
+    def saved_credential_id():
+        # Compare the issued value privately. A fresh mapping or ciphertext
+        # alone cannot prove the old token was replaced.
+        (saved,) = rows(
+            world,
+            "SELECT id, encrypted_payload FROM oauth_credentials"
+            " WHERE workspace_id = %s AND provider = 'ig_login'",
+            ws,
+        )
+        matches = oauth_states.ring().decrypt(saved["encrypted_payload"]) == long_token
+        assert matches
+        return saved["id"]
+
+    if entry == "reconnect":
+        first = await scene.add(REF_X, "example_handle_x", history=True)
+        assert calls == ["short", "long", "profile"]
+        original_id = saved_credential_id()
+        account, selected, expected = first.account, None, 1
+        calls.clear()
+    else:
+        account, selected, expected = None, choice(True, 1), 0
+
+    def snapshot():
+        # A source clock, job or generation can change in place. Compare
+        # whole rows privately and let pytest see only the equality result.
+        saved = {
+            "mix": scene.mix(),
+            "mappings": count(world, "meta_identity_mappings", ws),
+        }
+        for table in (
+            "ig_accounts",
+            "oauth_credentials",
+            "media_sources",
+            "jobs",
+            "instagram_past_posts_generations",
+            "oauth_connection_results",
+        ):
+            saved[table] = rows(
+                world, f"SELECT * FROM {table} WHERE workspace_id = %s ORDER BY id", ws
+            )
+        return saved
+
+    permissions = "instagram_business_basic"
+    state = state_of(await scene.start(account, choice=selected))
+    assert not state_row(world, state)["used"]
+    before = snapshot()
+    assert len(before["ig_accounts"]) == before["mappings"] == expected
+    assert len(before["instagram_past_posts_generations"]) == expected
+    assert len(before["oauth_connection_results"]) == expected
+    same_grants = watch_current_grants(scene, expected=expected)
+    for reason in ("permissions_unconfirmed", "state_refused"):
+        refused = await scene.callback(state, REF_X, "example_handle_x")
+        assert refused.status_code == 302
+        correct_redirect = refused.headers["location"] == error_page(reason)
+        assert correct_redirect
+        assert calls == ["short"]
+        assert state_row(world, state)["used"]
+        assert same_grants()
+        unchanged = snapshot() == before
+        assert unchanged
+
+    # A fresh start with both permissions completes the same path.
+    calls.clear()
+    permissions = full
+    long_token = "synthetic-fresh"
+    state = state_of(await scene.start(account, choice=selected))
+    landed = await scene.callback(state, REF_X, "example_handle_x")
+    assert calls == ["short", "long", "profile"]
+    result = (await scene.result(connection_of(landed))).json()
+    assert result["history_enabled"] is True
+    assert result["outcome"] == (
+        "connected_history_on" if entry == "add" else "reconnected_preserved"
+    )
+    assert not same_grants()
+    fresh_id = saved_credential_id()
+    if entry == "reconnect":
+        assert fresh_id == original_id
+    assert count(world, "meta_identity_mappings", ws, "AND is_current") == 1
+    after = scene.landing()
+    assert len(after["accounts"]) == len(after["credentials"]) == 1
+    connected = after["accounts"][0]["provider_account_ref"] == REF_X
+    assert connected
+    assert after["credentials"][0]["state"] == "active"
+    assert after["generations"] == after["results"] == expected + 1
+
+
 async def test_a_late_reconnect_keeps_the_newer_grant_and_mapping(scene, monkeypatch):
     first = await scene.add(REF_X, "example_handle_x", history=False)
     earlier = state_of(await scene.start(first.account, choice=None))
     exchange = scene.provider.exchange_code
-
-    def current():
-        return one(
-            scene.world,
-            "SELECT m.authorization_id, c.encrypted_payload FROM meta_identity_mappings m"
-            " JOIN oauth_credentials c ON c.id = m.credential_id"
-            " WHERE m.workspace_id = %s AND m.ig_account_id = %s AND m.is_current",
-            scene.ws,
-            first.account,
-        )
-
-    newer = None
+    same_grants = None
 
     async def overlapping_exchange(*args, **kwargs):
-        nonlocal newer
+        nonlocal same_grants
         grant = await exchange(*args, **kwargs)
         monkeypatch.setattr(ig_login_oauth, "exchange_code", exchange)
         later = state_of(await scene.start(first.account, choice=None))
         connection_of(await scene.callback(later, REF_X, "example_handle_x"))
-        newer = current()
+        same_grants = watch_current_grants(scene, expected=1)
         return grant
 
     monkeypatch.setattr(ig_login_oauth, "exchange_code", overlapping_exchange)
     landed = await scene.callback(earlier, REF_X, "example_handle_x")
     assert landed.headers["location"] == error_page("state_refused")
-    assert current() == newer
+    assert same_grants()
 
 
 @pytest.mark.parametrize("saved", [True, False], ids=["existing-on", "existing-off"])

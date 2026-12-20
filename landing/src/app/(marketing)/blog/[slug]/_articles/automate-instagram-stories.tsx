@@ -109,8 +109,9 @@ export function AutomateInstagramStories() {
         Instagram fetches the file itself, so it has to sit somewhere
         reachable for a moment. Storydump puts a private, temporary copy on
         Cloudinary, framed to the 9:16 Story size without cropping, and
-        deletes it once the Story posts, fails or is cancelled; any copy left
-        over is deleted once it is 48 hours old. For how your data is
+        requests deletion when the Story posts, fails or is cancelled.
+        We check for remaining copies older than 48 hours. Retries or
+        manual review can take longer. For how your data is
         handled, see the <Link href="/privacy">Privacy page</Link>.
       </p>
       <p>

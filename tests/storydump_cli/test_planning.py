@@ -29,7 +29,6 @@ from src.services.target.vocabulary import (
     IN_THE_WAY,
     MISSING_SENTENCES,
     NO_PUSH_BINDING,
-    WARNING_SENTENCES,
 )
 from storydump_cli.commands import writes
 from tests.storydump_cli.test_main import one_envelope, run
@@ -370,7 +369,9 @@ def test_the_answer_says_what_it_overrode_and_what_it_warns_of(tmp_path):
     )
     assert result.exit_code == EXIT_OK, result.output
     assert "scheduled over: skip" in result.output
-    assert WARNING_SENTENCES[NO_PUSH_BINDING] in result.output
+    output = " ".join(result.output.split())
+    assert "Telegram notifications are unavailable for this workspace." in output
+    assert "If a Story is waiting for a decision, review it in the web Queue." in output
 
 
 def test_each_run_is_a_new_attempt(tmp_path):

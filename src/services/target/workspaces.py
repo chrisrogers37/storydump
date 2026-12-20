@@ -430,7 +430,11 @@ CONNECTED_SQL = "NOT " + CONNECTED_FLAG_SQL
 #: (:func:`list_accounts`) and the Overview's runway (`content_runway.runway`)
 #: both list with it and :data:`LISTED_ACCOUNT_ORDER_SQL`, so the two show the
 #: same accounts in the same order.
-LISTED_ACCOUNT_SQL = "a.state <> 'disabled'"
+# Erasure keeps a moved tombstone for ledger references only.
+LISTED_ACCOUNT_SQL = (
+    "a.state <> 'disabled' AND NOT (a.state = 'moved'"
+    " AND a.provider_account_ref = 'erased:' || a.id)"
+)
 #: The order the destinations are listed in: oldest first, the id breaking ties.
 LISTED_ACCOUNT_ORDER_SQL = "ORDER BY a.created_at, a.id"
 

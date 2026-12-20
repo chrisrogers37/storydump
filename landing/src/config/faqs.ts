@@ -34,7 +34,7 @@ export const faqs = [
   {
     question: "Is my content stored on your servers?",
     answer:
-      "Storydump keeps information about the media in your library and a record of decisions. Preparing media can involve temporary copies. Review cards sent to a linked Telegram group can leave a copy in the chat.",
+      "Storydump keeps information about media in your library and a record of your decisions. We use temporary copies to prepare Stories for posting. Telegram review cards can leave copies in the chat. Our Privacy page explains what we keep from Instagram and Google Drive.",
   },
   {
     question: "Who built this?",

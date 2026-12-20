@@ -160,3 +160,6 @@ CREATE TRIGGER tg_instagram_media_assets_validation_reset BEFORE UPDATE ON insta
 
 CREATE TRIGGER tg_touch_instagram_media_assets BEFORE UPDATE ON instagram_media_assets
  FOR EACH ROW EXECUTE FUNCTION trg_touch_updated_at();
+
+CREATE TRIGGER tg_meta_generation_guard BEFORE INSERT ON instagram_past_posts_generations
+FOR EACH ROW EXECUTE FUNCTION trg_meta_generation_guard();

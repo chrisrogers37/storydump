@@ -863,3 +863,30 @@ async def test_a_deployment_that_names_no_instagram_app_reads_and_writes_nothing
     assert outcomes(caplog) == [(a["account"], "identity_unreadable")]
     assert meta.calls == []
     assert mappings(db, w.ws) == [] and sources(db, w.ws) == []
+
+
+async def test_deletion_hold_skips_one_grant_without_blocking_the_batch(
+    db, worker, meta, tmp_path, caplog
+):
+    w = await build(db, worker, meta, tmp_path, accounts=2)
+    a, b = w.accounts
+    receipts.map_identity(
+        db,
+        dict(
+            ws=w.ws,
+            iga=a["account"],
+            credential=a["credential"],
+            authorization=str(uuid.uuid4()),
+        ),
+        scoped(a["n"]),
+        app=APP,
+    )
+    receipts.receive(db, scoped(a["n"]), [receipts.fingerprint()], app=APP)
+    assert await execute(worker, caplog, mint(db, w.ws)) == "done"
+    assert sorted(outcomes(caplog)) == sorted(
+        [
+            (a["account"], "mapped"),
+            (b["account"], "source_created_off"),
+        ]
+    )
+    assert len(generations(db, w.ws)) == 1
