@@ -3,13 +3,12 @@ cookie session's origin check."""
 
 import pytest
 from fastapi import Depends
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from src.api.principal import COOKIE, current_principal
 from src.config.settings import settings
 from src.services.target import service_tokens, sessions
-from tests.src.api.conftest import post_body, post_messages
+from tests.src.api.conftest import api_routes, post_body, post_messages
 
 
 # =============================================================================
@@ -494,11 +493,9 @@ class TestRoutesReadTheirOwnBodies:
         """A route reads its own body after its gate, so none declares a body
         parameter for the framework to parse first; bounds on the body live in
         the app's body size limit and in the routes themselves."""
-        routes = [route for route in app.routes if isinstance(route, APIRoute)]
-        assert routes, "no APIRoute to walk"
         declared = sorted(
             f"{method} {route.path}"
-            for route in routes
+            for route in api_routes(app)
             if route.body_field is not None
             for method in route.methods
         )

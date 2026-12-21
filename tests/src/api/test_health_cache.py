@@ -28,7 +28,7 @@ from src.services.target import (
     scheduling_health,
 )
 
-from .conftest import FakeEngine
+from .conftest import FakeEngine, api_routes
 
 
 class CountingEngine(FakeEngine):
@@ -111,7 +111,7 @@ SURFACES = [
 
 
 def _health_axes(app) -> list[str]:
-    return sorted(r.path for r in app.routes if r.path.startswith("/health/"))
+    return sorted(r.path for r in api_routes(app) if r.path.startswith("/health/"))
 
 
 def test_the_window_is_thirty_seconds():
