@@ -32,7 +32,7 @@ from src.services.target import (
     posting_health,
     scheduling_health,
 )
-from tests.src.api.conftest import FakeEngine
+from tests.src.api.conftest import FakeEngine, api_routes
 from tests.src.services.target.test_delivery_health import _Doors
 from tests.unreadable_urls import (
     ENGINE_READABLE,
@@ -589,7 +589,7 @@ class TestSchedulingHealthIsASecondSurface:
         the scheduling check touches nothing and reports healthy through any
         outage, which is exactly."""
         app = create_app(env={})
-        paths = {r.path for r in app.routes}
+        paths = {r.path for r in api_routes(app)}
         assert "/health" in paths
         assert "/health/scheduling" in paths
 
@@ -818,7 +818,7 @@ class TestPostingHealthIsATHIRDSurface:
 
     def test_it_is_its_own_route_beside_the_other_two(self):
         app = create_app(env={})
-        paths = {r.path for r in app.routes}
+        paths = {r.path for r in api_routes(app)}
         assert {"/health", "/health/scheduling", "/health/posting"} <= paths
 
     def test_it_refuses_rather_than_reassures_when_it_cannot_look(self):
@@ -953,7 +953,7 @@ class TestDeliveryHealthIsAFOURTHSurface:
     of the other two payloads, which would rank one cause against the other."""
 
     def test_it_is_its_own_route_beside_the_other_three(self):
-        paths = {r.path for r in create_app(env={}).routes}
+        paths = {r.path for r in api_routes(create_app(env={}))}
         assert {
             "/health",
             "/health/scheduling",

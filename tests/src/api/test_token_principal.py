@@ -13,7 +13,6 @@ import uuid
 from dataclasses import replace
 
 import pytest
-from fastapi.routing import APIRoute
 
 from src.api import principal
 from src.api.principal import (
@@ -26,7 +25,7 @@ from src.api.principal import (
 from src.config.settings import settings
 from src.exceptions.tenancy import TenantResolutionError, TokenRefused
 from src.services.target import service_tokens, sessions, vocabulary, workspaces
-from tests.src.api.conftest import PRINCIPAL, WS
+from tests.src.api.conftest import PRINCIPAL, WS, api_routes
 
 TOKEN_ID = "33333333-3333-4333-8333-333333333333"
 SERVICE_ID = "44444444-4444-4444-8444-444444444444"
@@ -197,8 +196,8 @@ class TestTheAllowlist:
         )
 
     def _routes(self, app):
-        for route in app.routes:
-            if isinstance(route, APIRoute) and route.path.startswith("/api/v1/"):
+        for route in api_routes(app):
+            if route.path.startswith("/api/v1/"):
                 for method in route.methods - {"HEAD", "OPTIONS"}:
                     yield method, route.path
 
@@ -234,8 +233,9 @@ class TestTheAllowlist:
         assert set(TOKEN_ROUTES) <= present, set(TOKEN_ROUTES) - present
 
     def test_require_session_is_the_dependency_on_every_session_only_route(self, app):
-        for route in app.routes:
-            if not (isinstance(route, APIRoute) and route.path.startswith("/api/v1/")):
+        checked = set()
+        for route in api_routes(app):
+            if not route.path.startswith("/api/v1/"):
                 continue
             for method in route.methods - {"HEAD", "OPTIONS"}:
                 deps = {d.call for d in route.dependant.dependencies}
@@ -244,14 +244,16 @@ class TestTheAllowlist:
                     assert require_session not in deps, (method, route.path)
                 else:
                     assert require_session in deps, (method, route.path)
+                checked.add((method, route.path))
+        # Every token route was checked, and at least one session-only route.
+        assert checked > TOKEN_ROUTES, TOKEN_ROUTES - checked
 
     def test_every_estate_wide_token_route_is_for_ops_user_ids_alone(self, app):
         """A token route that names no workspace and is not the caller's own
         (`/me/…`) reads the whole estate: it takes `require_ops`, so a new one
         cannot be open to every principal (as `/ops/posture` was)."""
-        for route in app.routes:
-            if not isinstance(route, APIRoute):
-                continue
+        checked = set()
+        for route in api_routes(app):
             for method in route.methods - {"HEAD", "OPTIONS"}:
                 key = (method, route.path)
                 if key not in TOKEN_ROUTES or "{ws}" in route.path:
@@ -260,6 +262,8 @@ class TestTheAllowlist:
                     continue
                 deps = {d.call for d in route.dependant.dependencies}
                 assert require_ops in deps, key
+                checked.add(key)
+        assert checked, "no estate-wide token route to check"
 
     def test_the_waitlist_and_the_admission_are_for_ops_user_ids_alone(self, app):
         """The owner's two admission routes (#1723) are on the allowlist, so
@@ -268,9 +272,7 @@ class TestTheAllowlist:
         owners = {("GET", "/api/v1/ops/waitlist"), ("POST", "/api/v1/admissions")}
         assert owners <= TOKEN_ROUTES
         found = set()
-        for route in app.routes:
-            if not isinstance(route, APIRoute):
-                continue
+        for route in api_routes(app):
             for method in route.methods - {"HEAD", "OPTIONS"}:
                 if (method, route.path) in owners:
                     deps = {d.call for d in route.dependant.dependencies}
