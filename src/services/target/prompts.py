@@ -1,15 +1,9 @@
 """Prompt production — the approval card, first-principles.
 
-Two rules shape this module. **A tap publishes**: the
-card's affirmative action is *Post now* — the user contract is post-now, and
-whatever queuing the backend does after the tap is invisible to him. **The
-button set serves the next state**, with one hard floor: the four callbacks
-production uses (autopost, skip, posted, reject) all exist.
-
-The card: **Post now** (only when the workspace can publish via the API —
-this module is `workspaces.api_publishing_enabled`'s first production
-reader) · **Posted myself** (the manual-mode path, awaiting→posted) ·
-**Skip** · **Reject**, plus the zero-backend Instagram deeplink button.
+Each waiting card offers **Post now**, **Posted myself**, **Skip** and
+**Reject**, plus **Open Instagram** and **Configure**. The command port
+checks the workspace's direct publishing setting when a person taps
+**Post now**, so a settings change takes effect on the same card.
 Callback tokens are versioned (`v1:<action>:<intent-uuid>`) and fit
 Telegram's 64-byte `callback_data` bound; the inbound half that parses them
 is the tap.

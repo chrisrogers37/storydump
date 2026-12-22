@@ -228,11 +228,12 @@ The product runs one bot. It is an adapter of the API, not a command console:
   is refused — named in the log, unanswered in the chat — and a bare `/start`
   in a DM is greeted. An invitation is accepted on the web (`/join/<token>`),
   not in the chat.
-- **The approval card.** Each story awaiting approval is a card in every bound
-  chat: **Post now** (only where API publishing is on), **Posted myself**,
-  **Skip**, **Reject**, and an *Open Instagram* link. A tap is executed as the
-  tapping member through the command port; the card is then edited to its
-  outcome. A story parked for review gets its own card: *It posted*, *Not there
+- **The approval card.** Each story awaiting approval gets a card in every bound
+  chat with **Post now**, **Posted myself**, **Skip**, **Reject**,
+  **Open Instagram** and **Configure**. **Post now** checks direct publishing
+  when tapped. If it’s off, the alert explains how to turn it on and the story
+  stays open. An accepted decision updates the card. A story parked for
+  review gets its own card: *It posted*, *Not there
   — post again*, *Give up* (`src/services/target/prompts.py`).
 - **Group membership.** A person with a linked Telegram identity who speaks in,
   or is added to, a bound group becomes a member of that group's workspace;

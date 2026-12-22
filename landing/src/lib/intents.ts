@@ -314,8 +314,8 @@ export type ActionsInput = Pick<Intent, "state"> &
  * cancel. A planned story still in `scheduled` can be rescheduled or
  * cancelled — the port allows the move nowhere else. A story whose
  * item carries a link to add by hand gets no Approve: an app cannot attach a
- * link to a story it publishes, so such a story is posted by hand. The
- * approval card's Post now follows the same rule. Post again on a review card
+ * link to a story it publishes, so such a story is posted by hand. Telegram
+ * keeps Post now visible on waiting cards. Post again on a review card
  * publishes the same way and is offered whatever the link. Every other state
  * renders read-only with its badge.
  *

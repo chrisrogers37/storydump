@@ -1,13 +1,6 @@
-"""Prompt production: the card, designed first-principles: a tap
-PUBLISHES (post-now is the user contract; internals may queue), and the
-button set serves the next state, with the live loop preserved:
-autopost/skip/posted/reject are the four callbacks production actually uses,
-and none may be dropped silently.
+"""Waiting cards have four decisions in both publishing modes.
 
-The card: **Post now** (iff the workspace can publish via API) ·
-**Posted myself** (the manual-mode path the matrix specifies at
-awaiting→posted) · **Skip** · **Reject**, plus the zero-backend Instagram
-deeplink button.
+The command port checks the workspace's publishing setting at tap time.
 """
 
 import json
@@ -110,21 +103,16 @@ class TestStringSlotWidths:
 
 
 class TestCardRender:
-    def test_api_enabled_card_carries_the_four_actions_plus_deeplink(self):
-        payload = prompts.render_card(_card_input(), api_publishing_enabled=True)
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_waiting_card_carries_the_four_actions_plus_deeplink(self, enabled):
+        payload = prompts.render_card(_card_input(), api_publishing_enabled=enabled)
         assert payload["v"] == 2 and payload["text"]
         labels = [b.get("text") for b in _buttons(payload)]
-        assert any("Post now" in n for n in labels), "a tap publishes"
+        assert any("Post now" in n for n in labels)
         assert any("Posted" in n for n in labels)
         assert any("Skip" in n for n in labels)
         assert any("Reject" in n for n in labels)
         assert any(b.get("url") for b in _buttons(payload)), "deeplink button stays"
-
-    def test_api_disabled_card_has_no_post_now(self):
-        payload = prompts.render_card(_card_input(), api_publishing_enabled=False)
-        labels = [b.get("text", "") for b in _buttons(payload)]
-        assert not any("Post now" in n for n in labels)
-        assert any("Posted" in n for n in labels)
 
     def test_callback_tokens_are_versioned_and_within_telegrams_64_bytes(self):
         payload = prompts.render_card(_card_input(), api_publishing_enabled=True)
@@ -393,23 +381,16 @@ class TestTheCardKeyboard:
             for row in kb["inline_keyboard"]
         ]
 
-    def test_a_waiting_card_offers_the_decision_and_configure_beside_instagram(self):
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_a_waiting_card_offers_the_decision_and_configure_beside_instagram(
+        self, enabled
+    ):
         kb = prompts.card_keyboard(
-            INTENT, state="awaiting_approval", api_publishing_enabled=True
+            INTENT, state="awaiting_approval", api_publishing_enabled=enabled
         )
         assert self._datas(kb) == [
             [f"v1:post:{INTENT}", f"v1:posted:{INTENT}"],
             [f"v1:skip:{INTENT}", f"v1:reject:{INTENT}"],
-            [prompts.INSTAGRAM_DEEPLINK_URL, f"v1:cfg:{INTENT}"],
-        ]
-
-    def test_a_workspace_that_posts_by_hand_offers_no_post_now(self):
-        kb = prompts.card_keyboard(
-            INTENT, state="awaiting_approval", api_publishing_enabled=False
-        )
-        assert self._datas(kb) == [
-            [f"v1:posted:{INTENT}", f"v1:skip:{INTENT}"],
-            [f"v1:reject:{INTENT}"],
             [prompts.INSTAGRAM_DEEPLINK_URL, f"v1:cfg:{INTENT}"],
         ]
 
@@ -798,7 +779,7 @@ class TestARendersAgainForAResend:
             facts=self.MANUAL,
         )
         payload = await prompts.rerender_prompt(s, intent_id=INTENT)
-        assert payload is not None and "v1:post:" not in str(payload)
+        assert payload is not None and f"v1:post:{INTENT}" in str(payload)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
