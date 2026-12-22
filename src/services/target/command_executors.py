@@ -1264,11 +1264,13 @@ async def schedule_item(session, command: Command) -> CommandResult:
     )
     if born is None:
         # The same item already waits on this account; the database said so,
-        # and the story in the way is named so a person can find it — with its
-        # cancel flag, since a story cancelled a moment ago still waits.
+        # and the story in the way is named, with its time, so a person can find
+        # it, and with its cancel flag, since a story cancelled a moment ago still
+        # waits.
         existing = await readers.row(
             session,
-            "SELECT id, state, origin, cancel_requested FROM post_intents"
+            "SELECT id, state, origin, cancel_requested, schedule_slot_at"
+            " FROM post_intents"
             f" WHERE {intent_ledger.LIVE_SUBJECT}",
             ws=command.workspace_id,
             media=media_id,
@@ -1283,6 +1285,7 @@ async def schedule_item(session, command: Command) -> CommandResult:
                     "state": existing["state"],
                     "origin": existing["origin"],
                     "cancel_requested": existing["cancel_requested"],
+                    "schedule_slot_at": existing["schedule_slot_at"].isoformat(),
                 }
             }
             if existing

@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type ReactNode, type RefObject } from "react";
+import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
 import { TELEGRAM_ID } from "@/lib/fragment-scroll";
 import { Loader2 } from "lucide-react";
@@ -29,8 +29,9 @@ import {
   scheduleOverrideCopy,
   scheduleRefusalCopy,
   submitScheduleItem,
+  unanswered,
   type SchedulePlan,
-  type SubmitResult,
+  type ScheduleResult,
 } from "@/lib/command-client";
 import type { MediaRow } from "@/lib/dashboard-payloads";
 import {
@@ -39,11 +40,12 @@ import {
   destinationName,
   destinationStateBadge,
 } from "@/lib/destination";
-import { formatSlot } from "@/lib/intents";
+import { QUEUE_HREF, formatSlot } from "@/lib/intents";
 import {
   NO_REPEAT,
   describeRepeat,
   isRepeatRule,
+  isoWeekday,
   repeatPeriod,
   ruleFromForm,
   withDate,
@@ -55,6 +57,7 @@ import { cn, describedBy } from "@/lib/utils";
 import type { ScheduleTargets } from "@/lib/library-schedule";
 import { calendarPlace } from "@/lib/schedule-week";
 import type { Destination } from "@/lib/types";
+import { instant } from "@/lib/zoned-dates";
 
 /**
  * Schedule…: plan one library item onto one account at a chosen time
@@ -64,9 +67,9 @@ import type { Destination } from "@/lib/types";
  * names the zone, and the port resolves it there (`schedule_item`). Nothing
  * here converts a time between zones, so the browser's own zone plays no part.
  *
- * What the dialog says, and what a press sends, is decided by the pure
+ * What the dialog says, and what a press asks for, is decided by the pure
  * functions below, which `schedule-dialog.test.ts` pins; the component holds
- * state and nothing else.
+ * state, the tries that got no answer included.
  *
  * It may repeat (#485): the chosen time is the first occurrence, and when one
  * ends the ledger makes the next. The rule rides as chosen and the port judges
@@ -134,10 +137,14 @@ export function pickedAccount<T extends Pick<Destination, "id" | "state">>(
   );
 }
 
+/** A Story's time and the zone it reads in, which place it on the Calendar. */
+type Slot = { at: string; tz: string };
+
+const slotCopy = ({ at, tz }: Slot) => `${formatSlot(at, tz)} (${tz})`;
+
 export type ScheduledOutcome = {
   when: string | null;
-  /** The saved time and the zone it reads in, which place it on the Calendar. */
-  slot: { at: string; tz: string } | null;
+  slot: Slot | null;
   repeats: string | null;
   noChat: boolean;
 };
@@ -148,32 +155,51 @@ export function scheduledOutcome(data: Record<string, unknown>): ScheduledOutcom
   const tz = data.tz;
   const slot = typeof at === "string" && typeof tz === "string" ? { at, tz } : null;
   return {
-    when: slot && `${formatSlot(slot.at, slot.tz)} (${slot.tz})`,
+    when: slot && slotCopy(slot),
     slot,
     repeats: isRepeatRule(data.repeat) ? describeRepeat(data.repeat) : null,
     noChat: Array.isArray(data.warnings) && data.warnings.includes(NO_PUSH_BINDING),
   };
 }
 
+/**
+ * The same, once a retry finds that the first try planned the story: a replay
+ * carries nothing, so this is what that try asked for. The time shows as typed.
+ */
+export function askedOutcome({ localAt, repeat }: SchedulePlan, tz: string): ScheduledOutcome {
+  return {
+    when: `${formatSlot(`${localAt}Z`, "UTC")} (${tz})`,
+    slot: null,
+    repeats: repeat
+      ? describeRepeat({ every: 1, days: [isoWeekday(localAt.slice(0, 10))], ...repeat, at: localAt.slice(11, 16) })
+      : null,
+    noChat: false,
+  };
+}
+
 export type ScheduleStep =
   | { kind: "done"; outcome: ScheduledOutcome }
   | { kind: "confirm"; copy: string }
-  | { kind: "refused"; copy: string };
+  | { kind: "unanswered"; copy: string }
+  | { kind: "refused"; copy: string; takenAt?: string };
 
 /**
  * Where one answer from the port leaves the dialog. The override is offered
  * only on the port's word that it can be (`facts.overridable`), and only once:
- * a refusal of the override itself is final.
+ * a refusal of the override itself is final. No answer settles nothing, and once
+ * a try got none (`maybePlanned`) no sentence says that nothing happened.
+ * `takenAt` is the time of the story that already has the item, unless it is
+ * being cancelled.
  */
-export function scheduleStep(result: SubmitResult, overriding: boolean): ScheduleStep {
+export function scheduleStep(result: ScheduleResult, overriding: boolean, maybePlanned = false): ScheduleStep {
   if (result.ok) return { kind: "done", outcome: scheduledOutcome(result.data) };
   if (result.error === "locked" && result.facts?.overridable === true && !overriding) {
     return { kind: "confirm", copy: scheduleOverrideCopy(result.facts) };
   }
-  return {
-    kind: "refused",
-    copy: scheduleRefusalCopy(result.error, result.status, result.facts),
-  };
+  const copy = scheduleRefusalCopy(result.error, result.status, result.facts, maybePlanned);
+  if (unanswered(result.status)) return { kind: "unanswered", copy };
+  const existing = result.facts?.existing;
+  return { kind: "refused", copy, takenAt: existing?.cancel_requested ? undefined : existing?.schedule_slot_at };
 }
 
 /**
@@ -188,9 +214,23 @@ export function schedulePlan(
   return from === "confirm" ? { ...pick, overrideLocks: true } : { ...pick };
 }
 
+/** Why a press planned nothing, and where the Story already there is, when that is why. */
+type Notice = { copy: string; place?: Slot | "queue" };
+
+/**
+ * What to say of the Story that already has the item, once the port sends its
+ * time. One still to come is on the Calendar. Once its time has passed it is in
+ * the Queue, waiting for a person or on its way out.
+ */
+function takenNotice(slot: Slot, now: Date): Notice {
+  return instant(slot.at) > now
+    ? { copy: `This item is already scheduled on that account for ${slotCopy(slot)}.`, place: slot }
+    : { copy: "This item is already waiting to post on that account.", place: "queue" };
+}
+
 type Phase =
-  | { kind: "form"; notice: string | null }
-  | { kind: "confirm"; copy: string }
+  | { kind: "form"; notice: Notice | null }
+  | { kind: "confirm"; copy: string; notice: Notice | null }
   | { kind: "done"; outcome: ScheduledOutcome; accountName: string };
 
 export function ScheduleDialog({
@@ -209,6 +249,7 @@ export function ScheduleDialog({
   /** The account the Library is checked for: each item's dialog opens on it. */
   checkedAccountId?: string;
   loadingTargets?: boolean;
+  /** Told whether a story was planned, or may have been: a try can lose its answer. */
   onClose: (scheduled: boolean) => void;
   /**
    * Where focus goes on close. Radix returns it to a `DialogTrigger`, and this
@@ -227,17 +268,25 @@ export function ScheduleDialog({
   const account = pickedAccount(accounts, accountId || checkedAccountId);
   const zone = account && targets ? scheduleZone(account, targets.workspaceTz) : null;
   const week = useScheduleWeek(workspaceId, account?.id, zone?.zone, localAt);
+  /**
+   * The tries that got no answer, by what they asked for: pressing again with
+   * the same plan retries that one, whatever a press in between was told.
+   * Closing lets them go: by the next time, a story one of them planned may have
+   * been cancelled, and its replay would still say it is planned.
+   */
+  const openTries = useRef(new Map<string, () => Promise<ScheduleResult>>());
 
   function close() {
     setLocalAt("");
     setRepeat(NO_REPEAT);
     setPhase({ kind: "form", notice: null });
     if (checkedAccountId) setAccountId("");
-    onClose(phase.kind === "done");
+    onClose(phase.kind === "done" || openTries.current.size > 0);
+    openTries.current.clear();
   }
 
   async function submit() {
-    if (!item || !account || !localAt || phase.kind === "done") return;
+    if (!item || !account || !zone || !localAt || phase.kind === "done") return;
     const plan = schedulePlan(phase.kind, {
       accountId: account.id,
       itemId: item.id,
@@ -246,19 +295,26 @@ export function ScheduleDialog({
     });
     // An alert whose text does not change is not read again, so the same
     // refusal twice would pass in silence: clear it before asking.
-    if (phase.kind === "form" && phase.notice) setPhase({ kind: "form", notice: null });
+    if (phase.notice) setPhase({ ...phase, notice: null });
     setPending(true);
+    const asked = JSON.stringify(plan);
+    const again = openTries.current.get(asked);
     try {
-      const step = scheduleStep(
-        await submitScheduleItem(workspaceId, plan),
-        plan.overrideLocks === true,
-      );
+      const result = await (again ? again() : submitScheduleItem(workspaceId, plan));
+      if (result.retry) openTries.current.set(asked, result.retry);
+      const step = scheduleStep(result, plan.overrideLocks === true, openTries.current.size > 0);
       if (step.kind === "done") {
-        setPhase({ kind: "done", outcome: step.outcome, accountName: destinationName(account) });
+        const replayed = result.ok && result.data.outcome === "replayed";
+        const outcome = replayed ? askedOutcome(plan, zone.zone) : step.outcome;
+        setPhase({ kind: "done", outcome, accountName: destinationName(account) });
       } else if (step.kind === "confirm") {
-        setPhase({ kind: "confirm", copy: step.copy });
+        setPhase({ kind: "confirm", copy: step.copy, notice: null });
+      } else if (step.kind === "unanswered") {
+        // A person stays on the step they pressed from.
+        setPhase({ ...phase, notice: { copy: step.copy } });
       } else {
-        setPhase({ kind: "form", notice: step.copy });
+        const notice = step.takenAt ? takenNotice({ at: step.takenAt, tz: zone.zone }, new Date()) : { copy: step.copy };
+        setPhase({ kind: "form", notice });
       }
     } finally {
       setPending(false);
@@ -266,6 +322,27 @@ export function ScheduleDialog({
   }
 
   const spinner = pending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null;
+
+  /** Where a Story is: the Queue, or the Calendar, with its day there when the account's clock says another. */
+  function storyLink(place: Slot | "queue") {
+    const day = place === "queue" ? null : calendarPlace(place, targets?.workspaceTz ?? null);
+    return (
+      <>
+        {" "}
+        <Link href={day ? day.href : QUEUE_HREF} className="underline">
+          {day ? "See it on the Calendar" : "See it in the Queue"}
+        </Link>
+        {day?.otherDay && `, under ${shortDate(day.otherDay)} in the workspace's time zone`}.
+      </>
+    );
+  }
+
+  const notice = phase.kind !== "done" && phase.notice && (
+    <p id={`${ids}-notice`} role="alert" className="text-sm text-destructive">
+      {phase.notice.copy}
+      {phase.notice.place && storyLink(phase.notice.place)}
+    </p>
+  );
 
   const reviewedRepeat = ruleFromForm(repeat);
   const automationCopy = `When due, this Story posts without another tap only if Post to Instagram for me is on and an approval rule, such as ${RULE_LABELS.auto}, covers it. Stories waiting for review appear in Queue.`;
@@ -340,7 +417,6 @@ export function ScheduleDialog({
     // button goes with it. So the button that answers each takes focus,
     // described by its sentence, and a screen reader hears what happened.
     if (phase.kind === "done") {
-      const place = phase.outcome.slot && calendarPlace(phase.outcome.slot, targets.workspaceTz);
       return (
         <>
           <p id={`${ids}-result`} className="text-sm">
@@ -348,15 +424,7 @@ export function ScheduleDialog({
             {phase.outcome.when ? ` ${phase.outcome.repeats ? "First occurrence" : "Scheduled for"} ${phase.outcome.when}.` : ""}
             {phase.outcome.repeats ? ` Repeats ${phase.outcome.repeats}.` : ""}{" "}
             {automationCopy}
-            {place && (
-              <>
-                {" "}
-                <Link href={place.href} className="underline">
-                  See it on the Calendar
-                </Link>
-                {place.otherDay && `, under ${shortDate(place.otherDay)} in the workspace's time zone`}.
-              </>
-            )}
+            {phase.outcome.slot && storyLink(phase.outcome.slot)}
           </p>
           {phase.outcome.noChat && (
             <p id={`${ids}-no-chat`} className="text-sm text-muted-foreground">
@@ -393,6 +461,7 @@ export function ScheduleDialog({
               {phase.copy}
             </p>,
           )}
+          {notice}
           <DialogFooter>
             <Button
               variant="outline"
@@ -467,11 +536,7 @@ export function ScheduleDialog({
             <RepeatFields form={repeat} localAt={localAt} onChange={setRepeat} disabled={pending} />
           </>,
         )}
-        {phase.notice && (
-          <p id={`${ids}-notice`} role="alert" className="text-sm text-destructive">
-            {phase.notice}
-          </p>
-        )}
+        {notice}
         <DialogFooter>
           <DialogClose asChild>
             <Button type="button" variant="outline" disabled={pending}>

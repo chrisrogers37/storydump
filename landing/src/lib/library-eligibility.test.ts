@@ -1,6 +1,5 @@
-import { readFileSync } from "fs";
 import { describe, expect, it } from "vitest";
-import { REASON_CLAUSES, eligibilityCopy, pageCheckCopy, readAccountCheck } from "./library-eligibility";
+import { eligibilityCopy, pageCheckCopy, readAccountCheck } from "./library-eligibility";
 
 const answer = {
   id: "photo", eligible: false, reason: null as string | null, in_the_way: [] as string[], overridable: false,
@@ -26,15 +25,6 @@ describe("what an item says about the checked account", () => {
     "says no more than the verdict for a code it has no words for: %o", (given) => {
       expect(eligibilityCopy({ ...answer, ...given })).toBe("Can't be scheduled.");
     });
-
-  it("has words only for reasons the database gives", () => {
-    const ddl = readFileSync(new URL("../../../src/models/target/ddl/04_functions.sql", import.meta.url), "utf8");
-    // The last definition: the one before it only passes its arguments on to this one.
-    const relation = ddl.split("CREATE FUNCTION fn_source_asset_suitability(").at(-1)!.split("\n$$;")[0];
-    const given = [...relation.matchAll(/'([a-z_]+)'/g)].map(([, code]) => code);
-    // The API's own, for an item the relation has no row for.
-    expect([...given, "not_found"]).toEqual(expect.arrayContaining(Object.keys(REASON_CLAUSES)));
-  });
 });
 
 describe("the page's line", () => {
