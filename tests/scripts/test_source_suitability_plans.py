@@ -297,3 +297,31 @@ async def test_10k_suitability_and_selective_paths_are_bounded(
         assert current["n"] > count and current["revision"] == 2
         assert records["parent_lookup"]["plan"]["Plan"]["Actual Rows"] == 1
         assert records["redaction_index_lookup"]["plan"]["Plan"]["Actual Rows"] == 10
+
+
+async def test_one_call_reads_the_locks_once_for_all_its_items(
+    past_posts_engine, origin, sync_conn
+):
+    with sync_conn, sync_conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO media_items(workspace_id,source_id,content_hash,provider_file_ref,file_name,media_kind)"
+            " SELECT %s,%s,'locked-'||n,'locked-'||n,'fixture.jpg','image' FROM generate_series(1,20) n",
+            (origin["ws"], origin["src"]),
+        )
+        cur.execute(
+            "INSERT INTO post_locks(workspace_id,media_item_id,kind)"
+            " SELECT workspace_id,id,'skip' FROM media_items WHERE workspace_id=%s",
+            (origin["ws"],),
+        )
+    reads = text(
+        "SELECT seq_scan+idx_scan FROM pg_stat_xact_user_tables WHERE relname='post_locks'"
+    )
+    async with obs.uow(past_posts_engine, origin) as conn:
+        before = (await conn.execute(reads)).scalar_one()
+        verdicts = await source_policy.suitability(
+            conn, workspace_id=str(origin["ws"]), ig_account_id=str(origin["iga"])
+        )
+        after = (await conn.execute(reads)).scalar_one()
+    assert len(verdicts) == 21
+    assert all(verdict["warning_locks"] == ["skip"] for verdict in verdicts)
+    assert 0 < after - before < len(verdicts)
