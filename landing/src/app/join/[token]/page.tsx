@@ -1,4 +1,4 @@
-import { getSession } from "@/lib/session";
+import { getSession, type SessionUser } from "@/lib/session";
 import { AcceptInvitation } from "@/components/workspace/accept-invitation";
 import { SignOutButton } from "@/components/auth/sign-out-button";
 import { noindexMetadata } from "@/lib/seo";
@@ -11,6 +11,12 @@ export const metadata = {
   title: "Join a workspace",
   ...noindexMetadata,
 };
+
+/** Who would accept. A name never replaces the address: two accounts can carry one name. */
+function signedInAs({ displayName: name, email }: SessionUser) {
+  const person = name && email ? `${name} (${email})` : name || email || "you";
+  return `Signed in as ${person}${person.endsWith(".") ? "" : "."}`;
+}
 
 /**
  * Accept an invitation.
@@ -71,8 +77,8 @@ export default async function JoinPage({
       </Card>
 
       {session && (
-        <p className="text-center text-xs text-muted-foreground">
-          Signed in as {session.displayName || session.email || "you"}.{" "}
+        <p className="wrap-anywhere text-center text-xs text-muted-foreground">
+          {signedInAs(session)}{" "}
           <SignOutButton
             className="underline underline-offset-2"
             redirectTo={`/join/${encodeURIComponent(token)}`}

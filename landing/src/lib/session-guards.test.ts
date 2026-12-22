@@ -86,12 +86,20 @@ describe("resolveSessionToken separates 'nobody' from 'could not ask'", () => {
 
   it("resolves a live token against the API's /me shape", async () => {
     respond(200, {
-      user: { id: "11111111-2222-3333-4444-555555555555", display_name: "Sam" },
+      user: {
+        id: "11111111-2222-3333-4444-555555555555",
+        primary_email: "sam@example.com",
+        identities: [
+          { provider: "telegram", display_name: "sam_r" },
+          { provider: "google", display_name: " Sam Rivera " },
+        ],
+      },
       workspaces: [],
       degraded: [],
     });
     const session = await resolveSessionToken("good");
     expect(session?.userId).toBe("11111111-2222-3333-4444-555555555555");
+    expect(session?.displayName).toBe("Sam Rivera");
     // Signed in with no workspace is a NORMAL state, not an error — it is every
     // user's state between signing in and creating their first one, and the API
     // says so too: "a user with zero workspaces is the normal first state".
@@ -99,12 +107,22 @@ describe("resolveSessionToken separates 'nobody' from 'could not ask'", () => {
     expect(session?.activeWorkspaceId).toBeNull();
   });
 
+  it.each([
+    ["their Google identity has none", [{ provider: "google", display_name: null }, { provider: "telegram", display_name: "sam_r" }]],
+    ["their Google name is blank", [{ provider: "google", display_name: "  " }]],
+    ["they have no Google identity", [{ provider: "telegram", display_name: "sam_r" }]],
+    ["the identities could not be read", undefined],
+  ])("leaves a person without a name when %s, never Telegram's name or the address", async (_, identities) => {
+    respond(200, { user: { id: "person", primary_email: "sam@example.com", identities }, workspaces: [] });
+    expect((await resolveSessionToken("good"))?.displayName).toBe("");
+  });
+
   it("keeps `workspaces: null` distinct from an empty list", async () => {
     // The invariant: `null` means the membership list could not be READ —
     // flattening it to [] would render "create your first workspace" to
     // someone who owns six, which is the failure this design exists to stop.
     respond(200, {
-      user: { id: "11111111-2222-3333-4444-555555555555", display_name: "Sam" },
+      user: { id: "11111111-2222-3333-4444-555555555555" },
       workspaces: null,
       degraded: ["membership_list_unreadable"],
     });
@@ -150,7 +168,7 @@ describe("resolveSessionToken separates 'nobody' from 'could not ask'", () => {
     ["true", false],
   ])("reads /me's ops %s as isOps %s: only the API's true counts", async (ops, isOps) => {
     respond(200, {
-      user: { id: "11111111-2222-3333-4444-555555555555", display_name: "Sam" },
+      user: { id: "11111111-2222-3333-4444-555555555555" },
       workspaces: [],
       ops,
     });
