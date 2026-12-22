@@ -92,18 +92,23 @@ def all_off(enabled: Iterable[bool]) -> bool:
 
 
 def leading_exclusion(facts: DestinationFacts) -> Optional[dict]:
-    """The reason that excludes the most candidates from the sources this
-    destination draws on, as `{reason, count}`. The reason's name breaks a
-    tie. None when nothing it draws on is excluded."""
+    """The :func:`leading` reason over the sources this destination draws on.
+    None when nothing it draws on is excluded."""
     totals: dict[str, int] = {}
     for source in facts.sources:
         if source.drawing:
             for reason, count in source.exclusions.items():
                 totals[reason] = totals.get(reason, 0) + int(count)
-    if not totals:
+    return leading(totals)
+
+
+def leading(exclusions: Mapping[str, int]) -> Optional[dict]:
+    """The reason that excludes the most, as `{reason, count}`. The reason's
+    name breaks a tie. None when nothing is excluded."""
+    if not exclusions:
         return None
-    reason = min(totals, key=lambda name: (-totals[name], name))
-    return {"reason": reason, "count": totals[reason]}
+    reason = min(exclusions, key=lambda name: (-exclusions[name], name))
+    return {"reason": reason, "count": exclusions[reason]}
 
 
 def partial_coverage(facts: DestinationFacts) -> bool:
@@ -169,10 +174,11 @@ def _remedy(state: str, facts: DestinationFacts) -> Optional[str]:
         )
         return "enable_history" if history_off else "add_source"
     if state == "zero_eligible":
-        leading = leading_exclusion(facts)
-        if leading is not None and leading["reason"] in POLICY_EXCLUSIONS:
+        reason = (leading_exclusion(facts) or {}).get("reason")
+        if reason in POLICY_EXCLUSIONS:
             return "review_policy"
-        return None
+        # Its posts are planned, waiting or locked: nothing here to set up.
+        return None if reason in ("live_intent", "locked") else "add_source"
     if state in ("stalled", "error"):
         return "retry"
     return None

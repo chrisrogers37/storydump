@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 import { Switch } from "@/components/ui/switch";
 import { TONE_CLASS } from "@/components/dashboard/tone";
-import { indexedBackLine, sourceStatusBadges } from "@/lib/readiness";
+import { indexedBackLine, sourceStatusBadges, sourceZeroLine } from "@/lib/readiness";
 import { describedBy } from "@/lib/utils";
 import {
   LONG_RUN_COPY,
@@ -445,9 +445,11 @@ function SourceRowItem({
 }) {
   const name = sourceAccessibleName(row);
   const counts = countsLine(row, viewed);
+  const own = viewedSource(row, viewed);
+  const zero = sourceZeroLine(own);
   // A past-posts source's own progress as the viewed account's entry for it sent it: a
   // Drive folder has none, and with no account to view there is nothing to say.
-  const seen = isInstagram(row) ? viewedSource(row, viewed) : null;
+  const seen = isInstagram(row) ? own : null;
   const badges = sourceStatusBadges(seen);
   const indexedBack = indexedBackLine(seen);
   const offId = `${ids}-${row.sourceId}-off`;
@@ -474,6 +476,7 @@ function SourceRowItem({
           <p className="break-words text-xs text-muted-foreground">{sourceSubtitle(row)}</p>
           {counts && <p className="break-words text-xs text-muted-foreground">{counts}</p>}
           {isInstagram(row) && <p className="text-xs text-muted-foreground">Each carousel slide is its own item.</p>}
+          {zero && <p className="break-words text-xs text-muted-foreground">{zero}</p>}
           {badges.length > 0 && (
             <div className="flex flex-wrap items-center gap-1 pt-1">
               {badges.map((badge) => (
