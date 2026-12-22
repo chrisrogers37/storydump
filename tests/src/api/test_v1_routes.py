@@ -2509,6 +2509,7 @@ class TestLibraryPage:
             "date=added&from=2026-02-30",
             "date=original&from=2026-04-19&to=2026-04-18",
             "date=original&from=2026-04-19&to=2026-04-19",
+            "usable_on=someone",
             "category=%20",
             "category=%00",
             "limit=0",
@@ -2557,6 +2558,7 @@ class TestLibraryPage:
                 "from_date": date(2026, 4, 18),
                 "to_date": None,
                 "use": "workspace_used",
+                "usable_on": UUID(INTENT),
                 "limit": 3,
                 "cursor": "opaque",
             }
@@ -2573,6 +2575,7 @@ class TestLibraryPage:
                 "date": "original",
                 "from": "2026-04-18",
                 "use": "workspace_used",
+                "usable_on": INTENT,
                 "limit": 3,
                 "cursor": "opaque",
             },

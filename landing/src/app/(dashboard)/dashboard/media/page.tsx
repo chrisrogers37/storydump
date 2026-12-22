@@ -5,8 +5,8 @@ import { LibraryHeader } from "@/components/dashboard/page-headers";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { requireWorkspacePage } from "@/lib/page-guards";
 import { workspaceFetch } from "@/lib/workspaces";
-import { libraryParams, readLibraryQuery } from "@/lib/library-query";
-import { readAccountCheck } from "@/lib/library-eligibility";
+import { libraryParams, libraryRead, readLibraryQuery } from "@/lib/library-query";
+import { readAccountCheck, readUsableAnswers } from "@/lib/library-eligibility";
 import { readScheduleTargets } from "@/lib/library-schedule";
 import type { AccountsResponse, LibraryOptions, LibraryPage } from "@/lib/dashboard-payloads";
 import { LibraryView } from "@/components/dashboard/media/library-view";
@@ -32,21 +32,27 @@ export default async function MediaLibraryPage({
   const { workspaceId, context } = await requireWorkspacePage();
   if (!isSelectedWorkspace((await headers()).get("cookie") ?? "", workspaceId)) redirect("/workspaces");
   const query = readLibraryQuery(await searchParams);
-  // The account to check marks the results. It is no part of the search.
-  const { account, ...search } = query.filters;
-  const [page, options, accounts] = await Promise.all([
+  const { account, show } = query.filters;
+  const limit = AbortSignal.timeout(1500);
+  const [read, options, accounts] = await Promise.all([
     query.error ? null : workspaceFetch<LibraryPage>(
-      `library${libraryParams(search, query.cursor)}`, workspaceId,
-      { signal: AbortSignal.timeout(1500), errorDetails: ["invalid_library_cursor"] },
+      libraryRead(query), workspaceId,
+      { signal: limit, errorDetails: ["invalid_library_cursor", "library_read_timeout"] },
     ),
     // Picker suggestions are optional. Leave most of the page budget for matches
     // and keep exact category entry available if this smaller read stalls.
     workspaceFetch<LibraryOptions>("library/options", workspaceId, { signal: AbortSignal.timeout(350) }),
     workspaceFetch<AccountsResponse>("accounts", workspaceId, { signal: AbortSignal.timeout(350) }),
   ]);
+  const usable = show && read?.ok ? readUsableAnswers(read.data) : null;
+  // Never list an item the account was not checked for as one it can use.
+  const page = show && read?.ok && !usable ? { ok: false as const, status: 502, error: "unchecked_items" }
+    // This page's own limit is the same news as the API's.
+    : read && !read.ok && limit.aborted ? { ...read, error: "library_read_timeout" }
+    : read;
   const items = page?.ok ? page.data.items : [];
   // Not awaited: the results draw at once and the answers fill in as they come.
-  const check = account && items.length
+  const check = account && !show && items.length
     ? workspaceFetch(
         `library/eligibility?${new URLSearchParams([["account", account], ...items.map(({ id }) => ["item", id])])}`,
         workspaceId, { signal: AbortSignal.timeout(1500) },
@@ -65,6 +71,7 @@ export default async function MediaLibraryPage({
           options={options.ok && validOptions(options.data) ? options.data : null}
           accounts={readScheduleTargets({ accounts: accounts.ok && accounts.data?.accounts, workspaceTz: null })?.accounts ?? null}
           check={check}
+          usable={usable}
         />
       </div>
     </WorkspacePageScope>

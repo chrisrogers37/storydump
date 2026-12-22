@@ -769,6 +769,11 @@ async def library_page(
     from_: Optional[str] = Query(None, alias="from", pattern=_LIBRARY_DATE_PATTERN),
     to: Optional[str] = Query(None, pattern=_LIBRARY_DATE_PATTERN),
     use: Optional[Literal["workspace_unused", "workspace_used"]] = Query(None),
+    usable_on: Optional[uuid.UUID] = Query(
+        None,
+        description="An account. Lists only what can be scheduled on it now, each item with its"
+        " answer in `eligibility`. One no story can be planned onto is not found.",
+    ),
     limit: int = Query(LIBRARY_PAGE_MAX, ge=1, le=LIBRARY_PAGE_MAX),
     cursors: Optional[list[str]] = Query(
         None,
@@ -818,6 +823,7 @@ async def library_page(
                 from_date=start,
                 to_date=end,
                 use=use,
+                usable_on=usable_on,
                 limit=limit,
                 cursor=cursor,
             )

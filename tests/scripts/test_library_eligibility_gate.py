@@ -5,10 +5,11 @@ then put to the command itself, rolled back, so the two are compared on the same
 facts and never on a copy of the rule.
 """
 
+import asyncio
 import contextlib
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -16,7 +17,8 @@ from sqlalchemy import text
 
 from src.api.app import create_app
 from src.api.principal import Principal, current_principal
-from src.services.target import command_executors, library_eligibility
+from src.api.routes import v1
+from src.services.target import command_executors, library_eligibility, workspaces
 from src.services.target.commands import Command, CommandRefused
 from src.services.target.unit_of_work import unit_of_work
 from tests.scripts import test_instagram_observations_gate as obs
@@ -25,7 +27,7 @@ from tests.scripts import test_past_posts_preview_gate as preview
 from tests.scripts.conftest import seed_workspace_chain
 from tests.scripts.test_destination_readiness_gate import locking
 from tests.scripts.test_instagram_progress_gate import RecordedExecutor
-from tests.scripts.test_library_page_gate import _insert_drive
+from tests.scripts.test_library_page_gate import _get, _insert_drive, _items, _url
 from tests.scripts.test_source_suitability_gate import activate
 
 pytestmark = pytest.mark.integration
@@ -295,3 +297,168 @@ async def test_the_read_locks_sources_only_where_past_posts_are_live(ingress, or
         )
         await activate(conn, origin["ws"])
     assert locking(await statements()) != []
+
+
+async def test_the_filter_lists_what_the_schedule_command_takes_on_each_account(
+    ingress, origin, library, web
+):
+    _, second, _ = library
+    everything = _items(await _get(web, origin))
+    for account in (str(origin["iga"]), second):
+        taken = []
+        for item in everything:
+            said = [
+                await _schedule(ingress, origin, item, ig_account_id=account, **force)
+                for force in ({}, {"override_locks": True})
+            ]
+            if "executed" in dict(said):
+                taken.append(item)
+        assert 0 < len(taken) < len(everything)
+
+        page = await _get(web, origin, usable_on=account)
+        assert _items(page) == taken
+        checked = await _ask(web, origin["ws"], account, taken)
+        assert page["eligibility"] == checked.json()["items"]
+
+        walked, cursor = [], {}
+        for _ in taken:
+            part = await _get(web, origin, usable_on=account, limit=1, **cursor)
+            walked += _items(part)
+            cursor = {"cursor": part["next"]}
+        assert walked == taken and part["next"] is None
+
+
+async def test_the_only_match_is_found_behind_a_library_of_others(
+    origin, library, web, sync_conn
+):
+    with sync_conn, sync_conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO post_locks (workspace_id, media_item_id, kind)"
+            " SELECT workspace_id, id, 'reject' FROM media_items m"
+            "  WHERE workspace_id = %s AND NOT EXISTS (SELECT 1 FROM post_locks l"
+            "   WHERE l.media_item_id = m.id AND l.kind = 'reject')",
+            (origin["ws"],),
+        )
+        oldest = _insert_drive(cur, origin, "oldest", "2025-12-01")
+    assert _items(await _get(web, origin))[-1] == oldest
+
+    usable = {"usable_on": origin["iga"], "limit": 1}
+    every_filter = {
+        "provider": "gdrive",
+        "source": origin["src"],
+        "kind": "image",
+        "category": "Travel",
+        "date": "added",
+        "from": "2025-12-01",
+        "to": "2025-12-02",
+        "use": "workspace_unused",
+    }
+    for filters in ({}, every_filter):
+        page = await _get(web, origin, **usable, **filters)
+        assert (_items(page), page["next"]) == ([oldest], None)
+    page = await _get(web, origin, **usable, provider="instagram_past_posts")
+    assert (page["items"], page["eligibility"], page["next"]) == ([], [], None)
+
+
+async def test_items_that_stop_qualifying_between_pages_leave_no_gap_and_no_repeat(
+    ingress, origin, library, web, sync_conn
+):
+    source, _, items = library
+    with sync_conn, sync_conn.cursor() as cur:
+        cur.execute(
+            "UPDATE media_items SET created_at = '2025-12-01' WHERE id = %s",
+            (items["post"],),
+        )
+    usable = {"usable_on": origin["iga"]}
+    whole = _items(await _get(web, origin, **usable))
+    first = await _get(web, origin, **usable, limit=2)
+    assert _items(first) == whole[:2]
+    assert len(whole) == 6 and whole[-1] == items["post"]
+
+    # The page's own last item is rejected, and the source of the last one is Off.
+    with sync_conn, sync_conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO post_locks (workspace_id, media_item_id, kind)"
+            " VALUES (%s, %s, 'reject')",
+            (origin["ws"], whole[1]),
+        )
+    await preview.switch(ingress, origin, source, 0)
+    second = await _get(web, origin, **usable, limit=2, cursor=first["next"])
+    third = await _get(web, origin, **usable, limit=2, cursor=second["next"])
+    assert _items(second) + _items(third) == whole[2:5] and third["next"] is None
+
+
+async def test_a_page_link_belongs_to_its_account_and_to_the_filter(
+    origin, library, web, sync_conn
+):
+    _, second, _ = library
+    usable = {"usable_on": str(origin["iga"]), "limit": 1}
+    filtered = (await _get(web, origin, **usable))["next"]
+    plain = (await _get(web, origin, limit=1))["next"]
+    for params in (
+        {**usable, "usable_on": second, "cursor": filtered},
+        {"limit": 1, "cursor": filtered},
+        {**usable, "cursor": plain},
+    ):
+        response = await web.get(_url(origin), params=params)
+        assert response.status_code == 422
+        assert response.json() == {"detail": "invalid_library_cursor"}
+
+    other = seed_workspace_chain(sync_conn, "usable-other")
+    with sync_conn, sync_conn.cursor() as cur:
+        cur.execute(
+            "UPDATE ig_accounts SET state = 'disabled' WHERE id = %s", (second,)
+        )
+    for account in (other["iga"], uuid4(), second):
+        response = await web.get(_url(origin), params={"usable_on": str(account)})
+        assert response.status_code == 404
+        assert response.json() == {"detail": "not found"}
+
+
+async def test_the_filtered_page_refuses_before_it_locks_and_reads_once_after(
+    ingress, origin, library
+):
+    asked = []
+
+    async def page(**filters):
+        async with obs.uow(ingress, origin) as conn:
+            conn.info["past_posts_capability"] = foundation.capability()
+            recorded = RecordedExecutor(conn)
+            try:
+                return await workspaces.library_page(
+                    recorded, workspace_id=str(origin["ws"]), **filters
+                )
+            finally:
+                asked[:] = [statement for statement, _ in recorded.calls]
+
+    account = UUID(str(origin["iga"]))
+    assert (await page(usable_on=account))["items"]
+    last_lock = locking(asked)[-1]
+    # The context the locks fix, and the page.
+    assert len(asked[last_lock + 1 :]) == 2 and "page_keys" in asked[-1]
+
+    assert await page(usable_on=uuid4()) is None
+    assert locking(asked) == []
+    assert await page(usable_on=account, source=uuid4()) is None
+    assert locking(asked) == []
+    with pytest.raises(workspaces.InvalidLibraryCursor):
+        await page(usable_on=account, cursor="stale")
+    assert locking(asked) == []
+
+
+async def test_a_filtered_read_that_runs_out_of_time_lists_no_item(
+    origin, library, web, sync_conn, monkeypatch
+):
+    """A write that keeps the workspace's row makes the read wait past its limit.
+    The page is refused whole: no item is sent that was not checked."""
+    usable = {"usable_on": str(origin["iga"])}
+    with monkeypatch.context() as short, sync_conn, sync_conn.cursor() as cur:
+        short.setattr(v1, "LIBRARY_READ_SECONDS", 0.5)
+        cur.execute(
+            "SELECT 1 FROM workspaces WHERE id = %s FOR UPDATE", (origin["ws"],)
+        )
+        async with asyncio.timeout(10):
+            response = await web.get(_url(origin), params=usable)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "library_read_timeout"}
+    assert _items(await _get(web, origin, **usable))

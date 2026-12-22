@@ -3,7 +3,7 @@ export const CATEGORY_MAX = 4096;
 export const LIBRARY_URL_MAX = 6500;
 
 type SearchParams = Record<string, string | string[] | undefined>;
-const fields = ["provider", "source", "kind", "category", "date", "from", "to", "use", "account", "limit"] as const;
+const fields = ["provider", "source", "kind", "category", "date", "from", "to", "use", "account", "show", "limit"] as const;
 type Field = (typeof fields)[number];
 export type LibraryFilters = Partial<Record<Field, string>>;
 export type LibraryQuery = { filters: LibraryFilters; cursor?: string; error?: "cursor" | "filters" | "length" };
@@ -13,6 +13,8 @@ const options = {
   kind: ["image", "video"],
   date: ["original", "added", "unknown"],
   use: ["workspace_unused", "workspace_used"],
+  // Only what the chosen account can use.
+  show: ["usable"],
 };
 
 function civilDate(value: string) {
@@ -38,6 +40,7 @@ export function readLibraryQuery(params: SearchParams): LibraryQuery {
   const { date, from, to, category } = filters;
   if ((from || to) && date !== "original" && date !== "added") invalid = true;
   if (from && to && from >= to) invalid = true;
+  if (filters.show && !filters.account) invalid = true;
   if (invalid) return { filters, error: "filters" };
   if (category && ([...category].length > CATEGORY_MAX || libraryHref(filters).length > LIBRARY_URL_MAX)) {
     return { filters, error: "length" };
@@ -67,6 +70,13 @@ export function libraryHref(filters: LibraryFilters, cursor?: string): string {
   return LIBRARY_PATH + libraryParams(filters, cursor);
 }
 
+/** The API's read of one page. The chosen account is part of it only to leave out what the account
+ * can't use. Otherwise it marks the results and is no part of the search. */
+export function libraryRead({ filters: { account, show, ...search }, cursor }: LibraryQuery): string {
+  const params = libraryParams(search, cursor);
+  return `library${params}${show && account ? `${params ? "&" : "?"}usable_on=${account}` : ""}`;
+}
+
 export function filtersFromForm(form: FormData): LibraryQuery {
   const params: SearchParams = {};
   for (const [field, value] of form) {
@@ -76,6 +86,7 @@ export function filtersFromForm(form: FormData): LibraryQuery {
     delete params.from;
     delete params.to;
   }
+  if (!params.account) delete params.show;
   // Leave room for a server-produced keyset cursor on this filtered traversal.
   const query = readLibraryQuery(params);
   if (!query.error && libraryHref(query.filters, "a".repeat(1024)).length > LIBRARY_URL_MAX) {
