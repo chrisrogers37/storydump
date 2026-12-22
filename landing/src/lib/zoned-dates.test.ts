@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { dateInZone, formatCalendarDate, formatInZone, wallTimeInZone } from "./zoned-dates";
+import { describe, expect, it, vi } from "vitest";
+import {
+  dateInZone, formatCalendarDate, formatInZone, formatScheduleTime, sameClock, wallTimeInZone,
+} from "./zoned-dates";
 
 /**
  * 01:30 UTC on Oct 2 is 9:30 PM on Oct 1 in New York: the evening hour at
@@ -41,5 +43,24 @@ describe("dates on a named clock", () => {
     expect(wallTimeInZone(EVENING, "UTC")).toBe("2026-10-02T01:30");
     // Midnight is 00, never the 24 an hour12:false clock can print.
     expect(wallTimeInZone("2026-10-02T04:00:00+00:00", "America/New_York")).toBe("2026-10-02T00:00");
+  });
+
+  it("leaves a zero offset off a time, and gives every other one", () => {
+    const at = new Date("2026-12-22T14:00:00Z");
+    const date = { month: "short", day: "numeric" } as const;
+    expect(formatScheduleTime(at, "UTC", date)).toBe("Dec 22 at 2:00 PM UTC");
+    expect(formatScheduleTime(at, "Europe/London", date)).toBe("Dec 22 at 2:00 PM GMT");
+    expect(formatScheduleTime(at, "America/New_York", date)).toBe("Dec 22 at 9:00 AM EST (UTC-05:00)");
+  });
+
+  it("knows one clock by either of its names, and tells apart two that differ for two days a year", () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-06-15T12:00:00Z") });
+    try {
+      expect(sameClock("Asia/Kolkata", "Asia/Calcutta")).toBe(true);
+      // Jerusalem's clocks go forward on a Friday in March, Athens's on the Sunday after it.
+      expect(sameClock("Asia/Jerusalem", "Europe/Athens")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
