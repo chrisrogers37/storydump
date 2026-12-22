@@ -335,6 +335,16 @@ async def unlocked_context(
     return context
 
 
+async def display_context(executor, *, workspace_id: str) -> SuitabilityContext:
+    """The context of a page that only shows :data:`CANDIDATE_SQL`'s verdicts: the
+    prefix (:func:`suitability_context`) where past posts are live, and otherwise
+    no lock, for the reason :func:`unlocked_context` gives."""
+    context = await _read_context(executor, str(workspace_id), None)
+    if not context.past_posts_enabled:
+        return context
+    return await suitability_context(executor, workspace_id=workspace_id)
+
+
 async def _read_context(executor, ws: str, capability) -> SuitabilityContext:
     row = await readers.row(
         executor,

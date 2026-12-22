@@ -7,6 +7,10 @@ import { LibrarySelection } from "./library-selection";
 import { emptyLibrary } from "@/lib/past-posts-media";
 import { Button } from "@/components/ui/button";
 import { MediaGrid } from "./media-grid";
+import { accountChoiceLabel, plannableAccounts } from "./schedule-dialog";
+import { destinationName } from "@/lib/destination";
+import { pageCheckCopy, type AccountCheck } from "@/lib/library-eligibility";
+import type { ScheduleAccount } from "@/lib/library-schedule";
 import type { LibraryOptions, LibraryPage } from "@/lib/dashboard-payloads";
 import {
   filtersFromForm, isPreviousLibraryVisit, libraryHref, LIBRARY_LENGTH_COPY, LIBRARY_PATH, LIBRARY_URL_MAX,
@@ -19,12 +23,16 @@ const PENDING_HISTORY_KEY = "storydump.library.next";
 const fieldClass = "min-w-0 w-full rounded-md border border-input bg-background px-2 py-2 text-sm";
 type Entry = { workspaceId: string; canGoBack: boolean };
 
-function LibraryFiltersForm({ filters, options }: { filters: LibraryFilters; options: LibraryOptions | null }) {
+function LibraryFiltersForm({ filters, options, accounts }: {
+  filters: LibraryFilters; options: LibraryOptions | null; accounts: ScheduleAccount[] | null;
+}) {
   const [mode, setMode] = useState(filters.date ?? "");
   const [error, setError] = useState<string | null>(null);
   const dates = mode === "original" || mode === "added";
   const currentSource = filters.source;
   const sourceListed = options?.sources.some(({ id }) => id === currentSource);
+  const plannable = plannableAccounts(accounts ?? []);
+  const accountListed = plannable.some(({ id }) => id === filters.account);
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const next = filtersFromForm(new FormData(event.currentTarget));
@@ -79,6 +87,15 @@ function LibraryFiltersForm({ filters, options }: { filters: LibraryFilters; opt
         </select>
       </label>
     </div>
+    <label className="block space-y-1 text-sm sm:max-w-sm">Account
+      <select className={fieldClass} name="account" defaultValue={filters.account ?? ""}>
+        <option value="">No account</option>
+        {filters.account && !accountListed && <option value={filters.account}>Selected account (details unavailable)</option>}
+        {plannable.map((account) => <option key={account.id} value={account.id}>{accountChoiceLabel(account)}</option>)}
+      </select>
+    </label>
+    <p className="text-xs text-muted-foreground">Choosing an account marks what it can use now. It does not hide any items.</p>
+    {!accounts && <p role="status" className="text-sm text-muted-foreground">Account choices could not be loaded.</p>}
     {filters.limit && <input type="hidden" name="limit" value={filters.limit} />}
     <p className="text-xs text-muted-foreground">Dates use the workspace calendar. Drive items can be filtered by Added. Test runs count toward rotation use.</p>
     {!options && <p role="status" className="text-sm text-muted-foreground">Source and category choices could not be loaded. You can still type an exact category.</p>}
@@ -114,8 +131,28 @@ function EmptyLibrary({ options }: { options: LibraryOptions | null }) {
   </p>;
 }
 
-export function LibraryView({ query, page, options, workspaceId }: {
+/**
+ * What the chosen account can do with the page's items. The check settles after
+ * the results have drawn, and a page read again (a toggle, a planned Story) keeps
+ * the last answers until the new ones come. So state and not `use`: a refresh is
+ * a transition, which `use` would keep waiting for its answers.
+ */
+function useAccountCheck(check: Promise<AccountCheck> | null): AccountCheck {
+  const [answers, setAnswers] = useState<AccountCheck>("pending");
+  useEffect(() => {
+    let current = true;
+    const settle = (next: AccountCheck) => { if (current) setAnswers(next); };
+    check?.then(settle, () => settle("unread"));
+    return () => { current = false; };
+  }, [check]);
+  return answers;
+}
+
+export function LibraryView({ query, page, options, accounts, check, workspaceId }: {
   query: LibraryQuery; page: TargetResult<LibraryPage> | null; options: LibraryOptions | null; workspaceId: string;
+  accounts: ScheduleAccount[] | null;
+  /** What the chosen account can do with the page's items, still in flight; null when there is nothing to check. */
+  check: Promise<AccountCheck> | null;
 }) {
   const result = page?.ok ? page.data : null;
   const { filters, cursor } = query;
@@ -125,6 +162,7 @@ export function LibraryView({ query, page, options, workspaceId }: {
   const canonical = libraryHref(filters, cursor ?? first);
   const urlIsSafe = canonical.length <= LIBRARY_URL_MAX;
   const next = result?.next ? libraryHref(filters, result.next) : null;
+  const answers = useAccountCheck(check);
 
   const [changedWorkspace, setChangedWorkspace] = useState(false);
   const verifySelection = useCallback(() => {
@@ -206,18 +244,23 @@ export function LibraryView({ query, page, options, workspaceId }: {
   const failure = !page?.ok ? page : null;
   const resetCursor = query.error === "cursor" || failure?.error === "invalid_library_cursor";
   const invalidFilters = query.error === "filters" || query.error === "length" || failure?.status === 414;
-  const filtered = Object.entries(filters).some(([key, value]) => key !== "limit" && value);
+  const filtered = Object.entries(filters).some(([key, value]) => key !== "limit" && key !== "account" && value);
+  const checked = accounts?.find(({ id }) => id === filters.account);
   const changed = result && cursor && cursor !== first && result.items.length === 0;
   return <LibrarySelection.Provider value={verifySelection}>
     <div ref={attach} className="space-y-5" onClickCapture={checkAction} onSubmitCapture={checkAction}>
-      <LibraryFiltersForm filters={filters} options={options} />
+      <LibraryFiltersForm filters={filters} options={options} accounts={accounts} />
       <div className="space-y-1">
         <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold">Library results</h2>
         <p className="text-sm text-muted-foreground">Indexed items only · Coverage unknown{result ? ` · ${result.workspace_tz}` : ""}</p>
         {result && <p role="status" className="text-sm">{result.items.length} {result.items.length === 1 ? "item" : "items"} on this page.</p>}
+        {check && <p role="status" className="text-sm">
+          {pageCheckCopy(answers, checked ? destinationName(checked) : "the selected account")}
+        </p>}
       </div>
       {result ? (
-        result.items.length ? <MediaGrid items={result.items} workspaceId={workspaceId} tz={result.workspace_tz} />
+        result.items.length ? <MediaGrid items={result.items} workspaceId={workspaceId} tz={result.workspace_tz}
+          accountId={filters.account} answers={check && answers} />
           : changed ? <p>Results changed. Restart with these filters.</p>
           : filtered ? <p>No indexed items match these filters.</p>
           : <EmptyLibrary options={options} />

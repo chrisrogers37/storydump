@@ -53,7 +53,8 @@ import { thumbnailFor } from "@/lib/thumbnails";
  * (`withPastPostsName`). Its picture uses the Library preview budget, and its card says what is known of it:
  * where it came from, and that its media is checked when it is used. It does
  * not say the item matches: the library lists items whatever a source's
- * settings leave out of the pool.
+ * settings leave out of the pool. Only `check` says whether one can be
+ * scheduled, for the account a person chose.
  */
 
 function formatBytes(bytes: number | null): string {
@@ -85,6 +86,7 @@ export function MediaCard({
   apiPublishing,
   onSchedule,
   previewBudget,
+  check,
 }: {
   item: LibraryItem;
   workspaceId: string;
@@ -95,6 +97,8 @@ export function MediaCard({
   /** Opens the grid's one Schedule dialog for this item; focus goes back to `opener`. */
   onSchedule: (item: LibraryItem, opener: HTMLButtonElement) => void;
   previewBudget: LibraryPreviewBudget;
+  /** What the account the page is checked for can do with the item, as a sentence. */
+  check?: string | null;
 }) {
   const router = useRouter();
   // The flag as shown: the server's, or the value a toggle is sending.
@@ -176,6 +180,7 @@ export function MediaCard({
             <p>{PAST_POSTS_MEDIA_CHECKED_COPY}</p>
           </div>
         )}
+        {check && <p className="text-xs font-medium">{check}</p>}
         {item.link_url && <ItemLink link={item.link_url} />}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Badge variant="outline" className="text-xs">

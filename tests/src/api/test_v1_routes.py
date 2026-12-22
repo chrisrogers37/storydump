@@ -30,6 +30,7 @@ from src.services.target import (
     identity_link,
     ig_login_oauth,
     invitations,
+    library_eligibility,
     media_sync,
     oauth_states,
     provisioning,
@@ -2598,6 +2599,80 @@ class TestLibraryPage:
         monkeypatch.setattr(workspaces, "library_page", library_page)
         monkeypatch.setattr(v1, "LIBRARY_READ_SECONDS", 0.01)
         response = client.get(f"/api/v1/workspaces/{WS}/library")
+        assert response.status_code == 503
+        assert response.headers["Retry-After"] == "1"
+        assert response.json() == {"detail": "library_read_timeout"}
+
+
+class TestLibraryEligibility:
+    URL = f"/api/v1/workspaces/{WS}/library/eligibility"
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            f"item={INTENT}",
+            f"account={INTENT}",
+            f"account=invalid&item={INTENT}",
+            f"account={INTENT}&item=invalid",
+            f"account={INTENT}" + f"&item={INTENT}" * 25,
+        ],
+    )
+    def test_bad_input_refuses_without_opening_tenant(
+        self, client, signed_in, tenant, query
+    ):
+        assert client.get(f"{self.URL}?{query}").status_code == 422
+        assert not tenant
+
+    @pytest.mark.parametrize("count", [1, 24])
+    def test_asks_about_the_page_on_the_account_after_membership(
+        self, client, signed_in, tenant, monkeypatch, count
+    ):
+        items = [str(UUID(int=n)) for n in range(count)]
+
+        async def for_account(session, **kwargs):
+            assert tenant[-1] == ("gate", WS, PRINCIPAL.user_id, "member")
+            assert kwargs == {
+                "workspace_id": WS,
+                "ig_account_id": INTENT,
+                "media_item_ids": items,
+            }
+            return [{"id": item, "eligible": True} for item in items]
+
+        monkeypatch.setattr(library_eligibility, "for_account", for_account)
+        response = client.get(self.URL, params={"account": INTENT, "item": items})
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "private, no-store"
+        assert [row["id"] for row in response.json()["items"]] == items
+
+    def test_an_account_no_story_can_be_planned_onto_is_not_found(
+        self, client, signed_in, tenant, monkeypatch
+    ):
+        async def for_account(session, **kwargs):
+            return None
+
+        monkeypatch.setattr(library_eligibility, "for_account", for_account)
+        response = client.get(self.URL, params={"account": INTENT, "item": INTENT})
+        assert response.status_code == 404
+        assert response.json() == {"detail": "not found"}
+
+    def test_needs_web_session(self, client, app, tenant):
+        query = {"account": INTENT, "item": INTENT}
+        assert client.get(self.URL, params=query).status_code == 401
+        app.dependency_overrides[current_principal] = lambda: Principal(
+            session_id=None, user_id=PRINCIPAL.user_id, kind="token", channel="cli"
+        )
+        assert client.get(self.URL, params=query).status_code == 403
+        assert not tenant
+
+    def test_read_timeout_is_retriable(self, client, signed_in, tenant, monkeypatch):
+        from src.api.routes import v1
+
+        async def for_account(session, **kwargs):
+            await asyncio.sleep(60)
+
+        monkeypatch.setattr(library_eligibility, "for_account", for_account)
+        monkeypatch.setattr(v1, "LIBRARY_READ_SECONDS", 0.01)
+        response = client.get(self.URL, params={"account": INTENT, "item": INTENT})
         assert response.status_code == 503
         assert response.headers["Retry-After"] == "1"
         assert response.json() == {"detail": "library_read_timeout"}

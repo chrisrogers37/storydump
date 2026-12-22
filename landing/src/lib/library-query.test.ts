@@ -39,3 +39,12 @@ it("recovers Previous from a native navigation only within the same filtered his
   expect(isPreviousLibraryVisit("https://other.example.test" + root + "old", root + "new", root + "first", origin)).toBe(false);
   expect(isPreviousLibraryVisit(origin + root + "old", root.replace("Trips", "Shores") + "new", root + "first", origin)).toBe(false);
 });
+
+it("carries the account to check through the Library's links and refuses one that is not an id", () => {
+  const account = "11111111-1111-4111-8111-111111111111";
+  const form = new FormData();
+  form.set("kind", "image");
+  form.set("account", account);
+  expect(libraryHref(filtersFromForm(form).filters, "c_1")).toBe(`/dashboard/media?kind=image&account=${account}&cursor=c_1`);
+  expect(readLibraryQuery({ account: "someone" }).error).toBe("filters");
+});
