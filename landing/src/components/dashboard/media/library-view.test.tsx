@@ -493,7 +493,7 @@ it("moves to the results when a planned Story takes the focused card off the pag
   await plannedOnto();
   await press("Done");
   expect(refresh).toHaveBeenCalledTimes(1);
-  expect(document.activeElement).toBe(host.querySelector('button[aria-label^="Schedule"]'));
+  await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector('button[aria-label^="Schedule"]')));
   await show("visible", [rows[1]], choices, usableOnly, { accounts, usable: { next: answer } });
   expect(document.activeElement?.textContent).toBe("Library results");
 });
