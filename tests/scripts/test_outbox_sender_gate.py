@@ -2480,7 +2480,7 @@ class TestACardIsRenderedAgainAtClaimTime:
                 state="awaiting_approval",
             )["intent"]
         )
-        # A workspace whose story would show Post now sends its card bare too.
+        # A workspace with direct publishing enabled sends its card bare too.
         _owner_exec(
             outbox_db,
             "UPDATE workspaces SET api_publishing_enabled = true WHERE id = %s",
@@ -3129,7 +3129,8 @@ class TestACardsKeyboardArrivesOnlyByAConfirmedEdit:
         tokens = [
             b.get("callback_data") for r in keyboard["inline_keyboard"] for b in r
         ]
-        assert f"v1:cfg:{intent}" in tokens and f"v1:posted:{intent}" in tokens
+        assert f"v1:post:{intent}" in tokens and f"v1:posted:{intent}" in tokens
+        assert f"v1:cfg:{intent}" in tokens
         (block,) = fetched
         assert block["workspace_id"] == outbox_db["ws"], "fetched once, as its tenant"
         assert block["ref"].startswith("ref-arm-"), "the story's own file"

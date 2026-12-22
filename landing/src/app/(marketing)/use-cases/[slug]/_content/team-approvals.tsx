@@ -43,7 +43,8 @@ export const teamApprovals: UseCaseContent = {
           <TextLink href="/">try the sample on the home page</TextLink>.
         </p>
         <p>
-          <strong>Post now</strong> requests API publishing when offered.
+          <strong>Post now</strong> requests publishing when direct publishing
+          is on. When it’s off, the button explains how to turn it on.
           <strong> Posted myself</strong> records that a person posted in
           Instagram. <strong>Skip</strong> sets the item aside for later, and{" "}
           <strong>Reject</strong> excludes it from that workspace&apos;s rotation.

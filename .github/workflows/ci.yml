@@ -372,7 +372,24 @@ jobs:
       # does not apply; a placeholder is not a suppression, it is a disabled
       # check.
       - name: Run pip-audit
-        run: pip-audit -r requirements.txt
+        shell: bash
+        run: |
+          audit_args=()
+          # CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9) requires ImageMath integer
+          # division or modulo. Storydump uses Pillow for decoding and previews.
+          # Remove this exception when upgrading to a patched Pillow release.
+          if grep -Fxq 'Pillow==13.0.0' requirements.txt; then
+            # Check tracked Python files, including aliases and string imports.
+            # Only git grep status 1 (no matches) permits the exception.
+            status=0
+            git grep -lE 'ImageMath|_imagingmath' -- '*.py' || status=$?
+            if [[ "$status" != 1 ]]; then
+              echo '::error::Cannot exclude ImageMath usage. Review the Pillow exception.'
+              exit 1
+            fi
+            audit_args+=(--ignore-vuln CVE-2026-137940)
+          fi
+          pip-audit -r requirements.txt "${audit_args[@]}"
 
       # Advisory: bandit's findings on this tree have not been triaged,
       # so it reports without gating. pip-audit above DOES gate — a

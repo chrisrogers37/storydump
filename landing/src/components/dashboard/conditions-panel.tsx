@@ -85,7 +85,7 @@ export function ConditionsPanel({
             />
             <div>
               <p className="text-xs text-muted-foreground">
-                Setup · step {setupStep.number} of {SETUP_STEP_COUNT}
+                Setup{setupStep.number && ` · step ${setupStep.number} of ${SETUP_STEP_COUNT}`}
               </p>
               <p className="font-medium">{setupStep.title}</p>
               <p className="text-sm text-muted-foreground">{setupStep.detail}</p>

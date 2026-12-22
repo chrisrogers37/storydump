@@ -18,7 +18,7 @@ from src.api.principal import COOKIE, TOKEN_ROUTES, current_principal
 from src.api.routes import ops as ops_routes
 from src.config.settings import settings
 from src.services.target import backpressure, ops_views
-from tests.src.api.conftest import INTENT, PRINCIPAL, WS
+from tests.src.api.conftest import INTENT, PRINCIPAL, WS, api_routes
 from tests.src.api.test_token_principal import PERSON_TOKEN, SERVICE_TOKEN
 
 OTHER_WS = "55555555-5555-4555-8555-555555555555"
@@ -85,12 +85,10 @@ def views(monkeypatch):
 
 class TestTheAllowlist:
     def test_every_ops_route_is_admitted_to_tokens(self, app):
-        from fastapi.routing import APIRoute
-
         ops = {
             (m, r.path)
-            for r in app.routes
-            if isinstance(r, APIRoute) and r.path.startswith("/api/v1/ops/")
+            for r in api_routes(app)
+            if r.path.startswith("/api/v1/ops/")
             for m in r.methods - {"HEAD", "OPTIONS"}
         }
         assert ops, "no /ops routes registered"
