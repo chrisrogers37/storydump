@@ -70,6 +70,7 @@ it.each([
   ]);
   expect(host.querySelector("form")).toBeNull();
   expect(navigation.push).not.toHaveBeenCalled();
+  expect(navigation.refresh).not.toHaveBeenCalled();
   const button = Array.from(host.querySelectorAll("button")).find((b) => b.textContent === label);
   act(() => button!.click());
   expect(assign).toHaveBeenCalledExactlyOnceWith(destination);

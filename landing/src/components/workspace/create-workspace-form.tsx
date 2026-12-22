@@ -26,7 +26,12 @@ import { WorkspaceReadActions } from "@/components/workspace/workspace-read-acti
  * again would be a lie. Neither is rendered as a form-level "something went
  * wrong", which is the phrasing that makes both look like the user's fault.
  */
-export function CreateWorkspaceForm({ autoFocus = false }: { autoFocus?: boolean }) {
+export function CreateWorkspaceForm({ autoFocus = false, refreshOnCreate = false }: {
+  autoFocus?: boolean;
+  /** For a page that lists workspaces. `/welcome` redirects on a refresh, and
+   * the next step would go with it. */
+  refreshOnCreate?: boolean;
+}) {
   const router = useRouter();
   const [name, setName] = useState("");
   const [pending, setPending] = useState(false);
@@ -102,6 +107,7 @@ export function CreateWorkspaceForm({ autoFocus = false }: { autoFocus?: boolean
       // sends a workspace-less session straight back out of the dashboard.
       if (select.ok) {
         setReady({ workspaceId, name: trimmed });
+        if (refreshOnCreate) router.refresh();
         return;
       }
     }
