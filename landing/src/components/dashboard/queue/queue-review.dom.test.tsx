@@ -215,11 +215,39 @@ it("renders both known clocks and offsets across the repeated hour", () => {
   expect(buttonNames()).toContain("Posted myself");
 });
 
-it("adds the device date separately when the browser knows a different zone", () => {
+function onADeviceIn(timeZone: string) {
   const actual = Intl.DateTimeFormat.prototype.resolvedOptions;
   vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (this: Intl.DateTimeFormat) {
-    return { ...actual.call(this), timeZone: "America/Los_Angeles" };
+    return { ...actual.call(this), timeZone };
   });
+}
+
+it("gives an empty Queue's next check on the account's clock and on this device's", async () => {
+  onADeviceIn("America/Los_Angeles");
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2027-11-06T12:00:00Z") });
+  try {
+    const context = { workspaceId: WORKSPACE, userId: "person", role: "owner", name: "Example", state: "active" };
+    requirePage.mockResolvedValue({ context, workspaceId: WORKSPACE });
+    const answers: Record<string, unknown> = {
+      "": { id: WORKSPACE, state: "active", tz: "America/New_York", is_paused: false },
+      accounts: { accounts: [{ id: "ig-example", state: "active", credential_status: "active", tz: null,
+        next_slot_at: "2027-11-07T06:30:00Z" }] },
+      runway: { accounts: [{ id: "ig-example", state: "active", posting: true }] },
+      "category-mix": { protocol_version: 2, rows: [], destinations: [{ account_id: "ig-example", state: "ready" }],
+        guidance: { active: 1, ready: 1, intentional: null, incomplete: [] } },
+    };
+    read.mockImplementation(async (path: string) => ({ ok: true, data: answers[path] ?? { intents: [], limit: 200 } }));
+    const page = await QueuePage({ searchParams: Promise.resolve({}) });
+    await act(async () => root.render(page.props.children));
+    expect(host.textContent).toContain("Next scheduled check is Sunday, Nov 7, 2027 at 1:30 AM EST (UTC-05:00).");
+    expect(host.textContent).toContain("On this device (America/Los_Angeles), Saturday, Nov 6, 2027 at 11:30 PM PDT (UTC-07:00).");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("adds the device date separately when the browser knows a different zone", () => {
+  onADeviceIn("America/Los_Angeles");
   act(() => root.render(<DeviceCheckTime instant="2027-11-07T06:30:00Z" zone="America/New_York" />));
   expect(host.textContent).toContain("On this device (America/Los_Angeles), Saturday, Nov 6, 2027 at 11:30 PM PDT (UTC-07:00).");
   act(() => root.render(<DeviceCheckTime instant="2027-11-07T06:30:00Z" zone="America/Los_Angeles" />));

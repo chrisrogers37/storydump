@@ -30,12 +30,17 @@ export type NextCheck = {
   checkClock?: { instant: string; zone: string };
 };
 
-function nextCheckTime(
+/** One account's next regular check, in the words Overview and an empty Queue share. Null when the reads can't confirm it. */
+export function nextCheckTime(
   config: WorkspaceConfig,
   account: Destination,
   runway: RunwayAccount | undefined,
+  readinessState: string | undefined,
   now: Date,
 ) {
+  // Parallel reads can straddle an account change. Supply alone never decides timing.
+  if (readinessState === "inactive" || readinessState === "needs_connection" ||
+      readinessState === "needs_reconnect") return null;
   if (config.state !== "active" || config.is_paused !== false || account.state !== "active" ||
       account.credential_status !== "active" || runway?.posting !== true || runway.state !== "active") {
     return null;
@@ -43,7 +48,7 @@ function nextCheckTime(
   const at = scheduleInstant(account.next_slot_at);
   const zone = accountScheduleZone(account, config);
   if (!at || !zone || at <= now) return null;
-  const text = formatScheduleTime(at, zone, CHECK_DATE_OPTIONS);
+  const text = `Next scheduled check is ${formatScheduleTime(at, zone, CHECK_DATE_OPTIONS)}. A check may find nothing to review.`;
   return { text, zone, instant: at.toISOString() };
 }
 
@@ -141,14 +146,11 @@ export function describeNextCheck({
     }
   }
 
-  // Parallel reads can straddle an account change. Supply alone never decides timing.
-  const inactive = destination?.state === "inactive" || destination?.state === "needs_connection" ||
-    destination?.state === "needs_reconnect";
   const configured = accountScheduleSummary(account, config);
   if (configured) details.push(`${configured.label}’s saved schedule · ${configured.details}.`);
-  const time = inactive ? null : nextCheckTime(config, account, runway, now);
+  const time = nextCheckTime(config, account, runway, destination?.state, now);
   if (time) {
-    details.push(`Next scheduled check is ${time.text}. A check may find nothing to review.`);
+    details.push(time.text);
   } else if (config.is_paused !== true) {
     details.push("We can’t confirm the next scheduled check.");
   }
