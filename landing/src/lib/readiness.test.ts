@@ -395,11 +395,20 @@ describe("the switch between the two protocols", () => {
     expect(readiness).toEqual(readinessView(read(A_ONLY_B_OFF), { isAdmin: true }));
   });
 
-  it("still asks for an account first when a converted workspace has none", () => {
+  it("asks a converted workspace with no account for one, and counts no Drive step after it", () => {
     const empty = mix([driveRow()], [], { active: 0, ready: 0, intentional: null, incomplete: [] });
-    expect(overviewSetup(read(empty), { accounts: [], sources: [] }, { isAdmin: false })).toEqual({
-      setupStep: nextSetupStep({ accounts: [], sources: [] }, { isAdmin: false }),
+    const setup = (isAdmin: boolean) => overviewSetup(read(empty), { accounts: [], sources: [] }, { isAdmin });
+    expect(setup(true)).toEqual({
+      setupStep: {
+        title: "Connect your Instagram account to get started",
+        detail: "That's the account your Stories will be posted to.",
+        ...RESOLVED_IN.accounts,
+      },
       readiness: null,
+    });
+    expect(setup(false).setupStep).toEqual({
+      title: "Waiting on an admin to connect Instagram",
+      detail: "That's the account your Stories will be posted to.",
     });
   });
 });

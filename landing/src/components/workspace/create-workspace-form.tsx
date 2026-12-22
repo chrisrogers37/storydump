@@ -1,13 +1,15 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 
 import { callBff, postJson } from "@/lib/bff";
+import { PROVIDER_SETTINGS } from "@/lib/provider-settings";
 import { createWorkspaceRefusalCopy } from "@/lib/refusal-copy";
 import { WORKSPACE_NAME_MAX } from "@/lib/workspace-name";
 import { Button } from "@/components/ui/button";
+import { WorkspaceReadActions } from "@/components/workspace/workspace-read-actions";
 
 /**
  * Name a workspace and create it.
@@ -30,6 +32,7 @@ export function CreateWorkspaceForm({ autoFocus = false }: { autoFocus?: boolean
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checkWorkspaces, setCheckWorkspaces] = useState(false);
+  const [ready, setReady] = useState<{ workspaceId: string; name: string } | null>(null);
   const submitting = useRef(false);
 
   const trimmed = name.trim();
@@ -86,7 +89,6 @@ export function CreateWorkspaceForm({ autoFocus = false }: { autoFocus?: boolean
       setPending(false);
       return;
     }
-    let selected = false;
 
     if (workspaceId) {
       // Selection is a cookie convenience. Losing it costs a click, not data —
@@ -96,16 +98,21 @@ export function CreateWorkspaceForm({ autoFocus = false }: { autoFocus?: boolean
         `/api/workspaces/${workspaceId}/select`,
         postJson({}),
       );
-      selected = select.ok;
+      // The next step only when the cookie is actually set: the route gate
+      // sends a workspace-less session straight back out of the dashboard.
+      if (select.ok) {
+        setReady({ workspaceId, name: trimmed });
+        return;
+      }
     }
 
-    // `/dashboard` only when the cookie is actually set: the route gate sends a
-    // workspace-less session straight back out, so pushing there hopefully
-    // bounces the person. `/workspaces` lists what they have and always
-    // renders.
-    router.push(destinationAfterCreate(created, selected));
+    // A fallback rather than an error, because by this point the workspace
+    // EXISTS. `/workspaces` lists what they have and always renders.
+    router.push("/workspaces");
     router.refresh();
   }
+
+  if (ready) return <ContinueSetup {...ready} />;
 
   return (
     <form onSubmit={onSubmit} className="space-y-3">
@@ -149,20 +156,28 @@ export function CreateWorkspaceForm({ autoFocus = false }: { autoFocus?: boolean
 }
 
 /**
- * Where a person goes once the create has SUCCEEDED.
- *
- * Its own function because all three of this flow's traps live in this
- * decision and none of them is visible from the component: the port answers
- * `workspace_id` (not `id`), a deduped create answers `{outcome: "replayed"}`
- * with no id at all, and `/dashboard` bounces a session whose workspace cookie
- * was never set.
- *
- * `/workspaces` is the fallback rather than an error because by this point the
- * workspace EXISTS. It lists what they have and always renders.
+ * What comes after the name, in the form's place. Neither choice is stored:
+ * Overview reads the saved accounts and shows the same step until one is
+ * connected.
  */
-export function destinationAfterCreate(
-  created: { outcome?: string; workspace_id?: string } | null,
-  selected: boolean,
-): "/dashboard" | "/workspaces" {
-  return created?.workspace_id && selected ? "/dashboard" : "/workspaces";
+function ContinueSetup({ workspaceId, name }: { workspaceId: string; name: string }) {
+  const title = useRef<HTMLParagraphElement>(null);
+  // The focused button went with the form.
+  useEffect(() => title.current?.focus(), []);
+
+  return (
+    <WorkspaceReadActions
+      workspaceId={workspaceId}
+      actions={[
+        { href: PROVIDER_SETTINGS.instagram.openHref, label: "Connect Instagram" },
+        { href: "/dashboard", label: "Do this later" },
+      ]}
+    >
+      <p ref={title} tabIndex={-1} className="wrap-anywhere font-medium">{name} is ready.</p>
+      <p className="text-sm text-muted-foreground">
+        Next, connect the Instagram account your Stories will be posted to. Google Drive and
+        Telegram are optional. If you do this later, you’ll find the step on Overview.
+      </p>
+    </WorkspaceReadActions>
+  );
 }

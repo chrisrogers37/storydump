@@ -141,8 +141,8 @@ export function deriveConditions({
  * member is told who is doing it, with no button to a page that refuses them.
  */
 export type SetupStep = {
-  /** 1-based, of `SETUP_STEP_COUNT`. */
-  number: number;
+  /** 1-based, of `SETUP_STEP_COUNT`. Absent from a step that stands alone. */
+  number?: number;
   title: string;
   detail: string;
   /** Absent for a member, who waits on an admin. */
@@ -195,4 +195,13 @@ export function nextSetupStep(
   const { step, waiting } = SETUP_STEPS[index];
   const number = index + 1;
   return { number, ...(isAdmin ? step : waiting) };
+}
+
+/**
+ * The step of a workspace whose accounts can post from their own past posts,
+ * while it has no account. It stands alone: a Drive folder is optional there.
+ */
+export function connectInstagramStep({ isAdmin }: { isAdmin: boolean }): SetupStep {
+  const { step, waiting } = SETUP_STEPS[0];
+  return isAdmin ? step : waiting;
 }
