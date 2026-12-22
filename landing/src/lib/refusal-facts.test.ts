@@ -44,7 +44,13 @@ describe("the allow-list", () => {
       at_rule: "past",
       repeat: "invalid",
       missing: "item",
-      existing: { state: "scheduled", origin: "planned", cancel_requested: false },
+      source_reason: "source_off",
+      existing: {
+        state: "scheduled",
+        origin: "planned",
+        cancel_requested: false,
+        schedule_slot_at: "2027-01-07T20:00:00+00:00",
+      },
     };
     expect(refusalFacts(facts)).toEqual(facts);
   });
@@ -64,8 +70,9 @@ describe("free text never passes", () => {
         refusalFacts({
           at_rule: text,
           missing: text,
+          source_reason: text,
           in_the_way: [text],
-          existing: { state: text, origin: text },
+          existing: { state: text, origin: text, schedule_slot_at: text },
         }),
       ).toBeNull();
     });
@@ -178,6 +185,12 @@ describe("a value of the wrong type is dropped", () => {
         existing: { cancel_requested: 1, state: ["scheduled"] },
       }),
     ).toBeNull();
+  });
+
+  it("a story's time that names no instant", () => {
+    for (const bad of ["2027-01-07", "2027-01-07T20:00:00", "2027-02-30T20:00:00Z", 1799352000000]) {
+      expect(refusalFacts({ existing: { schedule_slot_at: bad } }), String(bad)).toBeNull();
+    }
   });
 
   it("`existing` that is not an object", () => {

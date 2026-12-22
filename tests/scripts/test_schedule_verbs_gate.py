@@ -56,6 +56,7 @@ from src.services.target import (
     workspaces,
 )
 from src.services.target.commands import Command, CommandRefused
+from src.services.target.webhook_ingress import DeliveryReplayed
 from src.utils.datetime_utils import parse_iso_timestamp
 from tests.scripts.conftest import (
     in_tenant,
@@ -581,6 +582,7 @@ class TestScheduleItem:
                 "state": "scheduled",
                 "origin": "planned",
                 "cancel_requested": False,
+                "schedule_slot_at": first.data["schedule_slot_at"],
             }
         }
         assert _row(world, first.data["intent_id"])["state"] == "scheduled"
@@ -595,13 +597,56 @@ class TestScheduleItem:
             == "executed"
         )
 
+    def test_a_submission_sent_again_plans_the_story_once(self, world):
+        """A retry after a lost answer carries the first try's key and body. A
+        refused try leaves no key behind, so a replay says that the first one
+        planned the story."""
+        w = _workspace(world, "sent-again")
+        item = _item(world, w)
+        args = _schedule_args(w, item, _local(), {})
+        key = f"schedule_item:{uuid.uuid4()}"
+
+        def submit():
+            return asyncio.run(
+                in_tenant(
+                    world["ingress"],
+                    w["ws"],
+                    w["user"],
+                    lambda session: commands.ingest(
+                        session,
+                        _command(w, "schedule_item", w["user"], args),
+                        external_ref=key,
+                        principal=w["user"],
+                        payload=args,
+                    ),
+                    channel="cli",
+                )
+            )
+
+        _lock(world, w, item, "recent", account=w["account"])
+        with pytest.raises(CommandRefused):
+            submit()
+        _sql(world, "DELETE FROM post_locks WHERE media_item_id = %s", (item,))
+        assert submit().outcome == "executed"
+        with pytest.raises(DeliveryReplayed):
+            submit()
+        ((count,),) = _sql(
+            world, "SELECT count(*) FROM post_intents WHERE media_item_id = %s", (item,)
+        )
+        assert count == 1
+
     def test_a_cadence_story_waiting_with_the_item_refuses_it_too(self, world):
         w = _workspace(world, "cadence")
         item = _item(world, w)
         cadence = _cadence(world, w, item=item, hours=1)
         refused = schedule_refused(world, w, item, _local())
         assert refused.reason == "illegal_transition"
-        assert refused.facts["existing"] == {
+        existing = refused.facts["existing"]
+        at = _row(world, cadence)["schedule_slot_at"]
+        assert parse_iso_timestamp(
+            existing.pop("schedule_slot_at")
+        ) == parse_iso_timestamp(at)
+        assert existing == {
             "intent_id": cadence,
             "state": "scheduled",
             "origin": "cadence",

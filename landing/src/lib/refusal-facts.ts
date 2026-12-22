@@ -8,28 +8,33 @@
  * careless, and that value reaches logs and error pages. `detail` is a sentence
  * and stays behind. `facts` is what a person needs to act on a refusal: whether
  * a lock can be overridden and what is in the way, which rule a planned time
- * broke, that a repeat rule was refused, which of two things was not found,
- * and whether the story already holding an item was cancelled a moment ago.
+ * broke, that a repeat rule was refused, which of two things was not found, why
+ * an item can't be chosen, and the time of the story already holding an item, or
+ * that it was cancelled a moment ago.
  *
  * So facts cross as an ALLOW-LIST, never as a filter over whatever arrived: the
- * six keys below, each with its one type, and nothing else. The one nested
- * object is `existing`, with its own three keys. An unlisted key is dropped, and
+ * seven keys below, each with its one type, and nothing else. The one nested
+ * object is `existing`, with its own four keys. An unlisted key is dropped, and
  * so is a listed one whose value has the wrong type; `in_the_way` is all codes
  * or none, at most `IN_THE_WAY_MAX` of them; facts with nothing left are none.
  *
  * What this guarantees about a string is its shape, the one `readError` admits
  * for a reason: 1 to 64 lowercase letters, digits or underscores. So no
  * whitespace, markup, URL character or hyphenated id passes, but a lowercase hex
- * string of the right length would. What bounds a fact's CONTENT is the port:
- * every value it puts at these keys comes from a closed set of codes (the lock
+ * string of the right length would. The one exception is a story's time, which
+ * must be a timestamp with its offset. What bounds a fact's CONTENT is the port:
+ * every other value at these keys comes from a closed set of codes (the lock
  * kinds, origins and intent states in `src/services/target/vocabulary.py`, the
  * media item states behind `item_<state>`, `schedule_item`'s `at_rule` and
- * `missing` constants, and the `repeat` fact's codes), and the ids, times
- * and names a person typed appear only in `detail`.
+ * `missing` constants, the `repeat` fact's codes, and for `source_reason` what
+ * `fn_source_asset_suitability` gives, or `not_found`), and ids, names and the
+ * time a person just typed appear only in `detail`.
  *
  * Only the command route asks for them (`targetFetch`'s `refusalFacts`), and
  * the browser re-checks what it receives with this same function.
  */
+
+import { scheduleInstant } from "./zoned-dates";
 
 /** A refusal reason, or a fact's text: lower-case letters, digits and `_`, 1 to 64 of them. */
 export function isPlainCode(value: unknown): value is string {
@@ -47,8 +52,10 @@ export type RefusalFacts = {
   repeat?: string;
   /** `not_found`: which of the two was not found. */
   missing?: string;
+  /** `media_unsuitable`: why the item can't be chosen (`fn_source_asset_suitability`), or `not_found`. */
+  source_reason?: string;
   /** `illegal_transition` on a duplicate: the story that already holds the item. */
-  existing?: { state?: string; origin?: string; cancel_requested?: boolean };
+  existing?: { state?: string; origin?: string; cancel_requested?: boolean; schedule_slot_at?: string };
 };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -63,6 +70,7 @@ function existingFacts(value: unknown): RefusalFacts["existing"] | null {
   if (typeof value.cancel_requested === "boolean") {
     existing.cancel_requested = value.cancel_requested;
   }
+  if (scheduleInstant(value.schedule_slot_at)) existing.schedule_slot_at = value.schedule_slot_at as string;
   return Object.keys(existing).length > 0 ? existing : null;
 }
 
@@ -91,6 +99,7 @@ export function refusalFacts(value: unknown): RefusalFacts | null {
   if (isPlainCode(value.at_rule)) facts.at_rule = value.at_rule;
   if (isPlainCode(value.repeat)) facts.repeat = value.repeat;
   if (isPlainCode(value.missing)) facts.missing = value.missing;
+  if (isPlainCode(value.source_reason)) facts.source_reason = value.source_reason;
   const existing = existingFacts(value.existing);
   if (existing) facts.existing = existing;
   return Object.keys(facts).length > 0 ? facts : null;

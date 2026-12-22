@@ -1,4 +1,4 @@
-import { LOCK_CLAUSES } from "./command-client";
+import { LOCK_CLAUSES, REASON_CLAUSES } from "./command-client";
 import { isPlainCode } from "./refusal-facts";
 import type { TargetResult } from "./target-api";
 
@@ -25,38 +25,7 @@ export type ItemEligibility = {
  */
 export type AccountCheck = Record<string, ItemEligibility> | "pending" | "account" | "unread";
 
-const RECONNECT = "its source's Instagram access needs reconnecting";
-const REINDEX = "it is waiting to be indexed again";
-const GONE = "it is no longer available";
-const NO_SOURCE = "its source is not available";
-const UNCHECKED = "its media could not be checked";
-
-/** Each reason as the clause that finishes "Can't be scheduled", beside `LOCK_CLAUSES` for a `locked` one. */
-export const REASON_CLAUSES: Record<string, string> = {
-  live_intent: "it is already waiting to post on this account",
-  too_recent: "it is newer than its source's minimum age",
-  slide_not_first: "its source uses only the first slide of each carousel",
-  credited_excluded: "it credits another account, and its source leaves credited posts out",
-  attribution_unknown: "who made it is unknown, and its source leaves such posts out",
-  unsupported: "its format can't be posted as a Story",
-  unavailable: GONE,
-  identity_conflict_or_deleted: GONE,
-  not_found: "it is no longer in the library",
-  source_off: "its source is Off",
-  source_unavailable: NO_SOURCE,
-  past_posts_not_activated: NO_SOURCE,
-  unsupported_source_policy: NO_SOURCE,
-  destination_not_allowed: "its source isn't used for this account",
-  origin_unavailable: RECONNECT,
-  generation_unavailable: RECONNECT,
-  credential_unavailable: RECONNECT,
-  awaiting_reobservation: REINDEX,
-  validation_pending: REINDEX,
-  helper_unavailable: UNCHECKED,
-  asset_unavailable: UNCHECKED,
-};
-
-/** A card's sentence. A code with no words here leaves the verdict to stand alone. */
+/** A card's sentence. A code with no words leaves the verdict to stand alone. */
 export function eligibilityCopy({ eligible, reason, in_the_way, overridable }: ItemEligibility): string {
   if (eligible) return "Can be scheduled.";
   const [clauses, codes] = reason === "locked" ? [LOCK_CLAUSES, in_the_way] : [REASON_CLAUSES, [reason ?? ""]];

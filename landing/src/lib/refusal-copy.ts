@@ -29,18 +29,20 @@
 
 /**
  * What did NOT happen — the part that stops a retry loop, because it tells
- * someone whether pressing the button again repeats or duplicates.
+ * someone whether pressing the button again repeats or duplicates. After a try
+ * that got no answer nobody knows, so the last one says what may have happened.
  *
  * A closed union rather than `string`, and this is the only compiler-enforced
  * guarantee the shape actually admits. Whether a sentence is true of seven
  * causes is not checkable by a type; whether every caller supplied an outcome,
- * and whether it is one of the three phrasings this product uses, is. A seventh
+ * and whether it is one of the four phrasings this product uses, is. A seventh
  * site cannot quietly introduce "Nothing happened." — it will not compile.
  */
 export type RefusalOutcome =
   | "Nothing was created."
   | "Nothing was added."
-  | "Nothing changed.";
+  | "Nothing changed."
+  | "This Story may already be planned.";
 
 /**
  * The sentence for "the browser could not reach the app at all" — the sibling

@@ -18,10 +18,12 @@
  * exact shape.
  */
 
+import { readFileSync } from "fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { idempotencyKeyFor, parseCommand } from "./commands";
 import { replayedCopy } from "./refusal-copy";
 import {
+  REASON_CLAUSES,
   REPLAYED_ERROR,
   offboardingRefusalCopy,
   settingsRefusalCopy,
@@ -446,6 +448,56 @@ describe("planning a story — schedule_item (#1413)", () => {
     // The override is a second, deliberate submission, never a replay of the first.
     expect(portKey(0, "schedule_item")).not.toBe(portKey(1, "schedule_item"));
   });
+
+  /** Answer each call in turn; an error is a dropped connection. */
+  function stubAnswers(...answers: (Response | Error)[]) {
+    captured = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      captured.push({ url, init });
+      const next = answers.shift()!;
+      if (next instanceof Error) throw next;
+      return next;
+    }));
+  }
+  const replayed = () => Response.json({ outcome: "replayed" });
+
+  it.each([
+    ["the connection drops", new Error("offline")],
+    ["the web server gets no answer", Response.json({ error: "target_router_unreachable" }, { status: 503 })],
+    ["a gateway gives up waiting", new Response("<html></html>", { status: 504 })],
+    ["the request times out", new Response(null, { status: 408 })],
+  ])("says the Story may be planned, and claims neither, when %s", async (_, lost) => {
+    stubAnswers(lost);
+    const result = await submitScheduleItem(WS, plan);
+    expect(result.retry).toBeTypeOf("function");
+    expect(result.ok || scheduleRefusalCopy(result.error, result.status)).toBe(
+      "We couldn't confirm whether this Story was planned. Try again: it won't be planned twice.",
+    );
+  });
+
+  it("retries as the same submission, so a replay means the first try planned it", async () => {
+    stubAnswers(new Error("offline"), new Error("offline"), replayed());
+    const first = await submitScheduleItem(WS, plan);
+    const second = await first.retry!();
+    const third = await second.retry!();
+    expect(third.ok).toBe(true);
+    expect(sentBody(1)).toEqual(sentBody(0));
+    expect(sentBody(2)).toEqual(sentBody(0));
+  });
+
+  it.each([["locked", 409], ["unauthenticated", 401]])(
+    "takes a refusal of the retry for what it is, and still knows the lost try: %s", async (error, status) => {
+      stubAnswers(new Error("offline"), Response.json({ error }, { status }), replayed());
+      const second = await (await submitScheduleItem(WS, plan)).retry!();
+      expect(second).toMatchObject({ ok: false, error, status });
+      expect((await second.retry!()).ok).toBe(true);
+      expect(sentBody(2)).toEqual(sentBody(0));
+    });
+
+  it("does not read a replay of a first try as planned", async () => {
+    stubAnswers(replayed());
+    expect(await submitScheduleItem(WS, plan)).toEqual({ ok: false, error: REPLAYED_ERROR, status: 200 });
+  });
 });
 
 describe("planning a repeating story — schedule_item with repeat (#485)", () => {
@@ -536,7 +588,7 @@ describe("scheduleRefusalCopy", () => {
   it("names what keeps a blocked item out", () => {
     expect(
       scheduleRefusalCopy("locked", 409, { in_the_way: ["reject"], overridable: false }),
-    ).toMatch(/rejected/);
+    ).toBe("This item can't be scheduled: it was rejected. Choose another item.");
     expect(
       scheduleRefusalCopy("locked", 409, { in_the_way: ["item_archived"], overridable: false }),
     ).toMatch(/no longer available/);
@@ -558,7 +610,7 @@ describe("scheduleRefusalCopy", () => {
       scheduleRefusalCopy("illegal_transition", 409, {
         existing: { state: "scheduled", origin: "planned", cancel_requested: true },
       }),
-    ).toMatch(/cancelled.*again/i);
+    ).toMatch(/cancelled.*again in a moment/i);
   });
 
   it("says whether the story already waiting was planned or is a regular slot", () => {
@@ -571,7 +623,67 @@ describe("scheduleRefusalCopy", () => {
   });
 
   it("never reads a duplicate with no `existing` as no conflict", () => {
-    expect(scheduleRefusalCopy("illegal_transition", 409, {})).toMatch(/already/i);
+    expect(scheduleRefusalCopy("illegal_transition", 409, {})).toMatch(/already had a Story.*just ended.*try again/);
+  });
+
+  it.each([
+    ["source_off", "its source is Off. An owner or admin can change that in Settings, under Posting mix."],
+    ["slide_not_first",
+      "its source uses only the first slide of each carousel. An owner or admin can change that in Settings, under Posting mix."],
+    ["credited_excluded",
+      "it credits another account, and its source leaves credited posts out. An owner or admin can change that in Settings, under Posting mix."],
+    ["attribution_unknown",
+      "who made it is unknown, and its source leaves such posts out. An owner or admin can change that in Settings, under Posting mix."],
+    ["origin_unavailable",
+      "its source's Instagram access needs reconnecting. An owner or admin can reconnect it in Settings, under Connections."],
+    ["generation_unavailable",
+      "its source's Instagram access needs reconnecting. An owner or admin can reconnect it in Settings, under Connections."],
+    ["credential_unavailable",
+      "its source's Instagram access needs reconnecting. An owner or admin can reconnect it in Settings, under Connections."],
+    ["source_unavailable", "its source is not available. An owner or admin can check it in Settings."],
+    ["awaiting_reobservation", "it is waiting to be indexed again. Try again later."],
+    ["validation_pending", "it is waiting to be indexed again. Try again later."],
+    ["helper_unavailable", "its media could not be checked. Try again later."],
+    ["asset_unavailable", "its media could not be checked. Try again later."],
+    ["too_recent", "it is newer than its source's minimum age. Choose an older one."],
+    ["destination_not_allowed", "its source isn't used for this account. Choose another account, or another item."],
+    ["unsupported", "its format can't be posted as a Story. Choose another item."],
+  ])("says why an item can't be chosen, and what to do about it: %s", (source_reason, copy) => {
+    expect(scheduleRefusalCopy("media_unsuitable", 409, { source_reason })).toBe(`This item can't be scheduled: ${copy}`);
+  });
+
+  it.each([{}, { source_reason: "something_new" }, { source_reason: "constructor" }])(
+    "says no more than it knows about an item refused for %j", (facts) => {
+      expect(scheduleRefusalCopy("media_unsuitable", 409, facts)).toBe("This item can't be scheduled. Choose another item.");
+    });
+
+  it("has words for every reason the command or the Library check can give, and for no other", () => {
+    const ddl = readFileSync(new URL("../../../src/models/target/ddl/04_functions.sql", import.meta.url), "utf8");
+    // The last definition: the one before it only passes its arguments on to this one.
+    const relation = ddl.split("CREATE FUNCTION fn_source_asset_suitability(").at(-1)!.split("\n$$;")[0];
+    const given = [...relation.matchAll(/THEN '([a-z_]+)'|IN \('(helper_unavailable)','(asset_unavailable)'\)/g)]
+      .flatMap(([, ...codes]) => codes.filter(Boolean));
+    // The API's own, for an item the relation has no row for.
+    const reasons = new Set([...given, "not_found"]);
+    // Neither gives these: both have a clock and a repost window, both ask about
+    // no story that exists yet, and a lock has its own words (`LOCK_CLAUSES`).
+    for (const other of ["context_unavailable", "selected_asset_changed", "past_posts_revalidation_required", "locked"]) {
+      expect(reasons.delete(other), other).toBe(true);
+    }
+    expect(Object.keys(REASON_CLAUSES).sort()).toEqual([...reasons].sort());
+  });
+
+  it.each(["unauthenticated", "http_401", "something_new", "http_404", "insufficient_role", "locked",
+    "media_unsuitable", "illegal_transition", "invalid_args", "not_found"])(
+    "does not say that nothing happened once an earlier try got no answer: %s", (reason) => {
+      expect(scheduleRefusalCopy(reason, undefined, undefined, true)).not.toMatch(/nothing/i);
+    });
+
+  it("does not send a person back to try again in a workspace that is closed to them", () => {
+    // Someone no longer a member gets the API's bare 404, with no reason.
+    const copy = scheduleRefusalCopy("http_404", 404);
+    expect(copy).toMatch(/workspace.*reload/i);
+    expect(copy).not.toMatch(/try again/i);
   });
 });
 
