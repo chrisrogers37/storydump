@@ -628,9 +628,11 @@ class TestTheConfigureMenu:
         )
 
     @pytest.mark.asyncio
-    async def test_back_returns_the_cards_own_keyboard(self, menu):
+    @pytest.mark.parametrize("enabled", [True, False])
+    async def test_back_returns_the_cards_own_keyboard(self, menu, enabled):
         from src.services.target import prompts
 
+        menu["menu_row"]["api_publishing_enabled"] = enabled
         r = await telegram_dispatch.TelegramDispatcher()(None, tap("back"))
         assert r.edit_markup == prompts.card_keyboard(
             INTENT, state="awaiting_approval", api_publishing_enabled=True
@@ -862,6 +864,9 @@ class TestTheTap:
         d = telegram_dispatch.TelegramDispatcher()
         r = await d(None, tap("post"))
         assert r.outcome == "manual_mode" and r.show_alert is True
+        assert "Nothing was posted" in r.answer_text
+        assert "Post to Instagram for me" in r.answer_text
+        assert "Settings › Publishing" in r.answer_text
         assert "Posted myself" in r.answer_text
 
     @pytest.mark.asyncio

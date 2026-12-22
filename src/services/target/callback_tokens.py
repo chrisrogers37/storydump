@@ -33,8 +33,8 @@ from src.services.target import vocabulary
 
 VERSION = 1
 
-#: The actions a card offers. `post` is the API workspace's "post now"
-#: (→ `approve`), `posted` the manual workspace's "I posted it" (→
+#: The actions a card offers. `post` is "Post now" (→ `approve`, which
+#: checks direct publishing at tap time), `posted` is "Posted myself" (→
 #: `mark_posted`), `skip` and `reject` their commands (one tap is final;
 #: no confirm token). The review card's three (the workspace
 #: resolves its own `review_required` card): `itposted` (Instagram did post

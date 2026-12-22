@@ -473,18 +473,18 @@ A Facebook Page is not required.
 
 ### How a story gets posted
 
-Every due slot produces an approval card — the media itself, with buttons — in
-the workspace's Telegram group, and the same story is actionable in the web's
-Queue. What the card offers depends on the workspace's **Instagram API** toggle
-(Settings › Publishing; off on a new workspace):
+Each Telegram card awaiting approval offers **🚀 Post now**, **✅ Posted myself**,
+**⏭️ Skip**, **🚫 Reject**, **📱 Open Instagram** and **⚙️ Configure**.
+For an older card missing **Post now**, choose **Configure → Back** to refresh
+its buttons. You can also review the story in the web Queue.
 
-| Toggle | The card offers | Posting |
-|---|---|---|
-| off | **✅ Posted myself** · **⏭️ Skip** · **🚫 Reject** · **📱 Open Instagram** | a person posts the story in the Instagram app, then presses **Posted myself** |
-| on | the same, plus **🚀 Post now** | **Post now** approves the story and the worker publishes it through the Instagram API |
+**Post now** checks **Settings › Publishing › Post to Instagram for me** when
+tapped. With this setting off (the default), the card explains how to enable
+it and the story stays open. You can post in Instagram yourself and then tap
+**Posted myself**. Once an owner or admin enables direct publishing, a new tap
+on **Post now** on the same waiting card requests publication.
 
-(`src/services/target/prompts.py:56-57`, `:165-173`.) What each button leaves
-behind: a posted story locks its media for that account for the workspace's
+A posted story locks its media for that account for the workspace's
 repost period (30 days by default; `posted_effects`,
 `src/services/target/intent_ledger.py:184`), **Skip** locks it for the skip
 period (45 days by default), **Reject** locks it for good
@@ -496,7 +496,7 @@ period (45 days by default), **Reject** locks it for good
 
 ### Initial Testing Checklist
 
-- [ ] **Day 1 Morning** (Instagram API off):
+- [ ] **Day 1 Morning** (Post to Instagram for me off):
   - Verify a card arrives in the Telegram group when the first slot comes due
   - Post that story by hand, press **Posted myself**, and check the card is
     restated as posted
@@ -504,10 +504,9 @@ period (45 days by default), **Reject** locks it for good
   - Read a story's whole timeline: `storydump story <intent_id>`
 
 - [ ] **Day 1 Afternoon** (if the workspace will publish through the API):
-  - Turn **Dry Run Mode** ON, then **Instagram API** ON (Settings › Publishing).
-    Both are per-workspace settings in the ledger, not variables
-  - Press **Post now** on the next card (a card sent before the toggle has no
-    such button): a dry run does everything a post does — the
+  - Turn **Dry Run Mode** ON, then **Post to Instagram for me** ON (Settings › Publishing).
+    Both settings apply to this workspace.
+  - Press **Post now** on a waiting card. A dry run does everything a post does — the
     day's cap, the media's rotation and lock, the card — and calls no provider;
     the story is recorded as posted with `published_via = 'dry_run'`
     (`src/services/target/publish_pipeline.py:318-327`). It spends that media's

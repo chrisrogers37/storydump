@@ -7,8 +7,8 @@ on the web queue the moment it is prompted (every workspace has web access,
 `awaiting_approval` in the same pass whether or not a card was delivered, and
 a card that failed on every push surface leaves it actionable rather than
 failing it; a workspace with no push binding at all still reaches
-`awaiting_approval` and simply gets no card; a workspace that cannot publish
-by API gets no Post-now button; and the whole flow is idempotent — a second
+`awaiting_approval` and simply gets no card; the same buttons appear in
+both publishing modes; and the whole flow is idempotent — a second
 sweep changes nothing.
 """
 
@@ -87,7 +87,9 @@ class TestDueScheduledGainsItsCard:
             assert len(cards) == 1 and cards[0][1] == "pending"
             payload = cards[0][2]
             assert "Posted myself" in str(payload)
-            assert "Post now" not in str(payload), "api flag is off in this world"
+            assert "Post now" in str(payload), (
+                "the button appears even with publishing off"
+            )
             # The card IS the photo: the payload names the
             # media for the transport to fetch, and captions it with the slot.
             with sync_conn.cursor() as cur:
