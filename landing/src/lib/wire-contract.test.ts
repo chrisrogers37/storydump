@@ -28,6 +28,7 @@ import {
   saveCustomAction,
   setEnabledAction,
 } from "./source-mix";
+import { identityFrom } from "./telegram-link";
 import { THUMBNAIL_TYPES } from "./thumbnails";
 import {
   EXPIRY_DAYS_DEFAULT,
@@ -348,5 +349,12 @@ describe("the wire spellings are the vocabulary's", () => {
     // once, so the cap must never cut a list the port can actually send.
     const longest = 1 + tuple("BLOCKING_LOCKS").length + tuple("WARNING_LOCKS").length;
     expect(IN_THE_WAY_MAX).toBeGreaterThanOrEqual(longest);
+  });
+  it("the field of /me that carries a person's name", () => {
+    // A rename on either side would leave everybody without a name, with no error.
+    const read = apiFile("services/target/identity.py").match(/user\["identities"\] =[\s\S]*?"SELECT (provider, [a-z_, ]+)"/);
+    if (!read) throw new Error("no identities in identity.get_user: the contract is unverified");
+    const identity = Object.fromEntries(read[1].split(", ").map((column) => [column, column]));
+    expect(identityFrom([{ ...identity, provider: "google" }], "google")).toEqual({ displayName: "display_name" });
   });
 });

@@ -4,11 +4,14 @@
  * its links.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import Link from "next/link";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { SessionUser } from "@/lib/session";
 import { DashboardHeader } from "./header";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
 
 /** Every element in a returned tree, depth-first. */
 function* walk(node: ReactNode): Generator<ReactElement<{ href?: string; children?: ReactNode }>> {
@@ -26,7 +29,20 @@ const links = (user: Partial<SessionUser>) =>
     .filter((el) => el.type === Link || el.type === "a")
     .map((el) => [el.props.href, el.props.children]);
 
+/** What the account menu says about the person, above "Signed-in devices". */
+function person(user: Partial<SessionUser>) {
+  const texts = renderToStaticMarkup(<DashboardHeader user={{ displayName: "", isOps: false, ...user }} />)
+    .split(/<[^>]*>/)
+    .filter(Boolean);
+  return texts.slice(texts.indexOf("Account") + 1, texts.indexOf("Signed-in devices"));
+}
+
 describe("the dashboard header", () => {
+  it("shows the person's name with their address, or the address alone", () => {
+    expect(person({ displayName: "Sam Rivera", email: "sam@example.com" })).toEqual(["Sam Rivera", "sam@example.com"]);
+    expect(person({ email: "sam@example.com" })).toEqual(["sam@example.com"]);
+  });
+
   it("opens the chooser as a document so Back cannot reuse a cached dashboard route", () => {
     const tree = DashboardHeader({
       user: { displayName: "Creator" } as SessionUser,

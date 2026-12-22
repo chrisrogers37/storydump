@@ -25,6 +25,16 @@ beforeEach(() => {
   stubs.navigate.mockImplementation((destination) => { throw Error(destination); });
 });
 
+it.each([
+  ["Example creator", "Welcome, Example creator."],
+  ["Example Studio Inc.", "Welcome, Example Studio Inc."],
+  ["", "Welcome."],
+])("greets %j with %j", async (displayName, greeting) => {
+  stubs.entry.mockResolvedValue({ kind: "session", session: { ...unverified, displayName, emailNeedsVerification: false } });
+  const heading = (await draw()).match(/<h1[^>]*>(.*?)<\/h1>/)?.[1];
+  expect(heading?.replace(/<[^>]*>/g, "")).toBe(greeting);
+});
+
 it("puts the existing invitation above a separate, collapsed creation choice", async () => {
   stubs.invitations.mockResolvedValue({
     invitations: [{

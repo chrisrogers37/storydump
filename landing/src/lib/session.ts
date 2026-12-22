@@ -39,7 +39,7 @@ export { INVITE_COOKIE, SESSION_COOKIE } from "./browser-auth";
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { targetFetch } from "./target-api";
-import { telegramIdentityFrom } from "./telegram-link";
+import { identityFrom } from "./telegram-link";
 import { WORKSPACE_COOKIE } from "./workspace-selection";
 
 export { WORKSPACE_COOKIE } from "./workspace-selection";
@@ -47,6 +47,7 @@ export { WORKSPACE_COOKIE } from "./workspace-selection";
 export interface SessionUser {
   /** `users.id` — a UUID. */
   userId: string;
+  /** Their Google identity's name, trimmed, or "". Never Telegram's, never the address. */
   displayName: string;
   email?: string;
   emailNeedsVerification?: boolean;
@@ -104,7 +105,6 @@ export const INVITE_MAX_AGE_SECONDS = 60 * 30;
 type MeResponse = {
   user: {
     id: string;
-    display_name?: string;
     primary_email?: string;
     email_needs_verification?: boolean;
     identities?: unknown;
@@ -140,10 +140,10 @@ export async function resolveSessionToken(
   if (result.ok) {
     const user = result.data.user;
     if (!user) return null;
-    const telegram = telegramIdentityFrom(user.identities);
+    const telegram = identityFrom(user.identities, "telegram");
     return {
       userId: user.id,
-      displayName: user.display_name?.trim() || "",
+      displayName: identityFrom(user.identities, "google")?.displayName ?? "",
       email: user.primary_email,
       emailNeedsVerification: user.email_needs_verification === true,
       activeWorkspaceId: null,
