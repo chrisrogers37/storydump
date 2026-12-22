@@ -31,8 +31,8 @@ it.each([
   ["", "Welcome."],
 ])("greets %j with %j", async (displayName, greeting) => {
   stubs.entry.mockResolvedValue({ kind: "session", session: { ...unverified, displayName, emailNeedsVerification: false } });
-  const heading = (await draw()).match(/<h1[^>]*>(.*?)<\/h1>/)?.[1];
-  expect(heading?.replace(/<[^>]*>/g, "")).toBe(greeting);
+  const heading = (await draw()).match(/<h1[^>]*>(?:<span[^>]*>)?([^<]*)(?:<\/span>)?<\/h1>/)?.[1];
+  expect(heading).toBe(greeting);
 });
 
 it("puts the existing invitation above a separate, collapsed creation choice", async () => {
