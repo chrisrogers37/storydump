@@ -4,6 +4,7 @@ import { AlertTriangle, CheckCircle2, Circle, CircleDashed } from "lucide-react"
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { mediaTile } from "@/components/dashboard/media/media-tile";
 import { TONE_CLASS } from "@/components/dashboard/tone";
 import {
   ALL_CLEAR_DETAIL,
@@ -57,6 +58,7 @@ export function ConditionsPanel({
               {nextCheck.details.map((detail) => <p key={detail}>{detail}</p>)}
               {nextCheck.checkClock && <DeviceCheckTime {...nextCheck.checkClock} />}
             </div>
+            {nextCheck.possibleMatch && possibleMatch(nextCheck.possibleMatch, nextCheck.workspaceId)}
           </WorkspaceReadActions>
         </CardContent>
       </Card>
@@ -120,6 +122,27 @@ export function ConditionsPanel({
   }
 
   return conditionsCard(conditions);
+}
+
+/**
+ * One of the posts the count is about, its picture asked for under the past-posts
+ * source's own limits. An example, and the words say so: the schedule's own check
+ * picks, and this page picks nothing.
+ */
+function possibleMatch(
+  { post, from }: NonNullable<NextCheck["possibleMatch"]>,
+  workspaceId: string,
+) {
+  return (
+    <figure className="flex items-start gap-3 text-sm">
+      {mediaTile({ media: post, workspaceId, box: "h-32 w-32 rounded-md", glyph: "h-6 w-6", layout: "card" })}
+      <figcaption className="min-w-0 space-y-1 text-muted-foreground">
+        <p className="font-medium text-foreground">One possible match</p>
+        <p>{from}</p>
+        <p>Not a chosen Story. The schedule picks a post when a check is due, and checks its media then.</p>
+      </figcaption>
+    </figure>
+  );
 }
 
 /** The conditions, each linking to where it is resolved. A function, not a

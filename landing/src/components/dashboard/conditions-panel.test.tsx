@@ -10,6 +10,7 @@ import Link from "next/link";
 import { createElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ConditionsPanel } from "./conditions-panel";
+import { MediaThumbnail } from "./media/media-thumbnail";
 import { TONE_CLASS } from "./tone";
 import {
   ALL_CLEAR_DETAIL,
@@ -235,5 +236,40 @@ describe("ConditionsPanel — a converted workspace's readiness", () => {
 
   it("keeps the all-clear when the server has nothing to say", () => {
     expect(draw({ conditions: [], setupStep: null, readiness: null })).toContain("Nothing needs your attention");
+  });
+});
+
+describe("the possible match on the next step", () => {
+  it("draws its picture through the past-posts loader, with room to say why it is missing and to retry", () => {
+    const tree = ConditionsPanel({
+      conditions: [],
+      nextCheck: {
+        workspaceId: "ws-1",
+        title: "Next step",
+        details: ["2 possible matches from past posts."],
+        actions: [],
+        possibleMatch: {
+          post: {
+            media_item_id: "m1",
+            file_name: "Instagram post",
+            media_kind: "video",
+            has_thumbnail: true,
+            thumbnail_version: "g1.3",
+            provenance: { provider: "instagram_past_posts", origin_handle: "example_a", original_at: null },
+          },
+          from: "From @example_a · Instagram",
+        },
+      },
+    });
+    expect([...walk(tree)].find((el) => el.type === MediaThumbnail)?.props).toMatchObject({
+      src: "/api/workspaces/ws-1/media/m1/thumbnail?v=g1.3",
+      alt: "Instagram post",
+      video: true,
+      pastPosts: { workspaceId: "ws-1", layout: "card" },
+    });
+    expect(textOf(tree)).toContain(
+      "One possible matchFrom @example_a · InstagramNot a chosen Story. " +
+        "The schedule picks a post when a check is due, and checks its media then.",
+    );
   });
 });

@@ -430,6 +430,21 @@ describe("a converted workspace's overview (protocol 2)", () => {
     );
   });
 
+  /** The post the server names among those that match, as the mix read sends it. */
+  const MATCH = {
+    media_item_id: "m1",
+    file_name: "Instagram post",
+    media_kind: "image",
+    has_thumbnail: true,
+    thumbnail_version: "g1.3",
+    provenance: {
+      provider: "instagram_past_posts",
+      origin_handle: "example_handle",
+      original_at: "2020-10-01T01:00:00+00:00",
+      slide: null,
+    },
+  };
+
   function scheduledOwner({
     config = {},
     destinations = {},
@@ -467,6 +482,7 @@ describe("a converted workspace's overview (protocol 2)", () => {
         destinations: [{
           ...CONVERTED.destinations[0], state: "ready", tone: "active", partial_coverage: true,
           candidates: 1,
+          possible_match: MATCH,
           sources: [{ source_id: IG, assignable: true, candidates: 1, oldest_observed_at: "2020-10-01T00:00:00Z" }],
           ...destinations,
         }],
@@ -524,6 +540,32 @@ describe("a converted workspace's overview (protocol 2)", () => {
     ).sort()).toEqual(READS.map((path) => [path, "ws-1"]).sort());
   });
 
+  it("shows one possible match, whose it is and its day, and says it is not chosen", async () => {
+    scheduledOwner({ destinations: { candidates: 42 }, runway: { candidates: 42 } });
+    const html = await rendered();
+    expect(html).toContain("42 possible matches.");
+    expect(html).toContain(">One possible match<");
+    // 1 AM UTC on October 1 is still September 30 on the workspace's clock.
+    expect(html).toContain(">From @example_handle · Instagram, posted Sep 30, 2020<");
+    expect(html).toContain("Not a chosen Story. The schedule picks a post when a check is due, and checks its media then.");
+    // Nothing is asked of Instagram until the picture is near the screen.
+    expect(html).toContain('data-preview-phase="idle"');
+    expect(html).not.toContain("<img");
+    // With no zone on file the day is UTC's.
+    scheduledOwner({ config: { tz: null } });
+    expect(await rendered()).toContain("posted Oct 1, 2020</p>");
+  });
+
+  it.each([undefined, null, { ...MATCH, thumbnail_version: null }])(
+    "shows the count alone when no post is named: %j",
+    async (possible_match) => {
+      scheduledOwner({ destinations: { possible_match } });
+      const html = await rendered();
+      expect(html).toContain("1 possible match from past posts.");
+      expect(html).not.toContain("One possible match");
+    },
+  );
+
   it("shows a verified file without promising selection or days", async () => {
     scheduledOwner({ destinations: { eligible: 1 }, runway: { eligible: 1, verified_ready: 1 } });
     const html = await rendered();
@@ -543,6 +585,7 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(html).toContain("No matches found so far.");
     expect(html).toContain("2 items are left out because");
     expect(html).toContain("The first one is old enough to match on March 4, 2027.");
+    expect(html).not.toContain("possible match");
     expect(html).toContain("Review @example_handle's past-posts settings");
     expect(html).toContain(CHECK);
   });

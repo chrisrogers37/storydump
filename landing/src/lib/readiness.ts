@@ -1,6 +1,7 @@
 import type { BadgeTone } from "@/components/dashboard/tone";
 import { RESOLVED_IN, connectInstagramStep, nextSetupStep, type SetupProgress, type SetupStep } from "./conditions";
 import { LIBRARY_PATH } from "./library-query";
+import { PAST_POSTS_PROVIDER, type MediaProvenance } from "./past-posts-media";
 import {
   MEDIA_CHECKED_COPY,
   bareHandle,
@@ -9,6 +10,7 @@ import {
   type DestinationSourceView,
   type LeadingExclusion,
 } from "./source-mix";
+import type { ThumbnailMedia } from "./thumbnails";
 
 /**
  * Destination readiness, as the overview says it (the mix resource's
@@ -39,6 +41,9 @@ export type ReadinessState =
   | "stalled"
   | "error";
 
+/** One of the past posts that match, as an example: nothing has chosen it. */
+export type PossibleMatch = ThumbnailMedia & { provenance: MediaProvenance };
+
 export type ReadinessDestination = {
   accountId: string;
   handle: string | null;
@@ -52,6 +57,7 @@ export type ReadinessDestination = {
   candidates: number | null;
   /** Current strict eligibility from the server. */
   eligible?: number | null;
+  possibleMatch: PossibleMatch | null;
   leadingExclusion: LeadingExclusion | null;
   /** The oldest post indexed from a past-posts source it draws on: coverage evidence only. */
   oldestObservedAt: string | null;
@@ -122,6 +128,30 @@ export function count(value: unknown): number | null {
   return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : null;
 }
 
+/** The post the server names, or null when it names none or its picture could not be asked for. */
+function readPossibleMatch(raw: unknown): PossibleMatch | null {
+  if (!isRecord(raw) || !isRecord(raw.provenance) || raw.provenance.provider !== PAST_POSTS_PROVIDER) return null;
+  const { media_item_id, file_name, thumbnail_version } = raw;
+  if (
+    typeof media_item_id !== "string" || typeof file_name !== "string" ||
+    typeof thumbnail_version !== "string" || raw.has_thumbnail !== true
+  ) {
+    return null;
+  }
+  return {
+    media_item_id,
+    file_name,
+    media_kind: raw.media_kind === "video" ? "video" : "image",
+    has_thumbnail: true,
+    thumbnail_version,
+    provenance: {
+      provider: PAST_POSTS_PROVIDER,
+      origin_handle: bareHandle(raw.provenance.origin_handle),
+      original_at: observedAt(raw.provenance.original_at),
+    },
+  };
+}
+
 type RowFacts = { provider: string; enabled: boolean; state: string };
 
 function readDestination(raw: unknown, rows: Map<string, RowFacts>): ReadinessDestination | null {
@@ -160,6 +190,7 @@ function readDestination(raw: unknown, rows: Map<string, RowFacts>): ReadinessDe
     partialCoverage: raw.partial_coverage === true,
     candidates: count(raw.candidates),
     eligible: count(raw.eligible),
+    possibleMatch: readPossibleMatch(raw.possible_match),
     leadingExclusion: readLeadingExclusion(raw.leading_exclusion),
     oldestObservedAt: oldest,
     firstOldEnoughOn,

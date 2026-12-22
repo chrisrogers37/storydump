@@ -158,6 +158,39 @@ describe("reading the resource", () => {
     expect(parseReadiness({ ...A_ONLY_B_OFF, guidance: { active: 2, ready: 1, intentional: "maybe", incomplete: [] } })).toBeNull();
   });
 
+  it("reads the post named as a possible match, and none it could not show", () => {
+    const post = {
+      media_item_id: "m1",
+      file_name: "Instagram post, slide 2 of 3",
+      media_kind: "video",
+      has_thumbnail: true,
+      thumbnail_version: "g1.3",
+      provenance: { provider: "instagram_past_posts", origin_handle: "example_a", original_at: "2020-01-01T00:00:00+00:00" },
+    };
+    const named = (possible_match: unknown) =>
+      read(mix([igRow(IG_A, "example_a")], [destination(A, "example_a", { possible_match })], A_ONLY_B_OFF.guidance))
+        .destinations[0].possibleMatch;
+    expect(named(post)).toEqual(post);
+    expect(named({ ...post, media_kind: "image" })?.media_kind).toBe("image");
+    const from = (over: Record<string, unknown>) => ({ ...post, provenance: { ...post.provenance, ...over } });
+    // A handle or a day it cannot read is left out, not the post.
+    expect(named(from({ origin_handle: 7, original_at: "soon" }))).toEqual(from({ origin_handle: null, original_at: null }));
+    for (const unreadable of [
+      undefined,
+      null,
+      "m1",
+      {},
+      { ...post, media_item_id: 7 },
+      { ...post, file_name: null },
+      { ...post, has_thumbnail: false },
+      { ...post, thumbnail_version: null },
+      { ...post, provenance: null },
+      from({ provider: "gdrive" }),
+    ]) {
+      expect(named(unreadable)).toBeNull();
+    }
+  });
+
   it("maps the server's tones onto the badge tones through a closed table", () => {
     for (const tone of ["inert", "attention", "progress", "active", "problem"]) {
       expect(readinessTone(tone)).toBe(tone);

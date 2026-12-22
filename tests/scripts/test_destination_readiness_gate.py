@@ -23,6 +23,7 @@ import logging
 import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import text
@@ -33,9 +34,11 @@ from src.services.target import (
     category_mix,
     content_runway,
     instagram_sync,
+    scheduler,
     source_policy,
     tenant_resolution,
     versioned_mix,
+    workspaces,
 )
 from src.services.target.instagram_sources import ensure_past_posts_source
 from src.services.target.unit_of_work import unit_of_work
@@ -296,6 +299,8 @@ async def test_a_handle_only_destination_needs_connection_and_a_dead_grant_recon
     d = by_account(view)
     assert verdict(d[a]) == verdict(d[c]) == ("ready", "active", None)
     assert (d[a]["candidates"], d[c]["candidates"]) == (2, 3)
+    # A folder's files are counted, and none is named: the example is a past post.
+    assert all(x["possible_match"] is None for x in view["destinations"])
     # A connection is owed by a handle-only destination, whatever it could draw.
     assert verdict(d[b]) == ("needs_connection", "attention", "connect")
     assert d[b]["candidates"] == 3
@@ -688,13 +693,123 @@ async def test_a_zero_names_the_day_its_first_post_is_old_enough(
     )
     assert (await look())[1] is None
 
-    # Nor is one asked for once a post matches.
+    # Nor is one asked for once a post matches: the read more is the one that
+    # describes that post.
     old = replace(
         obs.bundle(parent="207", attribution="not_detected"),
         original_at=midnight - timedelta(days=100),
     )
     await obs.observe(past_posts_engine, origin, mine, old)
-    assert await look() == ("ready", None, statements)
+    assert await look() == ("ready", None, statements + 1)
+
+
+async def test_a_destination_names_one_of_the_posts_that_match_and_nothing_chooses_it(
+    past_posts_engine, origin, sync_conn, monkeypatch
+):
+    """The post named is one of those counted, described as the Library describes
+    it. Naming it writes nothing, and the next slot takes another."""
+    a, ws = str(origin["iga"]), str(origin["ws"])
+    mine, item = await metadata(past_posts_engine, origin)
+    b = add_account(sync_conn, origin, "acct-readiness-b", "example_b")
+    await write(
+        past_posts_engine,
+        origin,
+        "UPDATE ig_accounts SET handle='example_a' WHERE id=:acct AND workspace_id=:ws",
+        acct=a,
+    )
+    # Neither of these matches.
+    now = datetime.now(timezone.utc)
+    for parent, fields in (
+        ("301", {"attribution": "credited"}),
+        ("302", {"attribution": "not_detected", "original_at": now}),
+    ):
+        post = replace(obs.bundle(parent=parent), **fields)
+        await obs.observe(past_posts_engine, origin, mine, post)
+
+    written = text(
+        "SELECT sum(n_tup_ins + n_tup_upd + n_tup_del) FROM pg_stat_xact_user_tables"
+    )
+
+    async def named():
+        async with obs.uow(past_posts_engine, origin) as conn:
+            conn.info["past_posts_capability"] = foundation.capability()
+            before = (await conn.execute(written)).scalar_one()
+            d = by_account(await versioned_mix.resource(conn, workspace_id=ws))
+            assert (await conn.execute(written)).scalar_one() == before
+        # B cannot post what A's account posted.
+        assert (d[b]["candidates"], d[b]["possible_match"]) == (0, None)
+        return d[a]["candidates"], d[a]["possible_match"]
+
+    count, only = await named()
+    async with obs.uow(past_posts_engine, origin) as conn:
+        media = await workspaces.get_media(
+            conn, workspace_id=ws, media_id=item.media_item_id
+        )
+    assert count == 1
+    assert only == {
+        "media_item_id": item.media_item_id,
+        "file_name": "Instagram post",
+        "media_kind": "image",
+        "has_thumbnail": True,
+        # The version the picture's own route answers for.
+        "thumbnail_version": media["thumbnail_version"],
+        "provenance": {
+            "provider": "instagram_past_posts",
+            "origin_handle": "example_a",
+            "original_at": "2020-01-01T00:00:00+00:00",
+            "slide": None,
+        },
+    }
+
+    matching = {item.media_item_id}
+    for parent in ("303", "304"):
+        post = obs.bundle(parent=parent, attribution="not_detected")
+        observed = await obs.observe(past_posts_engine, origin, mine, post)
+        matching.add(observed.media_item_id)
+    count, example = await named()
+    assert count == 3 and example["media_item_id"] in matching
+    # The same one on a second look, so a refresh does not read as a choice.
+    assert await named() == (3, example)
+
+    monkeypatch.setattr(content_runway, "after_mint", AsyncMock())
+    async with obs.uow(past_posts_engine, origin) as conn:
+        conn.info["past_posts_capability"] = foundation.capability()
+        slot = await scheduler.execute_plan_slot(
+            conn,
+            workspace_id=ws,
+            ig_account_id=a,
+            slot_at=now,
+            provider_account_ref="synthetic",
+            no_media_notice_after_seconds=86400,
+            low_runway_days=7,
+        )
+        taken = await conn.execute(
+            text("SELECT media_item_id::text FROM post_intents WHERE id=:id"),
+            {"id": slot.intent_id},
+        )
+        matching.remove(taken.scalar_one())
+    # The slot took another, and left this one where it was.
+    assert example["media_item_id"] in matching
+    assert await named() == (2, example)
+
+    # Planned by hand, it no longer matches, so the last one left is named.
+    async def plan(media_item_id):
+        await write(
+            past_posts_engine,
+            origin,
+            "INSERT INTO post_intents(workspace_id,ig_account_id,media_item_id,"
+            "provider_account_ref,approval_mode,schedule_slot_at,origin)"
+            " VALUES(:ws,:acct,:item,'synthetic','manual',now(),'planned')",
+            acct=a,
+            item=media_item_id,
+        )
+
+    await plan(example["media_item_id"])
+    matching.remove(example["media_item_id"])
+    count, last = await named()
+    assert (count, {last["media_item_id"]}) == (1, matching)
+    await plan(last["media_item_id"])
+    assert await named() == (0, None)
 
 
 async def test_a_manual_reference_needs_connection_even_with_a_grant_on_file(
@@ -1145,9 +1260,18 @@ DESTINATION_KEYS = {
     "partial_coverage",
     "candidates",
     "eligible",
+    "possible_match",
     "leading_exclusion",
     "remedy",
     "sources",
+}
+POSSIBLE_MATCH_KEYS = {
+    "media_item_id",
+    "file_name",
+    "media_kind",
+    "has_thumbnail",
+    "thumbnail_version",
+    "provenance",
 }
 DESTINATION_SOURCE_KEYS = {
     "source_id",
@@ -1182,6 +1306,8 @@ async def test_the_wire_shape_is_exactly_the_contracts(
             assert set(source) == DESTINATION_SOURCE_KEYS
             # A decimal string, never a float or a Decimal on the wire.
             assert isinstance(source["effective_share"], str)
+    first, second = (d["possible_match"] for d in view["destinations"])
+    assert set(first) == POSSIBLE_MATCH_KEYS and second is None
     assert set(view["guidance"]) == {"active", "ready", "intentional", "incomplete"}
     # Plain JSON all the way down: no Decimal, datetime or UUID leaks out.
     assert json.loads(json.dumps(view)) == view
@@ -1481,8 +1607,9 @@ async def test_a_writer_holding_the_workspace_delays_no_protocol_1_read_and_a_pr
 #: resource's lock prefix (10), its saved state read again under it, rows and row
 #: counts (3), the suitability context's own lock prefix and reads (13), the
 #: destinations (1), each past-posts source's `instagram_sync.status` (4 each), `pool` per
-#: destination (2 each) and the conversion record (1).
-THREE_BY_THREE_STATEMENTS = 1 + 10 + 3 + 13 + 1 + 2 * 4 + 3 * 2 + 1
+#: destination (2 each), the posts named as possible matches (1 for them all) and the
+#: conversion record (1).
+THREE_BY_THREE_STATEMENTS = 1 + 10 + 3 + 13 + 1 + 2 * 4 + 3 * 2 + 1 + 1
 
 
 async def test_a_get_for_three_destinations_and_three_sources_has_a_fixed_budget(
@@ -1492,13 +1619,16 @@ async def test_a_get_for_three_destinations_and_three_sources_has_a_fixed_budget
     b = add_account(sync_conn, origin, "acct-readiness-b", "example_b")
     add_account(sync_conn, origin, "acct-readiness-c", "example_c")
     theirs = await history(past_posts_engine, origin, b, enabled=True)
-    await obs.observe(past_posts_engine, origin, theirs, obs.bundle(parent="456"))
+    post = obs.bundle(parent="456", attribution="not_detected")
+    await obs.observe(past_posts_engine, origin, theirs, post)
     async with obs.uow(past_posts_engine, origin) as conn:
         await ratio(conn, origin, origin["src"], 1)
         await inventory(conn, origin, "budget-", 1)
     view, calls = await counted_read(past_posts_engine, origin)
     assert (len(view["destinations"]), len(view["rows"])) == (3, 3)
     assert view["guidance"]["ready"] == 3
+    # Two of them name a post, and one read describes both.
+    assert sum(d["possible_match"] is not None for d in view["destinations"]) == 2
 
     # More media changes no statement: every read is setwise, never per item.
     async with obs.uow(past_posts_engine, origin) as conn:
