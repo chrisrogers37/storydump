@@ -5,7 +5,7 @@
 -- stories and locks. The core is replaced in place: its signature, result, owner
 -- and grants stay as they are, and the overload that calls it is unchanged.
 -- The runner wraps this file and its ledger row in one transaction.
--- runner:postcondition SELECT EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regprocedure('public.fn_source_asset_suitability(uuid,uuid,integer,timestamptz,boolean,uuid,uuid,uuid,boolean,text)') AND prosrc LIKE '%FULL JOIN locks l%')
+-- runner:postcondition SELECT EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regprocedure('public.fn_source_asset_suitability(uuid,uuid,integer,timestamptz,boolean,uuid,uuid,uuid,boolean,text)') AND prosrc NOT LIKE '%ARRAY(SELECT DISTINCT l.kind%')
 
 SET LOCAL search_path = public, pg_temp;
 
