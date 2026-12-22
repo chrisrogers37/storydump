@@ -33,7 +33,8 @@ from tests.scripts.conftest import (
 )
 
 
-_AUTOMATIC_VERSIONS = [3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15]
+_REVIEW_VERSION = 15
+_ERASURE_VERSION = 16
 
 
 def _definitions(sql):
@@ -85,7 +86,7 @@ def test_replaced_functions_are_exact_schema_definitions():
     migrations = [m for m in discover_migrations(MIGRATIONS_DIR) if m.version >= 3]
     # Reviewed erasure replaces the terminal intent guard. Verify that the
     # replacement actually ships and is identical to the current schema.
-    erasure = next(m for m in migrations if m.version == 15)
+    erasure = next(m for m in migrations if m.version == _ERASURE_VERSION)
     guards = [d for d in _definitions(erasure.sql) if d[0] == "trg_intent_guard"]
     assert len(guards) == 1 and guards[0] in schema
     assert replaced <= {name for name, _ in rename} | relaned | {"trg_intent_guard"}
@@ -426,6 +427,89 @@ def _through_002(dsn):
     assert [m.version for m in report.applied] == [2]
 
 
+@pytest.fixture
+def before_review(base_world):
+    _through_002(base_world)
+    prior = apply_pending(base_world, MIGRATIONS_DIR, max_version=_REVIEW_VERSION - 1)
+    assert prior.applied[-1].path.name in {
+        "013_enrollment_intake.sql",
+        "014_suitability_reads_once.sql",
+    }
+    return {"owner": base_world, "ingress": as_user(base_world, "svc_ingress")}
+
+
+def _wait_for_blocked_session(dsn, blocker, future):
+    """Wait for a real lock dependency, not a presumed order of execution."""
+    deadline = time.monotonic() + 10
+    while not fetch_one(
+        dsn,
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity"
+        " WHERE datname = current_database() AND %s = ANY(pg_blocking_pids(pid)))",
+        (blocker.get_backend_pid(),),
+    )[0]:
+        if future.done():
+            future.result()
+            pytest.fail("Expected a blocked session")
+        assert time.monotonic() < deadline, "never observed the blocked session"
+        time.sleep(0.01)
+
+
+def test_review_upgrade_captures_a_generation_committing_during_install(before_review):
+    from tests.scripts import test_meta_receipt_doors_gate as doors
+    from tests.scripts.test_meta_deletion_review_gate import no_history
+
+    db = before_review
+    w, who = no_history(db)
+    receipt = doors.receive(db, who, [doors.fingerprint()], issued=doors.T0)
+    assert receipt["state"] == "needs_review"
+    assert not doors.frozen(db, receipt["id"])
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with psycopg2.connect(db["owner"]) as writer, writer.cursor() as cur:
+            cur.execute(
+                "INSERT INTO media_sources(workspace_id,provider,config,origin_ig_account_id)"
+                " VALUES (%s,'instagram_past_posts','{}',%s) RETURNING id",
+                (w["ws"], w["iga"]),
+            )
+            (source,) = cur.fetchone()
+            cur.execute(
+                "INSERT INTO instagram_past_posts_generations(workspace_id,source_id,"
+                "origin_ig_account_id,credential_id,authorization_id,app_id,subject_id,"
+                "authorized_at,lifecycle) VALUES (%s,%s,%s,%s,%s,'app','subject',now(),'active')"
+                " RETURNING id",
+                (w["ws"], source, w["iga"], w["credential"], w["authorization"]),
+            )
+            (generation,) = cur.fetchone()
+            upgrade = pool.submit(
+                apply_pending, db["owner"], MIGRATIONS_DIR, _REVIEW_VERSION
+            )
+            _wait_for_blocked_session(db["owner"], writer, upgrade)
+        upgrade.result(timeout=10)
+    assert doors.frozen(db, receipt["id"]) == {generation}
+
+
+def test_review_upgrade_holds_undated_intake_already_in_flight(before_review):
+    from tests.scripts import test_meta_receipt_doors_gate as doors
+    from tests.scripts.test_meta_deletion_review_gate import no_history
+
+    db = before_review
+    w, who = no_history(db)
+    fingerprint = doors.fingerprint()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with psycopg2.connect(db["owner"]) as blocker, blocker.cursor() as cur:
+            cur.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (f"meta_receipt:{doors.APP}:{fingerprint}",),
+            )
+            intake = pool.submit(doors.receive, db, who, [fingerprint])
+            _wait_for_blocked_session(db["owner"], blocker, intake)
+            apply_pending(db["owner"], MIGRATIONS_DIR, max_version=_REVIEW_VERSION)
+        receipt = intake.result(timeout=10)
+    assert doors.scopes(db, receipt["id"]) == [
+        (w["ws"], w["authorization"], "held", "held")
+    ]
+    assert receipt["state"] == "needs_review"
+
+
 def test_the_rename_refuses_where_past_posts_data_exists(base_world):
     """A stored item's identity and its tombstones name the provider, so the
     rename runs only where no Instagram source exists yet; with one it changes
@@ -468,7 +552,18 @@ def test_the_rename_carries_stored_jobs_to_the_new_kinds(base_world):
         conn.commit()
 
     applied = apply_pending(base_world, MIGRATIONS_DIR).applied
-    assert [m.version for m in applied] == _AUTOMATIC_VERSIONS
+    earlier = [
+        3,
+        4,
+        5,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+    ]
+    assert [m.version for m in applied] == [*earlier, _REVIEW_VERSION, _ERASURE_VERSION]
 
     assert fetch_all(
         base_world,
@@ -489,7 +584,18 @@ def test_base_with_catalog_refresh_equals_current_code(
 
     _through_002(base_world)
     applied = apply_pending(base_world, MIGRATIONS_DIR).applied
-    assert [m.version for m in applied] == _AUTOMATIC_VERSIONS
+    earlier = [
+        3,
+        4,
+        5,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+    ]
+    assert [m.version for m in applied] == [*earlier, _REVIEW_VERSION, _ERASURE_VERSION]
     lifecycle = _scratch(admin_conn, owner=owner_actor)
     database = next(lifecycle)
     try:

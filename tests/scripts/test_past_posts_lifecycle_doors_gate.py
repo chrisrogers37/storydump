@@ -323,7 +323,7 @@ def test_cleanup_mints_at_most_twenty_five_and_the_limit_bounds_it(db):
     ((rid,),) = owner(
         db,
         "INSERT INTO meta_deletion_receipts (app_identity, request_fingerprint,"
-        " fingerprint_key_version) VALUES ('instagram:1', %s, 1) RETURNING id",
+        " fingerprint_key_version, issued_at) VALUES ('instagram:1', %s, 1, now()) RETURNING id",
         (secrets.token_hex(32),),
     )
     conn = psycopg2.connect(db["owner"])
@@ -357,7 +357,8 @@ def test_cleanup_purges_scopes_of_deleted_workspaces_and_completes_their_receipt
         ((rid,),) = owner(
             db,
             "INSERT INTO meta_deletion_receipts (app_identity, request_fingerprint,"
-            " fingerprint_key_version, state, review_reason) VALUES ('instagram:1', %s, 1, %s, %s)"
+            " fingerprint_key_version, state, review_reason, issued_at)"
+            " VALUES ('instagram:1', %s, 1, %s, %s, now())"
             " RETURNING id",
             (secrets.token_hex(32), state, reason),
         )

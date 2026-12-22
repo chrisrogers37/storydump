@@ -29,7 +29,7 @@ def healthy_snapshot():
     catalog["relations"] = {
         f"public.table_{n}": {"kind": "r", "rls_enabled": True} for n in range(47)
     }
-    for dimension, count in (("functions", 96), ("policies", 117), ("triggers", 54)):
+    for dimension, count in (("functions", 97), ("policies", 117), ("triggers", 55)):
         catalog[dimension] = {f"public.object_{n}": {} for n in range(count)}
     return {"format_version": parity.FORMAT_VERSION, "catalog": catalog, "reported": {}}
 

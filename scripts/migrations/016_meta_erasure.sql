@@ -1,7 +1,7 @@
 -- Reviewed local erasure. Installation changes status projection, never user data.
--- runner:postcondition SELECT to_regprocedure('public.fn_meta_erase(uuid,uuid,uuid)') IS NOT NULL
--- runner:postcondition SELECT NOT has_function_privilege('svc_ingress', 'public.fn_meta_erase(uuid,uuid,uuid)', 'EXECUTE')
--- runner:postcondition SELECT NOT has_function_privilege('svc_worker', 'public.fn_meta_erase(uuid,uuid,uuid)', 'EXECUTE')
+-- runner:postcondition SELECT to_regprocedure('public.fn_meta_erase(uuid,uuid,uuid,uuid[])') IS NOT NULL
+-- runner:postcondition SELECT NOT has_function_privilege('svc_ingress', 'public.fn_meta_erase(uuid,uuid,uuid,uuid[])', 'EXECUTE')
+-- runner:postcondition SELECT NOT has_function_privilege('svc_worker', 'public.fn_meta_erase(uuid,uuid,uuid,uuid[])', 'EXECUTE')
 
 SET LOCAL search_path = public, pg_temp;
 
@@ -72,13 +72,14 @@ $$;
 -- outstanding work. Never cancel, settle, schedule or retry a story.
 -- Historical reauthorization notifications were emitted without an intent.
 -- Match only the generated template, never a substring of customer text.
-CREATE FUNCTION fn_meta_erase(p_receipt uuid, p_target uuid, p_case uuid)
+CREATE FUNCTION fn_meta_erase(p_receipt uuid, p_target uuid, p_case uuid, p_reviewed_scopes uuid[])
 RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   s meta_deletion_receipt_scopes%ROWTYPE;
   m meta_identity_mappings%ROWTYPE;
   v_ws uuid;
   v_receipts uuid[];
+  v_scopes uuid[];
   v_generations uuid[];
   v_outbox uuid[];
   v_digest text;
@@ -107,7 +108,8 @@ BEGIN
   PERFORM scope_id FROM meta_deletion_receipt_scopes
     WHERE workspace_id = v_ws AND credential_id = s.credential_id
       AND authorization_id = s.authorization_id ORDER BY scope_id FOR UPDATE;
-  SELECT array_agg(receipt_id ORDER BY receipt_id) INTO v_receipts FROM meta_deletion_receipt_scopes
+  SELECT array_agg(receipt_id ORDER BY receipt_id), array_agg(scope_id ORDER BY scope_id)
+    INTO v_receipts, v_scopes FROM meta_deletion_receipt_scopes
     WHERE workspace_id = v_ws AND credential_id = s.credential_id AND authorization_id = s.authorization_id;
   PERFORM id FROM meta_deletion_receipts WHERE id = ANY(v_receipts) ORDER BY id FOR UPDATE;
   IF EXISTS (SELECT 1 FROM meta_deletion_receipt_scopes
@@ -124,6 +126,11 @@ BEGIN
         AND d.receipt_id = r.id AND d.stage = 'order' AND d.decision = 'include')
   ) THEN
     RAISE EXCEPTION 'authorization requires an ordering decision';
+  END IF;
+  -- A second request may have completed since the operator reviewed the
+  -- evidence. Never assign it the first case without a new comparison.
+  IF v_scopes IS DISTINCT FROM ARRAY(SELECT unnest(p_reviewed_scopes) ORDER BY 1) THEN
+    RAISE EXCEPTION 'reviewed scopes changed';
   END IF;
 
   SELECT * INTO m FROM meta_identity_mappings
@@ -213,6 +220,13 @@ BEGIN
     END IF;
     SELECT encode(sha256(convert_to(encrypted_payload, 'UTF8')), 'hex') INTO v_digest
       FROM oauth_credentials WHERE id = s.credential_id;
+    -- Neither Add nor a typed handle proves the Instagram identity.
+    -- Expire all first connects, including exchanges in flight, and
+    -- reconnects for this account. Other accounts can still reconnect.
+    UPDATE oauth_states SET consumed_at = COALESCE(consumed_at, now()), expires_at = clock_timestamp()
+      WHERE workspace_id = v_ws AND provider = 'ig_login'
+        AND (purpose = 'connect' OR reconnect_target IS NULL OR reconnect_target = s.ig_account_id)
+        AND expires_at > clock_timestamp();
     UPDATE oauth_credentials SET state = 'revoked', encrypted_payload = '', expires_at = NULL, next_refresh_at = NULL
       WHERE workspace_id = v_ws AND id = s.credential_id;
     INSERT INTO audit_events(workspace_id,entity_kind,entity_id,from_state,to_state,actor_kind,detail)
@@ -260,4 +274,4 @@ BEGIN
   RETURN v_decision;
 END $$;
 
-REVOKE ALL ON FUNCTION fn_meta_erase(uuid, uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION fn_meta_erase(uuid, uuid, uuid, uuid[]) FROM PUBLIC;

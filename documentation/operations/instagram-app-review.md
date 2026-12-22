@@ -47,6 +47,10 @@ or a submission. Keep the release on hold wherever evidence is missing.
 
 ## Rehearse reviewer access
 
+Check whether the Website platform is configured and the private reviewer
+instructions are visible. Treat any missing setup as a separate owner action.
+Never supply Instagram login credentials to reviewers.
+
 The owner needs an isolated workspace, dedicated reviewer sign-in, and
 an eligible Instagram Business test account with one rights-cleared feed
 item. Exclude real customers, shared destinations, linked team chats and
@@ -101,8 +105,11 @@ customer media. A locally simulated walkthrough is only a rehearsal.
   The purpose is selecting content to reuse as Stories. Include that use in
   the review even when automatic publishing is off.
 - On a separate new account, explicitly switch past posts off before
-  continuing. Verify Off in **Posting mix** and no imports. If no choice
-  was offered, a new account starts off. Reconnect keeps the saved choice.
+  continuing. Verify Off in **Posting mix** and no imports. If history
+  is unavailable, a new account gets no history source or saved choice.
+  Record that separately and, when the switch is available, repeat the Off
+  check with another never-connected account. Reconnecting preserves a saved
+  choice and does not offer a new one.
   If consent is refused, the account differs or the source stays off due to
   a concurrent edit, resolve that outcome before claiming a successful import.
 

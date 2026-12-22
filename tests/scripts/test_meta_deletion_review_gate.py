@@ -49,7 +49,7 @@ def test_runtime_roles_cannot_review_or_read_decisions(db, role):
         "SELECT * FROM fn_meta_review_queue()",
         "SELECT fn_meta_review(NULL,NULL,NULL,NULL)",
         "SELECT fn_meta_finish_review(NULL)",
-        "SELECT fn_meta_erase(NULL,NULL,NULL)",
+        "SELECT fn_meta_erase(NULL,NULL,NULL,NULL)",
         "SELECT * FROM meta_deletion_decisions",
     ):
         with pytest.raises(psycopg2.errors.InsufficientPrivilege):
@@ -220,7 +220,7 @@ def test_late_generation_for_publish_only_authorization_cannot_land(db, issued):
 
 
 def apply_legacy_holds(db):
-    sql = Path("scripts/migrations/014_meta_review.sql").read_text()
+    sql = Path("scripts/migrations/015_meta_review.sql").read_text()
     owner(
         db,
         sql[
@@ -301,8 +301,11 @@ def test_decision_serializes_with_source_mutation(db):
     assert review(db, rid, target, "include", ref()) == "recorded"
 
 
-def erase(db, rid, target, proof):
-    return owner(db, "SELECT fn_meta_erase(%s,%s,%s)", (rid, target, proof))[0][0]
+def erase(db, rid, target, proof, *, reviewed=None):
+    scopes = [target] if reviewed is None else reviewed
+    return owner(
+        db, "SELECT fn_meta_erase(%s,%s,%s,%s::uuid[])", (rid, target, proof, scopes)
+    )[0][0]
 
 
 def no_history(db):
@@ -442,7 +445,10 @@ def test_legacy_completed_scope_requires_its_own_inclusion_before_erasure(db):
     assert doors.receipt(db, rid) == before
     assert case(db, rid) == (target, "retained_data")
     assert doors.status(db, legacy["capability"]) == [("in_progress",)]
-    assert erase(db, dated["id"], other, proof) == "erased_current"
+    assert (
+        erase(db, dated["id"], other, proof, reviewed=[target, other])
+        == "erased_current"
+    )
     assert owner(
         db,
         "SELECT stage,decision FROM meta_deletion_decisions WHERE receipt_id=%s"
@@ -451,6 +457,28 @@ def test_legacy_completed_scope_requires_its_own_inclusion_before_erasure(db):
     ) == [("order", "include"), ("retention", "erased_current")]
     for r in legacy, dated:
         assert doors.status(db, r["capability"]) == [("completed",)]
+
+
+def test_erase_refuses_a_completed_request_missing_from_the_review(db):
+    w, who = no_history(db)
+    a, target = completed_import(db, w, who)
+    proof = ref()
+    b, other = completed_import(db, w, who)
+    with pytest.raises(psycopg2.errors.RaiseException, match="reviewed scopes changed"):
+        erase(db, a["id"], target, proof)
+    for scopes in ([], [target, target], [target, ref()], [target, other, other]):
+        with pytest.raises(
+            psycopg2.errors.RaiseException, match="reviewed scopes changed"
+        ):
+            erase(db, a["id"], target, proof, reviewed=scopes)
+    for receipt in (a, b):
+        assert doors.status(db, receipt["capability"]) == [("in_progress",)]
+    assert owner(
+        db, "SELECT state FROM oauth_credentials WHERE id=%s", (w["credential"],)
+    ) == [("active",)]
+    assert (
+        erase(db, a["id"], target, proof, reviewed=[other, target]) == "erased_current"
+    )
 
 
 def test_same_grant_cases_compact_only_after_every_hold_is_decided(db):
@@ -464,9 +492,13 @@ def test_same_grant_cases_compact_only_after_every_hold_is_decided(db):
     assert owner(
         db, "SELECT state FROM oauth_credentials WHERE id=%s", (w["credential"],)
     ) == [("active",)]
-    review(db, b["id"], case(db, b["id"])[0], "include", proof)
+    sibling = case(db, b["id"])[0]
+    review(db, b["id"], sibling, "include", proof)
     doors.progress(db, b["id"], w, "completed")
-    assert erase(db, a["id"], target, proof) == "erased_current"
+    assert (
+        erase(db, a["id"], target, proof, reviewed=[target, sibling])
+        == "erased_current"
+    )
     for r in (a, b):
         assert doors.status(db, r["capability"]) == [("completed",)]
         assert not doors.scopes(db, r["id"])

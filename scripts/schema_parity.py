@@ -34,9 +34,9 @@ FORMAT_VERSION = 2
 MEMBERSHIP_OPTIONS = ("admin_option", "inherit_option", "set_option")
 FLOORS = {
     "tables": 47,
-    "functions": 96,
+    "functions": 97,
     "policies": 117,
-    "triggers": 54,
+    "triggers": 55,
     "rls_tables": 47,
 }
 DIMENSIONS = (

@@ -210,8 +210,8 @@ export const INSTAGRAM: Record<InstagramReason | "generic", Content> = {
     ...instagramStatus,
   },
   state_refused: {
-    heading: "That Instagram connection attempt has expired.",
-    body: "A workspace admin has to finish connecting in the browser that started it. Check Instagram accounts under Settings › Connections in that workspace.",
+    heading: "This Instagram connection attempt is no longer valid.",
+    body: "Instagram may have granted access. Check the saved account under Settings › Connections first. If you still want to connect, a workspace admin can start a new attempt and finish it in the same browser.",
     ...instagramStatus,
   },
   exchange_failed: {

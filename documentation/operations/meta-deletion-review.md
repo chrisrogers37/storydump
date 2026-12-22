@@ -110,6 +110,8 @@ ORDER BY sibling.receipt_id;
 For a mapped target stop if any grant comparison fails, if the selection
 has changed, or if a sibling lacks case evidence. The write checks the
 live set again. Reconcile the recorded decisions after it commits.
+Save the exact scope UUIDs from the reviewed lookup in the private case,
+including the selected target. Local data erasure below requires that list.
 
 ## Decide one target
 
@@ -150,11 +152,17 @@ A later callback alone cannot establish that two people are the same.
 This step can irreversibly disconnect the matching current account,
 remove its profile, retire the source and change the workspace mix using
 the ordinary membership rules. Retiring an enabled source resets remaining
-positive shares to equal. A return requires fresh consent. Confirm
-these effects and all overlapping requests before acting. The same
-authorization can appear in several completed receipts. One verified
-operation compacts all those copies under the same case. Any pending or
-held copy blocks it.
+positive shares to equal. A return requires fresh consent. Erasing the
+current connection also expires pending Instagram reconnects for that
+account and every unfinished first connection in the workspace, because a
+typed handle alone does not establish the Instagram identity. Reconnects
+for other verified accounts remain valid. Check the saved status before
+starting a new connection. Confirm these effects and all overlapping
+requests before acting. The same authorization can appear in several
+completed receipts. One verified operation compacts all those copies under
+the same case. Any pending or held copy blocks it. Pass the saved scope
+list unchanged; do not refresh it automatically when writing. If the set
+has changed, stop and review the overlapping requests again.
 
 Before calling the adapter, obtain the same authorization as for
 `include`. The operation can also commit a return to ordinary cleanup
@@ -170,7 +178,8 @@ Do not wrap it in another transaction or use a runtime login.
 from src.services.target.meta_deletion_review import erase_reviewed
 
 result = await erase_reviewed(
-    engine, receipt=receipt_uuid, target=scope_uuid, case=case_uuid
+    engine, receipt=receipt_uuid, target=scope_uuid, case=case_uuid,
+    reviewed_scopes=reviewed_scope_uuids,
 )
 ```
 

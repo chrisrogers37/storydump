@@ -3,6 +3,7 @@
 -- runner:postcondition SELECT to_regprocedure('public.fn_meta_review(uuid,uuid,text,uuid,uuid)') IS NOT NULL
 -- runner:postcondition SELECT NOT has_function_privilege('svc_ingress', 'public.fn_meta_review(uuid,uuid,text,uuid,uuid)', 'EXECUTE')
 -- runner:postcondition SELECT count(*) = 1 FROM pg_trigger WHERE tgrelid = 'public.instagram_past_posts_generations'::regclass AND tgname = 'tg_meta_generation_guard'
+-- runner:postcondition SELECT count(*) = 1 FROM pg_trigger WHERE tgrelid = 'public.meta_deletion_receipt_scopes'::regclass AND tgname = 'tg_meta_undated_hold'
 
 SET LOCAL search_path = public, pg_temp;
 ALTER TABLE meta_deletion_receipt_scopes ADD COLUMN scope_id uuid NOT NULL DEFAULT gen_random_uuid(),
@@ -19,6 +20,10 @@ WITH held AS (
 )
 UPDATE meta_deletion_receipts SET state='needs_review',review_reason='ordering_ambiguous',completed_at=NULL
  WHERE id IN (SELECT receipt_id FROM held);
+
+-- Take CREATE TRIGGER's lock before the backfill. The next statement
+-- sees earlier writers commit, and later inserts must pass the guard.
+LOCK TABLE instagram_past_posts_generations IN SHARE ROW EXCLUSIVE MODE;
 
 -- Before the insert guard, reconciliation could create a generation after
 -- intake. Let the regular hold worker fence any missing imports for the
@@ -135,6 +140,19 @@ BEGIN
    WHERE id = v_receipt;
   INSERT INTO meta_deletion_receipt_capabilities (capability_hash, receipt_id) VALUES (p_capability_hash, v_receipt);
   RETURN QUERY SELECT v_receipt, false, v_state;
+END $$;
+
+-- An intake already executing the previous function can outlive its
+-- replacement. Never let it enqueue a grant without a dated request.
+CREATE FUNCTION trg_meta_undated_hold() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM meta_deletion_receipts
+             WHERE id = NEW.receipt_id AND issued_at IS NULL) THEN
+    NEW.disposition := 'held';
+    NEW.state := 'held';
+  END IF;
+  RETURN NEW;
 END $$;
 
 -- A grant with no history can acquire a generation during reconciliation.
@@ -331,12 +349,16 @@ BEGIN
   RETURN 'recorded';
 END $$;
 
+CREATE TRIGGER tg_meta_undated_hold BEFORE INSERT ON meta_deletion_receipt_scopes
+FOR EACH ROW WHEN (NEW.disposition = 'in_scope') EXECUTE FUNCTION trg_meta_undated_hold();
+
 CREATE TRIGGER tg_meta_generation_guard BEFORE INSERT ON instagram_past_posts_generations
 FOR EACH ROW EXECUTE FUNCTION trg_meta_generation_guard();
 
 GRANT CREATE ON SCHEMA public TO svc_maintenance;
 ALTER FUNCTION trg_meta_generation_guard() OWNER TO svc_maintenance;
 REVOKE CREATE ON SCHEMA public FROM svc_maintenance;
+REVOKE ALL ON FUNCTION trg_meta_undated_hold() FROM PUBLIC;
 REVOKE ALL ON FUNCTION trg_meta_generation_guard() FROM PUBLIC;
 REVOKE ALL ON FUNCTION fn_meta_review_queue(uuid, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION fn_meta_finish_review(uuid) FROM PUBLIC;

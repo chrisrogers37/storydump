@@ -9,7 +9,12 @@ from src.services.target import past_posts_lifecycle
 
 
 async def erase_reviewed(
-    engine: AsyncEngine, *, receipt: UUID, target: UUID, case: UUID
+    engine: AsyncEngine,
+    *,
+    receipt: UUID,
+    target: UUID,
+    case: UUID,
+    reviewed_scopes: list[UUID],
 ) -> str:
     """One transaction for the retained-data decision and any source retirement.
 
@@ -18,8 +23,12 @@ async def erase_reviewed(
     removal, then recheck the authorization before erasing it. A refusal rolls
     back retirement and all its mix changes as well.
     """
-    params = dict(receipt=receipt, target=target, case=case)
-    erase = text("SELECT fn_meta_erase(:receipt,:target,:case)")
+    params = dict(
+        receipt=receipt, target=target, case=case, reviewed_scopes=reviewed_scopes
+    )
+    erase = text(
+        "SELECT fn_meta_erase(:receipt,:target,:case,CAST(:reviewed_scopes AS uuid[]))"
+    )
     async with engine.begin() as conn:
         await conn.execute(text("SET LOCAL app.actor_kind = 'migration'"))
         result = (await conn.execute(erase, params)).scalar_one()

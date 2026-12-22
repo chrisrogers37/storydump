@@ -119,6 +119,13 @@ describe("the Instagram connect leg has its own table", () => {
     }
   });
 
+  it("checks saved access before restarting an expired or superseded Instagram connection", () => {
+    const content = resolveContent("instagram", "state_refused");
+    expect(content.body).toMatch(/Instagram may have granted access/i);
+    expect(content.body).toMatch(/Settings › Connections first.*If you still want to connect/i);
+    expect(content.primary).toBe("Check Instagram status");
+  });
+
   it("distinguishes an unsaved connection from access Instagram may have granted", () => {
     const reason = "permissions_unconfirmed";
     const content = resolveContent("instagram", reason);

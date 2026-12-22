@@ -919,8 +919,11 @@ async def instagram_login_callback(
                 )
                 is not None
             )
-            if target is not None and not await connect_state_current(
-                session, state=row["state"], workspace_id=workspace_id
+            if not await connect_state_current(
+                session,
+                state=row["state"],
+                workspace_id=workspace_id,
+                ig_account_ref=grant.ig_user_id,
             ):
                 return _fail("state_refused", flow=INSTAGRAM_FLOW)
             account_id, _ = await provisioning.connect_destination(

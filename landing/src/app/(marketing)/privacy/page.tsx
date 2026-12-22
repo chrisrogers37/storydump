@@ -238,10 +238,11 @@ export default function PrivacyPolicy() {
                 <li>
                   <Label>Past posts</Label> — “Use my past posts as a content
                   source” is on by default when offered for a new account.
-                  If you turn it off or don&apos;t see the choice, we skip the
-                  import for that new account. You can change it later in
-                  Settings under Posting mix. Renewing an existing connection
-                  keeps your saved choice. After erasure you start with a new choice.
+                  If you turn it off, we skip the import. You can turn it on
+                  later in Posting mix when available. If past posts are
+                  unavailable, we skip the import and save no choice for that
+                  new account. Renewing a connection keeps any saved choice.
+                  After erasure you can choose again when offered.
                 </li>
                 <li>
                   When it&apos;s on, we use basic access to find posts from

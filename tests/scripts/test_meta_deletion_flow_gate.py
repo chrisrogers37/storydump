@@ -64,6 +64,67 @@ async def follow(fresh, response, state):
     return page.json()["detail"]
 
 
+@pytest.mark.parametrize("provisional", [False, True], ids=["add", "typed-handle"])
+async def test_erasure_during_exchange_requires_a_fresh_start(
+    db, worker, scene, monkeypatch, provisional
+):
+    first = await scene.add(oauth.REF_NEW, "example_handle_first", history=True)
+    other = await scene.add(oauth.REF_OTHER, "example_handle_other", history=False)
+    target = None
+    if provisional:
+        typed = await scene.client.post(
+            scene.url("accounts"),
+            json={"handle": "example_handle_first"},
+            headers=scene.owner,
+        )
+        assert typed.status_code == 201
+        target = typed.json()["account_id"]
+    early = oauth.state_of(await scene.start(target, choice=None))
+    assert oauth.state_row(scene.world, early)["purpose"] == "connect"
+    pending = oauth.state_of(await scene.start(choice=None))
+    reconnect = oauth.state_of(await scene.start(first.account, choice=None))
+    pinned = oauth.state_of(await scene.start(other.account, choice=None))
+
+    receipt = review.doors.receive(
+        db,
+        oauth.app_scoped_of(oauth.REF_NEW),
+        [review.doors.fingerprint()],
+        app=f"instagram:{oauth.APP_ID}",
+    )
+    rid = receipt["id"]
+    receipts.include_held(scene.world, rid)
+    assert await cleanup.cycle(db, worker, None, rid) == "completed"
+    scope, reason = review.case(db, rid)
+    assert reason == "retained_data"
+
+    async def erase_during_exchange(*args, **kwargs):
+        grant = await scene.provider.exchange_code(*args, **kwargs)
+        engine = create_async_engine(cleanup.async_url(db["owner"]))
+        try:
+            result = await erase_reviewed(
+                engine,
+                receipt=UUID(str(rid)),
+                target=UUID(str(scope)),
+                case=UUID(review.ref()),
+                reviewed_scopes=[UUID(str(scope))],
+            )
+            assert result == "erased_current"
+        finally:
+            await engine.dispose()
+        return grant
+
+    monkeypatch.setattr(oauth.ig_login_oauth, "exchange_code", erase_during_exchange)
+    late = await scene.callback(early, oauth.REF_NEW, "example_handle_first")
+    assert late.headers["location"] == oauth.error_page("state_refused")
+    assert oauth.state_row(scene.world, pending)["used"]
+    assert oauth.state_row(scene.world, reconnect)["used"]
+    assert not oauth.state_row(scene.world, pinned)["used"]
+    active = [
+        g["account"] for g in scene.landing()["credentials"] if g["state"] == "active"
+    ]
+    assert active == [other.account]
+
+
 async def test_signed_deletion_redacts_only_the_matched_imports(
     db, worker, scene, armed, monkeypatch
 ):
@@ -124,7 +185,10 @@ async def test_signed_deletion_redacts_only_the_matched_imports(
         proof = review.ref()
         engine = create_async_engine(cleanup.async_url(db["owner"]))
         params = dict(
-            receipt=UUID(receipt["id"]), target=UUID(str(scope)), case=UUID(proof)
+            receipt=UUID(receipt["id"]),
+            target=UUID(str(scope)),
+            case=UUID(proof),
+            reviewed_scopes=[UUID(str(scope))],
         )
         try:
             # A stale in-flight read blocks erasure even after source retirement

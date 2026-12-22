@@ -1222,9 +1222,19 @@ async def test_partial_permissions_consume_only_the_state(scene, monkeypatch, en
     assert after["generations"] == after["results"] == expected + 1
 
 
-async def test_a_late_reconnect_keeps_the_newer_grant_and_mapping(scene, monkeypatch):
+@pytest.mark.parametrize(
+    "first_pinned", [True, False], ids=["early-reconnect", "early-add"]
+)
+@pytest.mark.parametrize(
+    "last_pinned", [True, False], ids=["late-reconnect", "late-add"]
+)
+async def test_a_late_callback_keeps_the_newer_grant_and_mapping(
+    scene, monkeypatch, first_pinned, last_pinned
+):
     first = await scene.add(REF_X, "example_handle_x", history=False)
-    earlier = state_of(await scene.start(first.account, choice=None))
+    earlier = state_of(
+        await scene.start(first.account if first_pinned else None, choice=None)
+    )
     exchange = scene.provider.exchange_code
     same_grants = None
 
@@ -1232,7 +1242,9 @@ async def test_a_late_reconnect_keeps_the_newer_grant_and_mapping(scene, monkeyp
         nonlocal same_grants
         grant = await exchange(*args, **kwargs)
         monkeypatch.setattr(ig_login_oauth, "exchange_code", exchange)
-        later = state_of(await scene.start(first.account, choice=None))
+        later = state_of(
+            await scene.start(first.account if last_pinned else None, choice=None)
+        )
         connection_of(await scene.callback(later, REF_X, "example_handle_x"))
         same_grants = watch_current_grants(scene, expected=1)
         return grant
@@ -1241,6 +1253,13 @@ async def test_a_late_reconnect_keeps_the_newer_grant_and_mapping(scene, monkeyp
     landed = await scene.callback(earlier, REF_X, "example_handle_x")
     assert landed.headers["location"] == error_page("state_refused")
     assert same_grants()
+
+
+async def test_independent_adds_can_still_finish_in_either_order(scene):
+    earlier = state_of(await scene.start(choice=None))
+    await scene.add(REF_X, "example_handle_x", history=False)
+    connection_of(await scene.callback(earlier, REF_OTHER, "example_handle_other"))
+    assert len(scene.landing()["credentials"]) == 2
 
 
 @pytest.mark.parametrize("saved", [True, False], ids=["existing-on", "existing-off"])

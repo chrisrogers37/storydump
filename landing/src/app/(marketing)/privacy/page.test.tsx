@@ -19,6 +19,9 @@ describe("Privacy disclosures", () => {
   it("explains the default, metadata and media use at the connection link", () => {
     expect(page.querySelector('#instagram-history a[href="#instagram-deletion"]')).not.toBeNull()
     expect(text).toContain("on by default when offered")
+    expect(text).toContain("If you turn it off, we skip the import")
+    expect(text).toContain("turn it on later in Posting mix when available")
+    expect(text).toContain("If past posts are unavailable, we skip the import and save no choice")
     expect(text).toContain("like and comment counts")
     expect(text).toContain("without saving the caption")
     expect(text).toContain("preview or select")

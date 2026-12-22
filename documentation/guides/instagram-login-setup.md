@@ -159,8 +159,10 @@ After setting the variables and the redeploy:
 3. When offered, review the past-posts choice and use **Continue to Instagram**.
    Confirm the correct professional account on Instagram's consent screen.
 4. Authorize the app only for an approved test account and workspace.
-5. Verify the account in Settings and the actual choice in **Settings › Publishing › Posting mix**.
-   A result banner can report a successful connection with history left off.
+5. Verify the account in Settings. If offered a choice, confirm the actual
+   setting in **Settings › Publishing › Posting mix**. A successful connection
+   can leave history off. If past posts are unavailable, a new account can
+   connect without a history source, saved choice or result banner.
 6. From a terminal, `storydump account <handle>` shows the account's cap, zone
    and next slot
 
@@ -175,7 +177,7 @@ A failed callback lands on the web's `/auth/error?reason=<reason>&flow=instagram
 | "Invalid redirect_uri" from Meta | The URI the API sends is not in the app's OAuth redirect URI list | Add the exact value `https://storydump.app/auth/instagram-login/callback` (Step 3); the host must match the web login page |
 | `reason=denied` | The person, or Instagram, declined on the consent screen | Start again |
 | `reason=missing_params` | Instagram returned without a `state` or a `code` — a hand-edited or truncated return URL (`src/api/routes/auth.py`) | Press Connect again |
-| `reason=state_refused` | The state is unknown, already used, or older than 15 minutes (`STATE_TTL_SECONDS`, `ig_login_oauth.py`); or the returning browser is not signed in as the user who pressed Connect; or that user is no longer an admin | Press Connect again, in the browser you are signed in with, and finish within 15 minutes |
+| `reason=state_refused` | The attempt expired or was already used, or a browser or role change, a newer connection or erasure invalidated it. | Check the saved account in Settings › Connections first. Instagram may already have granted access. Only restart if a fresh connection is intended. Finish in the same signed-in admin browser within 15 minutes (`STATE_TTL_SECONDS`, `oauth_states.py`). |
 | `reason=permissions_unconfirmed` | Instagram did not confirm both required permissions on the short-lived grant | Check the saved connection in Settings › Connections. Review both permissions on Instagram before reconnecting. Contact support if this persists. |
 | `reason=exchange_failed` | The provider response, exchange or identity check failed | Check the saved connection and the API’s refusal reason before retrying. Keep provider responses private. |
 | `reason=history_setup_failed` | The history setup transaction rolled back | Verify the source setup before retrying. This callback saved no new connection |
