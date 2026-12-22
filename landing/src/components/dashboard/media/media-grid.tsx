@@ -1,20 +1,23 @@
 "use client";
 
 import { useContext, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { MediaCard } from "@/components/dashboard/media/media-card";
 import { LibrarySelection } from "./library-selection";
 import { readScheduleTargets, type ScheduleTargets } from "@/lib/library-schedule";
 import { ScheduleDialog } from "@/components/dashboard/media/schedule-dialog";
 import { pastPostsProvenance, withPastPostsName } from "@/lib/past-posts-media";
 import type { LibraryItem } from "@/lib/dashboard-payloads";
+import { itemCheckCopy, type AccountCheck } from "@/lib/library-eligibility";
 import { createLibraryPreviewBudget, type LibraryPreviewBudget } from "@/lib/library-previews";
 import { formatInZone, instant } from "@/lib/zoned-dates";
 
-export function MediaGridView({ items, workspaceId, tz, budget, onSchedule }: {
+export function MediaGridView({ items, workspaceId, tz, budget, answers, onSchedule }: {
   items: LibraryItem[];
   workspaceId: string;
   tz: string;
   budget: LibraryPreviewBudget;
+  answers?: AccountCheck | null;
   onSchedule: (item: LibraryItem, opener: HTMLButtonElement) => void;
 }) {
   // A group takes the place of its first visible slide. Group only inside the
@@ -38,7 +41,7 @@ export function MediaGridView({ items, workspaceId, tz, budget, onSchedule }: {
   }
   const cards = (item: LibraryItem) => <MediaCard key={item.id} {...{
     item, workspaceId, tz, onSchedule, previewBudget: budget,
-  }} apiPublishing={null} />;
+  }} apiPublishing={null} check={answers && itemCheckCopy(answers, item.id)} />;
   const columns = "grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
   return <div className={columns}>
     {groups.map(({ key, slides, carousel }) => {
@@ -54,7 +57,12 @@ export function MediaGridView({ items, workspaceId, tz, budget, onSchedule }: {
   </div>;
 }
 
-export function MediaGrid({ items, workspaceId, tz }: { items: LibraryItem[]; workspaceId: string; tz: string }) {
+export function MediaGrid({ items, workspaceId, tz, accountId, answers }: {
+  items: LibraryItem[]; workspaceId: string; tz: string;
+  /** The account the page is checked for, and what it can do with the items. */
+  accountId?: string; answers?: AccountCheck | null;
+}) {
+  const router = useRouter();
   const verifySelection = useContext(LibrarySelection);
   const [budget] = useState(createLibraryPreviewBudget);
   const [item, setItem] = useState<LibraryItem | null>(null);
@@ -65,10 +73,12 @@ export function MediaGrid({ items, workspaceId, tz }: { items: LibraryItem[]; wo
 
   useEffect(() => () => activeRead.current?.abort(), []);
 
-  function close() {
+  function close(scheduled: boolean) {
     activeRead.current?.abort();
     activeRead.current = null;
     setItem(null);
+    // The planned item now waits on the account, so its answer has changed.
+    if (scheduled && accountId) router.refresh();
   }
 
   async function open(next: LibraryItem, button: HTMLButtonElement) {
@@ -98,8 +108,8 @@ export function MediaGrid({ items, workspaceId, tz }: { items: LibraryItem[]; wo
   }
 
   return <>
-    <MediaGridView items={items.map(withPastPostsName)} workspaceId={workspaceId} tz={tz} budget={budget} onSchedule={open} />
-    <ScheduleDialog workspaceId={workspaceId} item={item} targets={targets}
+    <MediaGridView items={items.map(withPastPostsName)} workspaceId={workspaceId} tz={tz} budget={budget} answers={answers} onSchedule={open} />
+    <ScheduleDialog workspaceId={workspaceId} item={item} targets={targets} checkedAccountId={accountId}
       loadingTargets={loading} onClose={close} returnFocusTo={opener} />
   </>;
 }

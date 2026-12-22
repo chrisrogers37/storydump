@@ -186,6 +186,7 @@ export function ScheduleDialog({
   workspaceId,
   item,
   targets,
+  checkedAccountId = "",
   onClose,
   returnFocusTo,
   loadingTargets = false,
@@ -194,8 +195,10 @@ export function ScheduleDialog({
   /** The item being scheduled; the dialog is open while there is one. */
   item: Pick<MediaRow, "id" | "file_name"> | null;
   targets: ScheduleTargets;
+  /** The account the Library is checked for: each item's dialog opens on it. */
+  checkedAccountId?: string;
   loadingTargets?: boolean;
-  onClose: () => void;
+  onClose: (scheduled: boolean) => void;
   /**
    * Where focus goes on close. Radix returns it to a `DialogTrigger`, and this
    * dialog opens from state, so without it focus falls to the page's top.
@@ -210,14 +213,15 @@ export function ScheduleDialog({
   const [phase, setPhase] = useState<Phase>({ kind: "form", notice: null });
   const [pending, setPending] = useState(false);
 
-  const account = pickedAccount(accounts, accountId);
+  const account = pickedAccount(accounts, accountId || checkedAccountId);
   const zone = account && targets ? scheduleZone(account, targets.workspaceTz) : null;
 
   function close() {
     setLocalAt("");
     setRepeat(NO_REPEAT);
     setPhase({ kind: "form", notice: null });
-    onClose();
+    if (checkedAccountId) setAccountId("");
+    onClose(phase.kind === "done");
   }
 
   async function submit() {

@@ -75,6 +75,7 @@ from src.services.target import (
     ig_login_oauth,
     instagram_past_posts_adapter,
     invitations,
+    library_eligibility,
     media_sync,
     provisioning,
     source_policy,
@@ -724,11 +725,27 @@ async def list_media(
 
 
 LIBRARY_READ_SECONDS = 1.0
+LIBRARY_PAGE_MAX = 24
 # Clients should submit stored labels verbatim. Labels beyond this query budget
 # remain visible and browsable without an exact category filter.
 _LIBRARY_CATEGORY_MAX = 4096
 _LIBRARY_CURSOR_ERROR = "invalid_library_cursor"
 _LIBRARY_DATE_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+
+
+@asynccontextmanager
+async def _library_session(request: Request, ws: uuid.UUID, principal: Principal):
+    """A member's session for one Library read, within LIBRARY_READ_SECONDS."""
+    try:
+        async with asyncio.timeout(LIBRARY_READ_SECONDS):
+            async with principal_mod.member_session(
+                request, str(ws), principal
+            ) as session:
+                yield session
+    except TimeoutError:
+        raise HTTPException(
+            status_code=503, detail="library_read_timeout", headers={"Retry-After": "1"}
+        ) from None
 
 
 @router.get("/workspaces/{ws}/library")
@@ -752,7 +769,7 @@ async def library_page(
     from_: Optional[str] = Query(None, alias="from", pattern=_LIBRARY_DATE_PATTERN),
     to: Optional[str] = Query(None, pattern=_LIBRARY_DATE_PATTERN),
     use: Optional[Literal["workspace_unused", "workspace_used"]] = Query(None),
-    limit: int = Query(24, ge=1, le=24),
+    limit: int = Query(LIBRARY_PAGE_MAX, ge=1, le=LIBRARY_PAGE_MAX),
     cursors: Optional[list[str]] = Query(
         None,
         alias="cursor",
@@ -789,30 +806,23 @@ async def library_page(
         raise HTTPException(status_code=422, detail="invalid library date range")
 
     try:
-        async with asyncio.timeout(LIBRARY_READ_SECONDS):
-            async with principal_mod.member_session(
-                request, str(ws), principal
-            ) as session:
-                page = await workspaces.library_page(
-                    session,
-                    workspace_id=str(ws),
-                    provider=provider,
-                    source=source,
-                    kind=kind,
-                    category=category,
-                    date_mode=date_mode,
-                    from_date=start,
-                    to_date=end,
-                    use=use,
-                    limit=limit,
-                    cursor=cursor,
-                )
+        async with _library_session(request, ws, principal) as session:
+            page = await workspaces.library_page(
+                session,
+                workspace_id=str(ws),
+                provider=provider,
+                source=source,
+                kind=kind,
+                category=category,
+                date_mode=date_mode,
+                from_date=start,
+                to_date=end,
+                use=use,
+                limit=limit,
+                cursor=cursor,
+            )
     except workspaces.InvalidLibraryCursor:
         raise HTTPException(status_code=422, detail=_LIBRARY_CURSOR_ERROR) from None
-    except TimeoutError:
-        raise HTTPException(
-            status_code=503, detail="library_read_timeout", headers={"Retry-After": "1"}
-        ) from None
     if page is None:
         raise principal_mod.not_found()
     response.headers["Cache-Control"] = "private, no-store"
@@ -827,20 +837,37 @@ async def library_options(
     principal: Principal = Depends(require_session),
 ):
     """Library picker choices. Source status does not report indexing coverage."""
-    try:
-        async with asyncio.timeout(LIBRARY_READ_SECONDS):
-            async with principal_mod.member_session(
-                request, str(ws), principal
-            ) as session:
-                options = await workspaces.library_options(
-                    session, workspace_id=str(ws)
-                )
-    except TimeoutError:
-        raise HTTPException(
-            status_code=503, detail="library_read_timeout", headers={"Retry-After": "1"}
-        ) from None
+    async with _library_session(request, ws, principal) as session:
+        options = await workspaces.library_options(session, workspace_id=str(ws))
     response.headers["Cache-Control"] = "private, no-store"
     return options
+
+
+@router.get("/workspaces/{ws}/library/eligibility")
+async def get_library_eligibility(
+    ws: uuid.UUID,
+    request: Request,
+    response: Response,
+    principal: Principal = Depends(require_session),
+    account: uuid.UUID = Query(...),
+    items: list[uuid.UUID] = Query(
+        ..., alias="item", min_length=1, max_length=LIBRARY_PAGE_MAX
+    ),
+):
+    """Whether each of a page's items can be scheduled on the account now, as the
+    schedule command would answer (`library_eligibility.for_account`). An account
+    no story can be planned onto is the 404 an unknown one gets."""
+    async with _library_session(request, ws, principal) as session:
+        answers = await library_eligibility.for_account(
+            session,
+            workspace_id=str(ws),
+            ig_account_id=str(account),
+            media_item_ids=[str(item) for item in items],
+        )
+    if answers is None:
+        raise principal_mod.not_found()
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"items": answers}
 
 
 @router.get("/workspaces/{ws}/media/{media_id}")

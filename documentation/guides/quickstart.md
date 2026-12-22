@@ -110,7 +110,8 @@ Connections. To add a group, your own Telegram must be linked first.
 
 **No review appears** — check **Overview** for the account and sources, and
 **Library** for imported media. An item there may still be ineligible
-for a particular check. If you use Telegram, confirm that the group is listed
+for a particular check: choose an account in the Library to see what it can use
+now. If you use Telegram, confirm that the group is listed
 under Settings › Connections and check the web Queue for any waiting Story.
 
 **An Instagram account reads "Reconnect needed"** — Instagram stopped accepting

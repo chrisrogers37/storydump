@@ -6,7 +6,9 @@ import { WorkspacePageScope } from "@/components/dashboard/workspace-context-bou
 import { requireWorkspacePage } from "@/lib/page-guards";
 import { workspaceFetch } from "@/lib/workspaces";
 import { libraryParams, readLibraryQuery } from "@/lib/library-query";
-import type { LibraryOptions, LibraryPage } from "@/lib/dashboard-payloads";
+import { readAccountCheck } from "@/lib/library-eligibility";
+import { readScheduleTargets } from "@/lib/library-schedule";
+import type { AccountsResponse, LibraryOptions, LibraryPage } from "@/lib/dashboard-payloads";
 import { LibraryView } from "@/components/dashboard/media/library-view";
 
 // Partial or unreadable picker metadata cannot establish that a source is Off.
@@ -30,15 +32,26 @@ export default async function MediaLibraryPage({
   const { workspaceId, context } = await requireWorkspacePage();
   if (!isSelectedWorkspace((await headers()).get("cookie") ?? "", workspaceId)) redirect("/workspaces");
   const query = readLibraryQuery(await searchParams);
-  const [page, options] = await Promise.all([
+  // The account to check marks the results. It is no part of the search.
+  const { account, ...search } = query.filters;
+  const [page, options, accounts] = await Promise.all([
     query.error ? null : workspaceFetch<LibraryPage>(
-      `library${libraryParams(query.filters, query.cursor)}`, workspaceId,
+      `library${libraryParams(search, query.cursor)}`, workspaceId,
       { signal: AbortSignal.timeout(1500), errorDetails: ["invalid_library_cursor"] },
     ),
     // Picker suggestions are optional. Leave most of the page budget for matches
     // and keep exact category entry available if this smaller read stalls.
     workspaceFetch<LibraryOptions>("library/options", workspaceId, { signal: AbortSignal.timeout(350) }),
+    workspaceFetch<AccountsResponse>("accounts", workspaceId, { signal: AbortSignal.timeout(350) }),
   ]);
+  const items = page?.ok ? page.data.items : [];
+  // Not awaited: the results draw at once and the answers fill in as they come.
+  const check = account && items.length
+    ? workspaceFetch(
+        `library/eligibility?${new URLSearchParams([["account", account], ...items.map(({ id }) => ["item", id])])}`,
+        workspaceId, { signal: AbortSignal.timeout(1500) },
+      ).then(readAccountCheck)
+    : null;
   const cutoff = query.cursor ?? (page?.ok ? page.data.first : undefined);
   return (
     <WorkspacePageScope scope={context}>
@@ -50,6 +63,8 @@ export default async function MediaLibraryPage({
           query={query}
           page={page}
           options={options.ok && validOptions(options.data) ? options.data : null}
+          accounts={readScheduleTargets({ accounts: accounts.ok && accounts.data?.accounts, workspaceTz: null })?.accounts ?? null}
+          check={check}
         />
       </div>
     </WorkspacePageScope>

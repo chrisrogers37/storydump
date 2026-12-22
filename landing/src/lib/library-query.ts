@@ -3,7 +3,7 @@ export const CATEGORY_MAX = 4096;
 export const LIBRARY_URL_MAX = 6500;
 
 type SearchParams = Record<string, string | string[] | undefined>;
-const fields = ["provider", "source", "kind", "category", "date", "from", "to", "use", "limit"] as const;
+const fields = ["provider", "source", "kind", "category", "date", "from", "to", "use", "account", "limit"] as const;
 type Field = (typeof fields)[number];
 export type LibraryFilters = Partial<Record<Field, string>>;
 export type LibraryQuery = { filters: LibraryFilters; cursor?: string; error?: "cursor" | "filters" | "length" };
@@ -30,7 +30,7 @@ export function readLibraryQuery(params: SearchParams): LibraryQuery {
     if (!value) continue;
     filters[field] = value;
     if (field in options && !(options[field as keyof typeof options] as readonly string[]).includes(value)) invalid = true;
-    if (field === "source" && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)) invalid = true;
+    if ((field === "source" || field === "account") && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)) invalid = true;
     if (field === "category" && (!value.trim() || value.includes("\0"))) invalid = true;
     if (field === "limit" && !/^(?:[1-9]|1[0-9]|2[0-4])$/.test(value)) invalid = true;
     if ((field === "from" || field === "to") && !civilDate(value)) invalid = true;

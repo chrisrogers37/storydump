@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
-import { act, Activity } from "react";
+import { act, Activity, startTransition, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LibraryHistory } from "./library-history";
 import { LibraryView } from "./library-view";
+import type { AccountCheck } from "@/lib/library-eligibility";
 import type { LibraryQuery } from "@/lib/library-query";
 import type { LibraryItem, LibraryOptions } from "@/lib/dashboard-payloads";
 import { dispatchLibraryPreview, loadLibraryPreview } from "@/lib/library-previews";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+const refresh = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
 vi.mock("@/lib/library-previews", async (load) => ({
   ...(await load<typeof import("@/lib/library-previews")>()),
   loadLibraryPreview: vi.fn(),
@@ -38,12 +40,13 @@ async function show(
   rows = items,
   options: LibraryOptions | null = choices,
   query: LibraryQuery = { filters: {} },
+  { accounts = [], check = null }: Partial<Pick<ComponentProps<typeof LibraryView>, "accounts" | "check">> = {},
 ) {
   await act(async () => {
     root.render(<>
       <LibraryHistory />
       <Activity mode={mode}><LibraryView
-        key={query.cursor} workspaceId="A" query={query} options={options}
+        key={query.cursor} workspaceId="A" query={query} options={options} accounts={accounts} check={check}
         page={{ ok: true, data: { items: rows, first: "cutoff", next: null, workspace_tz: "UTC", as_of: "2026-01-02" } }}
       /></Activity>
     </>);
@@ -66,6 +69,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", contextRead.mockReset().mockRejectedValue(new Error("Unexpected request")));
   vi.mocked(loadLibraryPreview).mockReset();
+  refresh.mockReset();
   history.replaceState({ __NA: true, __PRIVATE_NEXTJS_INTERNALS_TREE: {} }, "", "/dashboard/media");
   select("A");
   host = document.createElement("div");
@@ -289,4 +293,138 @@ it.each([null, { ...choices, sources_truncated: true, sources: [off] },
   await show("visible", [], options);
   expect(host.querySelector('a[href="/dashboard"]')).toBeTruthy();
   expect(host.textContent).not.toMatch(/No sources connected|past posts are Off/);
+});
+
+const first = { id: "11111111-1111-4111-8111-111111111111", state: "active" as const, display_name: "First account", handle: null, tz: null };
+const second = { ...first, id: "22222222-2222-4222-8222-222222222222", display_name: "Second account" };
+const checking = { filters: { account: second.id } };
+const answer = { eligible: true, reason: null, in_the_way: [], overridable: false };
+
+it("offers the accounts a Story can be planned onto and keeps the one chosen", async () => {
+  await show("visible", items, choices, checking, { accounts: [first, second, { ...first, id: "moved", state: "moved" }] });
+  const picker = host.querySelector<HTMLSelectElement>('select[name="account"]')!;
+  expect([...picker.options].map((option) => option.text)).toEqual(["No account", "First account", "Second account"]);
+  expect(picker.value).toBe(second.id);
+});
+
+it("keeps a chosen account it could not read the details of", async () => {
+  await show("visible", items, choices, checking, { accounts: null });
+  const picker = host.querySelector<HTMLSelectElement>('select[name="account"]')!;
+  expect(picker.selectedOptions[0].text).toBe("Selected account (details unavailable)");
+  expect(host.textContent).toContain("Account choices could not be loaded.");
+});
+
+it("shows the results first, then what the chosen account can do with each", async () => {
+  const check = Promise.withResolvers<AccountCheck>();
+  const rows = [item, { ...item, id: "reused", file_name: "Reused photo" }];
+  await show("visible", rows, choices, checking, { accounts: [first, second], check: check.promise });
+  expect(host.textContent).toContain("2 items on this page.");
+  expect(host.textContent).toContain("Checking these items for Second account");
+  expect(host.textContent).not.toMatch(/an be scheduled/);
+  await act(async () => check.resolve({
+    item: answer,
+    reused: { eligible: false, reason: "locked", in_the_way: ["reject"], overridable: false },
+  }));
+  expect(host.textContent).toContain("1 of 2 can be scheduled on Second account now.");
+  const cards = [...host.querySelectorAll("button")].filter((button) => button.textContent === "Schedule…")
+    .map((button) => button.closest('[data-slot="card"]')!.textContent);
+  expect(cards[0]).toContain("Can be scheduled.");
+  expect(cards[1]).toContain("Can't be scheduled: it was rejected.");
+});
+
+const unfinished = "The check for Second account did not finish. Refresh this page to try again.";
+it.each([
+  ["does not finish", () => Promise.resolve<AccountCheck>("unread"), unfinished],
+  ["loses its connection", () => Promise.reject(new Error("closed")), unfinished],
+  ["finds an account that takes no Stories", () => Promise.resolve<AccountCheck>("account"),
+    "Stories can't be planned onto Second account. Choose another account."],
+])("keeps the results and claims nothing about them when the check %s", async (_, check, copy) => {
+  await show("visible", items, choices, checking, { accounts: [first, second], check: check() });
+  expect(host.textContent).toContain(copy);
+  expect(host.textContent).toContain("1 item on this page.");
+  expect(host.textContent).not.toMatch(/an be scheduled|Can't be scheduled|Checking/);
+});
+
+it("shows a page that is read again at once, with the last answers until the new ones come", async () => {
+  await show("visible", items, choices, checking, { accounts: [first, second], check: Promise.resolve({ item: answer }) });
+  const again = Promise.withResolvers<AccountCheck>();
+  let drawn: Promise<void> | undefined;
+  // As the router does: a refresh is a transition.
+  startTransition(() => {
+    drawn = show("visible", [{ ...item, category: "Moved" }], choices, checking,
+      { accounts: [first, second], check: again.promise });
+  });
+  await drawn;
+  expect(host.textContent).toContain("Moved");
+  expect(host.textContent).toContain("Can be scheduled.");
+  await act(async () => again.resolve({ item: { ...answer, eligible: false, reason: "live_intent" } }));
+  expect(host.textContent).toContain("Can't be scheduled: it is already waiting to post on this account.");
+});
+
+it("drops the answers of an earlier read that come after a later one's", async () => {
+  const late = Promise.withResolvers<AccountCheck>();
+  await show("visible", items, choices, checking, { accounts: [first, second], check: late.promise });
+  await show("visible", items, choices, checking, { accounts: [first, second],
+    check: Promise.resolve({ item: { ...answer, eligible: false, reason: "source_off" } }) });
+  await act(async () => late.resolve({ item: answer }));
+  expect(host.textContent).toContain("Can't be scheduled: its source is Off.");
+});
+
+it("does not count the checked account as a filter on an empty page", async () => {
+  await show("visible", [], choices, checking, { accounts: [first, second] });
+  expect(host.textContent).toContain("No sources connected");
+  expect(host.textContent).not.toContain("No indexed items match these filters.");
+});
+
+/** Set a field of the open Schedule dialog as a person's change does. */
+async function change(field: HTMLInputElement | HTMLSelectElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event(field instanceof HTMLInputElement ? "input" : "change", { bubbles: true }));
+  });
+}
+
+async function press(text: string) {
+  const button = [...document.querySelectorAll("button")].find(({ textContent }) => textContent === text)!;
+  await act(async () => button.click());
+}
+
+/** Plan the open dialog's item, and answer the account the command names. */
+async function plannedOnto() {
+  const when = document.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
+  await change(when, "2027-03-09T18:00");
+  await act(async () => when.form!.requestSubmit());
+  const [url, init] = contextRead.mock.calls.at(-1)!;
+  expect(url).toBe("/api/workspaces/A/commands/schedule_item");
+  return JSON.parse(String(init!.body)).ig_account_id;
+}
+
+function answerSchedule() {
+  contextRead.mockImplementation(async (url) => Response.json(
+    String(url).endsWith("/schedule-context") ? { accounts: [first, second], workspaceTz: "UTC" } : { outcome: "executed" },
+  ));
+}
+
+it.each([
+  ["the checked account, then reads the page again", checking, Promise.resolve({ item: answer }), second.id, 1],
+  ["the first account when none is checked, and leaves the page alone", { filters: {} }, null, first.id, 0],
+])("plans onto %s", async (_, query, check, account, reads) => {
+  answerSchedule();
+  await show("visible", items, choices, query, { accounts: [first, second], check });
+  await click("Schedule");
+  expect(await plannedOnto()).toBe(account);
+  expect(refresh).not.toHaveBeenCalled();
+  await press("Done");
+  expect(refresh).toHaveBeenCalledTimes(reads);
+});
+
+it("opens every dialog on the checked account, whatever the last one was changed to", async () => {
+  answerSchedule();
+  await show("visible", items, choices, checking, { accounts: [first, second], check: Promise.resolve({ item: answer }) });
+  await click("Schedule");
+  await change(document.querySelector<HTMLSelectElement>('[role="dialog"] form select')!, first.id);
+  await press("Cancel");
+  expect(refresh).not.toHaveBeenCalled();
+  await click("Schedule");
+  expect(await plannedOnto()).toBe(second.id);
 });
