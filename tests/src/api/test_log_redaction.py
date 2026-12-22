@@ -28,7 +28,7 @@ from src.api.principal import COOKIE
 from src.config.settings import settings
 from src.exceptions.mix import MixInvalid
 from src.exceptions.tenancy import TenantResolutionError, TokenRefused
-from tests.src.api.conftest import post_body
+from tests.src.api.conftest import api_routes, post_body
 
 SRC = Path(__file__).resolve().parents[3] / "src"
 
@@ -50,11 +50,7 @@ CREDENTIAL_PARAMS = frozenset({"token"})
 
 
 def _templates(app) -> list[str]:
-    return [
-        route.path
-        for route in app.routes
-        if isinstance(getattr(route, "path", None), str)
-    ]
+    return [route.path for route in api_routes(app)]
 
 
 def _parameters(app) -> set[str]:

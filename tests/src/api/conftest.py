@@ -344,3 +344,18 @@ async def publishing_workspace(
     )
     assert flipped.status_code == 200, flipped.text
     return owner, owner_id, ws
+
+
+def api_routes(app: ASGIApp) -> list:
+    """Every API route *app* serves, each with its whole path. `app.routes`
+    holds the routers the app includes, not their routes, so the walk goes into
+    them. No route at all fails here: a loop over none checks nothing."""
+    from fastapi.routing import APIRoute, iter_route_contexts
+
+    routes = [
+        route
+        for route in iter_route_contexts(app.routes)
+        if isinstance(route.original_route, APIRoute)
+    ]
+    assert routes, "no API route to walk"
+    return routes

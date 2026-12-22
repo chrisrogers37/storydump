@@ -254,7 +254,10 @@ def loggable_path(scope: Mapping[str, Any]) -> str:
     forged line. It takes the ASGI scope, so a middleware, which has no
     `Request`, calls it as a handler does (``loggable_path(request.scope)``).
     """
-    template = getattr(scope.get("route"), "path", None)
+    # A route under a router holds its path without the router's prefix; the
+    # context FastAPI matched it in holds the whole template.
+    context = (scope.get("fastapi") or {}).get("effective_route_context")
+    template = getattr(context or scope.get("route"), "path", None)
     if isinstance(template, str):
         params = scope.get("path_params") or {}
 
