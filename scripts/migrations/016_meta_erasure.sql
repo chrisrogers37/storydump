@@ -65,11 +65,16 @@ $$;
 -- Operator executes as schema owner. No service role, provider call or bulk sweep.
 -- The same authorization may be evidence for multiple receipts. All of
 -- them must agree. Lock receipts in a stable order across workspaces.
+-- A second request may have completed since the operator reviewed the
+-- evidence. Never assign it the first case without a new comparison.
 -- A dated sibling cannot stand in for a legacy undated scope's decision.
 -- Before the insertion guard a publish-only receipt could miss a later
 -- import. Hand it back to the real cleanup path, never mark it deleted.
 -- The account lock fences new intents via their foreign key. Refuse
 -- outstanding work. Never cancel, settle, schedule or retry a story.
+-- Neither Add nor a typed handle proves the Instagram identity.
+-- Expire all first connects, including exchanges in flight, and
+-- reconnects for this account. Other accounts can still reconnect.
 -- Historical reauthorization notifications were emitted without an intent.
 -- Match only the generated template, never a substring of customer text.
 CREATE FUNCTION fn_meta_erase(p_receipt uuid, p_target uuid, p_case uuid, p_reviewed_scopes uuid[])
@@ -127,8 +132,6 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'authorization requires an ordering decision';
   END IF;
-  -- A second request may have completed since the operator reviewed the
-  -- evidence. Never assign it the first case without a new comparison.
   IF v_scopes IS DISTINCT FROM ARRAY(SELECT unnest(p_reviewed_scopes) ORDER BY 1) THEN
     RAISE EXCEPTION 'reviewed scopes changed';
   END IF;
@@ -220,9 +223,6 @@ BEGIN
     END IF;
     SELECT encode(sha256(convert_to(encrypted_payload, 'UTF8')), 'hex') INTO v_digest
       FROM oauth_credentials WHERE id = s.credential_id;
-    -- Neither Add nor a typed handle proves the Instagram identity.
-    -- Expire all first connects, including exchanges in flight, and
-    -- reconnects for this account. Other accounts can still reconnect.
     UPDATE oauth_states SET consumed_at = COALESCE(consumed_at, now()), expires_at = clock_timestamp()
       WHERE workspace_id = v_ws AND provider = 'ig_login'
         AND (purpose = 'connect' OR reconnect_target IS NULL OR reconnect_target = s.ig_account_id)
