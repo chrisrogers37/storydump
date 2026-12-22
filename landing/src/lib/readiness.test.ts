@@ -22,6 +22,7 @@ import {
   readinessView,
   runwayNotes,
   sourceStatusBadges,
+  sourceZeroLine,
   type Readiness,
 } from "./readiness";
 
@@ -334,7 +335,7 @@ describe("the guidance, for an admin and for a member", () => {
       { active: 1, ready: 0, intentional: null, incomplete: [{ account_id: A, state: "indexing", remedy: null }] },
     );
     expect(readinessView(read(indexing), { isAdmin: true })!.lines[0].detail).toBe(
-      "Indexing @example_a's past posts. Matching posts appear as indexing continues. So far, 42 posts are left out because they are newer than the minimum age.",
+      "Indexing @example_a's past posts. Matching posts appear as indexing continues. So far, 42 items are left out because they are newer than the minimum age.",
     );
     const none = mix(
       [igRow(IG_A, "example_a")],
@@ -342,10 +343,94 @@ describe("the guidance, for an admin and for a member", () => {
       { active: 1, ready: 0, intentional: null, incomplete: [{ account_id: A, state: "zero_eligible", remedy: "review_policy" }] },
     );
     const [line] = readinessView(read(none), { isAdmin: true })!.lines;
-    expect(line.detail).toBe("No posts match for @example_a yet. 42 posts are left out because they are newer than the minimum age.");
+    expect(line.detail).toBe("No posts match for @example_a yet. 42 items are left out because they are newer than the minimum age.");
     expect(line.action).toEqual({ href: RESOLVED_IN.mix.href, label: "Review @example_a's past-posts settings" });
     expect(readinessView(read(none), { isAdmin: false })!.lines[0].ask).toBe(
       "Ask an admin to review @example_a's past-posts settings.",
+    );
+  });
+
+  /** A with nothing that matches, drawing on `rows`, each with its entry's facts. */
+  function zero(rows: { source_id: string }[], over: Record<string, unknown>, entry: Record<string, unknown> = {}) {
+    return read(
+      mix(
+        rows,
+        [
+          destination(A, "example_a", {
+            state: "zero_eligible",
+            tone: "attention",
+            candidates: 0,
+            sources: rows.map((row) => source(row.source_id, entry)),
+            ...over,
+          }),
+        ],
+        { active: 1, ready: 0, intentional: null, incomplete: [{ account_id: A, state: "zero_eligible", remedy: null }] },
+      ),
+    );
+  }
+
+  it("says the day the first post is old enough, as the API's own calendar day", () => {
+    const over = { remedy: "review_policy", leading_exclusion: { reason: "too_recent", count: 9 } };
+    const detail =
+      "No posts match for @example_a yet. 9 items are left out because they are newer than the minimum age. " +
+      "The first one is old enough to match on March 4, 2027.";
+    const day = { first_old_enough_on: "2027-03-04" };
+    const dated = zero([driveRow(), igRow(IG_A, "example_a")], over, day);
+    expect(readinessView(dated, { isAdmin: true })!.lines[0].detail).toBe(detail);
+    expect(runwayNotes(dated)[A]).toBe(detail);
+    // The earliest day of the sources it draws on.
+    const two = [source(IG_A, { first_old_enough_on: "2027-03-09" }), source(IG_B, day)];
+    const both = zero([igRow(IG_A, "example_a"), igRow(IG_B, "example_b")], { ...over, sources: two });
+    expect(readinessView(both, { isAdmin: true })!.lines[0].detail).toBe(detail);
+    const undated = [
+      ...[undefined, null, "", "soon", 20270304].map((first_old_enough_on) =>
+        zero([igRow(IG_A, "example_a")], over, { first_old_enough_on }),
+      ),
+      // Beside another reason it would read as the day that one ends.
+      zero([igRow(IG_A, "example_a")], { leading_exclusion: { reason: "locked", count: 9 } }, day),
+      // A source that is Off, and one that serves another account.
+      zero([igRow(IG_A, "example_a", false)], over, day),
+      zero([igRow(IG_B, "example_b")], over, { ...day, assignable: false }),
+    ];
+    for (const readiness of undated) {
+      expect(readinessView(readiness, { isAdmin: true })!.lines[0].detail).not.toContain("old enough");
+    }
+  });
+
+  it.each([
+    ["locked", { href: "/dashboard/media", label: "Open the Library" }],
+    ["live_intent", { href: RESOLVED_IN.queue.href, label: "Open Queue" }],
+  ])("opens the page where %s posts are dealt with, for every member", (reason, action) => {
+    const readiness = zero([driveRow()], { leading_exclusion: { reason, count: 3 } });
+    for (const isAdmin of [true, false]) {
+      expect(readinessView(readiness, { isAdmin })!.lines[0]).toMatchObject({ action, ask: null });
+    }
+    // An account with matches has nothing to go and deal with.
+    const ready = zero([driveRow()], {
+      state: "ready", tone: "active", candidates: 5, partial_coverage: true, leading_exclusion: { reason, count: 3 },
+    });
+    expect(readinessView(ready, { isAdmin: true })!.lines[0].action).toBeNull();
+  });
+
+  it("asks for something to post from: the folder it has, or a first one", () => {
+    const connections = RESOLVED_IN.integrations.href;
+    const withFolder = zero([driveRow()], { remedy: "add_source" });
+    const [admin] = readinessView(withFolder, { isAdmin: true })!.lines;
+    expect([admin.detail, admin.action]).toEqual([
+      "No posts match for @example_a yet.",
+      { href: connections, label: "Check @example_a's Drive folder" },
+    ]);
+    expect(readinessView(withFolder, { isAdmin: false })!.lines[0]).toMatchObject({
+      action: null,
+      ask: "Ask an admin to check @example_a's Drive folder.",
+    });
+    const without = zero([igRow(IG_A, "example_a")], { remedy: "add_source" });
+    expect(readinessView(without, { isAdmin: true })!.lines[0].action).toEqual({
+      href: connections,
+      label: "Add a Drive folder for @example_a",
+    });
+    expect(readinessView(without, { isAdmin: false })!.lines[0].ask).toBe(
+      "Ask an admin to add a Drive folder for @example_a.",
     );
   });
 
@@ -372,7 +457,7 @@ describe("the guidance, for an admin and for a member", () => {
 
   it("names an unknown exclusion plainly rather than inventing a cause", () => {
     expect(exclusionSentence({ reason: "something_new", count: 1 })).toBe(
-      "1 post is left out because they cannot be used right now.",
+      "1 item is left out because they cannot be used right now.",
     );
   });
 });
@@ -505,6 +590,21 @@ describe("a source's own status on the Posting mix, as the viewed account's entr
     );
     const line = indexedBackLine(view({ oldestObservedAt: "2020-03-15T10:00:00+00:00" }))!;
     expect(line).not.toMatch(/all|complete|full|history|%|progress/i);
+  });
+
+  it("says why it has nothing for the viewed account, and the day that ends", () => {
+    const leadingExclusion = { reason: "too_recent", count: 7 };
+    const why = "7 items are left out because they are newer than the minimum age.";
+    expect(sourceZeroLine(view({ candidates: 0, leadingExclusion }))).toBe(why);
+    expect(sourceZeroLine(view({ candidates: 0, leadingExclusion, firstOldEnoughOn: "2027-03-04" }))).toBe(
+      `${why} The first one is old enough to match on March 4, 2027.`,
+    );
+    expect(sourceZeroLine(view({ candidates: 0, leadingExclusion, indexing: true }))).toBe(`So far, ${why}`);
+    // Something matches, nothing is left out, or there is no count to go by.
+    expect(sourceZeroLine(view({ candidates: 1, leadingExclusion }))).toBeNull();
+    expect(sourceZeroLine(view({ candidates: null, leadingExclusion }))).toBeNull();
+    expect(sourceZeroLine(view({ candidates: 0 }))).toBeNull();
+    expect(sourceZeroLine(null)).toBeNull();
   });
 
   it("says nothing without evidence of how far back it reaches", () => {

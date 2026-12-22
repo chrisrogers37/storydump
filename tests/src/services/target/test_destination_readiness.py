@@ -204,7 +204,7 @@ class TestTheStateTableInOrder:
         assert dr.readiness(destination(past_posts(), drive())) == (
             "zero_eligible",
             "attention",
-            None,
+            "add_source",
         )
 
 
@@ -215,11 +215,19 @@ class TestRemedies:
         assert dr.readiness(facts) == ("zero_eligible", "attention", "review_policy")
 
     @pytest.mark.parametrize(
-        "exclusions", [{}, {"locked": 5, "too_recent": 2}, {"live_intent": 1}]
+        "exclusions", [{"locked": 5, "too_recent": 2}, {"live_intent": 1}]
     )
-    def test_a_leading_lock_or_nothing_names_no_remedy(self, exclusions):
+    def test_a_leading_lock_or_live_story_has_nothing_to_set_up(self, exclusions):
         facts = destination(past_posts(exclusions=exclusions))
         assert dr.readiness(facts) == ("zero_eligible", "attention", None)
+
+    @pytest.mark.parametrize(
+        "exclusions", [{}, {"unsupported": 5, "locked": 2}, {"unavailable": 1}]
+    )
+    def test_sources_with_nothing_usable_ask_for_another(self, exclusions):
+        for source in (drive, past_posts):
+            facts = destination(source(exclusions=exclusions))
+            assert dr.readiness(facts) == ("zero_eligible", "attention", "add_source")
 
     def test_an_excluded_source_it_does_not_draw_on_names_nothing(self):
         other = past_posts(assignable=False, exclusions={"too_recent": 9})
@@ -306,6 +314,16 @@ class TestLeadingExclusion:
     def test_nothing_excluded_is_none(self):
         assert dr.leading_exclusion(destination(drive(), past_posts())) is None
         assert dr.leading_exclusion(destination()) is None
+        assert dr.leading({}) is None
+
+    def test_one_source_leads_by_the_same_rule(self):
+        counts = {"unavailable": 2, "live_intent": 2, "locked": 1}
+        only = destination(drive(exclusions=counts))
+        assert (
+            dr.leading(counts)
+            == dr.leading_exclusion(only)
+            == {"reason": "live_intent", "count": 2}
+        )
 
 
 def entry(account, state, remedy=None):

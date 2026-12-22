@@ -21,7 +21,8 @@ import asyncio
 import json
 import logging
 import time
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import text
@@ -299,6 +300,18 @@ async def test_a_handle_only_destination_needs_connection_and_a_dead_grant_recon
     assert verdict(d[b]) == ("needs_connection", "attention", "connect")
     assert d[b]["candidates"] == 3
 
+    # One item locked for C alone: the reason it would give, were its grant usable.
+    await write(
+        past_posts_engine,
+        origin,
+        "INSERT INTO post_locks(workspace_id,ig_account_id,media_item_id,kind,expires_at)"
+        " SELECT :ws,:acct,id,'recent',now()+interval '1 day' FROM media_items"
+        " WHERE workspace_id=:ws AND provider_file_ref='handle-1'",
+        acct=c,
+    )
+    locked = {"reason": "locked", "count": 1}
+    own = by_account(await read(past_posts_engine, origin))[c]["sources"][0]
+    assert (own["candidates"], own["leading_exclusion"]) == (2, locked)
     await write(
         past_posts_engine,
         origin,
@@ -308,11 +321,12 @@ async def test_a_handle_only_destination_needs_connection_and_a_dead_grant_recon
     view = await read(past_posts_engine, origin)
     d = by_account(view)
     assert verdict(d[c]) == ("needs_reconnect", "attention", "reconnect")
-    # Nothing can be posted to it: no supply shows.
+    # Nothing can be posted to it: no supply shows, nor a reason of a source's own.
     assert d[c]["candidates"] == d[c]["eligible"] == 0
-    assert [(s["candidates"], s["effective_share"]) for s in d[c]["sources"]] == [
-        (0, "0")
-    ]
+    assert [
+        (s["candidates"], s["effective_share"], s["leading_exclusion"])
+        for s in d[c]["sources"]
+    ] == [(0, "0", None)]
     assert view["guidance"] == {
         "active": 3,
         "ready": 1,
@@ -524,7 +538,163 @@ async def test_a_partial_past_posts_is_ready_and_the_leading_exclusion_names_a_r
     async with obs.uow(past_posts_engine, origin) as conn:
         await ratio(conn, origin, origin["src"], 1)
     da = by_account(await read(past_posts_engine, origin))[a]
-    assert verdict(da) == ("zero_eligible", "attention", None)
+    assert verdict(da) == ("zero_eligible", "attention", "add_source")
+
+
+async def test_a_zero_names_the_day_its_first_post_is_old_enough(
+    past_posts_engine, origin, sync_conn
+):
+    """Every post here but the removed one is newer than the minimum age, and the
+    relation says only that of each, whatever else leaves it out. The day is the
+    first post's that nothing else leaves out: at that instant the relation
+    admits it and no other."""
+    a, ws = str(origin["iga"]), str(origin["ws"])
+    mine, _ = await metadata(past_posts_engine, origin, recent=True)
+    sid = mine["source_id"]
+    b = add_account(sync_conn, origin, "acct-readiness-b", "example_b")
+    midnight = datetime.now(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    posts = {}
+    for parent, name, days, attribution in (
+        ("200", "removed", 120, "not_detected"),
+        ("201", "credited", 80, "credited"),
+        ("202", "unknown", 79, "unknown"),
+        ("203", "locked", 78, "not_detected"),
+        ("204", "planned", 77, "not_detected"),
+        ("208", "posted", 76, "not_detected"),
+        ("205", "first", 60, "not_detected"),
+        ("206", "second", 59, "not_detected"),
+    ):
+        # Half an hour before midnight in UTC: the next morning in Tokyo, still
+        # the same evening in New York.
+        at = midnight - timedelta(days=days, minutes=30)
+        post = replace(
+            obs.bundle(parent=parent, attribution=attribution), original_at=at
+        )
+        item = await obs.observe(past_posts_engine, origin, mine, post)
+        posts[name] = (at + timedelta(days=90), item.media_item_id)
+    await write(
+        past_posts_engine,
+        origin,
+        "UPDATE media_items SET state='removed' WHERE workspace_id=:ws AND id=:item",
+        item=posts["removed"][1],
+    )
+    await write(
+        past_posts_engine,
+        origin,
+        "INSERT INTO post_locks(workspace_id,media_item_id,kind)"
+        " VALUES(:ws,:item,'hold')",
+        item=posts["locked"][1],
+    )
+    await write(
+        past_posts_engine,
+        origin,
+        "INSERT INTO post_locks(workspace_id,ig_account_id,media_item_id,kind,expires_at)"
+        " VALUES(:ws,:acct,:item,'recent',now()+interval '1 year')",
+        acct=a,
+        item=posts["posted"][1],
+    )
+    await write(
+        past_posts_engine,
+        origin,
+        "INSERT INTO post_intents(workspace_id,ig_account_id,media_item_id,"
+        "provider_account_ref,approval_mode,schedule_slot_at)"
+        " VALUES(:ws,:acct,:item,'synthetic','manual',now())",
+        acct=a,
+        item=posts["planned"][1],
+    )
+    await write(
+        past_posts_engine, origin, "UPDATE workspaces SET tz='Asia/Tokyo' WHERE id=:ws"
+    )
+
+    async def look():
+        view, calls = await counted_read(past_posts_engine, origin)
+        own, other = entry(view, a, sid), entry(view, b, sid)
+        assert own["leading_exclusion"] == {"reason": "too_recent", "count": 8}
+        # The other account does not draw on it: no reason of its own, and no day.
+        assert other["exclusions"]["too_recent"] == 8
+        assert other["leading_exclusion"] is other["first_old_enough_on"] is None
+        return by_account(view)[a]["state"], own["first_old_enough_on"], len(calls)
+
+    # An older post may still be found, so no day is named, and none is asked for.
+    state, day, statements = await look()
+    assert (state, day) == ("indexing", None)
+    await write(
+        past_posts_engine,
+        origin,
+        "UPDATE media_sources SET sync_checkpoint=CAST(:cp AS jsonb) WHERE id=:sid",
+        cp=checkpoint(
+            mine["generation_id"],
+            recent={"complete": True, "checkpoint": {}},
+            history={"complete": True, "checkpoint": {}},
+            progress={},
+        ),
+        sid=sid,
+    )
+    first, item = posts["first"]
+    assert await look() == (
+        "zero_eligible",
+        (first + timedelta(days=1)).date().isoformat(),
+        statements + 1,
+    )
+
+    async def admitted(at):
+        async with obs.uow(past_posts_engine, origin) as conn:
+            context = await source_policy.suitability_context(
+                conn, workspace_id=ws, capability=foundation.capability()
+            )
+            rows = await source_policy.suitability(
+                conn,
+                workspace_id=ws,
+                ig_account_id=a,
+                source_id=sid,
+                require_validation=False,
+                context=replace(context, evaluated_at=at),
+            )
+        return [str(r["media_item_id"]) for r in rows if r["suitable"]]
+
+    assert await admitted(first - timedelta(microseconds=1)) == []
+    assert await admitted(first) == [item]
+
+    # The account's own clock comes before the workspace's.
+    await write(
+        past_posts_engine,
+        origin,
+        "UPDATE ig_accounts SET tz='America/New_York' WHERE id=:acct AND workspace_id=:ws",
+        acct=a,
+    )
+    assert (await look())[1] == first.date().isoformat()
+
+    # Let in, a post whose author is unknown counts, and so does a credited one.
+    for let_in, name in (
+        ("include_unknown=true", "unknown"),
+        ("include_unknown=false,include_credited=true", "credited"),
+    ):
+        await write(
+            past_posts_engine,
+            origin,
+            f"UPDATE instagram_source_policies SET {let_in} WHERE source_id=:sid",
+            sid=sid,
+        )
+        assert (await look())[1] == posts[name][0].date().isoformat()
+
+    # With nothing left out by age alone there is no day to promise.
+    await write(
+        past_posts_engine,
+        origin,
+        "UPDATE instagram_media_index SET attribution='unknown' WHERE source_id=:sid",
+        sid=sid,
+    )
+    assert (await look())[1] is None
+
+    # Nor is one asked for once a post matches.
+    old = replace(
+        obs.bundle(parent="207", attribution="not_detected"),
+        original_at=midnight - timedelta(days=100),
+    )
+    await obs.observe(past_posts_engine, origin, mine, old)
+    assert await look() == ("ready", None, statements)
 
 
 async def test_a_manual_reference_needs_connection_even_with_a_grant_on_file(
@@ -986,6 +1156,8 @@ DESTINATION_SOURCE_KEYS = {
     "eligible",
     "effective_share",
     "exclusions",
+    "leading_exclusion",
+    "first_old_enough_on",
     "indexing",
     "partial_coverage",
     "stalled",

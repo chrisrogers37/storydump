@@ -4,10 +4,11 @@ import { NON_TERMINAL_STATES } from "./intents";
 import {
   count,
   coverageLine,
-  exclusionSentence,
+  exclusionLink,
   readinessDetail,
   readinessView,
   remedyLink,
+  zeroReason,
   type Readiness,
   type ReadinessLink,
 } from "./readiness";
@@ -108,14 +109,15 @@ export function describeNextCheck({
     details.push(`${candidates} possible ${candidates === 1 ? "match" : "matches"}${fromPastPosts ? " from past posts" : ""}.`);
   } else if (destination.state === "zero_eligible") {
     details.push("No matches found so far.");
-    if (destination.leadingExclusion) details.push(exclusionSentence(destination.leadingExclusion));
+    const why = zeroReason(destination);
+    if (why) details.push(why);
   }
   if (destination && destination.state !== "ready" && destination.state !== "zero_eligible") {
     details.push(readinessDetail(destination));
   }
   if (destination) {
-    const remedy = remedyLink(destination);
-    if (remedy) actions.push(remedy);
+    const wayOn = remedyLink(destination) ?? exclusionLink(destination);
+    if (wayOn) actions.push(wayOn);
     if (readiness?.guidance.intentional) {
       // The owner can revisit a deliberate choice even when no remedy is required.
       const optional = readinessView(readiness, { isAdmin: true })?.action;

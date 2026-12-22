@@ -42,6 +42,9 @@ export type SourceMixRow = {
   indexed: number | null;
 };
 
+/** The reason that leaves the most out, and how many: the API's `leading_exclusion`. */
+export type LeadingExclusion = { reason: string; count: number };
+
 /**
  * One source as one destination sees it: read-only.
  *
@@ -68,6 +71,10 @@ export type DestinationSourceView = {
   needsReconnect: boolean | null;
   /** The oldest post indexed from it (a time): coverage evidence, never a promise of all history. */
   oldestObservedAt: string | null;
+  /** Null when nothing is left out, or this account does not draw on it. */
+  leadingExclusion?: LeadingExclusion | null;
+  /** The day its first post left out only by age is old enough, as `YYYY-MM-DD` on the account's own clock. */
+  firstOldEnoughOn?: string | null;
 };
 
 export type MixDestination = {
@@ -105,6 +112,12 @@ export function isDecimalString(value: unknown): value is string {
 
 function count(value: unknown): number | null {
   return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : null;
+}
+
+export function readLeadingExclusion(value: unknown): LeadingExclusion | null {
+  if (!isRecord(value) || typeof value.reason !== "string") return null;
+  const n = count(value.count);
+  return n === null ? null : { reason: value.reason, count: n };
 }
 
 /** A handle with any `@` the API or a person left on it taken off; null when blank. */
@@ -146,8 +159,8 @@ function flag(value: unknown): boolean | null {
   return typeof value === "boolean" ? value : null;
 }
 
-/** A time as the API sent it, or null when it is not one that can be read. */
-function observedAt(value: unknown): string | null {
+/** A time or a day as the API sent it, or null when it is not one that can be read. */
+export function observedAt(value: unknown): string | null {
   return typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : null;
 }
 
@@ -174,6 +187,8 @@ function readDestination(raw: unknown): MixDestination | null {
               stalled: flag(s.stalled),
               needsReconnect: flag(s.needs_reconnect),
               oldestObservedAt: observedAt(s.oldest_observed_at),
+              leadingExclusion: readLeadingExclusion(s.leading_exclusion),
+              firstOldEnoughOn: observedAt(s.first_old_enough_on),
             },
           ]
         : [],

@@ -535,14 +535,24 @@ describe("a converted workspace's overview (protocol 2)", () => {
   it("shows timing and the remedy while zero candidates qualify", async () => {
     scheduledOwner({
       destinations: { state: "zero_eligible", candidates: 0, remedy: "review_policy",
-        leading_exclusion: { reason: "too_recent", count: 2 } },
+        leading_exclusion: { reason: "too_recent", count: 2 },
+        sources: [{ source_id: IG, assignable: true, candidates: 0, first_old_enough_on: "2027-03-04" }] },
       runway: { candidates: 0 },
     });
     const html = await rendered();
     expect(html).toContain("No matches found so far.");
-    expect(html).toContain("2 posts are left out because");
+    expect(html).toContain("2 items are left out because");
+    expect(html).toContain("The first one is old enough to match on March 4, 2027.");
     expect(html).toContain("Review @example_handle's past-posts settings");
     expect(html).toContain(CHECK);
+  });
+
+  it("opens the Library while nothing qualifies because it is locked", async () => {
+    scheduledOwner({
+      destinations: { state: "zero_eligible", candidates: 0, leading_exclusion: { reason: "locked", count: 3 } },
+      runway: { candidates: 0 },
+    });
+    expect(await rendered()).toContain(">Open the Library</button>");
   });
 
   it.each([

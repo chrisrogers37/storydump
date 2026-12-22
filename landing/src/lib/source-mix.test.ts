@@ -119,6 +119,8 @@ const NO_PROGRESS = {
   stalled: null,
   needsReconnect: null,
   oldestObservedAt: null,
+  leadingExclusion: null,
+  firstOldEnoughOn: null,
 };
 
 function mix(over: Record<string, unknown> = {}): SourceMix {
@@ -178,6 +180,8 @@ describe("reading a protocol-2 mix", () => {
               stalled: false,
               needs_reconnect: false,
               oldest_observed_at: "2020-03-15T10:00:00+00:00",
+              leading_exclusion: { reason: "too_recent", count: 7 },
+              first_old_enough_on: "2027-03-04",
             },
             // A Drive folder has none of these, and the API sends them false and null.
             {
@@ -202,6 +206,8 @@ describe("reading a protocol-2 mix", () => {
       stalled: false,
       needsReconnect: false,
       oldestObservedAt: "2020-03-15T10:00:00+00:00",
+      leadingExclusion: { reason: "too_recent", count: 7 },
+      firstOldEnoughOn: "2027-03-04",
     });
     expect(drive).toMatchObject({
       indexing: false,
@@ -225,6 +231,8 @@ describe("reading a protocol-2 mix", () => {
               partial_coverage: 1,
               stalled: null,
               oldest_observed_at: "not a time",
+              leading_exclusion: { reason: "too_recent" },
+              first_old_enough_on: 20270304,
             },
           ],
         },
