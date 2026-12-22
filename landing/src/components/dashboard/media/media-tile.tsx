@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 import { ImageIcon, Video } from "lucide-react";
 import { MediaThumbnail } from "@/components/dashboard/media/media-thumbnail";
 import { isPastPostsMedia } from "@/lib/past-posts-media";
+import type { PreviewLayout } from "@/lib/preview-loader";
 import { thumbnailFor, type ThumbnailMedia } from "@/lib/thumbnails";
 import { cn } from "@/lib/utils";
 
@@ -25,6 +26,7 @@ export function mediaTile({
   glyph: glyphSize,
   badge = true,
   pastPostsPreview = true,
+  layout = "tile",
   onUnavailableChange,
 }: {
   media: ThumbnailMedia;
@@ -41,6 +43,8 @@ export function mediaTile({
    * draws the glyph, and asks for nothing.
    */
   pastPostsPreview?: boolean;
+  /** The past-posts placeholder this box has room for: a `card` also says what is missing. */
+  layout?: PreviewLayout;
   onUnavailableChange?: (unavailable: boolean) => void;
 }): ReactElement {
   const video = media.media_kind === "video";
@@ -63,7 +67,7 @@ export function mediaTile({
           video={badge && video}
           fallback={glyph}
           onUnavailableChange={onUnavailableChange}
-          pastPosts={pastPosts && workspaceId ? { workspaceId, layout: "tile" } : undefined}
+          pastPosts={pastPosts && workspaceId ? { workspaceId, layout } : undefined}
         />
       ) : (
         glyph

@@ -1,6 +1,7 @@
 import { RESOLVED_IN, type Condition } from "./conditions";
 import type { WorkspaceConfig } from "./dashboard-payloads";
 import { NON_TERMINAL_STATES } from "./intents";
+import { provenanceLabel } from "./past-posts-media";
 import {
   count,
   coverageLine,
@@ -9,6 +10,7 @@ import {
   readinessView,
   remedyLink,
   zeroReason,
+  type PossibleMatch,
   type Readiness,
   type ReadinessLink,
 } from "./readiness";
@@ -28,6 +30,8 @@ export type NextCheck = {
   details: string[];
   actions: ReadinessLink[];
   checkClock?: { instant: string; zone: string };
+  /** One of the posts counted, and where it came from. An example: nothing has chosen it. */
+  possibleMatch?: { post: PossibleMatch; from: string };
 };
 
 /** One account's next regular check, in the words Overview and an empty Queue share. Null when the reads can't confirm it. */
@@ -101,6 +105,7 @@ export function describeNextCheck({
   }
 
   const candidates = count(destination?.candidates);
+  let possibleMatch: NextCheck["possibleMatch"];
   const supplyKnown = mix !== null && destination !== null && candidates !== null &&
     candidates === count(runway?.candidates) && (destination.state === "ready" ? candidates > 0 : candidates === 0);
   if (!supplyKnown) {
@@ -112,6 +117,8 @@ export function describeNextCheck({
     const fromPastPosts = sources?.length === 1 && sources[0].candidates === candidates &&
       mix.rows.some((row) => row.sourceId === sources[0].sourceId && row.provider === "instagram_past_posts");
     details.push(`${candidates} possible ${candidates === 1 ? "match" : "matches"}${fromPastPosts ? " from past posts" : ""}.`);
+    const post = destination.possibleMatch;
+    if (post) possibleMatch = { post, from: provenanceLabel(post.provenance, config.tz ?? "UTC") };
   } else if (destination.state === "zero_eligible") {
     details.push("No matches found so far.");
     const why = zeroReason(destination);
@@ -164,6 +171,7 @@ export function describeNextCheck({
     title: config.name?.trim() ? `Next step for ${config.name}` : "Next step",
     details,
     ...(time && { checkClock: { instant: time.instant, zone: time.zone } }),
+    ...(possibleMatch && { possibleMatch }),
     actions: actions.filter((action, index) => actions.findIndex(({ href }) => href === action.href) === index),
   };
 }
