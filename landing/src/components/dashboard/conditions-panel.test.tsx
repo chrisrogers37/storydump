@@ -13,6 +13,7 @@ import { ConditionsPanel } from "./conditions-panel";
 import { TONE_CLASS } from "./tone";
 import {
   ALL_CLEAR_DETAIL,
+  connectInstagramStep,
   nextSetupStep,
   type Condition,
 } from "@/lib/conditions";
@@ -108,6 +109,13 @@ describe("ConditionsPanel — a workspace that is not set up yet", () => {
     expect((link!.props as { href?: unknown }).href).toBe(
       "/dashboard/settings?tab=integrations",
     );
+  });
+
+  it("counts nothing where connecting Instagram is the only step", () => {
+    const text = textOf(ConditionsPanel({ conditions: [], setupStep: connectInstagramStep({ isAdmin: true }) }));
+    expect(text).toContain("Connect your Instagram account to get started");
+    expect(text).toMatch(/^Setup/);
+    expect(text).not.toMatch(/step/);
   });
 
   it("gives a member the step with no button", () => {

@@ -97,7 +97,7 @@ export default async function WorkspacesPage({ searchParams }: {
           New workspace
         </summary>
         <div className="pt-4">
-          <CreateWorkspaceForm />
+          <CreateWorkspaceForm refreshOnCreate />
         </div>
       </details>
     </Screen>
