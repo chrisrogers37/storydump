@@ -1,5 +1,5 @@
 import type { BadgeTone } from "@/components/dashboard/tone";
-import { RESOLVED_IN, nextSetupStep, type SetupProgress, type SetupStep } from "./conditions";
+import { RESOLVED_IN, connectInstagramStep, nextSetupStep, type SetupProgress, type SetupStep } from "./conditions";
 import { MEDIA_CHECKED_COPY, bareHandle, type DestinationSourceView } from "./source-mix";
 
 /**
@@ -479,8 +479,8 @@ export function readinessView(
 /**
  * The overview's setup guidance — THE SWITCH between the two protocols, made
  * in one place. *readiness* is `parseReadiness`'s answer for the mix read.
- * Where there is one (protocol 2): with no account to post to, the first step
- * is the one both protocols share (connect one); otherwise the readiness
+ * Where there is one (protocol 2): with no account to post to, the one step
+ * is to connect one (`connectInstagramStep`); otherwise the readiness
  * view, and no row-existence step, since a Drive folder is optional where an
  * account's own past posts serve. Where there is none (protocol 1, or an API
  * that sends none), `nextSetupStep`.
@@ -492,7 +492,7 @@ export function overviewSetup(
 ): { setupStep: SetupStep | null; readiness: ReadinessView | null } {
   if (readiness === null) return { setupStep: nextSetupStep(progress, { isAdmin }), readiness: null };
   if (readiness.destinations.length === 0) {
-    return { setupStep: nextSetupStep({ accounts: [], sources: [] }, { isAdmin }), readiness: null };
+    return { setupStep: connectInstagramStep({ isAdmin }), readiness: null };
   }
   return { setupStep: null, readiness: readinessView(readiness, { isAdmin }) };
 }
