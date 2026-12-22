@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type RefObject } from "react";
+import { useId, useState, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
 import { TELEGRAM_ID } from "@/lib/fragment-scroll";
 import { Loader2 } from "lucide-react";
@@ -23,6 +23,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { RULE_LABELS } from "@/lib/approvals";
 import {
   NO_PUSH_BINDING,
   scheduleOverrideCopy,
@@ -38,7 +39,7 @@ import {
   destinationName,
   destinationStateBadge,
 } from "@/lib/destination";
-import { PLANNED_QUEUE_HREF, formatSlot } from "@/lib/intents";
+import { formatSlot } from "@/lib/intents";
 import {
   NO_REPEAT,
   describeRepeat,
@@ -49,8 +50,10 @@ import {
   type RepeatForm,
 } from "@/lib/repeat";
 import { RepeatFields } from "@/components/dashboard/media/repeat-fields";
-import { describedBy } from "@/lib/utils";
+import { ScheduleWeek, shortDate, useScheduleWeek } from "@/components/dashboard/media/schedule-week";
+import { cn, describedBy } from "@/lib/utils";
 import type { ScheduleTargets } from "@/lib/library-schedule";
+import { calendarPlace } from "@/lib/schedule-week";
 import type { Destination } from "@/lib/types";
 
 /**
@@ -131,14 +134,22 @@ export function pickedAccount<T extends Pick<Destination, "id" | "state">>(
   );
 }
 
-export type ScheduledOutcome = { when: string | null; repeats: string | null; noChat: boolean };
+export type ScheduledOutcome = {
+  when: string | null;
+  /** The saved time and the zone it reads in, which place it on the Calendar. */
+  slot: { at: string; tz: string } | null;
+  repeats: string | null;
+  noChat: boolean;
+};
 
 /** What the dialog may say once the port has planned the story: only what its answer says. */
 export function scheduledOutcome(data: Record<string, unknown>): ScheduledOutcome {
   const at = data.schedule_slot_at;
   const tz = data.tz;
+  const slot = typeof at === "string" && typeof tz === "string" ? { at, tz } : null;
   return {
-    when: typeof at === "string" && typeof tz === "string" ? `${formatSlot(at, tz)} (${tz})` : null,
+    when: slot && `${formatSlot(slot.at, slot.tz)} (${slot.tz})`,
+    slot,
     repeats: isRepeatRule(data.repeat) ? describeRepeat(data.repeat) : null,
     noChat: Array.isArray(data.warnings) && data.warnings.includes(NO_PUSH_BINDING),
   };
@@ -215,6 +226,7 @@ export function ScheduleDialog({
 
   const account = pickedAccount(accounts, accountId || checkedAccountId);
   const zone = account && targets ? scheduleZone(account, targets.workspaceTz) : null;
+  const week = useScheduleWeek(workspaceId, account?.id, zone?.zone, localAt);
 
   function close() {
     setLocalAt("");
@@ -256,7 +268,7 @@ export function ScheduleDialog({
   const spinner = pending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null;
 
   const reviewedRepeat = ruleFromForm(repeat);
-  const automationCopy = "Rules are checked when due. If API publishing is available, this Story may be approved and posted without another tap. Stories waiting for review appear in Queue.";
+  const automationCopy = `When due, this Story posts without another tap only if Post to Instagram for me is on and an approval rule, such as ${RULE_LABELS.auto}, covers it. Stories waiting for review appear in Queue.`;
   const additionNotice = (
     <div id={`${ids}-addition`} className="space-y-1 rounded-md border p-3 text-sm">
       <p className="font-medium">{reviewedRepeat ? "Each occurrence adds a Story alongside your regular schedule." : "Adds one extra Story."}</p>
@@ -267,6 +279,25 @@ export function ScheduleDialog({
         </p>
       )}
       <p>{automationCopy}</p>
+    </div>
+  );
+
+  /**
+   * A step and what it adds, with the week it adds to beside them. On a narrow
+   * screen the week comes below the form, and the question before an override
+   * goes without it, so the question stays next to its buttons.
+   */
+  const besideWeek = (step: ReactNode) => (
+    <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr] lg:gap-6">
+      <div className="min-w-0 space-y-4">
+        {step}
+        {additionNotice}
+      </div>
+      {account && zone && (
+        <div className={cn("min-w-0", phase.kind === "confirm" && "hidden lg:block")}>
+          <ScheduleWeek week={week} accountName={destinationName(account)} chosen={localAt.slice(0, 10)} tz={zone.zone} />
+        </div>
+      )}
     </div>
   );
 
@@ -309,17 +340,23 @@ export function ScheduleDialog({
     // button goes with it. So the button that answers each takes focus,
     // described by its sentence, and a screen reader hears what happened.
     if (phase.kind === "done") {
+      const place = phase.outcome.slot && calendarPlace(phase.outcome.slot, targets.workspaceTz);
       return (
         <>
           <p id={`${ids}-result`} className="text-sm">
             {phase.outcome.repeats ? "Series saved" : "One extra Story planned"} for {phase.accountName}.
             {phase.outcome.when ? ` ${phase.outcome.repeats ? "First occurrence" : "Scheduled for"} ${phase.outcome.when}.` : ""}
             {phase.outcome.repeats ? ` Repeats ${phase.outcome.repeats}.` : ""}{" "}
-            {automationCopy}{" "}
-            <Link href={PLANNED_QUEUE_HREF} className="underline">
-              See it in the Queue
-            </Link>
-            .
+            {automationCopy}
+            {place && (
+              <>
+                {" "}
+                <Link href={place.href} className="underline">
+                  See it on the Calendar
+                </Link>
+                {place.otherDay && `, under ${shortDate(place.otherDay)} in the workspace's time zone`}.
+              </>
+            )}
           </p>
           {phase.outcome.noChat && (
             <p id={`${ids}-no-chat`} className="text-sm text-muted-foreground">
@@ -351,10 +388,11 @@ export function ScheduleDialog({
     if (phase.kind === "confirm") {
       return (
         <>
-          <p id={`${ids}-question`} className="text-sm">
-            {phase.copy}
-          </p>
-          {additionNotice}
+          {besideWeek(
+            <p id={`${ids}-question`} className="text-sm">
+              {phase.copy}
+            </p>,
+          )}
           <DialogFooter>
             <Button
               variant="outline"
@@ -385,47 +423,50 @@ export function ScheduleDialog({
           void submit();
         }}
       >
-        {accounts.length > 1 ? (
-          <div className="space-y-2">
-            <Label htmlFor={`${ids}-account`}>Account</Label>
-            <Select value={account?.id ?? ""} onValueChange={setAccountId}>
-              <SelectTrigger id={`${ids}-account`} className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {accounts.map((choice) => (
-                  <SelectItem key={choice.id} value={choice.id}>
-                    {accountChoiceLabel(choice)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        ) : (
-          <p className="text-sm">On {accountChoiceLabel(accounts[0])}.</p>
+        {besideWeek(
+          <>
+            {accounts.length > 1 ? (
+              <div className="space-y-2">
+                <Label htmlFor={`${ids}-account`}>Account</Label>
+                <Select value={account?.id ?? ""} onValueChange={setAccountId}>
+                  <SelectTrigger id={`${ids}-account`} className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {accounts.map((choice) => (
+                      <SelectItem key={choice.id} value={choice.id}>
+                        {accountChoiceLabel(choice)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : (
+              <p className="text-sm">On {accountChoiceLabel(accounts[0])}.</p>
+            )}
+            <div className="space-y-2">
+              <Label htmlFor={`${ids}-when`}>When</Label>
+              <Input
+                id={`${ids}-when`}
+                type="datetime-local"
+                required
+                aria-describedby={describedBy(zone && `${ids}-zone`, phase.notice && `${ids}-notice`)}
+                value={localAt}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setRepeat((form) => withDate(form, localAt, next));
+                  setLocalAt(next);
+                }}
+              />
+              {zone && (
+                <p id={`${ids}-zone`} className="text-xs text-muted-foreground">
+                  {zoneNote(zone)}
+                </p>
+              )}
+            </div>
+            <RepeatFields form={repeat} localAt={localAt} onChange={setRepeat} disabled={pending} />
+          </>,
         )}
-        <div className="space-y-2">
-          <Label htmlFor={`${ids}-when`}>When</Label>
-          <Input
-            id={`${ids}-when`}
-            type="datetime-local"
-            required
-            aria-describedby={describedBy(zone && `${ids}-zone`, phase.notice && `${ids}-notice`)}
-            value={localAt}
-            onChange={(event) => {
-              const next = event.target.value;
-              setRepeat((form) => withDate(form, localAt, next));
-              setLocalAt(next);
-            }}
-          />
-          {zone && (
-            <p id={`${ids}-zone`} className="text-xs text-muted-foreground">
-              {zoneNote(zone)}
-            </p>
-          )}
-        </div>
-        <RepeatFields form={repeat} localAt={localAt} onChange={setRepeat} disabled={pending} />
-        {additionNotice}
         {phase.notice && (
           <p id={`${ids}-notice`} role="alert" className="text-sm text-destructive">
             {phase.notice}
@@ -454,7 +495,10 @@ export function ScheduleDialog({
       }}
     >
       <DialogContent
-        className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+        className={cn(
+          "max-h-[calc(100dvh-2rem)] overflow-y-auto",
+          phase.kind !== "done" && (loadingTargets || accounts.length > 0) && "lg:max-w-3xl",
+        )}
         onCloseAutoFocus={(event) => {
           const opener = returnFocusTo.current;
           if (!opener) return;
