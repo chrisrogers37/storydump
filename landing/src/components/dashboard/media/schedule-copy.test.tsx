@@ -34,7 +34,7 @@ it("discloses one extra and current due-time rules on the ordinary Schedule scre
   const markup = draw({ unit: "never", every: 1, days: [] }, { kind: "form", notice: null });
   expect(markup).toContain("Adds one extra Story.");
   expect(markup).not.toContain("sent for approval");
-  expect(markup).toContain("may be approved and posted without another tap");
+  expect(markup).toContain("posts without another tap only if Post to Instagram for me is on and an approval rule, such as Approve everything, covers it");
   expect(markup).toContain("Stories waiting for review appear in Queue");
 });
 it("shows the first occurrence in the scheduling zone on the weekly form", () => {
