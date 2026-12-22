@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Notice } from "@/components/ui/notice";
+import { useOtherDeviceZone } from "@/components/dashboard/device-check-time";
 import {
   settingsRefusalCopy,
   submitRenameWorkspace,
@@ -355,7 +356,7 @@ export function GeneralTab({
                   </div>
                 ))}
                 <div className="col-span-3 min-w-0 space-y-2 sm:col-span-1">
-                  <Label htmlFor="schedule-zone">Time zone</Label>
+                  <Label className="sm:leading-5" htmlFor="schedule-zone">Time zone</Label>
                   <Select
                     disabled={held}
                     value={fields.tz}
@@ -374,6 +375,10 @@ export function GeneralTab({
                   </Select>
                 </div>
               </div>
+              {schedule.allowed && fields.tz === current.tz && (
+                <DeviceZoneOffer zone={current.tz} disabled={savingSchedule || review}
+                  onUse={(tz) => schedule.change({ tz })} />
+              )}
               {hasDraft && preview && (
                 <p className="text-sm text-muted-foreground">
                   Unsaved draft check times are {draftSlots.join(", ")} ({preview.tz}).
@@ -519,6 +524,28 @@ export function WorkspaceSettings({ workspaceId, workspaceName, workspaceState, 
           restorableUntil={restorableUntil}
         />
       )}
+    </div>
+  );
+}
+
+/** Names both clocks when this device isn't on the workspace's, and fills in the form's zone. Saving stays with Save Schedule. */
+function DeviceZoneOffer({ zone, disabled, onUse }: {
+  zone: string;
+  disabled: boolean;
+  onUse: (zone: string) => void;
+}) {
+  const deviceZone = useOtherDeviceZone(zone);
+  if (!deviceZone) return null;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <p className="text-sm text-muted-foreground">Workspace time uses {zone}. This device uses {deviceZone}.</p>
+      <Button type="button" variant="outline" disabled={disabled} onClick={() => {
+        onUse(deviceZone);
+        // The button leaves with this tap, so the focus moves to the field it filled.
+        document.getElementById("schedule-zone")?.focus();
+      }}>
+        Use this device’s zone
+      </Button>
     </div>
   );
 }

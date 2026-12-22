@@ -113,6 +113,17 @@ export function knownTimeZone(value: unknown): string | null {
     !formatter(value, DAY_PARTS).fellBack ? value : null;
 }
 
+/**
+ * Whether two zones agree on every day of this year. One clock can have two
+ * names (Asia/Kolkata is also Asia/Calcutta), and a browser may report either.
+ */
+export function sameClock(a: string, b: string): boolean {
+  if (a === b) return true;
+  const year = new Date().getUTCFullYear();
+  return Array.from({ length: 366 }, (_, day) => new Date(Date.UTC(year, 0, 1 + day)))
+    .every((at) => wallTimeInZone(at, a) === wallTimeInZone(at, b));
+}
+
 /** A server timestamp must name an instant, including on a clock-change day. */
 export function scheduleInstant(value: unknown): Date | null {
   if (typeof value !== "string" ||
@@ -124,11 +135,14 @@ export function scheduleInstant(value: unknown): Date | null {
   return Number.isFinite(at.getTime()) ? at : null;
 }
 
-/** Include the offset so both occurrences of a repeated local hour are distinct. */
+/**
+ * Include the offset so both occurrences of a repeated local hour are distinct.
+ * A zero offset says nothing new, and Intl writes it as "GMT" or "GMT+00:00".
+ */
 export function formatScheduleTime(at: Date, zone: string, dateOptions: Intl.DateTimeFormatOptions): string {
   const date = formatInZone(at, zone, dateOptions);
   const time = formatInZone(at, zone, { hour: "numeric", minute: "2-digit", timeZoneName: "short" });
   const offset = formatter(zone, { timeZoneName: "longOffset" }).format.formatToParts(at)
-    .find((part) => part.type === "timeZoneName")?.value.replace("GMT", "UTC");
-  return `${date} at ${time}${offset && offset !== "UTC" ? ` (${offset})` : ""}`;
+    .find((part) => part.type === "timeZoneName")?.value.replace("GMT", "");
+  return `${date} at ${time}${offset && offset !== "+00:00" ? ` (UTC${offset})` : ""}`;
 }
