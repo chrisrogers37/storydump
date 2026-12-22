@@ -1,6 +1,9 @@
 export const LIBRARY_PATH = "/dashboard/media";
 export const CATEGORY_MAX = 4096;
 export const LIBRARY_URL_MAX = 6500;
+/** The two API codes the Library page has a sentence for: a page link the API can't continue from, and a read that ran out of time. */
+export const LIBRARY_CURSOR_REFUSED = "invalid_library_cursor";
+export const LIBRARY_READ_TIMEOUT = "library_read_timeout";
 
 type SearchParams = Record<string, string | string[] | undefined>;
 const fields = ["provider", "source", "kind", "category", "date", "from", "to", "use", "account", "show", "limit"] as const;

@@ -62,7 +62,7 @@ export type TargetResult<T> =
 export async function targetFetch<T = unknown>(
   path: string,
   sessionToken: string | null,
-  init?: RequestInit & { revalidate?: number; plane?: ApiPlane; refusalFacts?: boolean; resourceMetadata?: boolean; errorDetails?: readonly string[] },
+  init?: RequestInit & { revalidate?: number; plane?: ApiPlane; refusalFacts?: boolean; resourceMetadata?: boolean },
 ): Promise<TargetResult<T>> {
   const headers = new Headers(init?.headers);
   headers.set("Accept", "application/json");
@@ -81,7 +81,7 @@ export async function targetFetch<T = unknown>(
     // is for every caller that does not ask for them.
     const copy = init?.refusalFacts ? response.clone() : null;
     const resourceCopy=init?.resourceMetadata ? response.clone() : null;
-    const error = await readError(response, init?.errorDetails);
+    const error = await readError(response);
     const facts = copy ? await readFacts(copy) : null;
     let metadata: Record<string,number> | undefined;
     if (resourceCopy) {
@@ -166,14 +166,13 @@ async function send(
  * acted on" and "use Posted myself" are different sentences, and `http_409`
  * names neither.
  */
-async function readError(response: Response, allowedDetails?: readonly string[]): Promise<string> {
+async function readError(response: Response): Promise<string> {
   try {
-    const body = (await response.json()) as { reason?: unknown; detail?: unknown } | null;
+    const body = (await response.json()) as { reason?: unknown } | null;
     const reason = body?.reason;
     if (isPlainCode(reason)) {
       return reason;
     }
-    if (typeof body?.detail === "string" && allowedDetails?.includes(body.detail)) return body.detail;
   } catch {
     // fall through
   }

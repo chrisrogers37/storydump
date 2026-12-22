@@ -67,7 +67,7 @@ from src.api.routes.health import VERSION, AnswerCache
 from src.api.routes.health import router as health_router
 from src.api.routes.retired import router as retired_router
 from src.api.routes.robots import router as robots_router
-from src.api.routes.v1 import IDEMPOTENCY_HEADER
+from src.api.routes.v1 import IDEMPOTENCY_HEADER, LibraryReadTimedOut
 from src.api.routes.v1 import router as v1_router
 from src.api.routes.tokens import router as tokens_router
 from src.api.routes.ops import router as ops_router
@@ -411,6 +411,23 @@ _PROVISIONING_STATUS = {
     # An admin who is not the person who connected Drive, at the folder
     # browser or the pick (`oauth_credentials.granted_by_user_id`): a floor, like `insufficient_role`.
     "drive_not_yours": 403,
+    # The workspace has no Drive grant, or one that no longer works: a
+    # conflict that connecting or reconnecting ends.
+    "drive_not_connected": 409,
+    "drive_reconnect_needed": 409,
+    "drive_grant_refused": 409,
+    # Google's side of a Drive read (`v1._drive_read`): no usable answer is
+    # 503 and worth another try, a refusal that stands is 502.
+    "drive_unavailable": 503,
+    "drive_refused": 502,
+    # The folder browser was sent a parent that is no Drive id.
+    "invalid_parent": 400,
+    # The Library was sent a cursor it can't continue from.
+    "invalid_library_cursor": 422,
+    # A person's own Telegram: the only identity of an account stays linked,
+    # and a group is added by an admin who has linked theirs.
+    "last_identity": 409,
+    "link_telegram_first": 409,
 }
 
 #: `InvitationRefused.reason` → status, total over `invitations.REASONS`.
@@ -593,6 +610,16 @@ def _register_handlers(app: FastAPI) -> None:
         # logs it once, for the read, and the health cache answers every hit
         # of its window with the same refusal.
         return _busy("statement_timeout")
+
+    @app.exception_handler(LibraryReadTimedOut)
+    async def _library_read_timed_out(request: Request, exc: LibraryReadTimedOut):
+        # A Library read past its limit (`v1.LIBRARY_READ_SECONDS`) is load too.
+        logger.warning(
+            "library read timed out on %s %s",
+            request.method,
+            loggable_path(request.scope),
+        )
+        return _busy("library_read_timeout")
 
     app.add_exception_handler(
         TenantResolutionError, _mapped(_TENANT_STATUS, _tenant_detail)

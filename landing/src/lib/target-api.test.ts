@@ -114,6 +114,11 @@ describe("error bodies", () => {
     expect(result.error).toBe("http_500");
     expect(JSON.stringify(result)).not.toContain("eyJhbGciOi");
   });
+
+  it("takes no code from the detail", async () => {
+    stubFetch(async () => Response.json({ detail: "invalid_library_cursor" }, { status: 422 }));
+    expect(await targetFetch("/workspaces", "tok")).toEqual({ ok: false, status: 422, error: "http_422" });
+  });
 });
 
 describe("a command refusal", () => {

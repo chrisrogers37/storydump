@@ -10,7 +10,9 @@ raise to its status in `src/api/app.py`. The database path is
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 from datetime import date
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
@@ -1029,7 +1031,7 @@ class TestTelegramGroupBindLink:
         linked["external_id"] = None
         resp = client.post(self.URL)
         assert resp.status_code == 409
-        assert resp.json()["detail"] == "link_telegram_first"
+        assert resp.json()["reason"] == "link_telegram_first"
         assert issued == {}
 
     def test_unconfigured_bot_is_a_503_naming_the_setting(
@@ -1238,7 +1240,7 @@ class TestTelegramUnlink:
         unlink["outcome"] = "last_identity"
         resp = client.delete(self.URL)
         assert resp.status_code == 409
-        assert resp.json()["detail"] == "last_identity"
+        assert resp.json()["reason"] == "last_identity"
 
 
 class TestTheInviteesOwnInvitations:
@@ -1529,7 +1531,7 @@ class TestDriveFolders:
         self, client, signed_in, tenant, browser
     ):
         resp = client.get(self.URL + "?parent=x'%20or%201")
-        assert resp.status_code == 400 and resp.json()["detail"] == "invalid_parent"
+        assert resp.status_code == 400 and resp.json()["reason"] == "invalid_parent"
         assert browser["asked"] is None
         assert ("gate", WS, PRINCIPAL.user_id, "admin") in tenant
 
@@ -1539,7 +1541,7 @@ class TestDriveFolders:
         browser["status"] = "none"
         resp = client.get(self.URL)
         assert (
-            resp.status_code == 409 and resp.json()["detail"] == "drive_not_connected"
+            resp.status_code == 409 and resp.json()["reason"] == "drive_not_connected"
         )
         assert browser["asked"] is None
 
@@ -1551,7 +1553,7 @@ class TestDriveFolders:
         resp = client.get(self.URL)
         assert (
             resp.status_code == 409
-            and resp.json()["detail"] == "drive_reconnect_needed"
+            and resp.json()["reason"] == "drive_reconnect_needed"
         )
         assert browser["asked"] is None
 
@@ -1561,13 +1563,13 @@ class TestDriveFolders:
         browser["raise"] = media_sync.DriveCredentialDead("401 from drive")
         resp = client.get(self.URL)
         assert (
-            resp.status_code == 409 and resp.json()["detail"] == "drive_grant_refused"
+            resp.status_code == 409 and resp.json()["reason"] == "drive_grant_refused"
         )
 
     def test_google_unreachable_is_503(self, client, signed_in, tenant, browser):
         browser["raise"] = DriveRetryableError("503 from drive")
         resp = client.get(self.URL)
-        assert resp.status_code == 503 and resp.json()["detail"] == "drive_unavailable"
+        assert resp.status_code == 503 and resp.json()["reason"] == "drive_unavailable"
 
     def test_a_cut_listing_says_so(self, client, signed_in, tenant, browser):
         browser["truncated"] = True
@@ -1596,7 +1598,7 @@ class TestDriveFolders:
         browser["status"] = "expired"
         resp = client.get(self.URL)
         assert resp.status_code == 409
-        assert resp.json()["detail"] == "drive_reconnect_needed"
+        assert resp.json()["reason"] == "drive_reconnect_needed"
 
 
 class TestDriveStatus:
@@ -1708,14 +1710,20 @@ class TestSourcesUnderTheWorkspaceGrant:
         assert created["armed"] == (WS, SRC)
         assert ("gate", WS, PRINCIPAL.user_id, "admin") in tenant
 
+    @pytest.mark.parametrize(
+        ("status", "reason"),
+        [
+            ("none", "drive_not_connected"),
+            ("expired", "drive_reconnect_needed"),
+            ("revoked", "drive_reconnect_needed"),
+        ],
+    )
     def test_without_a_usable_grant_nothing_is_created(
-        self, client, signed_in, tenant, grant, created
+        self, client, signed_in, tenant, grant, created, status, reason
     ):
-        grant["status"] = "none"
+        grant["status"] = status
         resp = client.post(self.URL, json={"folder_ref": "f1"})
-        assert (
-            resp.status_code == 409 and resp.json()["detail"] == "drive_not_connected"
-        )
+        assert resp.status_code == 409 and resp.json()["reason"] == reason
         assert created == {}
 
     def test_an_admin_who_did_not_grant_it_adds_nothing(
@@ -2105,19 +2113,20 @@ class TestMediaThumbnail:
         assert resp.json() == {"detail": "not found"}
 
     @pytest.mark.parametrize(
-        ("exc", "status", "detail"),
+        ("exc", "status", "reason"),
         [
             (media_sync.DriveCredentialDead("revoked"), 409, "drive_grant_refused"),
             (DriveRetryableError("quota"), 503, "drive_unavailable"),
+            (media_sync.DriveSourceGone("404 from drive"), 502, "drive_refused"),
         ],
     )
     def test_drive_refusals_are_named_the_way_every_drive_route_names_them(
-        self, client, signed_in, tenant, drive, exc, status, detail
+        self, client, signed_in, tenant, drive, exc, status, reason
     ):
         drive["raise"] = exc
         resp = client.get(self.URL)
         assert resp.status_code == status
-        assert resp.json()["detail"] == detail
+        assert resp.json()["reason"] == reason
 
     def test_the_database_session_closes_before_drive_is_asked(
         self, client, signed_in, tenant, drive, engine, monkeypatch
@@ -2540,8 +2549,22 @@ class TestLibraryPage:
     ):
         response = client.get(f"/api/v1/workspaces/{WS}/library?{query}")
         assert response.status_code == 422
-        assert response.json() == {"detail": "invalid_library_cursor"}
+        assert response.json()["reason"] == "invalid_library_cursor"
         assert not tenant
+
+    def test_a_cursor_kept_from_another_search_is_named(
+        self, client, signed_in, tenant, monkeypatch
+    ):
+        """What an outdated page link sends: a cursor of the right shape, which
+        the read itself refuses."""
+
+        async def library_page(session, **kwargs):
+            raise workspaces.InvalidLibraryCursor("invalid library cursor")
+
+        monkeypatch.setattr(workspaces, "library_page", library_page)
+        response = client.get(f"/api/v1/workspaces/{WS}/library?cursor=opaque")
+        assert response.status_code == 422
+        assert response.json()["reason"] == "invalid_library_cursor"
 
     def test_forwards_exact_filters_after_membership(
         self, client, signed_in, tenant, monkeypatch
@@ -2604,7 +2627,7 @@ class TestLibraryPage:
         response = client.get(f"/api/v1/workspaces/{WS}/library")
         assert response.status_code == 503
         assert response.headers["Retry-After"] == "1"
-        assert response.json() == {"detail": "library_read_timeout"}
+        assert response.json()["reason"] == "library_read_timeout"
 
 
 class TestLibraryEligibility:
@@ -2678,4 +2701,24 @@ class TestLibraryEligibility:
         response = client.get(self.URL, params={"account": INTENT, "item": INTENT})
         assert response.status_code == 503
         assert response.headers["Retry-After"] == "1"
-        assert response.json() == {"detail": "library_read_timeout"}
+        assert response.json()["reason"] == "library_read_timeout"
+
+
+class TestRefusalCodesTravelInReason:
+    """The web reads a refusal's code from `reason`
+    (`landing/src/lib/target-api.ts`). One left in `detail` shows a person the
+    general sentence instead of the one written for it."""
+
+    def test_no_refusal_in_v1_py_is_a_bare_code(self):
+        from src.api.routes import v1
+
+        said = [
+            getattr(v1, arg.id, None)
+            if isinstance(arg, ast.Name)
+            else getattr(arg, "value", None)
+            for call in ast.walk(ast.parse(inspect.getsource(v1)))
+            if isinstance(call, ast.Call) and ast.unparse(call.func) == "HTTPException"
+            for arg in [*call.args, *(keyword.value for keyword in call.keywords)]
+        ]
+        # A sentence has a space in it, a code has none.
+        assert not [text for text in said if isinstance(text, str) and " " not in text]
