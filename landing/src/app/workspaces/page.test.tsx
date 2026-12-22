@@ -29,20 +29,40 @@ async function draw() {
   root.render(await WorkspacesPage({ searchParams: Promise.resolve({}) }));
 }
 
-beforeEach(async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+/** Name a workspace and press Create; the port answers `created`, the select route `select`. */
+async function create({
+  created = { outcome: "executed", workspace_id: NEW_WORKSPACE } as object,
+  select = 200,
+} = {}) {
   vi.stubGlobal("fetch", async (path: string) => {
     if (path === "/api/workspaces") {
       account.workspaces = [
-        ...account.workspaces,
+        account.workspaces[0],
         { id: NEW_WORKSPACE, name: "Example studio", role: "owner", state: "active" },
       ];
-      return Response.json({ outcome: "executed", workspace_id: NEW_WORKSPACE }, { status: 201 });
+      return Response.json(created, { status: 201 });
     }
-    account.activeWorkspaceId = NEW_WORKSPACE;
-    document.cookie = `${WORKSPACE_COOKIE}=${NEW_WORKSPACE}; path=/`;
-    return Response.json({ ok: true });
+    if (select === 200) {
+      account.activeWorkspaceId = NEW_WORKSPACE;
+      document.cookie = `${WORKSPACE_COOKIE}=${NEW_WORKSPACE}; path=/`;
+    }
+    return Response.json({ ok: select === 200 }, { status: select });
   });
+  const input = host.querySelector("input")!;
+  act(() => {
+    Reflect.set(HTMLInputElement.prototype, "value", "Example studio", input);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve));
+  });
+}
+
+beforeEach(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  account.activeWorkspaceId = "first";
+  account.workspaces = [{ id: "first", name: "First studio", role: "owner", state: "active" }];
   router.refresh.mockImplementation(draw);
   host = document.createElement("div");
   document.body.append(host);
@@ -58,15 +78,7 @@ afterEach(() => {
 });
 
 it("marks a workspace created here as current, with its next step still on the page", async () => {
-  const input = host.querySelector("input")!;
-  act(() => {
-    Reflect.set(HTMLInputElement.prototype, "value", "Example studio", input);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  await act(async () => {
-    host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    await new Promise((resolve) => setTimeout(resolve));
-  });
+  await create();
   const current = Array.from(
     host.querySelectorAll('li [aria-label$="current workspace"]'),
     (row) => row.getAttribute("aria-label"),
@@ -74,4 +86,17 @@ it("marks a workspace created here as current, with its next step still on the p
   expect(current).toEqual([expect.stringContaining("Example studio")]);
   expect(host.textContent).toContain("Connect Instagram");
   expect(host.textContent).toContain("Do this later");
+});
+
+it.each([
+  ["is a repeat of one already made", { created: { outcome: "replayed" } }],
+  ["cannot be selected", { select: 503 }],
+])("lists the workspace and frees the form when the create %s", async (_, answers) => {
+  await create(answers);
+  expect(host.querySelector("ul")?.textContent).toContain("Example studio");
+  expect(host.querySelector("form button")?.textContent).toBe("Create workspace");
+  expect(host.querySelector("input")?.value).toBe("");
+  // The next create goes through.
+  await create();
+  expect(host.textContent).toContain("Connect Instagram");
 });

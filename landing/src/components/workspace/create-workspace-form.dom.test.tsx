@@ -90,6 +90,8 @@ it("goes to the workspace list, with no next step, when the new workspace is not
   await create({ selected: false });
   expect(navigation.push).toHaveBeenCalledExactlyOnceWith("/workspaces");
   expect(host.textContent).not.toContain("Connect Instagram");
+  // Still busy: the list is another page here, and it is opening.
+  expect(host.querySelector("button")?.textContent).toBe("Creating…");
 });
 
 it("asks for a workspace check when the answer names no `workspace_id`", async () => {

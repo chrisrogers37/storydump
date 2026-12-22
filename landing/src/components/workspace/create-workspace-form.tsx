@@ -116,6 +116,12 @@ export function CreateWorkspaceForm({ autoFocus = false, refreshOnCreate = false
     // EXISTS. `/workspaces` lists what they have and always renders.
     router.push("/workspaces");
     router.refresh();
+    if (refreshOnCreate) {
+      // That page is this one, so the form is still here: free it.
+      setName("");
+      setPending(false);
+      submitting.current = false;
+    }
   }
 
   if (ready) return <ContinueSetup {...ready} />;
