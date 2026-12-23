@@ -50,6 +50,7 @@ from tests.scripts.conftest import (
     in_tenant,
     _scratch,
     as_user,
+    execute,
     fetch_one,
     build_world,
     seed_workspace_chain,
@@ -427,7 +428,7 @@ class TestTheBackdateIsPlannedOnce:
         """`_make_due`'s back-date at an instant is the schedule's latest slot
         at or before it, and the slot after that is later than the instant, so
         one tick plans the account and the next finds nothing for it. The
-        database's clock cannot be set, so this checks the back-date's query
+        tick's clock cannot be set, so this checks the back-date's query
         and the tick's own slot arithmetic (`fn_next_slot`) at fixed instants;
         it does not run a tick at them."""
         row = _owner(
@@ -446,6 +447,169 @@ class TestTheBackdateIsPlannedOnce:
             "the back-date's next slot is due at the instant too, so a second"
             " tick would plan the account again"
         )
+
+
+# --- the first slot, at a time the test sets ----------------------------------
+
+
+@pytest.fixture(scope="module")
+def set_clock(world):
+    """A `now()` that answers the time a test sets. A session finds it only when
+    its search path names this schema before `pg_catalog` (`_cursor_at`)."""
+    execute(
+        world["stream"],
+        "CREATE SCHEMA set_clock;"
+        " CREATE FUNCTION set_clock.now() RETURNS timestamptz LANGUAGE sql STABLE"
+        "   AS $$ SELECT current_setting('set_clock.now')::timestamptz $$;"
+        " GRANT USAGE ON SCHEMA set_clock TO svc_ingress",
+    )
+
+
+def _cursor_at(world, ids, at: str, write) -> datetime:
+    """Where *write* puts its account's cursor when the clock says *at*. The
+    write is taken back: other tests tick the real clock, and to it an account
+    left on that day would be due."""
+
+    async def go(session):
+        await session.execute(
+            text(
+                "SELECT set_config('search_path', 'set_clock, pg_catalog, public', true),"
+                "       set_config('set_clock.now', :at, true)"
+            ),
+            {"at": at},
+        )
+        async with session.begin_nested() as written:
+            account_id, _ = await write(session)
+            cursor = await session.scalar(
+                text("SELECT next_slot_at FROM ig_accounts WHERE id = :id"),
+                {"id": account_id},
+            )
+            await written.rollback()
+        return cursor
+
+    return asyncio.run(
+        in_tenant(world["ingress"], str(ids["ws"]), str(ids["user"]), go)
+    )
+
+
+def _put_on(world, table: str, row_id, schedule) -> None:
+    """Give a workspace or an account *schedule* for its own."""
+    execute(
+        world["stream"],
+        "SET app.actor_kind = 'migration';"
+        f" UPDATE {table} SET tz = %s, posting_hours_start = %s,"
+        " posting_hours_end = %s, posts_per_day = %s WHERE id = %s",
+        (*schedule, row_id),
+    )
+
+
+def _workspace_on(world, schedule) -> dict:
+    """A workspace that posts on *schedule*, with an account in it."""
+    conn = psycopg2.connect(world["stream"])
+    try:
+        ids = seed_workspace_chain(conn, "first-slot")
+    finally:
+        conn.close()
+    _put_on(world, "workspaces", ids["ws"], schedule)
+    return ids
+
+
+UTC_EVENINGS = ("UTC", 14, 2)
+NY_NIGHTS = ("America/New_York", 22, 10)
+#: A schedule that has none of the first slots below.
+ALL_DAY = ("UTC", 0, 0, 50)
+
+#: A schedule (zone, first hour, last hour, slots a day), the time an account is
+#: connected, and its first slot from then on.
+FIRST_SLOTS = {
+    "three-a-day": (
+        (*UTC_EVENINGS, 3),
+        "2026-10-26T20:30+00:00",
+        "2026-10-26T22:00+00:00",
+    ),
+    "a-minute-before": (
+        (*UTC_EVENINGS, 3),
+        "2026-10-26T21:59+00:00",
+        "2026-10-26T22:00+00:00",
+    ),
+    "on-the-minute": (
+        (*UTC_EVENINGS, 3),
+        "2026-10-26T22:00+00:00",
+        "2026-10-26T22:00+00:00",
+    ),
+    "one-a-day": (
+        (*UTC_EVENINGS, 1),
+        "2026-10-26T20:30+00:00",
+        "2026-10-27T14:00+00:00",
+    ),
+    "hours-over-midnight": (
+        (*NY_NIGHTS, 3),
+        "2026-10-27T00:30-04:00",
+        "2026-10-27T02:00-04:00",
+    ),
+    # There is no 2:00 that night. Its slot comes at 3:00.
+    "the-clocks-go-forward": (
+        (*NY_NIGHTS, 3),
+        "2026-03-08T00:30-05:00",
+        "2026-03-08T03:00-04:00",
+    ),
+    # 1:00 comes twice that night. Its slot is the second.
+    "the-clocks-go-back": (
+        (*NY_NIGHTS, 4),
+        "2026-11-01T01:30-04:00",
+        "2026-11-01T01:00-05:00",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "schedule, at, first", list(FIRST_SLOTS.values()), ids=list(FIRST_SLOTS)
+)
+class TestTheFirstSlotIsTheVeryNext:
+    """An account that is connected starts at its first slot from then on, a new
+    one and one that comes back. `fn_next_slot` rounds to the nearest slot, so
+    asked for that moment it can pass over a slot less than half a gap ahead."""
+
+    def test_a_new_account(self, world, set_clock, schedule, at, first):
+        """On its workspace's schedule, not on the one the account beside it has."""
+        ids = _workspace_on(world, schedule)
+        _put_on(world, "ig_accounts", ids["iga"], ALL_DAY)
+
+        cursor = _cursor_at(
+            world,
+            ids,
+            at,
+            lambda s: provisioning.create_destination(
+                s, workspace_id=str(ids["ws"]), provider_account_ref=_ref("first")
+            ),
+        )
+
+        assert cursor == datetime.fromisoformat(first)
+
+    @pytest.mark.parametrize("parked", ["reauth_required", "disabled"])
+    def test_an_account_that_comes_back(
+        self, world, set_clock, schedule, at, first, parked
+    ):
+        """On its own schedule, not on its workspace's."""
+        ids = _workspace_on(world, ALL_DAY)
+        ref = _ref("back")
+        account_id, _ = destination(world, ids=ids, ref=ref)
+        _put_on(world, "ig_accounts", account_id, schedule)
+        _force_state(world, "ig_accounts", account_id, parked)
+
+        cursor = _cursor_at(
+            world,
+            ids,
+            at,
+            lambda s: provisioning.connect_destination(
+                s,
+                workspace_id=str(ids["ws"]),
+                provider_account_ref=ref,
+                handle=None,
+            ),
+        )
+
+        assert cursor == datetime.fromisoformat(first)
 
 
 class TestDestinationsAreIdempotentAndTenantBound:

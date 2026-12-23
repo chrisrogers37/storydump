@@ -552,40 +552,26 @@ async def execute_plan_slot(
 async def skip_missed_slots(
     session, *, workspace_id: str, ig_account_id: str, slot_at, late_seconds: int
 ) -> None:
-    """Move an account's cursor on from *slot_at*, a slot it missed, past every
+    """After an account missed its slot at *slot_at*, move its cursor past every
     slot more than *late_seconds* old. That is the line `plan_slot` judges a
     slot by, so each is judged by its own age: one from inside the window is
     still the clock's to plan.
 
     A cursor stands still while its workspace is paused or being deleted, and
     while no clock ticks. Afterwards the clock would walk it on from there, one
-    slot and one job a tick. This takes at once only the steps past the slots
-    that are too old now, each step the clock's own (`upcoming._NEXT_SLOT`), and
-    leaves the rest to the clock. It does not ask `fn_next_slot` from now: that
-    rounds to the nearest slot, so it could pass the next one over.
+    slot and one job a tick. This goes past the slots that are too old now at
+    once (`upcoming.first_slot_sql`) and leaves the rest to the clock.
 
     A cursor that is not that far back stays as it is.
     """
+    line = "now() - make_interval(secs => :late)"
     await session.execute(
         text(
-            "WITH RECURSIVE acct AS ("
-            f"  SELECT {upcoming._SLOT_SETTINGS}"
-            "    FROM ig_accounts a JOIN workspaces w ON w.id = a.workspace_id"
-            "   WHERE a.id = :acct AND a.workspace_id = :ws AND w.id = :ws"
-            "), walk (slot) AS ("
-            "  SELECT CAST(:slot AS timestamptz)"
-            # UNION, so a step that did not advance would end the walk.
-            "  UNION"
-            f"  SELECT {upcoming._NEXT_SLOT.format(after='s.slot')}"
-            "    FROM walk s CROSS JOIN acct a"
-            "   WHERE s.slot < now() - make_interval(secs => :late)"
-            ")"
-            " UPDATE ig_accounts SET next_slot_at = (SELECT max(slot) FROM walk)"
+            f"UPDATE ig_accounts SET next_slot_at = {upcoming.first_slot_sql(line)}"
             "  WHERE id = :acct AND workspace_id = :ws"
-            "    AND next_slot_at < now() - make_interval(secs => :late)"
+            f"    AND next_slot_at < {line}"
         ),
         {
-            "slot": slot_at,
             "acct": str(ig_account_id),
             "ws": str(workspace_id),
             "late": float(late_seconds),

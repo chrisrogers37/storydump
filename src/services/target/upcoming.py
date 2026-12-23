@@ -77,13 +77,14 @@ from src.services.target.workspaces import (
     _picture_sql,
 )
 
-#: How long before the range a walk starts when it does not start at the
-#: cursor. It needs a lead at all because `fn_next_slot` answers with a slot
-#: after the instant it is given, never one at it, and may pass over the first
-#: one after: a walk begun at the range itself would lose the range's first
-#: slots. Two days, because the function answers within a local day of that
-#: instant, 25 hours when the clocks go back, and two walks a clock change set
-#: apart are one again within hours of it.
+#: How long before the range, or the instant :func:`first_slot_sql` is asked
+#: for, a walk starts when it does not start at the cursor. It needs a lead at
+#: all because `fn_next_slot` answers with a slot after the instant it is given,
+#: never one at it, and passes over the first one after when that is less than
+#: half a gap away and not the day's first: a walk begun at the range itself
+#: would lose the range's first slots. Two days, because the function answers
+#: within a local day of that instant, 25 hours when the clocks go back, and two
+#: walks a clock change set apart are one again within hours of it.
 WALK_LEAD_DAYS = 2
 
 #: The most planned stories one read returns.
@@ -126,6 +127,32 @@ _SLOT_SETTINGS = (
     " COALESCE(a.posting_hours_start, w.posting_hours_start) AS eff_start,"
     " COALESCE(a.posting_hours_end, w.posting_hours_end) AS eff_end"
 )
+
+
+def first_slot_sql(at: str) -> str:
+    """An account's first slot at or after *at*, an SQL instant, as a scalar
+    subquery: where a cursor goes that starts, or goes on after it stood still.
+    The clock's own steps lead there, from :data:`WALK_LEAD_DAYS` before, which
+    has why `fn_next_slot` is not asked for *at* itself.
+
+    The account is the statement's ``:acct`` in its workspace ``:ws``. One that
+    has no row yet is a NULL ``:acct``, and has its workspace's settings."""
+    lead = f"{at} - make_interval(days => {WALK_LEAD_DAYS})"
+    return (
+        "(WITH RECURSIVE acct AS ("
+        f"  SELECT {_SLOT_SETTINGS}"
+        "    FROM workspaces w LEFT JOIN ig_accounts a"
+        "      ON a.workspace_id = w.id AND a.id = CAST(:acct AS uuid)"
+        "   WHERE w.id = :ws"
+        "), walk (slot) AS ("
+        f"  SELECT {_NEXT_SLOT.format(after=lead)} FROM acct a"
+        # UNION, so a step that did not advance would end the walk.
+        "  UNION"
+        f"  SELECT {_NEXT_SLOT.format(after='s.slot')}"
+        f"    FROM walk s CROSS JOIN acct a WHERE s.slot < {at}"
+        ") SELECT max(slot) FROM walk)"
+    )
+
 
 #: `acct` is the accounts the clock posts for, each with its settings. Each
 #: step of `slots` is the clock's advance. A step is taken from every slot
