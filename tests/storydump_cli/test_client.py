@@ -37,6 +37,7 @@ def _recording(status=200, body=None):
     "url",
     [
         "http://127.0.0.1:8000",
+        "http://127.0.0.2:8000",
         "http://localhost:3000",
         "http://[::1]:8000",
         "https://api.test",
@@ -47,7 +48,14 @@ def test_loopback_http_and_any_https_are_allowed(url):
 
 
 @pytest.mark.parametrize(
-    "url", ["http://api.storydump.app", "api.storydump.app", "ftp://x"]
+    "url",
+    [
+        "http://api.storydump.app",
+        "http://127.example.com",
+        "http://127.1:8000",
+        "api.storydump.app",
+        "ftp://x",
+    ],
 )
 def test_a_bearer_never_goes_over_plain_http_off_this_machine(url):
     with pytest.raises(InsecureApiUrl) as exc:
