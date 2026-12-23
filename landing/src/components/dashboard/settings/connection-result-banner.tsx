@@ -1,5 +1,7 @@
 "use client";
 
+import { useContext } from "react";
+import { BeingDeleted } from "@/components/dashboard/being-deleted";
 import { Notice } from "@/components/ui/notice";
 import { WorkspaceReadActions } from "@/components/workspace/workspace-read-actions";
 import { useMixReadEvidence } from "./mix-drafts";
@@ -13,15 +15,26 @@ import {
 } from "@/lib/connection-result";
 
 export function ConnectionResultBanner({
-  result, workspaceId, sourceMixRevision, editable = false,
+  result, workspaceId, sourceMixRevision, pastPostsAvailable = false, editable = false,
 }: {
   result: ConnectionResult;
   workspaceId: string;
   sourceMixRevision: number | null;
+  pastPostsAvailable?: boolean;
   editable?: boolean;
 }) {
   const openSchedule = useCheckSchedule();
   const editor = useMixReadEvidence();
+  const beingDeleted = useContext(BeingDeleted);
+  if (beingDeleted) {
+    return (
+      <Notice tone="info">
+        <WorkspaceReadActions workspaceId={workspaceId} actions={[]}>
+          Earlier result. {connectionOutcomeCopy(result, false)}
+        </WorkspaceReadActions>
+      </Notice>
+    );
+  }
   const superseded = isSuperseded(result, sourceMixRevision, editor?.latestRevision);
   const review = result.outcome === "connected_history_off_mix_conflict";
   // A document navigation opens General. ScrollToHash then reveals the mix
@@ -36,6 +49,7 @@ export function ConnectionResultBanner({
   const current = !superseded && !editor?.uncertain &&
     result.currentMixRevision === result.mixRevision && sourceMixRevision === result.mixRevision &&
     (result.outcome === "reconnected_preserved" || result.historyEnabled === (result.outcome === "connected_history_on"));
+  const canEnable = current && !result.historyEnabled && pastPostsAvailable;
   const overview = {
     href: "/dashboard",
     label: result.historyEnabled ? "See current status" : "Check sources on Overview",
@@ -48,8 +62,8 @@ export function ConnectionResultBanner({
         actions={!current ? [mix, schedule] : review ? [mix, overview, queue, schedule] : [overview, mix, queue, schedule]}
       >
         <p className="break-words">
-          <span className="font-medium">{connectionOutcomeCopy(result, current && editable)}</span>
-          {current && !editable && !result.historyEnabled && " A workspace owner or admin can turn past posts on in Posting mix."}
+          <span className="font-medium">{connectionOutcomeCopy(result, canEnable && editable)}</span>
+          {canEnable && !editable && " A workspace owner or admin can turn past posts on in Posting mix."}
           {superseded && <> {SUPERSEDED_COPY}</>}
         </p>
         {current && (

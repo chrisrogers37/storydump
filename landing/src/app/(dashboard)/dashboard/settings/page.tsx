@@ -267,6 +267,7 @@ export default async function SettingsPage({
               result={connectionResult}
               workspaceId={workspaceId}
               sourceMixRevision={sourceMix?.revision ?? null}
+              pastPostsAvailable={sourceMix?.pastPostsAvailable}
               editable={isAdmin}
             />
           </section>

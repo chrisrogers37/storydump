@@ -263,6 +263,26 @@ describe("provider receipt recovery with mounted drafts", () => {
     expect(receipt()).toContain("Open Queue");
   }
 
+  it("remembers a member’s newer mix through a delayed read only in that workspace", async () => {
+    openReceipt();
+    session = { ...A, role: "member" };
+    const options = { scope: session, fromAddress: true };
+    await draw(off, options);
+    expect(receipt()).toContain("Google Drive folder");
+    await draw(on, options);
+    expect(receipt()).toContain("The posting mix has changed");
+    await draw(off, options);
+    expect(receipt()).toContain("The posting mix has changed");
+    expect(receipt()).not.toMatch(/Google Drive|turn past posts on/);
+
+    session = { ...B, role: "member" };
+    document.cookie = `${WORKSPACE_COOKIE}=${B.workspaceId}; path=/`;
+    await draw(off, { scope: session, fromAddress: true });
+    expect(receipt()).toContain("Google Drive folder");
+    expect(receipt()).toContain("A workspace owner or admin can turn past posts on");
+    expect(writes()).toHaveLength(0);
+  });
+
   it("retires Off guidance as soon as the editor saves, even if the mix read fails or lags", async () => {
     await previewPastPosts();
     request.mockResolvedValueOnce(Response.json(on));
@@ -279,7 +299,7 @@ describe("provider receipt recovery with mounted drafts", () => {
     expect(receipt()).toContain("Check schedule");
   });
 
-  it("withholds current advice during a write and a lost reply until the saved mix is verified", async () => {
+  it.each([false, true])("waits for a saved read after a lost mix reply, even after discard=%s", async (discard) => {
     await previewPastPosts();
     const saved = Promise.withResolvers<Response>();
     request.mockReturnValueOnce(saved.promise);
@@ -290,6 +310,13 @@ describe("provider receipt recovery with mounted drafts", () => {
     expect(visibleStatus()).toContain("couldn’t confirm");
     expect(receipt()).toContain("Past posts were left Off.");
     expect(receipt()).not.toMatch(/Google Drive|turn them on|mix has changed/);
+    if (discard) {
+      const connections = await chooseTab("Connections");
+      await click(button("Discard and continue"));
+      expect(connections.getAttribute("aria-selected")).toBe("true");
+      expect(receipt()).toContain("Past posts were left Off.");
+      expect(receipt()).not.toMatch(/Google Drive|turn them on|mix has changed/);
+    }
     await draw(off, { fromAddress: true });
     expect(receipt()).toContain("Google Drive folder");
     expect(receipt()).toContain("You can turn them on");

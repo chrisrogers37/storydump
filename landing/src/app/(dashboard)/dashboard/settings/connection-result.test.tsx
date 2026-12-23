@@ -122,7 +122,9 @@ async function page(params: SettingsSearch) {
 }
 
 function bannerText(result: ConnectionResult): string {
-  return renderToStaticMarkup(createElement(ConnectionResultBanner, { workspaceId: "ws-1", result, sourceMixRevision: 10, editable: true }))
+  return renderToStaticMarkup(createElement(ConnectionResultBanner, {
+    workspaceId: "ws-1", result, sourceMixRevision: 10, editable: true, pastPostsAvailable: true,
+  }))
     .replace(/<[^>]+>/g, " ")
     .replace(/&#x27;/g, "'")
     .replace(/\s+/g, " ")
@@ -135,9 +137,14 @@ function parsed(over: Record<string, unknown> = {}): ConnectionResult {
   return result;
 }
 
+const offMix = {
+  protocol_version: 2, revision: 10, mode: "equal", supported_actions: ["set_enabled"],
+  rows: [{ source_id: applied().source_id, provider: "instagram_past_posts", enabled: false, ratio: "0", target_share: "0" }],
+};
+
 beforeEach(() => {
   resultRead = ok(applied());
-  mixRead = ok({ protocol_version: 2, revision: 10, mode: "equal", rows: [] });
+  mixRead = ok({ ...offMix, past_posts_available: true });
   viewer.role = "admin";
   viewer.hasMembership = true;
   viewer.workspaceId = "ws-1";
@@ -221,6 +228,21 @@ describe("the final Settings result", () => {
       expect(banner).toContain("Open Queue");
     },
   );
+
+  it.each(["owner", "member"])("omits the enablement suggestion for %s without confirmed activation", async (role) => {
+    viewer.role = role;
+    resultRead = ok(applied({ outcome: "connected_history_off", history_enabled: false }));
+    for (const mix of [{ ...offMix, past_posts_available: false }, offMix]) {
+      mixRead = ok(mix);
+      const { banners } = await page(params);
+      const banner = renderToStaticMarkup(banners[0]);
+      expect(banner).toContain("Past posts were left Off.");
+      expect(banner).not.toMatch(/can turn|turn them on/i);
+      expect(banner).toContain("Google Drive folder");
+      expect(banner).toContain("Open Posting mix");
+      expect(banner).toContain("Open Queue");
+    }
+  });
 
   it.each([404, 503])("keeps a neutral named view when the result read fails with %s", async (status) => {
     resultRead = { ok: false, status };

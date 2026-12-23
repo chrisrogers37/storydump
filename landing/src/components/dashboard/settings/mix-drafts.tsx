@@ -69,7 +69,7 @@ function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<Read
   const [activeOperation, setActiveOperation] = useState<MixOperation | null>(null);
   const busy = activeOperation !== null;
   const [observed, setObserved] = useState({
-    readId, protocol, lastProtocol: protocol, editable, held, readAvailable, revision: source?.revision ?? 0,
+    readId, protocol, lastProtocol: protocol, editable, held, readAvailable, revision: !held && source ? source.revision : 0,
   });
   const operation = useRef<MixOperation | null>(null);
   const current = useRef<{ readId: string; usable: boolean } | null>(null);
@@ -90,7 +90,8 @@ function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<Read
     setObserved({
       readId, protocol, editable, held, readAvailable,
       lastProtocol: usable ? protocol : observed.lastProtocol,
-      revision: usable ? Math.max(observed.revision, source?.revision ?? 0) : observed.revision,
+      // A verified read also advances the revision for a read-only member.
+      revision: !held && source ? Math.max(observed.revision, source.revision) : observed.revision,
     });
     if (!editable) {
       setWeights(EMPTY_LEGACY);
@@ -273,7 +274,7 @@ function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<Read
 
   return {
     flow, editDraft, weights, updateLegacy, reviewLegacy, saveLegacy, runV2, reload, discard, cancelChange,
-    latestRevision,
+    readId, latestRevision,
     confirmingChange: activeOperation?.kind === "confirm_change",
     savingDraft: activeOperation?.kind === "save_draft",
     foreignDraft, behind, held, usable, busy, policyScope, v1Review, v1Waiting, readAvailable,
@@ -306,10 +307,14 @@ function ScopedMixDrafts({ children, ...props }: ReadProps) {
 /** A receipt can outlive the mix read it arrived with. A preview alone changes nothing. */
 export function useMixReadEvidence() {
   const owner = useContext(MixDraftContext);
+  // Discarding a draft cannot verify a lost save. Keep advice paused for
+  // this Settings read, even when the user discards and switches tabs.
+  const [uncertainRead, setUncertainRead] = useState<string | null>(null);
   if (!owner) return null;
+  if (owner.flow.unconfirmed && uncertainRead !== owner.readId) setUncertainRead(owner.readId);
   return {
     latestRevision: owner.latestRevision,
-    uncertain: owner.held || owner.confirmingChange || owner.savingDraft || !!owner.flow.unconfirmed,
+    uncertain: owner.held || owner.confirmingChange || owner.savingDraft || uncertainRead === owner.readId,
   };
 }
 
