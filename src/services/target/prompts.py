@@ -293,7 +293,7 @@ def _settled_card(row, *, intent_id: str, line: str) -> dict:
 #: id and its Auto-approve flag), and whether the workspace posts through the
 #: API. Every table is bound on the workspace.
 _CARD_FACTS = (
-    "SELECT i.state, i.cancel_requested, i.publish_step, i.media_item_id,"
+    "SELECT i.state, i.cancel_requested, i.publish_step, i.media_item_id, i.entered_state_at,"
     f" {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
     "       m.state AS item_state, m.auto_approve, m.media_kind, w.api_publishing_enabled"
     "  FROM post_intents i"

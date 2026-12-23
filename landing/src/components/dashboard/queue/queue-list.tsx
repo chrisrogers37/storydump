@@ -144,24 +144,25 @@ export function QueueList({
           : await sendQueueAction(workspaceId, intent, action);
 
       const subject = `${intent.file_name} · ${accountLabel(intent)}`;
+      const approving = action === "approve" || (action === "retry" && intent.stopped_by_switch);
       if (action === "resolve_cancel" && intent.stopped_by_switch) {
         setNotice({ intentId: intent.id, subject, ...cancellationNote(result.ok ? result.data : undefined, intent.id) });
         router.refresh();
         return;
       }
       if (!result.ok) {
-        const uncertain = action === "approve" &&
+        const uncertain = approving &&
           (result.status === 0 || result.status === 408 || result.status >= 500);
         setNotice(uncertain
           ? { intentId: intent.id, subject, text: UNCERTAIN_APPROVAL, tone: "alert" }
           : { intentId: intent.id, text: refusalCopy(result.error, action), tone: "alert" });
         // A refusal about the ROW (already moved on, no longer here) means the
         // list is stale; a refusal about the request or the session does not.
-        if (result.status === 409 || result.status === 404) router.refresh();
+        if ((uncertain && action === "retry") || result.status === 409 || result.status === 404) router.refresh();
         return;
       }
 
-      if (action === "approve") {
+      if (approving) {
         setNotice({
           intentId: intent.id,
           subject,

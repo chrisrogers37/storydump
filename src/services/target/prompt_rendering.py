@@ -241,8 +241,11 @@ _LABELS = {
 }
 
 
-def _button(action: str, intent_id: str) -> dict:
-    return {"text": _LABELS[action], "callback_data": _token(action, intent_id)}
+def _button(action: str, intent_id: str, episode: Optional[datetime] = None) -> dict:
+    return {
+        "text": _LABELS[action],
+        "callback_data": _token(action, intent_id, episode=episode),
+    }
 
 
 def card_keyboard(
@@ -254,6 +257,7 @@ def card_keyboard(
     cancelling: bool = False,
     publish_step: Optional[str] = None,
     stopped_by_switch: bool = False,
+    entered_state_at: Optional[datetime] = None,
 ) -> Optional[dict]:
     """The keyboard of an approval card for its story as it is now — the one
     spelling: the sender renders every card's keyboard with it
@@ -280,10 +284,12 @@ def card_keyboard(
     if state == "review_required" and stopped_by_switch:
         # No uncertain publish to confirm. A retry requires an explicit tap
         # after the workspace has turned publishing back on.
-        rows = [[_button("giveup", intent_id)]]
+        if entered_state_at is None:
+            return None
+        rows = [[_button("giveup", intent_id, entered_state_at)]]
         if item_state != "removed":
             if api_publishing_enabled and not cancelling:
-                rows.insert(0, [_button("notposted", intent_id)])
+                rows.insert(0, [_button("notposted", intent_id, entered_state_at)])
             rows.append([_button("cfg", intent_id)])
         return {"inline_keyboard": rows}
     if state == "review_required" and item_state == "removed":
@@ -494,6 +500,7 @@ def keyboard_of(intent_id: str, facts: Mapping) -> Optional[dict]:
         cancelling=bool(facts["cancel_requested"]),
         publish_step=facts["publish_step"],
         stopped_by_switch=bool(facts.get("stopped_by_switch")),
+        entered_state_at=facts.get("entered_state_at"),
     )
 
 

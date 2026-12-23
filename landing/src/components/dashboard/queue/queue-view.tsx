@@ -412,7 +412,7 @@ export function QueueView({
                 </div>
 
                 {actions.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div key={intent.entered_state_at} className="flex flex-wrap items-center gap-2">
                     {pending === intent.id && (
                       <Loader2
                         className="h-4 w-4 animate-spin text-muted-foreground"

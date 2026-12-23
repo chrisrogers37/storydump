@@ -249,15 +249,34 @@ it.each([
     expect(command).toHaveBeenCalledOnce();
   });
 
-it.each(["manual_mode", "not_connected"])("guides a stopped Story after a refused retry (%s)", async (error) => {
+it("closes the old decision dialog if the same Story reaches review again", async () => {
+  const row = { ...pendingStory, state: "review_required", stopped_by_switch: true } as const;
+  await drawQueue([row], false);
+  const cancel = [...host.querySelectorAll("button")].find((button) => button.textContent === "Give up")!;
+  await act(async () => cancel.click());
+  expect(document.querySelector("[role=dialog]")).toBeTruthy();
+  await drawQueue([{ ...row, entered_state_at: "2027-11-07T07:00:00Z", stopped_by_switch: false }], false);
+  expect(document.querySelector("[role=dialog]")).toBeNull();
+});
+
+it.each(["manual_mode", "not_connected", "unreachable"])("guides a stopped Story after a retry error (%s)", async (error) => {
   await drawQueue([{ ...pendingStory, state: "review_required", stopped_by_switch: true }], false);
-  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error }, { status: 409 })));
+  vi.stubGlobal("fetch", vi.fn(async () => {
+    if (error === "unreachable") throw new Error("lost response");
+    return Response.json({ error }, { status: 409 });
+  }));
   const retry = [...host.querySelectorAll("button")].find((button) => button.textContent === "Post again")!;
   await act(async () => retry.click());
   const confirm = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")]
     .find((button) => button.textContent === "Not there — post again")!;
   await act(async () => confirm.click());
   expect(refresh).toHaveBeenCalledOnce();
+  if (error === "unreachable") {
+    await drawQueue([], false);
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("Check the Queue and Instagram before posting yourself");
+    expect(host.textContent).not.toContain("Nothing changed");
+    return;
+  }
   expect(host.querySelector("[role=alert]")?.textContent).toContain("The retry was refused. Check Instagram");
   expect(host.textContent).not.toContain("Posted myself");
 });

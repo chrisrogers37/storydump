@@ -128,7 +128,8 @@ async def _intent_row(session, command: Command) -> dict[str, Any]:
     row = await readers.row(
         session,
         "SELECT i.id, i.workspace_id, i.state, i.media_item_id, i.ig_account_id,"
-        "       i.provider_account_ref, i.cancel_requested, i.published_via,"
+        "       i.provider_account_ref, i.cancel_requested, i.published_via, i.entered_state_at,"
+        f"      {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
         "       i.publish_step, i.ig_container_id, i.attempts_by_step,"
         "       i.origin, i.schedule_slot_at, i.transit_asset_ref, i.repeat_unit,"
         "       i.repeat_days,"
@@ -669,6 +670,17 @@ async def resolve_review(session, command: Command) -> CommandResult:
     settled = await _settle(session, intent, command, expected="review_required")
     if settled is not None:
         return settled
+    # A retry can return this same intent to review with a new, uncertain
+    # receipt. Under the intent lock, accept only the decision the user saw.
+    if "episode" in command.args:
+        try:
+            episode = datetime.fromisoformat(_arg(command, "episode"))
+        except ValueError as exc:
+            raise CommandRefused("invalid_args", "invalid review episode") from exc
+        if episode != intent["entered_state_at"]:
+            raise CommandRefused("illegal_transition", "this review has changed")
+    elif intent.get("stopped_by_switch") and command.channel in ("web", "telegram"):
+        raise CommandRefused("illegal_transition", "refresh this review")
     intent_id = str(intent["id"])
     op = await _latest_publish_op(session, intent_id)
     if resolution == "cancel":

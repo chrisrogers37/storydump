@@ -791,7 +791,7 @@ describe("restore_workspace", () => {
 });
 
 describe("resolve_review — the review card's three resolutions", () => {
-  it("forwards the intent and the resolution, and nothing else", () => {
+  it("forwards the intent, resolution and review episode, dropping unrelated fields", () => {
     const parsed = parseCommand("resolve_review", {
       intent_id: UUID,
       resolution: "posted",
@@ -800,7 +800,7 @@ describe("resolve_review — the review card's three resolutions", () => {
     });
     expect(parsed).toEqual({
       ok: true,
-      body: { intent_id: UUID, resolution: "posted" },
+      body: { intent_id: UUID, resolution: "posted", episode: "2026-09-12T10:00:00+00:00" },
       identity: `${UUID}:posted:2026-09-12T10:00:00+00:00`,
     });
   });

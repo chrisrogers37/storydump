@@ -284,6 +284,8 @@ def _command_for(
     args: dict[str, Any] = {"intent_id": tap.intent_id}
     if tap.action in RESOLUTION_OF:
         args["resolution"] = RESOLUTION_OF[tap.action]
+        if tap.episode is not None:
+            args["episode"] = tap.episode
     if tap.action in VERDICT_OF:
         args["verdict"] = VERDICT_OF[tap.action]
     return Command(
