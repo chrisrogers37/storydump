@@ -389,7 +389,7 @@ NOT_OPERATOR = "not_operator"
 #: tap's own.
 ADMIT_ANSWERS: dict[str, tuple[str, bool]] = {
     "admitted": ("✅ Admitted — the email is queued", False),
-    "admitted_before": ("Already admitted", False),
+    "admitted_before": ("Already admitted. Send again is on the waitlist page.", False),
     "signed_up": ("Already signed up", False),
     "invalid_email": ("This address can't be admitted", True),
     "not_configured": ("Can't admit: WEB_APP_URL isn't set on the API", True),
@@ -409,10 +409,9 @@ ADMIT_ANSWERS: dict[str, tuple[str, bool]] = {
     "tap_failed": ("Something went wrong on our side — try again in a moment", True),
 }
 
-#: The line a settled ping gains under its own text, its button gone.
+#: The line a settled ping gains under its own text, its button gone. One whose
+#: address was admitted or had signed up before gains the tap's answer instead.
 ADMITTED_BY = "✅ Admitted by {}"
-ALREADY_ADMITTED = "Already admitted"
-ALREADY_SIGNED_UP = "Already signed up"
 
 
 async def _admit(conn, from_id, ref: str) -> tuple[str, Optional[str]]:
@@ -460,10 +459,8 @@ async def _admit(conn, from_id, ref: str) -> tuple[str, Optional[str]]:
         # A tapper's name, else the long way, as a card tap's outcome line.
         name = label or await identity.display_name_for(conn, user_id=user_id)
         return outcome, ADMITTED_BY.format(name)
-    if outcome == "admitted_before":
-        return outcome, ALREADY_ADMITTED
-    if outcome == "signed_up":
-        return outcome, ALREADY_SIGNED_UP
+    if outcome in ("admitted_before", "signed_up"):
+        return outcome, ADMIT_ANSWERS[outcome][0]
     return outcome, None
 
 

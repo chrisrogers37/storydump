@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Notice } from "@/components/ui/notice";
-import { WAITLIST_HREF, loginError, signoutNotice } from "./content";
+import { loginError, signoutNotice } from "./content";
 
 /**
  * What a sign-out that did not fully happen (`?signout=`) or a refusal
@@ -18,10 +18,10 @@ export function LoginNotice() {
   const copy = loginError(params.get("error"));
   if (!copy) return null;
   return (
-    <Notice>
+    <Notice className="whitespace-pre-line">
       {copy.lead}
       <Link
-        href={WAITLIST_HREF}
+        href={copy.href}
         className="font-medium underline underline-offset-4 hover:text-foreground"
       >
         {copy.link}
