@@ -6,7 +6,7 @@ import { useState, type ReactElement } from "react";
 import { Loader2 } from "lucide-react";
 
 import { callBff, postJson } from "@/lib/bff";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { SignOutButton } from "@/components/auth/sign-out-button";
 
 /**
@@ -42,7 +42,7 @@ export function AcceptInvitation({ token }: { token: string }) {
     <div className="space-y-3">
       <Button
         type="button"
-        size="lg"
+        size="xl"
         className="w-full"
         onClick={accept}
         disabled={pending}
@@ -77,19 +77,21 @@ export function AcceptRefusal({
 }): ReactElement {
   if (reason === "identity_mismatch") {
     return (
-      <div className="space-y-1">
+      <div className="space-y-3">
         <p role="alert" className="text-sm text-destructive">
           {ACCEPT_REFUSAL_COPY.identity_mismatch}
         </p>
-        <a className="block text-sm underline underline-offset-2" href={`/join/${encodeURIComponent(token)}/start`}>
-          Verify your email
-        </a>
-        <SignOutButton
-          className="text-sm underline underline-offset-2"
-          redirectTo={`/join/${encodeURIComponent(token)}`}
-        >
-          Use a different account
-        </SignOutButton>
+        <div className="grid gap-2">
+          <Button asChild variant="outline" size="xl">
+            <a href={`/join/${encodeURIComponent(token)}/start`}>Verify your email</a>
+          </Button>
+          <SignOutButton
+            className={buttonVariants({ variant: "ghost", size: "xl" })}
+            redirectTo={`/join/${encodeURIComponent(token)}`}
+          >
+            Use a different account
+          </SignOutButton>
+        </div>
       </div>
     );
   }
@@ -98,15 +100,15 @@ export function AcceptRefusal({
     // A newer link may have replaced this one, and the person's waiting
     // invitations, with "Email me the link again", are one page away (invitee invitation functions).
     return (
-      <div className="space-y-1">
+      <div className="space-y-2">
         <p role="alert" className="text-sm text-destructive">
           {ACCEPT_REFUSAL_COPY.not_acceptable}
         </p>
         <p className="text-sm">
           Already joined?{" "}
-          <Link href="/workspaces" className="underline underline-offset-2">Open your workspaces</Link>.
+          <Link href="/workspaces" className="inline-flex min-h-11 items-center underline underline-offset-2">Open your workspaces</Link>.
         </p>
-        <Link href="/welcome" className="text-sm underline underline-offset-2">
+        <Link href="/welcome" className="inline-flex min-h-11 items-center text-sm underline underline-offset-2">
           See the invitations waiting for you
         </Link>
       </div>

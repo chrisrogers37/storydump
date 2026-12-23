@@ -76,6 +76,14 @@ it.each([
   expect(assign).toHaveBeenCalledExactlyOnceWith(destination);
 });
 
+it("leads with Connect Instagram, with the way to put it off after it", async () => {
+  await create();
+  expect(Array.from(host.querySelectorAll("button"), (b) => [b.textContent, b.dataset.variant])).toEqual([
+    ["Connect Instagram", "default"],
+    ["Do this later", "ghost"],
+  ]);
+});
+
 it("moves focus to the new workspace's name when the form goes", async () => {
   await create();
   expect(document.activeElement?.textContent).toBe("Example studio is ready.");

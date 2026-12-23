@@ -69,7 +69,7 @@ export default async function JoinPage({
           // prefetch would run on every view of this page.
           <a
             href={`/join/${encodeURIComponent(token)}/start`}
-            className={buttonVariants({ size: "lg", className: "w-full" })}
+            className={buttonVariants({ size: "xl", className: "w-full" })}
           >
             Sign in to continue
           </a>
@@ -77,15 +77,15 @@ export default async function JoinPage({
       </Card>
 
       {session && (
-        <p className="wrap-anywhere text-center text-xs text-muted-foreground">
-          {signedInAs(session)}{" "}
+        <div className="text-center">
+          <p className="wrap-anywhere text-xs text-muted-foreground">{signedInAs(session)}</p>
           <SignOutButton
-            className="underline underline-offset-2"
+            className={buttonVariants({ variant: "ghost", size: "xl" })}
             redirectTo={`/join/${encodeURIComponent(token)}`}
           >
             Use a different account
           </SignOutButton>
-        </p>
+        </div>
       )}
     </Screen>
   );

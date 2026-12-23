@@ -60,7 +60,7 @@ export default async function AuthErrorPage({
       <Link
         href={content.href}
         prefetch={false}
-        className={buttonVariants({ size: "lg" })}
+        className={buttonVariants({ size: "xl" })}
       >
         {content.primary}
       </Link>
