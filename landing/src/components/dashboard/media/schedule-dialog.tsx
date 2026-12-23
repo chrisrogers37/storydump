@@ -199,7 +199,7 @@ export function scheduleStep(result: ScheduleResult, from: ScheduleFrom, maybePl
   }
   const copy = scheduleRefusalCopy(result.error, result.status, result.facts, maybePlanned);
   if (unanswered(result.status)) return { kind: "unanswered", copy };
-  if (from === "shortlist" && (result.error === "locked" || result.error === "media_unsuitable")) {
+  if (from === "shortlist" && ["locked", "media_unsuitable", "not_found"].includes(result.error)) {
     return { kind: "withdrawn", copy };
   }
   const existing = result.facts?.existing;
