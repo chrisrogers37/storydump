@@ -550,7 +550,7 @@ function mountSettings(
       <ConnectionFixture>
         <SettingsTabSelection initialTab="general">
           {receipt && (
-            <ConnectionResultBanner workspaceId={WS} result={{
+            <ConnectionResultBanner workspaceId={WS} sourceMixRevision={settingsMix.revision} result={{
               outcome: "connected_history_on", accountId: null, historyEnabled: true, mixRevision: 8, currentMixRevision: 8,
             }} />
           )}

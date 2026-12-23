@@ -80,6 +80,7 @@ function* walk(node: ReactNode): Generator<ReactElement> {
 
 const ok = (data: unknown) => ({ ok: true, data });
 let resultRead: unknown = ok(applied());
+let mixRead: unknown;
 let missingStats = false;
 let matchingAccount = true;
 
@@ -100,7 +101,7 @@ function answer(path: string) {
     case "drive":
       return ok({ drive: { status: "active", connected_at: null } });
     case "category-mix":
-      return ok({ rows: [] });
+      return mixRead;
   }
   return ok({});
 }
@@ -121,7 +122,7 @@ async function page(params: SettingsSearch) {
 }
 
 function bannerText(result: ConnectionResult): string {
-  return renderToStaticMarkup(createElement(ConnectionResultBanner, { workspaceId: "ws-1", result }))
+  return renderToStaticMarkup(createElement(ConnectionResultBanner, { workspaceId: "ws-1", result, sourceMixRevision: 10 }))
     .replace(/<[^>]+>/g, " ")
     .replace(/&#x27;/g, "'")
     .replace(/\s+/g, " ")
@@ -136,6 +137,7 @@ function parsed(over: Record<string, unknown> = {}): ConnectionResult {
 
 beforeEach(() => {
   resultRead = ok(applied());
+  mixRead = ok({ protocol_version: 2, revision: 10, mode: "equal", rows: [] });
   viewer.role = "admin";
   viewer.hasMembership = true;
   viewer.workspaceId = "ws-1";
@@ -161,6 +163,49 @@ describe("the final Settings result", () => {
       currentMixRevision: 10,
     }});
     expect(markup()).toContain('id="instagram-connection-result" tabindex="-1"');
+  });
+
+  it("keeps an Off receipt historical when the later mix read shows past posts enabled", async () => {
+    viewer.role = "owner";
+    resultRead = ok(applied({ outcome: "reconnected_preserved", history_enabled: false }));
+    mixRead = ok({
+      protocol_version: 2, revision: 11, mode: "equal",
+      rows: [{ source_id: applied().source_id, provider: "instagram_past_posts", enabled: true, ratio: "1", target_share: "1" }],
+    });
+    const { banners } = await page(params);
+    expect(workspaceFetch.mock.calls[0]).toEqual([`connection-results/${RESULT_ID}`, "ws-1"]);
+    expect(workspaceFetch).toHaveBeenCalledWith("category-mix", "ws-1");
+    const banner = renderToStaticMarkup(banners[0]);
+    expect(banner).toContain("was kept: Off.");
+    expect(banner).toContain(SUPERSEDED_COPY);
+    expect(banner).not.toMatch(/Google Drive|turn past posts on|Check sources on Overview/i);
+  });
+
+  it.each([
+    ["missing mix", 10, { ok: false, status: 503 }],
+    ["unreadable mix", 10, ok({ protocol_version: 2, revision: 11, rows: [] })],
+    ["older mix", 10, ok({ protocol_version: 2, revision: 9, mode: "equal", rows: [] })],
+    ["missing receipt revision", null, ok({ protocol_version: 2, revision: 10, mode: "equal", rows: [] })],
+    ["older receipt revision", 9, ok({ protocol_version: 2, revision: 10, mode: "equal", rows: [] })],
+  ] as const)("does not infer current or superseded status from incomplete reads (%s)", async (_, revision, read) => {
+    resultRead = ok(applied({ outcome: "connected_history_off", history_enabled: false, current_mix_revision: revision }));
+    mixRead = read;
+    const { banners } = await page(params);
+    const banner = renderToStaticMarkup(banners[0]);
+    expect(banner).toContain("Past posts were left Off.");
+    expect(banner).not.toContain(SUPERSEDED_COPY);
+    expect(banner).not.toMatch(/Google Drive|turn them on|Check sources on Overview/i);
+  });
+
+  it.each(["admin", "owner", "member"])("points the %s to Overview for sources and Queue for the next check", async (role) => {
+    viewer.role = role;
+    resultRead = ok(applied({ outcome: "reconnected_preserved", history_enabled: false }));
+    const { banners } = await page(params);
+    const banner = renderToStaticMarkup(banners[0]);
+    expect(banner).toContain("Google Drive folder");
+    expect(banner).toContain("Check sources on Overview");
+    expect(banner).toContain("An empty Queue shows the next scheduled check when available.");
+    expect(banner).not.toMatch(/Overview[^.]*next scheduled check/);
   });
 
   it.each([404, 503])("keeps a neutral named view when the result read fails with %s", async (status) => {
@@ -327,6 +372,7 @@ describe("the banner says the outcome", () => {
     const conflict = renderToStaticMarkup(
       createElement(ConnectionResultBanner, {
         workspaceId: "ws-1",
+        sourceMixRevision: 10,
         result: parsed({ outcome: "connected_history_off_mix_conflict", history_enabled: false }),
       }),
     );
@@ -347,7 +393,7 @@ describe("the banner says the outcome", () => {
   });
 
   it("is a polite status", () => {
-    const html = renderToStaticMarkup(createElement(ConnectionResultBanner, { workspaceId: "ws-1", result: parsed() }));
+    const html = renderToStaticMarkup(createElement(ConnectionResultBanner, { workspaceId: "ws-1", result: parsed(), sourceMixRevision: 10 }));
     expect(html).toMatch(/^<div role="status"/);
   });
 });

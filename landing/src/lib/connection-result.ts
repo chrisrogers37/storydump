@@ -82,6 +82,8 @@ export function connectionOutcomeCopy(result: ConnectionResult, offerMix = true)
 export const SUPERSEDED_COPY =
   "The posting mix has changed since; its current status is shown in Posting mix.";
 
-export function isSuperseded(result: ConnectionResult): boolean {
-  return result.currentMixRevision !== null && result.currentMixRevision !== result.mixRevision;
+/** Either read can prove a later save. An older or missing read cannot. */
+export function isSuperseded(result: ConnectionResult, sourceMixRevision: number | null = null): boolean {
+  return (result.currentMixRevision !== null && result.currentMixRevision > result.mixRevision) ||
+    (sourceMixRevision !== null && sourceMixRevision > result.mixRevision);
 }

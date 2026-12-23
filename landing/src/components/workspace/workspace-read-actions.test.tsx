@@ -48,21 +48,23 @@ it("navigates to the live status and mix destinations after connection", () => {
   act(() => root.render(
     <ConnectionResultBanner
       workspaceId="ws-1"
+      sourceMixRevision={3}
       result={{ outcome: "connected_history_on", accountId: null, historyEnabled: true, mixRevision: 3, currentMixRevision: 3 }}
     />,
   ));
   press("See current status");
-  expect(host.textContent).toMatch(/Overview.+next scheduled check.+Queue/);
+  expect(host.textContent).toMatch(/Overview.+Queue.+next scheduled check/);
   expect(host.textContent).not.toContain("Google Drive");
+  press("Open Queue");
   press("Open Posting mix");
-  expect(assign.mock.calls).toEqual([["/dashboard"], ["/dashboard/settings?tab=general#posting-mix"]]);
+  expect(assign.mock.calls).toEqual([["/dashboard"], ["/dashboard/queue"], ["/dashboard/settings?tab=general#posting-mix"]]);
 });
 
 it.each(["connected_history_off", "reconnected_preserved", "connected_history_off_mix_conflict"] as const)(
   "offers a workspace-checked way to see sources after %s without changing the mix",
   (outcome) => {
     act(() => root.render(
-      <ConnectionResultBanner workspaceId="ws-1"
+      <ConnectionResultBanner workspaceId="ws-1" sourceMixRevision={3}
         result={{ outcome, accountId: "account", historyEnabled: false, mixRevision: 3, currentMixRevision: 3 }} />,
     ));
     expect(host.textContent).toMatch(/Off.+Google Drive folder/);
@@ -80,7 +82,7 @@ it.each(["connected_history_off", "reconnected_preserved", "connected_history_of
 
 it.each([null, 4])("keeps an old Off result historical on reload with revision %s", (currentMixRevision) => {
   act(() => root.render(
-    <ConnectionResultBanner workspaceId="ws-1"
+    <ConnectionResultBanner workspaceId="ws-1" sourceMixRevision={3}
       result={{ outcome: "reconnected_preserved", accountId: "account", historyEnabled: false, mixRevision: 3, currentMixRevision }} />,
   ));
   expect(host.textContent).toContain("was kept: Off.");
