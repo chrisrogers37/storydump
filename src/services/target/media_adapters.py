@@ -37,6 +37,10 @@ class MediaSourceGone(StorydumpError):
 class MediaCredentialDead(StorydumpError):
     """The provider definitively rejected the source's credential."""
 
+    #: Set only by the past-posts read, when Instagram answered 190 or 102, not
+    #: marked temporary: the one answer on which a scan ends the access.
+    token_refused = False
+
 
 class ProviderNotWired(MediaRetryableError):
     """A deployment lacks this source's adapter; the source itself is valid."""

@@ -1071,6 +1071,12 @@ FAILURE_NOTICES: dict[str, str] = {
     ),
 }
 
+#: A scan of past posts is a sync job too: its payload carries the capture it
+#: reads under, which a Drive folder's never does.
+PAST_POSTS_NOTICE = (
+    "Reading your past Instagram posts failed and will try again tomorrow."
+)
+
 #: Kinds whose exhausted job leaves a Drive source with `next_sync_at` NULL
 #: (leg 4 nulls it at mint; only a completed sync re-arms it). Without the
 #: re-arm below the source would never be selected again — "will try again
@@ -1183,12 +1189,15 @@ async def _notify_exhausted(session, job, parked: Optional[dict]) -> None:
         if parked:
             await publish_pipeline.tell_review(session, **parked)
         return
+    past_posts = "source_read_capture" in (job.get("payload") or {})
     bindings = await prompts.push_bindings(session, str(workspace_id))
     await outbox.fanout_notification(
         session,
         workspace_id=str(workspace_id),
         bindings=bindings,
-        text=FAILURE_NOTICES.get(kind, _DEFAULT_NOTICE),
+        text=PAST_POSTS_NOTICE
+        if past_posts
+        else FAILURE_NOTICES.get(kind, _DEFAULT_NOTICE),
     )
 
 

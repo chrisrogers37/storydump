@@ -20,6 +20,7 @@ from typing import Awaitable, Callable, Any
 from sqlalchemy import text
 
 from src.services.target import instagram_catalog, jobs, readers, source_policy
+from src.services.target import past_posts_lifecycle
 from src.services.target import source_read_admission as admission
 from src.services.target.instagram_sources import PastPostsCapability, is_activated
 from src.services.target.media_sync import BASELINE_SECONDS
@@ -35,7 +36,6 @@ from src.services.target.media_adapters import (
     MediaSourceFenceDrop,
     MediaTerminalError,
     MediaCredentialDead,
-    MediaSourceGone,
     redacted_error,
     MEDIA_FAILURES,
 )
@@ -107,6 +107,8 @@ class PastPostsCheckpointRefused(MediaTerminalError):
 @dataclass(frozen=True)
 class _Start:
     capture: admission.SourceReadCapture
+    #: The stored token's, read before Instagram is asked anything.
+    credential: past_posts_lifecycle.CredentialCapture | None
     stored: dict | None
     envelope: dict
     config: dict
@@ -243,6 +245,11 @@ async def _start(engine, job, ports):
         engine, capture.workspace_id, actor_kind="worker"
     ).begin() as conn:
         await admission.check_source_read(conn, capture, capability=ports.capability)
+        credential = await past_posts_lifecycle.capture_credential(
+            conn,
+            workspace_id=capture.workspace_id,
+            credential_id=capture.credential_id,
+        )
         row = await readers.row(
             conn,
             "SELECT config,sync_checkpoint,origin_ig_account_id,clock_timestamp() AS db_now FROM media_sources WHERE workspace_id=:ws AND id=:sid",
@@ -329,6 +336,7 @@ async def _start(engine, job, ports):
         envelope[lane]["checkpoint"] = adapter.normalize_checkpoint(checkpoint)
     return _Start(
         capture,
+        credential,
         row["sync_checkpoint"],
         envelope,
         row["config"],
@@ -892,11 +900,15 @@ async def _land(engine, job, start, ports, *, page, failed=(), fault=None):
 
 
 async def _persistent_error(engine, job, start, ports, exc):
-    from src.services.target import prompts, outbox
-
+    """Instagram said that the token this turn began with is dead: end that
+    access, as the weekly renewal does. After a reconnect the turn is dropped.
+    If a renewal has swapped the token since, nothing is marked and the job is
+    tried again. The account's own prompt tells the chat, never this turn."""
     capture = start.capture
+    # `system`, as the renewal: ending an access is audited, and `worker` is no
+    # actor of the audit (`vocabulary.AUDIT_ACTOR_KINDS`).
     async with unit_of_work(
-        engine, capture.workspace_id, actor_kind="worker"
+        engine, capture.workspace_id, actor_kind="system"
     ).begin() as conn:
         await admission.check_source_read(conn, capture, capability=ports.capability)
         if await _stored_checkpoint(conn, capture) != start.stored:
@@ -908,23 +920,22 @@ async def _persistent_error(engine, job, start, ports, exc):
                 drop_reason="checkpoint_changed",
             )
         await jobs.assert_lease(conn, job["id"], job["lease_token"])
-        changed = await conn.execute(
-            text(
-                "UPDATE media_sources SET state='error',alerted_at=clock_timestamp() WHERE workspace_id=:ws AND id=:sid AND alerted_at IS NULL RETURNING id"
-            ),
-            dict(ws=capture.workspace_id, sid=capture.source_id),
+        outcome = await past_posts_lifecycle.credential_rejected(
+            conn,
+            workspace_id=capture.workspace_id,
+            credential_id=capture.credential_id,
+            captured=start.credential,
         )
-        if changed.first() is not None:
-            await outbox.fanout_notification(
-                conn,
-                workspace_id=capture.workspace_id,
-                bindings=await prompts.push_bindings(conn, capture.workspace_id),
-                text="⚠️ This workspace's media connection needs to be renewed. Reconnect the source to resume syncing."
-                if isinstance(exc, MediaCredentialDead)
-                else "⚠️ This workspace's media source is unavailable. Restore access or reconnect the source to resume syncing.",
-            )
+    if outcome == "stale":
+        raise redacted_error(exc) from None
+    logger.warning(
+        "instagram sync %s: Instagram refused the token of credential %s:"
+        " marked dead, account flipped to reauth_required",
+        job["id"],
+        capture.credential_id,
+    )
     return _attempt_result(
-        "source-error",
+        outcome,
         start.envelope["next_lane"],
         job=job,
         error=exc,
@@ -959,11 +970,12 @@ async def run_sync(
                     source_id=start.capture.source_id,
                     workspace_id=start.capture.workspace_id,
                 )
-        except (MediaCredentialDead, MediaSourceGone) as exc:
+        except MEDIA_FAILURES as exc:
+            # Only Instagram's own word on the token ends the access.
+            if not (isinstance(exc, MediaCredentialDead) and exc.token_refused):
+                raise redacted_error(exc) from None
             failure = exc
             return await _persistent_error(engine, job, start, ports, exc)
-        except MEDIA_FAILURES as exc:
-            raise redacted_error(exc) from None
         if not isinstance(page, MediaPage):
             raise MediaTerminalError("past-posts observation page required")
         return await _land(

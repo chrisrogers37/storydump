@@ -38,7 +38,7 @@ function account(over: Partial<AccountInput> = {}): AccountInput {
 }
 
 function source(over: Partial<SourceInput> = {}): SourceInput {
-  return { id: "src-1", state: "active", folder_name: "Summer", ...over };
+  return { id: "src-1", provider: "gdrive", state: "active", folder_name: "Summer", ...over };
 }
 
 const NOTHING: ConditionInputs = { accounts: [], sources: [], intentsByState: {} };
@@ -140,6 +140,11 @@ describe("deriveConditions — folders (Integrations)", () => {
 
   it("a paused folder — removed, or its grant disconnected — is a decision, not a condition", () => {
     expect(deriveConditions({ ...NOTHING, sources: [source({ state: "paused" })] })).toEqual([]);
+  });
+
+  it("past posts are not a folder: only Drive is named here", () => {
+    const pastPosts = source({ provider: "instagram_past_posts", state: "error" });
+    expect(deriveConditions({ ...NOTHING, sources: [pastPosts] })).toEqual([]);
   });
 });
 

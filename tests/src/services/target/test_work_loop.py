@@ -2123,6 +2123,25 @@ class TestTheBudgetCeiling:
             ("ws-1", (), work_loop.FAILURE_NOTICES["sync_media_source"])
         ]
 
+    @pytest.mark.parametrize("kind", ["sync_media_source", "first_ingest_chunk"])
+    async def test_a_past_posts_scan_never_speaks_of_the_drive_folder(
+        self, monkeypatch, kind
+    ):
+        async def executor(session, job):
+            raise RuntimeError("boom")
+
+        loop, calls = self._loop(monkeypatch, executor=executor)
+        loop._registry[kind] = executor
+        scan = {
+            "v": 1,
+            "source_id": self.SRC,
+            "source_read_capture": {"provider": "instagram_past_posts"},
+        }
+        await loop._run_job(self._job(kind=kind, attempts=5, payload=scan))
+        assert calls["notices"][0][2] == (
+            "Reading your past Instagram posts failed and will try again tomorrow."
+        )
+
     async def test_a_kind_without_its_own_sentence_gets_the_default(self, monkeypatch):
         async def executor(session, job):
             raise RuntimeError("boom")

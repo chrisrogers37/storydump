@@ -1231,12 +1231,17 @@ class TestRemovingADestination:
         )
         assert consumed == (True,)
 
+    @pytest.mark.parametrize("parked", ["disabled", "reauth_required"])
     def test_a_revived_destination_gets_a_fresh_cursor_not_a_catch_up_burst(
-        self, world
+        self, world, parked
     ):
-        typed, _ = destination(world, ref=None, handle="@Dormant")
-        _force_state(world, "ig_accounts", typed, "disabled")
-        # Removed a while ago: the cursor points a month back.
+        ref, handle = _ref("revive-cursor"), f"dormant_{parked}"
+        # A removed row may still be a typed handle; an expired one was connected.
+        dormant, _ = destination(
+            world, ref=None if parked == "disabled" else ref, handle=handle
+        )
+        _force_state(world, "ig_accounts", dormant, parked)
+        # Parked a while ago: the cursor points a month back.
         conn = psycopg2.connect(world["stream"])
         try:
             with conn.cursor() as cur:
@@ -1244,19 +1249,16 @@ class TestRemovingADestination:
                 cur.execute(
                     "UPDATE ig_accounts SET next_slot_at = now() - interval '30 days'"
                     " WHERE id = %s",
-                    (typed,),
+                    (dormant,),
                 )
             conn.commit()
         finally:
             conn.close()
-        account_id, created = connect(
-            world, ref=_ref("revive-cursor"), handle="dormant"
-        )
-        assert (account_id, created) == (typed, False)
+        assert connect(world, ref=ref, handle=handle) == (dormant, False)
         row = _owner(
             world,
             "SELECT state, next_slot_at > now() FROM ig_accounts WHERE id = %s",
-            (typed,),
+            (dormant,),
         )
         assert row == ("active", True)
 
