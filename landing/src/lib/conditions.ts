@@ -1,4 +1,4 @@
-import { REVIEW_REQUIRED_STATE, type SourceRow } from "./dashboard-payloads";
+import { REVIEW_REQUIRED_STATE, type SourceRow, type WorkspaceConfig } from "./dashboard-payloads";
 import {
   connectControlFor,
   destinationConnectionCaption,
@@ -7,19 +7,23 @@ import {
   destinationStateBadge,
 } from "./destination";
 import { listedDriveSources, sourceFolderName, sourceStateLabel } from "./drive";
-import { POSTING_MIX_HREF } from "./fragment-scroll";
-import type { Destination } from "./types";
+import { POSTING_MIX_HREF, TELEGRAM_ID } from "./fragment-scroll";
+import type { Intent } from "./intents";
+import type { RunwayAccount } from "./runway";
+import type { ChannelBinding, Destination } from "./types";
+import { CHECK_DATE_OPTIONS, formatInZone, scheduleInstant } from "./zoned-dates";
 
 /**
  * What needs the workspace's attention — the overview's condition surface.
  *
  * DERIVED, NEVER AN INBOX. Every line is a fact the database already holds (a
  * destination's state or Instagram access, a folder's sync state, a post
- * parked for review), read through the payloads the tabs render and in
- * the tabs' own words. Nothing writes a notification, so nothing here can be
- * stale, unread, or disagree with the row it describes: a condition clears
- * when its row does. An inbox would need a writer, a read state and a dedup
- * policy, and could drift from the thing it reports.
+ * parked for review, the days since one went out), read through the payloads
+ * the tabs render, in the tabs' own words where they have them. Nothing writes
+ * a notification, so nothing here can be stale, unread, or disagree with the
+ * row it describes: a condition clears when its row does. An inbox would need a
+ * writer, a read state and a dedup policy, and could drift from the thing it
+ * reports.
  *
  * This is the pull half of the rule every producer follows — a condition is
  * never gated on a channel. Whatever was or was not pushed, it renders here.
@@ -31,13 +35,17 @@ export const RESOLVED_IN = {
   schedule: { href: "/dashboard/settings?tab=general", action: "Check schedule" },
   integrations: { href: "/dashboard/settings?tab=integrations", action: "Open Connections" },
   queue: { href: "/dashboard/queue", action: "Open Queue" },
+  /** The Telegram card, on Connections: the groups Stories are sent to. */
+  telegram: { href: `/dashboard/settings?tab=connections#${TELEGRAM_ID}`, action: "Open Telegram settings" },
   /** The Posting mix card, on General: sources, their On/Off and past-posts settings. */
   mix: { href: POSTING_MIX_HREF, action: "Open Posting mix" },
 } as const;
 
 /**
  * The all-clear, naming every kind of condition `deriveConditions` checks, so
- * it claims no more than was looked at. A new kind is a new clause here.
+ * it claims no more than was looked at. A new kind is a new clause here. The
+ * lines of `stoppedConditions` have none: they are looked for only while the
+ * schedule posts, and the all-clear stands in a paused workspace too.
  *
  * A post parked for review "needs attention", the Queue's own badge for it. A
  * post waiting for a tap is the Queue's ordinary work, not a condition, so the
@@ -121,6 +129,85 @@ export function deriveConditions({
       key: REVIEW_REQUIRED_STATE,
       text: review === 1 ? "1 post needs attention" : `${review} posts need attention`,
       ...RESOLVED_IN.queue,
+    });
+  }
+
+  return conditions;
+}
+
+/** When the newest of these Stories reached the state it is in, or 0 for none. */
+function newestEnd(stories: Pick<Intent, "entered_state_at">[]): number {
+  return Math.max(0, ...stories.map((story) => scheduleInstant(story.entered_state_at)?.getTime() ?? 0));
+}
+
+/**
+ * What shows that Stories no longer go out where nothing the workspace holds is
+ * broken. Looked for only while they should: the clock posts for an account
+ * (never in a paused workspace), approvals don't simulate, and one of the
+ * outcomes in `history` is a real post.
+ *
+ * STOPPED is three days without a post, a skip or a rejection. A Story comes up
+ * every day and by default waits a day for its answer, so by then two in a row
+ * have expired, and a weekend is shorter. The last one must have expired within
+ * two days: an older one is from before a pause or a reconnect, and the Stories
+ * since have not had their day.
+ *
+ * NO GROUP is said only beside that. `revoked` is a group the bot was thrown
+ * out of and one an admin removed alike, and a workspace that answers in the
+ * Queue needs none.
+ *
+ * LATE is a folder without a sync for two days: it syncs every six hours, and a
+ * day after a sync whose retries all failed. Until then, and right after a
+ * reconnect, `next_sync_at` is past or empty and the folder is not late yet.
+ */
+export function stoppedConditions({ runway, config, history, expired, bindings, sources, isAdmin, now }: {
+  runway: Pick<RunwayAccount, "posting">[];
+  config: Pick<WorkspaceConfig, "dry_run_mode" | "api_publishing_enabled" | "tz">;
+  /** The newest outcomes: posted, skipped, rejected. */
+  history: Pick<Intent, "state" | "published_via" | "entered_state_at">[];
+  /** The newest Story that expired. */
+  expired: Pick<Intent, "entered_state_at">[];
+  bindings: Pick<ChannelBinding, "channel" | "state">[];
+  sources: Pick<
+    SourceRow, "id" | "provider" | "state" | "folder_name" | "removed" | "last_sync_success_at" | "next_sync_at"
+  >[];
+  /** Whether this person may add a Telegram group. */
+  isAdmin: boolean;
+  now: Date;
+}): Condition[] {
+  const posted = newestEnd(history.filter((story) => story.state === "posted" && story.published_via !== "dry_run"));
+  if (!posted || config.dry_run_mode !== false || !runway.some((account) => account.posting)) return [];
+
+  const conditions: Condition[] = [];
+  const daysSince = (at: number) => (now.getTime() - at) / (24 * 60 * 60 * 1000);
+  const date = (at: number) => formatInZone(new Date(at), config.tz ?? "UTC", CHECK_DATE_OPTIONS);
+
+  if (daysSince(newestEnd(history)) >= 3 && daysSince(newestEnd(expired)) < 2) {
+    conditions.push({
+      key: "posting_stopped",
+      // Where people post by hand, all that is known is what they marked.
+      text: `Nothing has ${config.api_publishing_enabled ? "" : "been marked as "}posted since ${date(posted)}. Stories wait in the Queue for an answer, then expire.`,
+      ...RESOLVED_IN.queue,
+    });
+    const groupIsGone = bindings.some((chat) => chat.channel === "telegram_group") &&
+      !bindings.some((chat) => chat.state === "active");
+    if (isAdmin && groupIsGone) {
+      conditions.push({
+        key: "telegram_group",
+        text: "No Telegram group any more. Nobody is told when a Story waits.",
+        ...RESOLVED_IN.telegram,
+      });
+    }
+  }
+
+  for (const source of listedDriveSources(sources)) {
+    const synced = scheduleInstant(source.last_sync_success_at)?.getTime();
+    const nextTry = scheduleInstant(source.next_sync_at);
+    if (source.state !== "active" || !synced || daysSince(synced) < 2 || !nextTry || nextTry <= now) continue;
+    conditions.push({
+      key: `source:${source.id}`,
+      text: `${sourceFolderName(source)} hasn't synced since ${date(synced)}.`,
+      ...RESOLVED_IN.integrations,
     });
   }
 
