@@ -8,7 +8,7 @@ export const workspaceRoleLabels: Record<Workspace["role"], string> = {
 
 export const workspaceStateLabels: Record<Workspace["state"], string> = {
   active: "Active",
-  offboarding: "Offboarding",
+  offboarding: "Being deleted",
   suspended: "Suspended",
 };
 

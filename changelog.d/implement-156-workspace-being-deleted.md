@@ -1,0 +1,3 @@
+### Fixed
+
+- **A workspace that is being deleted says so (#156).** During the 30 days in which its owner can still restore it, every page of the workspace says that it is being deleted, what still goes out, and until which day and hour it can be restored, in the workspace's time zone. The owner gets a button to the page with Restore. Overview and Queue no longer ask anyone to connect, reconnect or plan something there, Connections no longer offers to connect Instagram or Google Drive, and the list of workspaces says "Being deleted". Someone whose last workspace is gone finds the form for a new one open, and while Storydump restarts, a page says that it can't be opened right now.

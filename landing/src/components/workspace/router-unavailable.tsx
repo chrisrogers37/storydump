@@ -39,7 +39,7 @@ export function RouterUnavailable({
           <CloudOff className="h-6 w-6 text-muted-foreground" aria-hidden />
         </div>
         <div className="space-y-1.5">
-          <h2 className="font-medium">{what} is not available yet.</h2>
+          <h2 className="font-medium">{what} can’t be opened right now.</h2>
           <p className="text-sm text-muted-foreground">{detail}</p>
         </div>
         {retryHref && (

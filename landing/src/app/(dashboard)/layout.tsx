@@ -1,5 +1,8 @@
 import { requireWorkspacePage } from "@/lib/page-guards";
+import type { WorkspaceConfig } from "@/lib/dashboard-payloads";
 import { workspaceEditorKey } from "@/lib/workspace-context";
+import { restoreDeadline } from "@/lib/workspace-deletion";
+import { workspaceFetch } from "@/lib/workspaces";
 import { LibraryHistory } from "@/components/dashboard/media/library-history";
 import { MobileNavigation, Sidebar } from "@/components/dashboard/sidebar";
 import { ScopedDashboardHeader, WorkspaceContextBoundary } from "@/components/dashboard/workspace-context-boundary";
@@ -15,10 +18,14 @@ export default async function DashboardLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const { session, context } = await requireWorkspacePage();
+  const { session, workspaceId, context } = await requireWorkspacePage();
 
   // Layout and page segments can render in parallel. Scoped pages repeat
   // this request-cached check and report their own scope to the shell.
+
+  // Only a workspace being deleted has a deadline. Its notice stands without one too.
+  const config = context.state === "offboarding"
+    ? await workspaceFetch<WorkspaceConfig>("", workspaceId) : null;
 
   // `relative` is load-bearing: without it, an absolutely positioned
   // descendant (the native <select> Radix renders for a Select in a <form>,
@@ -27,7 +34,11 @@ export default async function DashboardLayout({
   // (main-containing-block-contract.test.ts).
 
   return (
-    <WorkspaceContextBoundary key={workspaceEditorKey(context)} scope={context}>
+    <WorkspaceContextBoundary
+      key={workspaceEditorKey(context)}
+      scope={context}
+      restoreDeadline={config?.ok ? restoreDeadline(config.data) : null}
+    >
       <div className="surface-app flex h-dvh">
         <LibraryHistory />
         <Sidebar />
