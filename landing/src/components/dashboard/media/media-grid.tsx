@@ -7,7 +7,7 @@ import { LibrarySelection } from "./library-selection";
 import { readScheduleTargets, type ScheduleTargets } from "@/lib/library-schedule";
 import { ScheduleDialog } from "@/components/dashboard/media/schedule-dialog";
 import { Button } from "@/components/ui/button";
-import { pickDetail, shortlist, slideGroup, type Shortlist } from "@/lib/library-shortlist";
+import { pickDetail, shortlist, shortlistGroup, slideGroup, type Shortlist } from "@/lib/library-shortlist";
 import { pastPostsProvenance, withPastPostsName } from "@/lib/past-posts-media";
 import type { LibraryItem } from "@/lib/dashboard-payloads";
 import { itemCheckCopy, type AccountCheck } from "@/lib/library-eligibility";
@@ -97,13 +97,13 @@ export function MediaGrid({ items, workspaceId, tz, accountId, answers, shortlis
   const current = waiting ? null : answered;
   const { picks, spare } = shortlist(items, current, edits);
   const showing = !!shortlistAccount && expanded;
-  const canReset = !!edits && (edits.passed.length > 0 || picks.length < edits.picks.length);
+  const canReset = !!edits && (edits.passedGroups.length > 0 || picks.length < edits.picks.length);
   const toggle = useRef<HTMLButtonElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const focusIndex = useRef<number | null>(null);
 
   function startOver() {
-    setEdits({ picks: shortlist(items, current).picks, passed: [] });
+    setEdits({ picks: shortlist(items, current).picks, passedGroups: [] });
     setExpanded(true);
     toggle.current?.focus();
   }
@@ -115,26 +115,26 @@ export function MediaGrid({ items, workspaceId, tz, accountId, answers, shortlis
     focusIndex.current = null;
   }, [edits]);
 
-  function changePick(id: string, action: "swap" | "dismiss") {
-    const index = picks.indexOf(id);
-    const next = picks.filter((pick) => pick !== id);
-    const passed = [...(edits?.passed ?? []), id];
+  function changePick(row: LibraryItem, action: "swap" | "dismiss") {
+    const index = picks.indexOf(row.id);
+    const next = picks.filter((pick) => pick !== row.id);
+    const passedGroups = [...(edits?.passedGroups ?? []), shortlistGroup(row)];
     if (action === "swap") {
       // Rank against the picks that stay, excluding the outgoing carousel too.
-      const { spare: replacement } = shortlist(items, current, { picks: next, passed });
+      const { spare: replacement } = shortlist(items, current, { picks: next, passedGroups });
       if (!replacement) return;
       next.splice(index, 0, replacement);
     }
     focusIndex.current = Math.min(index, next.length - 1);
-    setEdits({ picks: next, passed });
+    setEdits({ picks: next, passedGroups });
   }
 
   function controls(row: LibraryItem) {
     return <>
       <Button type="button" size="sm" variant="ghost" aria-label={`Dismiss ${row.file_name}`}
-        onClick={() => changePick(row.id, "dismiss")}>Dismiss</Button>
+        onClick={() => changePick(row, "dismiss")}>Dismiss</Button>
       {spare && <Button type="button" size="sm" variant="outline" aria-label={`Swap ${row.file_name}`}
-        onClick={() => changePick(row.id, "swap")}>Swap</Button>}
+        onClick={() => changePick(row, "swap")}>Swap</Button>}
     </>;
   }
 

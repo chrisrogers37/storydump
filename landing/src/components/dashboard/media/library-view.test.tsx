@@ -585,6 +585,11 @@ it("ranks swaps against the retained picks and leaves the whole outgoing carouse
   expect(names()).toEqual(["Schedule A", "Schedule Instagram post, slide 1 of 2", "Schedule B"]);
   await click("Swap Instagram post");
   expect(names()).toEqual(["Schedule A", "Schedule Video", "Schedule B"]);
+  // A refresh can remove the passed slide while its sibling stays eligible.
+  const refreshed = rows.filter(({ id }) => id !== "slide1");
+  await show("visible", refreshed, choices, usableOnly, {
+    accounts, usable: Object.fromEntries(refreshed.map(({ id }) => [id, answer])),
+  });
   await click("Swap Video");
   expect(names()).toEqual(["Schedule A", "Schedule C", "Schedule B"]);
   expect(host.textContent).toContain("No more alternatives on this page");
