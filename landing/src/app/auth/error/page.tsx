@@ -55,6 +55,8 @@ export default async function AuthErrorPage({
     <Screen className="text-center">
       <PageHeader title={content.heading} description={content.body} />
 
+      {content.note && <p className="text-sm text-muted-foreground">{content.note}</p>}
+
       <Link
         href={content.href}
         prefetch={false}

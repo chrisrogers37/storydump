@@ -1,8 +1,10 @@
 /**
  * The sign-in page's notice: a sign-out that did not fully happen says so, and
- * a refusal still names itself. Read as a returned element tree, without a DOM.
+ * a refusal still names itself. The first is read as a returned element tree,
+ * the second as the markup a person gets, its link included. No DOM.
  */
 
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
 
@@ -32,13 +34,19 @@ describe("LoginNotice", () => {
     expect(notice()).toBeNull();
   });
 
-  it("names a refusal from ?error=", () => {
-    const [code, copy] = Object.entries(LOGIN_ERRORS)[0];
-    query.value = `error=${code}`;
-    const children = notice()?.props.children as unknown[];
-    expect(children[0]).toBe(copy.lead);
-    expect(children[2]).toBe(copy.tail);
-  });
+  it.each(Object.entries(LOGIN_ERRORS))(
+    "says a refusal from ?error= whole, with its own link (%s)",
+    (code, copy) => {
+      query.value = `error=${code}`;
+      const html = renderToStaticMarkup(<LoginNotice />);
+      // Each question starts a new line in the text, and only this class shows it.
+      expect(html).toMatch(/^<div [^>]*class="[^"]*\bwhitespace-pre-line\b/);
+      expect(html.replace(/<[^>]+>/g, "")).toBe(`${copy.lead}${copy.link}${copy.tail}`);
+      expect(html.match(/<a [^>]*>[^<]*<\/a>/g)).toEqual([
+        expect.stringMatching(new RegExp(`href="${copy.href}"[^>]*>${copy.link}</a>$`)),
+      ]);
+    },
+  );
 
   it("ignores an unknown error code", () => {
     query.value = "error=whatever";
