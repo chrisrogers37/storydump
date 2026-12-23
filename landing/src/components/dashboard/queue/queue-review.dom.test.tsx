@@ -221,6 +221,7 @@ it("distinguishes a stopped retry from a publish with an uncertain receipt", () 
 it.each([
   { reply: { outcome: "executed", state: "cancelled", intent_id: story.id }, tone: "status", copy: "Storydump cancelled this Story. Check Instagram" },
   { reply: { outcome: "answered", state: "posted", intent_id: story.id }, tone: "alert", copy: "already marked as posted. Don’t post it again" },
+  { reply: { outcome: "answered", state: "posted", published_via: "dry_run", intent_id: story.id }, tone: "alert", copy: "finished as a simulation. Check Instagram" },
   { reply: { outcome: "answered", state: "publishing", intent_id: story.id }, tone: "alert", copy: "Cancellation wasn’t confirmed" },
   { reply: { outcome: "executed", state: "cancelled", intent_id: "other" }, tone: "alert", copy: "Cancellation wasn’t confirmed" },
   { reply: { outcome: "replayed" }, tone: "alert", copy: "Cancellation wasn’t confirmed" },
@@ -246,6 +247,19 @@ it.each([
     expect(notice?.textContent).toContain(copy);
     expect(command).toHaveBeenCalledOnce();
   });
+
+it.each(["manual_mode", "not_connected"])("guides a stopped Story after a refused retry (%s)", async (error) => {
+  await drawQueue([{ ...pendingStory, state: "review_required", stopped_by_switch: true }], false);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error }, { status: 409 })));
+  const retry = [...host.querySelectorAll("button")].find((button) => button.textContent === "Post again")!;
+  await act(async () => retry.click());
+  const confirm = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")]
+    .find((button) => button.textContent === "Not there — post again")!;
+  await act(async () => confirm.click());
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("The retry was refused. Check Instagram");
+  expect(host.textContent).not.toContain("Posted myself");
+});
 
 it("renders both known clocks and offsets across the repeated hour", () => {
   render(story, false, false, "America/Los_Angeles");

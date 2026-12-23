@@ -367,10 +367,16 @@ function storyLevers(intent: ActionsInput, apiPublishingEnabled: boolean): RowAc
  * A sentence per refusal, because the matrix's 409s are normal answers, not
  * errors: "this post already moved on" and "this workspace posts by hand" send
  * a person to different next moves, and neither is theirs to apologise for.
- * Keyed on the reason alone: every answer the queue sees comes through its
- * own route handler, which always names one.
+ * A retry comes from a review, where the approval card's Posted myself
+ * action is unavailable.
  */
-export function refusalCopy(reason: unknown): string {
+export function refusalCopy(reason: unknown, action?: TapAction): string {
+  if (action === "retry" && (reason === "manual_mode" || reason === "not_connected")) {
+    const cause = reason === "manual_mode"
+      ? "Direct publishing is off."
+      : "Reconnect Instagram in Settings › Connections.";
+    return `${cause} The retry was refused. Check Instagram before deciding whether to retry or give up.`;
+  }
   switch (reason) {
     case "illegal_transition":
       return "This post already moved on — the list has been refreshed.";

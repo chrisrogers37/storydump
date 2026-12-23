@@ -245,13 +245,16 @@ def answer_for(
         return _executed_text(action, result), False
     if key == "answered" and result is not None:
         return _answered_text(result), False
-    if key == "manual_mode" and action in RESOLUTION_OF:
-        # The approval card's answer names ✅ Posted myself; the review card
-        # has no such button — its lever for a workspace that posts by hand
-        # now is to give up here and post the story itself.
+    if key in ("manual_mode", "not_connected") and action in RESOLUTION_OF:
+        # Only an approval card can offer Posted myself.
+        cause = (
+            "Direct publishing is off."
+            if key == "manual_mode"
+            else "Reconnect Instagram in Settings › Connections."
+        )
         return (
-            "This workspace posts by hand now — tap 🚫 Give up here and post"
-            " the story on Instagram yourself.",
+            f"{cause} Check Instagram first. Open Queue to retry or choose Give up."
+            " Wait for cancellation confirmation before posting yourself.",
             True,
         )
     return ANSWERS.get(key, FALLBACK_ANSWER)

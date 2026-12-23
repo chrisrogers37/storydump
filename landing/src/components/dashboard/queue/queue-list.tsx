@@ -65,6 +65,9 @@ function cancellationNote(result: Record<string, unknown> | undefined, intentId:
       return { tone: "status", text: "Storydump cancelled this Story. Check Instagram and ask your team before posting it yourself." };
     }
     if (outcome === "answered" && state === "posted") {
+      if (result.published_via === "dry_run") {
+        return { tone: "alert", text: "This Story already finished as a simulation. Check Instagram and ask your team before posting it yourself." };
+      }
       return { tone: "alert", text: "This Story is already marked as posted. Don’t post it again. Check Instagram." };
     }
   }
@@ -151,7 +154,7 @@ export function QueueList({
           (result.status === 0 || result.status === 408 || result.status >= 500);
         setNotice(uncertain
           ? { intentId: intent.id, subject, text: UNCERTAIN_APPROVAL, tone: "alert" }
-          : { intentId: intent.id, text: refusalCopy(result.error), tone: "alert" });
+          : { intentId: intent.id, text: refusalCopy(result.error, action), tone: "alert" });
         // A refusal about the ROW (already moved on, no longer here) means the
         // list is stale; a refusal about the request or the session does not.
         if (result.status === 409 || result.status === 404) router.refresh();
