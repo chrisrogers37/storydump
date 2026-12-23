@@ -35,13 +35,15 @@ function expectMemberPath(prose: string) {
 describe("reading the web setup journey", () => {
   it("keeps access gated and presents a path from Google to web Queue", () => {
     const html = renderToStaticMarkup(<Setup />)
-    expect(setupMetadata.description).toContain("Google Drive and Telegram are optional")
+    expect(setupMetadata.description).toContain("eligible Instagram posts or a Google Drive folder")
     expect(html).toContain('href="/#waitlist"')
     expect(text(html)).toMatch(/open it, sign in with Google, and verify your email if asked/)
     expectMemberPath(text(html))
     expect(text(html)).toMatch(/If you.+setting up a workspace, choose it or create a new one/)
     expectConsentOrder(text(html))
     expect(text(html)).toContain("your own past feed posts")
+    expect(text(html)).toMatch(/past posts are off or unavailable.+Google Drive folder/)
+    expect(text(html)).toMatch(/Overview.+next scheduled check.+no posts match/i)
     expect(text(html)).toContain("It may find nothing to review")
     expect(text(html)).toContain("Post to Instagram for me")
     expect(text(html)).toContain("Posted myself")
@@ -49,11 +51,11 @@ describe("reading the web setup journey", () => {
     expect(html).toContain('href="/setup/connect"')
   })
 
-  it("makes Drive and Telegram optional branches, with a return to setup", () => {
+  it("presents Drive as a media source and Telegram as optional, with a return to setup", () => {
     expect(setupSections).toEqual([
       { title: "Overview", href: "/setup" },
       { title: "Instagram Account", href: "/setup/instagram" },
-      { title: "Google Drive (optional)", href: "/setup/media-organize" },
+      { title: "Google Drive folders", href: "/setup/media-organize" },
       { title: "Telegram (optional)", href: "/setup/connect" },
     ])
     const instagram = renderToStaticMarkup(<Instagram />)
@@ -64,7 +66,7 @@ describe("reading the web setup journey", () => {
     expect(text(instagram)).toContain("Reconnecting keeps your saved past-posts setting")
     expect(text(instagram)).not.toContain("same API access")
     const drive = renderToStaticMarkup(<Drive />)
-    expect(text(drive)).toContain("Google Drive is an optional source")
+    expect(text(drive)).toMatch(/skip Google Drive.+eligible past posts.+off or unavailable.+Add folder/i)
     expect(text(drive)).toMatch(/Equal shares.+Custom percentages.+Off.+older folder-only mix.+Automatic/)
     const telegram = renderToStaticMarkup(<Telegram />)
     expect(telegram).toContain('href="/setup"')
@@ -123,6 +125,21 @@ describe("use-case pages", () => {
     expect(html).toContain('id="waitlist"')
     expect(text(html)).toContain("Free during beta")
     expect(hubMetadata.openGraph).not.toMatchObject({ title: expect.stringMatching(/every day/i) })
+    const subtitle = new URLSearchParams({
+      subtitle: "Eligible past posts or Drive folders, with web or Telegram review.",
+    })
+    expect(hubMetadata.openGraph?.images).toMatchObject([{ url: expect.stringContaining(subtitle.toString()) }])
+  })
+
+  it("explains when scheduled suggestions need Drive in the introduction", async () => {
+    const params = Promise.resolve({ slug: "google-drive-to-instagram-stories" })
+    const html = renderToStaticMarkup(await UseCase({ params }))
+    const intro = text(html.split("</h1>")[1]?.split("</p>")[0] ?? "")
+    expect(intro).toContain("read-only")
+    expect(intro).toMatch(
+      /past posts are off or unavailable.+enable a Drive folder with eligible media for scheduled suggestions/i,
+    )
+    expect(intro).not.toContain("optional source")
   })
 
   it.each(useCases)("shares the setup path on $slug", async ({ slug }) => {
@@ -133,14 +150,17 @@ describe("use-case pages", () => {
     expect(section).toContain('href="#waitlist"')
     expect(section).toContain('href="/setup/instagram"')
     expect(section).toContain('href="/setup"')
+    expect(section).toContain('href="/setup/media-organize"')
     expect(section).toContain('href="/setup/connect"')
     expectMemberPath(text(section))
     expect(text(section)).toMatch(/sign in with Google and choose or create a workspace\. In Settings, choose Connect Instagram/)
     expect(text(section)).toMatch(/choose whether to reuse your own past feed posts before selecting Continue to Instagram/)
-    expect(text(section)).toContain("Google Drive is another optional source.")
+    expect(text(section)).toMatch(
+      /past posts are off or unavailable.+scheduled suggestions need an enabled Google Drive folder with eligible media/i,
+    )
+    expect(text(section)).not.toContain("optional source")
     expect(text(section)).toContain("open Queue on the web for any Story waiting for a decision")
     expect(text(section)).toContain("Telegram review is optional")
-    expect(section).not.toContain('href="/setup/media-organize"')
     expect(JSON.stringify(metadata)).not.toMatch(/every day|one tap posts|today’s Story|right on time/i)
     expect(html).toContain('id="waitlist"')
   })

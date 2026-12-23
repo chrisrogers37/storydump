@@ -318,12 +318,12 @@ def test_the_sweep_queues_one_email_per_person_and_latches_each(world):
         expected = {
             p["AT_INSTAGRAM"]: (
                 "instagram",
-                "/dashboard/settings?tab=accounts",
+                "/dashboard",
                 "instagram",
             ),
             p["AT_FOLDER"]: (
                 "folder",
-                "/dashboard/settings?tab=integrations",
+                "/dashboard",
                 "folder",
             ),
             p["AT_APPROVAL_CARD"]: ("approval", "/dashboard/queue", "card"),

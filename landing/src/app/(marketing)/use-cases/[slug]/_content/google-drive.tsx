@@ -6,8 +6,9 @@ import { FolderChips, Section, type UseCaseContent } from "./shared"
 export const googleDrive: UseCaseContent = {
   lede: (
     <>
-      Add a Google Drive folder read-only as an optional source of Story
-      media. Review Stories that are waiting in the web Queue.
+      Give Storydump read-only access to Google Drive. If Instagram past
+      posts are off or unavailable, enable a Drive folder with eligible media
+      for scheduled suggestions. Review waiting Stories in the web Queue.
     </>
   ),
   visual: (

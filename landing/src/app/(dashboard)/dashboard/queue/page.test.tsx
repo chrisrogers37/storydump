@@ -136,8 +136,8 @@ describe("an empty Queue's next check", () => {
   const account = {
     id: "account", state: "active", credential_status: "active", tz: null, next_slot_at: "2026-12-16T14:00:00Z",
   };
-  const readiness = (state: string) => ok({
-    protocol_version: 2, rows: [], destinations: [{ account_id: account.id, state }],
+  const readiness = (state: string, details = {}) => ok({
+    protocol_version: 2, rows: [], destinations: [{ account_id: account.id, state, ...details }],
     guidance: { active: 1, ready: 0, intentional: null, incomplete: [] },
   });
 
@@ -175,6 +175,43 @@ describe("an empty Queue's next check", () => {
     expect(html).toContain(CHECK);
     expect(html).not.toContain(POINTER);
     expect(html).toContain("Open Overview");
+  });
+
+  it("shows a confirmed zero and its reason beside the check, then clears them on a fresh read", async () => {
+    const empty = readiness("zero_eligible", { candidates: 0, leading_exclusion: { reason: "too_recent", count: 2 } });
+    answer({
+      runway: ok({ accounts: [{ id: account.id, state: "active", posting: true, candidates: 0 }] }),
+      "category-mix": empty,
+    });
+    const html = await settled();
+    expect(html).toContain("No posts match");
+    expect(html).toContain("2 items are left out because they are newer than the minimum age.");
+    expect(html).toContain(CHECK);
+    expect(html).toContain("Open Overview");
+    answer({
+      runway: ok({ accounts: [{ id: account.id, state: "active", posting: true, candidates: 1 }] }),
+      "category-mix": empty,
+    });
+    const refreshed = await settled();
+    expect(refreshed).not.toMatch(/No posts match|minimum age/);
+    expect(refreshed).toContain(CHECK);
+  });
+
+  it.each([
+    ["zero_eligible", "No posts match"],
+    ["indexing", "Matching posts appear as indexing continues"],
+    ["sources_off", "Every source is Off"],
+    ["no_assignable_source", "has nothing to post from yet"],
+  ])("can explain %s before the next slot is known", async (state, detail) => {
+    answer({
+      accounts: ok({ accounts: [{ ...account, next_slot_at: null }] }),
+      runway: ok({ accounts: [{ id: account.id, state: "active", posting: true, candidates: 0 }] }),
+      "category-mix": readiness(state, { candidates: 0 }),
+    });
+    const html = await settled();
+    expect(html).toContain(detail);
+    expect(html).toContain(POINTER);
+    expect(html).not.toContain("Next scheduled check is");
   });
 
   it.each([

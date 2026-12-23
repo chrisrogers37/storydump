@@ -10,7 +10,7 @@ import { buttonVariants } from "@/components/ui/button"
 export const metadata: Metadata = pageMetadata({
   title: "Getting Started",
   description:
-    "Connect a supported professional Instagram account, choose a source, and review Stories in the web Queue. Google Drive and Telegram are optional.",
+    "Connect a professional account, use eligible Instagram posts or a Google Drive folder, and review Stories in the web Queue. Telegram is optional.",
   path: "/setup",
 })
 
@@ -27,8 +27,9 @@ export default function SetupOverview() {
         Getting Started with Storydump
       </h1>
       <p className="mt-4 text-lg text-muted-foreground">
-        Connect Instagram, choose where your Stories come from, and review them
-        in the web Queue. Google Drive and Telegram are optional.
+        Connect Instagram and review Stories in the web Queue. If you use
+        eligible past posts from your account, you can skip Google Drive.
+        Telegram is optional.
       </p>
 
       <div className="mt-8">
@@ -72,16 +73,21 @@ export default function SetupOverview() {
           </StepCard>
           <StepCard number={2} title="Check your sources and schedule">
             <p>
-              In <UiTerm>Settings &rarr; Publishing</UiTerm>, check{" "}
-              <UiTerm>Posting mix</UiTerm> and your posting window and time
-              zone. If no past posts qualify, check the source settings or{" "}
+              If past posts are off or unavailable, you’ll need to{" "}
               <Link href="/setup/media-organize" className="underline underline-offset-4 hover:text-foreground">
                 add a Google Drive folder
               </Link>{" "}
-              for media you want to use.
+              with eligible photos or videos. Check which sources are on in{" "}
+              <UiTerm>Settings &rarr; Publishing &rarr; Posting mix</UiTerm>.
             </p>
             <p className="mt-2">
-              To edit the schedule, change <UiTerm>Posts per day</UiTerm>,{" "}
+              Return to <UiTerm>Overview</UiTerm> to see possible matches and
+              the next scheduled check when available. If no posts match,
+              look for the reason there before changing your settings.
+            </p>
+            <p className="mt-2">
+              In <UiTerm>Settings &rarr; Publishing</UiTerm>, check your time zone
+              and posting window. To edit the schedule, change <UiTerm>Posts per day</UiTerm>,{" "}
               <UiTerm>Start hour</UiTerm>, <UiTerm>End hour</UiTerm> or{" "}
               <UiTerm>Time zone</UiTerm>, then choose <UiTerm>Save Schedule</UiTerm>.
             </p>

@@ -89,14 +89,22 @@ export default async function BlogPost({ params }: { params: Params }) {
 
       <div className="prose prose-zinc dark:prose-invert max-w-none">
         <Article />
+        <p>
+          Before you{" "}
+          <TrackedLink href="/#waitlist" track={blogCta}>join the waitlist</TrackedLink>,
+          try a manual review in the <Link href="/demo">sample workspace</Link>.
+          No account needed. Nothing posts.
+        </p>
       </div>
 
       <footer className="mt-16 rounded-lg border bg-muted/50 p-8 text-center">
-        <h2 className="text-xl font-semibold">Ready to automate your Stories?</h2>
+        <h2 className="text-xl font-semibold">Want to use your own photos?</h2>
         <p className="mt-2 text-muted-foreground">
-          Storydump picks today&apos;s Story from your own photos and videos and
-          brings it to your team on time, in Telegram or on the web. One tap
-          settles it. Free during beta.
+          You’ll need a supported professional Instagram account. Access is by
+          invitation in small batches as spots open.
+        </p>
+        <p className="mt-2 text-muted-foreground">
+          Free during beta · No credit card required
         </p>
         <TrackedLink
           href="/#waitlist"
