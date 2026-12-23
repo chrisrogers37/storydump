@@ -2,7 +2,7 @@ import { RESOLVED_IN, type Condition } from "./conditions";
 import type { SourceRow, WorkspaceConfig } from "./dashboard-payloads";
 import { folderLine, sourceFolderName } from "./drive";
 import { NON_TERMINAL_STATES } from "./intents";
-import { provenanceLabel } from "./past-posts-media";
+import { PAST_POSTS_PROVIDER, provenanceLabel } from "./past-posts-media";
 import {
   count,
   coverageLine,
@@ -139,11 +139,13 @@ export function describeNextCheck({
     details.push("We can’t confirm your matches right now.");
     actions.push(REFRESH);
   } else if (candidates > 0) {
-    // Use the source label only when this destination attributes all matches to past posts.
-    const sources = mix.destinations.find((d) => d.accountId === account.id)?.sources.filter((s) => s.assignable === true);
-    const fromPastPosts = sources?.length === 1 && sources[0].candidates === candidates &&
-      mix.rows.some((row) => row.sourceId === sources[0].sourceId && row.provider === "instagram_past_posts");
-    details.push(`${candidates} possible ${candidates === 1 ? "match" : "matches"}${fromPastPosts ? " from past posts" : ""}.`);
+    // Name a source only when it accounts for every match. Off rows can still be assignable.
+    const sources = mix.destinations.find((d) => d.accountId === account.id)?.sources
+      .filter((s) => s.assignable === true && s.candidates !== 0);
+    const provider = sources?.length === 1 && sources[0].candidates === candidates
+      ? mix.rows.find((row) => row.enabled && row.sourceId === sources[0].sourceId)?.provider : null;
+    const from = provider === PAST_POSTS_PROVIDER ? " from past posts" : provider === "gdrive" ? " from Google Drive" : "";
+    details.push(`${candidates} possible ${candidates === 1 ? "match" : "matches"}${from}.`);
     const post = destination.possibleMatch;
     if (post) possibleMatch = { post, from: provenanceLabel(post.provenance, config.tz ?? "UTC") };
   } else if (destination.state === "zero_eligible") {
@@ -161,6 +163,12 @@ export function describeNextCheck({
       // The owner can revisit a deliberate choice even when no remedy is required.
       const optional = readinessView(readiness, { isAdmin: true })?.action;
       if (optional) actions.push(optional);
+    }
+    // Keep Off a valid choice. An existing folder can be revisited in Posting mix.
+    if (supplyKnown && (destination.state === "sources_off" || destination.remedy === "enable_history") &&
+        !mix.rows.some((row) => row.provider === "gdrive")) {
+      details.push("To keep past posts Off, you can use a Google Drive folder with eligible photos or videos.");
+      actions.push({ href: RESOLVED_IN.integrations.href, label: "Add a Drive folder" });
     }
     if (destination.partialCoverage) details.push("Past-post coverage is partial.");
     const coverage = coverageLine(destination);

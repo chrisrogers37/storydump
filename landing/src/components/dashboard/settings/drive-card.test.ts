@@ -90,6 +90,22 @@ it("keeps an eligible member's independent Sync and withholds grant or folder ch
 
 describe("Drive consent guidance", () => {
   it.each([
+    ["none", true, true, "You can skip Drive", "Connect Google Drive, then choose Add folder."],
+    ["none", false, true, "You can skip Drive", "An owner or admin can connect Drive"],
+    ["active", false, true, "Connected.", "An owner or admin can add a folder."],
+    ["active", true, false, "Check the posting mix", "No folder is picked yet."],
+    ["revoked", false, true, "An owner or admin can reconnect", "Check the Drive connection"],
+  ] as const)("explains the available next step for %s, admin=%s, mix known=%s", (status, isAdmin, mixEstablished, first, second) => {
+    const copy = text(DriveCard({
+      workspaceId: "workspace", sources: [], drive: { status, connected_at: null },
+      mix: null, mixEstablished, isAdmin, canSync: true, onError: vi.fn(), onNotice: vi.fn(),
+    }));
+    expect(copy).toContain(first);
+    expect(copy).toContain(second);
+    if (!isAdmin || !mixEstablished) expect(copy).not.toMatch(/Add one to start|choose Add folder|Reconnect to resume/);
+  });
+
+  it.each([
     ["none", true, "Connect Google Drive", true],
     ["expired", true, "Reconnect Google Drive", true],
     ["revoked", true, "Reconnect Google Drive", true],

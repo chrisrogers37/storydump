@@ -60,7 +60,7 @@ export function parseConnectionResult(data: unknown): ConnectionResult | null {
  * enablement, so Off stays Off until it is turned on in Posting mix. The dialog
  * before the redirect and the banner after it say the same words.
  */
-export const TURN_ON_PAST_POSTS_COPY = "Turn past posts on in Posting mix.";
+export const TURN_ON_PAST_POSTS_COPY = "You can turn past posts on later in Posting mix.";
 
 /** What happened, in the outcome's own sentence. */
 export function connectionOutcomeCopy(result: ConnectionResult, offerMix = true): string {
@@ -82,6 +82,8 @@ export function connectionOutcomeCopy(result: ConnectionResult, offerMix = true)
 export const SUPERSEDED_COPY =
   "The posting mix has changed since; its current status is shown in Posting mix.";
 
-export function isSuperseded(result: ConnectionResult): boolean {
-  return result.currentMixRevision !== null && result.currentMixRevision !== result.mixRevision;
+/** Either read can prove a later save. An older or missing read cannot. */
+export function isSuperseded(result: ConnectionResult, sourceMixRevision: number | null = null): boolean {
+  return (result.currentMixRevision !== null && result.currentMixRevision > result.mixRevision) ||
+    (sourceMixRevision !== null && sourceMixRevision > result.mixRevision);
 }
