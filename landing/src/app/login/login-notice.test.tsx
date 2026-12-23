@@ -41,7 +41,7 @@ describe("LoginNotice", () => {
       const html = renderToStaticMarkup(<LoginNotice />);
       // Each question starts a new line in the text, and only this class shows it.
       expect(html).toMatch(/^<div [^>]*class="[^"]*\bwhitespace-pre-line\b/);
-      expect(html.replace(/<[^>]+>/g, "")).toBe(`${copy.lead}${copy.link}${copy.tail}`);
+      expect(html.split(/<[^>]+>/).join("")).toBe(`${copy.lead}${copy.link}${copy.tail}`);
       expect(html.match(/<a [^>]*>[^<]*<\/a>/g)).toEqual([
         expect.stringMatching(new RegExp(`href="${copy.href}"[^>]*>${copy.link}</a>$`)),
       ]);

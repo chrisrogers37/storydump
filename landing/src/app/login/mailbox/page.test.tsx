@@ -17,7 +17,7 @@ describe("mailbox verification", () => {
     // The API sends no code to an address without a spot, and this page never
     // learns that: everyone reads these same words.
     const html = renderToStaticMarkup(await MailboxPage({ searchParams: Promise.resolve({ error }) }));
-    expect(html.replaceAll("<br/>", "\n").replace(/<[^>]+>/g, "")).toContain(
+    expect(html.replaceAll("<br/>", "\n").split(/<[^>]+>/).join("")).toContain(
       [
         "No email after a few minutes, not even in spam? This address may not have a spot, or your link may no longer work.",
         "Did the link come to another address? Sign in with that one.",
