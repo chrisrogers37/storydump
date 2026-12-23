@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { refuseCrossSite } from "@/lib/route-guards"
 import { targetFetch } from "@/lib/target-api"
 import { UTM_KEYS } from "@/lib/utm"
+import { UNCONFIRMED } from "@/lib/waitlist-refusal"
 
 /** The API's bounds, in characters: an address, and each campaign value. */
 const MAX_EMAIL_CHARS = 254
@@ -11,12 +12,17 @@ const API_TIMEOUT_MS = 8000
 
 const JOINED = { status: "success", message: "You're on the list!" }
 const INVALID = { status: "error", message: "Please enter a valid email address." }
-const FAILED = { status: "error", message: "Something went wrong. Please try again." }
+const FAILED = { status: "error", message: UNCONFIRMED }
 const BUSY = {
   status: "error",
   reason: "busy",
   message: "Lots of people are joining right now. Please try again in a minute.",
 }
+/**
+ * One visitor's own limit, which people behind one address share. The API
+ * counts it by the clock's minute, so a minute is always long enough.
+ */
+const LIMITED = { ...BUSY, message: "Please try again in a minute." }
 /**
  * The API's refusals that say it is full for now, not that anything is wrong:
  * `full`, the signups all visitors share a minute are spent; `busy`, no slot
@@ -94,12 +100,12 @@ export async function POST(req: NextRequest) {
   if (result.error === "invalid_email") {
     return NextResponse.json(INVALID, { status: 400 })
   }
-  // The visitor sees one sentence, "busy" or the generic one; the cause (the
-  // API unreachable or refusing) goes to the server log, where the
+  // The visitor sees one sentence, to wait a minute or the generic one; the
+  // cause (the API unreachable or refusing) goes to the server log, where the
   // deployment's function logs show it.
   console.error("waitlist signup failed:", result.status, result.error)
-  if (result.status === 429 && BUSY_REASONS.has(result.error)) {
-    return NextResponse.json(BUSY, { status: 429 })
+  if (result.status === 429) {
+    return NextResponse.json(BUSY_REASONS.has(result.error) ? BUSY : LIMITED, { status: 429 })
   }
   return NextResponse.json(FAILED, { status: 500 })
 }

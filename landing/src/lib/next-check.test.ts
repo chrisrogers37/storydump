@@ -32,6 +32,7 @@ function next(state: string, remedy: string | null, rows: typeof history[], coun
       next_slot_at: "2027-01-02T12:00:00Z" },
     runway: { id: "account", handle: null, display_name: null, state: "active", posting: true, candidates, eligible: 0, verified_ready: 0,
       days_left: 0, posts_per_day: 1, low: true },
+    sourceRows: [],
     mix: parseSourceMix(data), readiness: parseReadiness(data), conditions: [], intentsByState: {},
     now: new Date("2027-01-01T12:00:00Z"),
   });

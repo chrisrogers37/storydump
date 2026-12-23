@@ -230,6 +230,23 @@ POLICY_EXCLUSIONS: tuple[str, ...] = (
     "slide_not_first",
 )
 
+#: How far a source of the Library's picker has been read
+#: (`workspaces.library_options`), which the web puts into words. Null, not one of
+#: these, when it is not known.
+SOURCE_COVERAGE: tuple[str, ...] = (
+    "complete",
+    # Read, with a part left out.
+    "partial",
+    # Past posts, whose scan can be behind.
+    "off",
+    "needs_reconnect",
+    "stalled",
+    "indexing",
+    # A Drive folder, which is synced.
+    "error",
+    "paused",
+    "not_synced",
+)
 #: How far ahead a story may be planned.
 PLAN_HORIZON_DAYS = 365
 

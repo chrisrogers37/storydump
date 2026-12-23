@@ -134,6 +134,7 @@ export default async function DashboardPage() {
         readiness: Array.isArray(mixResult.data.destinations) && mixResult.data.destinations.length === 1
           ? readinessRead : null,
         mix: sourceMix,
+        sourceRows: sourcesResult.data.sources,
         conditions,
         intentsByState: stats.intents_by_state,
         now: new Date(),
