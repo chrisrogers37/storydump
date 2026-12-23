@@ -203,6 +203,21 @@ it.each([
   if (patch.state === "review_required") expect(host.textContent).toContain("needs attention");
 });
 
+it("distinguishes a stopped retry from a publish with an uncertain receipt", () => {
+  const row = { ...story, state: "review_required", publish_step: "publish_called" } as const;
+  render(row, false);
+  expect(buttonNames()).toContain("It posted");
+  render({ ...row, stopped_by_switch: true }, false);
+  expect(host.textContent).toContain("Choose Give up before posting it yourself");
+  expect(buttonNames()).toContain("Give up");
+  expect(buttonNames()).not.toContain("It posted");
+  expect(buttonNames()).not.toContain("Post again");
+  render({ ...row, stopped_by_switch: true }, true);
+  expect(buttonNames()).toContain("Post again");
+  expect(buttonNames()).not.toContain("It posted");
+  expect(send).not.toHaveBeenCalled();
+});
+
 it("renders both known clocks and offsets across the repeated hour", () => {
   render(story, false, false, "America/Los_Angeles");
   expect(host.textContent).toContain("Sat, Nov 6, 2027 at 11:30 PM PDT (UTC-07:00) · workspace time");

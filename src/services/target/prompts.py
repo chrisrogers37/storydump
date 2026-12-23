@@ -294,6 +294,7 @@ def _settled_card(row, *, intent_id: str, line: str) -> dict:
 #: API. Every table is bound on the workspace.
 _CARD_FACTS = (
     "SELECT i.state, i.cancel_requested, i.publish_step, i.media_item_id,"
+    f" {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
     "       m.state AS item_state, m.auto_approve, m.media_kind, w.api_publishing_enabled"
     "  FROM post_intents i"
     "  JOIN media_items m ON m.workspace_id = :ws AND m.id = i.media_item_id"

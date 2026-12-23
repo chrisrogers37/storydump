@@ -1160,6 +1160,33 @@ class TestPauseAndDryRun:
         assert _bucket(pipe_db, _today_utc()) == 1
         assert len(meta.publish_calls) == 1
 
+        async def review_surfaces():
+            from src.services.target import prompts, workspaces
+            from src.services.target.unit_of_work import unit_of_work
+
+            ws = str(pipe_db["ws"])
+            async with unit_of_work(
+                pipe_db["engine"], ws, actor_kind="system"
+            ).begin() as session:
+                row = await workspaces.get_intent(
+                    session, workspace_id=ws, intent_id=intent
+                )
+                keyboard = await prompts.card_keyboard_for(
+                    session, workspace_id=ws, intent_id=intent
+                )
+            assert row["publish_step"] == "publish_called"
+            assert row["stopped_by_switch"] is True
+            assert "last_error" not in row
+            return [b["text"] for line in keyboard["inline_keyboard"] for b in line]
+
+        assert _run(review_surfaces()) == ["🚫 Give up", "⚙️ Configure"]
+        self._flag(pipe_db, "api_publishing_enabled", True)
+        assert _run(review_surfaces()) == [
+            "🔁 Not there — post again",
+            "🚫 Give up",
+            "⚙️ Configure",
+        ]
+
     def test_an_in_flight_publish_keeps_its_receipt_after_switch_off(self, pipe_db):
         intent, ref = _new_intent(pipe_db)
         job = _leased_job(pipe_db, intent, ref=ref)

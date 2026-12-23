@@ -253,6 +253,7 @@ def card_keyboard(
     item_state: Optional[str] = None,
     cancelling: bool = False,
     publish_step: Optional[str] = None,
+    stopped_by_switch: bool = False,
 ) -> Optional[dict]:
     """The keyboard of an approval card for its story as it is now — the one
     spelling: the sender renders every card's keyboard with it
@@ -266,7 +267,9 @@ def card_keyboard(
       — unless its cancel is pending (*cancelling*): it is on its way to
       `cancelled`, so its card shows what a cancelled one does, Configure
       alone, and the cancel's edit never brings the decision buttons back;
-    - `review_required`: the member's three resolutions, then Configure; with
+    - `review_required`: a retry stopped by the publishing switch offers
+      Give up, plus a retry when publishing is enabled again. Other reviews
+      offer the member's three resolutions, then Configure; with
       its item removed, 🚫 Give up, since the item cannot post again and has
       no Auto-approve to set, and giving the story up resolves it — under ✅ It
       posted once a publish call was made (*publish_step* is `publish_called`)
@@ -274,6 +277,15 @@ def card_keyboard(
       have posted before its item was removed;
     - any other state: Configure alone, for the card's whole life.
     """
+    if state == "review_required" and stopped_by_switch:
+        # No uncertain publish to confirm. A retry requires an explicit tap
+        # after the workspace has turned publishing back on.
+        rows = [[_button("giveup", intent_id)]]
+        if item_state != "removed":
+            if api_publishing_enabled and not cancelling:
+                rows.insert(0, [_button("notposted", intent_id)])
+            rows.append([_button("cfg", intent_id)])
+        return {"inline_keyboard": rows}
     if state == "review_required" and item_state == "removed":
         posted = publish_step == "publish_called" and not cancelling
         actions = ("itposted", "giveup") if posted else ("giveup",)
@@ -481,6 +493,7 @@ def keyboard_of(intent_id: str, facts: Mapping) -> Optional[dict]:
         item_state=facts["item_state"],
         cancelling=bool(facts["cancel_requested"]),
         publish_step=facts["publish_step"],
+        stopped_by_switch=bool(facts.get("stopped_by_switch")),
     )
 
 
