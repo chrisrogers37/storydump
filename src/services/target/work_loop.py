@@ -118,7 +118,8 @@ class WorkerConfig:
     # an hour after its time — the worker down, or a pause that ended inside
     # the hour; past it, it is missed and its bound chats are told. A cadence
     # story has the same hour before the reaper expires it, or parks it when its
-    # file is a past post's. Passed to each door that judges lateness
+    # file is a past post's. A slot whose job runs later than that brings none
+    # (`scheduler.skip_missed_slots`). Passed to each door that judges lateness
     # (`fn_prompts_due`, `fn_planned_misses`, `fn_reaper_sweep`,
     # `fn_reaper_late_past_posts`), so a new value needs no migration.
     planned_late_seconds: int = 3600
@@ -366,13 +367,16 @@ def build_registry(deps: WorkerDeps) -> dict:
                         # The inner CAST AS text pins $1's inferred type: a
                         # bare CAST(:slot AS timestamptz) makes asyncpg refuse
                         # the string.
-                        "       CAST(CAST(:slot AS text) AS timestamptz) AS slot_at"
+                        "       CAST(CAST(:slot AS text) AS timestamptz) AS slot_at,"
+                        "       CAST(CAST(:slot AS text) AS timestamptz)"
+                        "         < now() - make_interval(secs => :late) AS missed"
                         " FROM ig_accounts a"
                         " WHERE a.id = :acct"
                     ),
                     {
                         "acct": str(payload["ig_account_id"]),
                         "slot": str(payload["slot_at"]),
+                        "late": float(cfg.planned_late_seconds),
                     },
                 )
             )
@@ -390,6 +394,17 @@ def build_registry(deps: WorkerDeps) -> dict:
             # does this — a stale mint is a no-op, not a post.
             return "account_inactive"
         slot_at = row["slot_at"]
+        if row["missed"]:
+            # More than the late window past its slot, for whatever reason: no
+            # story, and the cursor moves on past every slot that old.
+            await scheduler.skip_missed_slots(
+                session,
+                workspace_id=str(job["workspace_id"]),
+                ig_account_id=str(payload["ig_account_id"]),
+                slot_at=slot_at,
+                late_seconds=cfg.planned_late_seconds,
+            )
+            return "slot_missed"
         outcome = await scheduler.execute_plan_slot(
             session,
             workspace_id=str(job["workspace_id"]),

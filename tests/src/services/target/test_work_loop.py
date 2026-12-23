@@ -1053,6 +1053,7 @@ class TestPlanSlotAdapterMapsThePayload:
                     "provider_account_ref": "ig-acct-9",
                     "state": "active",
                     "slot_at": resolved_slot,
+                    "missed": False,
                 }
             ]
         )
@@ -1125,6 +1126,56 @@ class TestPlanSlotAdapterMapsThePayload:
         registry = build_registry(full_deps())
         assert await registry["plan_slot"](session, job) == "account_inactive"
         assert called == []
+
+    async def test_a_slot_past_the_late_window_brings_no_story(self, monkeypatch):
+        """The clock planned it for a cursor that had stood still. The job
+        makes no story of it and moves the cursor on, for the account it names
+        and under its own workspace."""
+        called = []
+
+        async def fake_execute_plan_slot(session, **kwargs):
+            called.append(kwargs)
+
+        monkeypatch.setattr(
+            work_loop.scheduler, "execute_plan_slot", fake_execute_plan_slot
+        )
+        from datetime import datetime, timezone
+
+        slot = datetime(2026, 8, 21, 10, 0, tzinfo=timezone.utc)
+        session = _FakeSession(
+            rows=[
+                {
+                    "provider_account_ref": "ig-acct-9",
+                    "state": "active",
+                    "slot_at": slot,
+                    "missed": True,
+                }
+            ]
+        )
+        job = {
+            "id": "j3",
+            "kind": "plan_slot",
+            "workspace_id": "ws-1",
+            "payload": {
+                "v": 1,
+                "ig_account_id": "acct-1",
+                "slot_at": "2026-08-21T10:00:00+00:00",
+            },
+        }
+        registry = build_registry(full_deps())
+        assert await registry["plan_slot"](session, job) == "slot_missed"
+        assert called == []
+        (_, read), (moved, bound) = session.statements
+        assert read["late"] == WorkerConfig().planned_late_seconds, (
+            "the worker's own late window decides, on the database's clock"
+        )
+        assert "UPDATE ig_accounts SET next_slot_at" in moved
+        assert bound == {
+            "slot": slot,
+            "acct": "acct-1",
+            "ws": "ws-1",
+            "late": read["late"],
+        }, "the line the job judged by is the line the cursor is moved to"
 
 
 class _Recorder:

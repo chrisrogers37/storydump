@@ -604,9 +604,9 @@ async def attach_connected_identity(
                 "       handle = COALESCE(:handle, handle),"
                 "       state = CASE WHEN state IN ('reauth_required', 'disabled')"
                 "                    THEN 'active' ELSE state END,"
-                # A row coming back to `active` gets a FRESH cursor: the stale
-                # one would walk the clock through every missed slot as a burst
-                # of catch-up posts. Same seed as `create_destination`.
+                # A row coming back to `active` gets a FRESH cursor, not one for
+                # `scheduler.skip_missed_slots` to move on, so it shows no past slot
+                # while that job is still to come. Same seed as `create_destination`.
                 "       next_slot_at = CASE"
                 "         WHEN state IN ('reauth_required', 'disabled') THEN"
                 "           (SELECT fn_next_slot(now(), COALESCE(ig_accounts.tz, w.tz),"
