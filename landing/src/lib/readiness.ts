@@ -323,7 +323,8 @@ export function readinessDetail(d: ReadinessDestination): string {
       return `${n.toLocaleString("en-US")} matching ${n === 1 ? "post" : "posts"}. ${MEDIA_CHECKED_COPY}${partial}`;
     }
     case "stalled":
-      return `Indexing ${name}'s past posts has stalled.`;
+      // The worker starts a spent scan again a day later (`work_loop.REARM_AFTER_SECONDS`).
+      return `Indexing ${name}'s past posts has stalled. Storydump tries again within a day.`;
     case "error":
       return `A source ${name} posts from has stopped working.`;
   }
@@ -419,6 +420,11 @@ export function sourceZeroLine(view: DestinationSourceView | null): string | nul
 
 export type ReadinessLink = { href: string; label: string };
 
+/** A stalled scan runs again by itself, so nobody is sent to it. A Drive folder that stopped beside it still has its remedy. */
+function runsAgainByItself(d: ReadinessDestination): boolean {
+  return d.state === "stalled" && !d.driveError;
+}
+
 /** An admin's remedy: a link to where it is done, labelled with the account. */
 export function remedyLink(d: ReadinessDestination): ReadinessLink | null {
   const name = readinessName(d);
@@ -437,6 +443,7 @@ export function remedyLink(d: ReadinessDestination): ReadinessLink | null {
     case "review_policy":
       return { href: RESOLVED_IN.mix.href, label: `Review ${name}'s past-posts settings` };
     case "retry":
+      if (runsAgainByItself(d)) return null;
       return d.driveError
         ? { href: RESOLVED_IN.integrations.href, label: `Check ${name}'s Drive folder` }
         : { href: RESOLVED_IN.mix.href, label: `Check ${name}'s past posts` };
@@ -473,7 +480,7 @@ export function remedyAsk(d: ReadinessDestination): string | null {
     case "review_policy":
       return `Ask an admin to review ${name}'s past-posts settings.`;
     case "retry":
-      return `Ask an admin to check the source ${name} posts from.`;
+      return runsAgainByItself(d) ? null : `Ask an admin to check the source ${name} posts from.`;
   }
   return null;
 }
@@ -547,7 +554,9 @@ export function readinessView(
     return {
       intentional: true,
       title: "Every source is Off",
-      detail: "Nothing is drawn while every source is Off. Turn one on in Posting mix whenever you want posts again.",
+      detail: `Nothing is drawn while every source is Off. ${isAdmin
+        ? "Turn one on in Posting mix whenever you want posts again."
+        : "An admin can turn one on in Posting mix."}`,
       action: isAdmin ? { href: RESOLVED_IN.mix.href, label: RESOLVED_IN.mix.action } : null,
       lines,
     };

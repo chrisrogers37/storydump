@@ -114,9 +114,11 @@ export function AccountsTab({ accounts, workspaceId, isAdmin }: AccountsTabProps
               </>
             ) : (
               <>
-                <p>{issue.kind === "returned" && issue.changed
-                  ? "Instagram access is now active in this workspace. Open Connections to see the current account."
-                  : CHECK_CONNECTION_ACCOUNTS_COPY}</p>
+                <p>{issue.kind === "return_retry"
+                  ? "We don’t know yet whether Instagram connected. Choose Retry status to check again."
+                  : issue.changed
+                    ? "Instagram access is now active in this workspace. Open Connections to see the current account."
+                    : "No new Instagram connection was found. Open Connections to see your accounts or try again."}</p>
                 <div className="flex flex-wrap gap-3">
                   {issue.kind === "return_retry" ? (
                     <Button type="button" size="sm" onClick={connection.retry}>Retry status</Button>

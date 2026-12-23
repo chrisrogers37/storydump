@@ -351,7 +351,8 @@ function MixBody({
           {enabledCount === 0 && (
             <Notice tone="info">
               <span className="font-medium">No active sources.</span> Nothing is picked for
-              posting while every source is off. Turn one on below whenever you are ready.
+              posting while every source is off.{" "}
+              {editable ? "Turn one on below whenever you are ready." : "An admin can turn one on."}
             </Notice>
           )}
           {accountsDiffer && viewed && (

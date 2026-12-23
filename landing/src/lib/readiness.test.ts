@@ -288,7 +288,11 @@ describe("the guidance, for an admin and for a member", () => {
       action: { href: RESOLVED_IN.mix.href, label: "Open Posting mix" },
       lines: [],
     });
-    expect(readinessView(read(data), { isAdmin: false })!.action).toBeNull();
+    expect(readinessView(read(data), { isAdmin: false })).toEqual({
+      ...admin,
+      detail: "Nothing is drawn while every source is Off. An admin can turn one on in Posting mix.",
+      action: null,
+    });
     expect(JSON.stringify(admin)).not.toMatch(/get started|set up your/i);
   });
 
@@ -467,25 +471,34 @@ describe("the guidance, for an admin and for a member", () => {
     );
   });
 
+  /** The line of one account the server says to retry, over the sources it draws on. */
+  const retryLine = (state: "stalled" | "error", rows: { source_id: string }[], isAdmin = true) =>
+    readinessView(zero(rows, { state, tone: "problem", remedy: "retry" }), { isAdmin })!.lines[0];
+  const stoppedFolder = driveRow({ state: "error" });
+
   it("sends a retry where the stopped source is: Drive to Integrations, past posts to Posting mix", () => {
-    const stalled = mix(
-      [igRow(IG_A, "example_a")],
-      [destination(A, "example_a", { state: "stalled", tone: "problem", remedy: "retry", candidates: 0, sources: [source(IG_A, { stalled: true })] })],
-      { active: 1, ready: 0, intentional: null, incomplete: [{ account_id: A, state: "stalled", remedy: "retry" }] },
-    );
-    expect(readinessView(read(stalled), { isAdmin: true })!.lines[0]).toMatchObject({
-      badges: [{ label: "Indexing stalled", tone: "problem" }],
-      action: { href: RESOLVED_IN.mix.href, label: "Check @example_a's past posts" },
-    });
-    const broken = mix(
-      [driveRow({ state: "error" })],
-      [destination(A, "example_a", { state: "error", tone: "problem", remedy: "retry", candidates: 0, sources: [source(DRIVE)] })],
-      { active: 1, ready: 0, intentional: null, incomplete: [{ account_id: A, state: "error", remedy: "retry" }] },
-    );
-    expect(readinessView(read(broken), { isAdmin: true })!.lines[0].action).toEqual({
+    const stoppedPosts = { ...igRow(IG_A, "example_a"), state: "error" };
+    expect(retryLine("error", [stoppedPosts]).action).toEqual({ href: RESOLVED_IN.mix.href, label: "Check @example_a's past posts" });
+    expect(retryLine("error", [stoppedPosts], false).ask).toBe("Ask an admin to check the source @example_a posts from.");
+    expect(retryLine("error", [stoppedFolder]).action).toEqual({
       href: RESOLVED_IN.integrations.href,
       label: "Check @example_a's Drive folder",
     });
+  });
+
+  it.each([true, false])("says when a stalled scan runs again, and sends nobody to it (admin: %s)", (isAdmin) => {
+    expect(retryLine("stalled", [igRow(IG_A, "example_a")], isAdmin)).toMatchObject({
+      badges: [{ label: "Indexing stalled", tone: "problem" }],
+      detail: "Indexing @example_a's past posts has stalled. Storydump tries again within a day.",
+      action: null,
+      ask: null,
+    });
+  });
+
+  it("still sends someone to a Drive folder that stopped beside a stalled scan", () => {
+    const sources = [igRow(IG_A, "example_a"), stoppedFolder];
+    expect(retryLine("stalled", sources).action?.label).toBe("Check @example_a's Drive folder");
+    expect(retryLine("stalled", sources, false).ask).toBe("Ask an admin to check the source @example_a posts from.");
   });
 
   it("names an unknown exclusion plainly rather than inventing a cause", () => {

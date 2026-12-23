@@ -75,10 +75,10 @@ describe("a refused accept for a link that can no longer be used (not_acceptable
     expect(text).not.toMatch(/on us/);
   });
 
-  it("points at the invitations waiting for them, where a newer link can be sent (115)", () => {
+  it("points at their workspaces, and at the invitations waiting for them, where a newer link can be sent (115)", () => {
     const tree = AcceptRefusal({ reason: "not_acceptable", status: 404, token: "t" });
     const links = [...walk(tree)].filter((el) => el.type === Link);
-    expect(links.map((el) => (el.props as { href: string }).href)).toEqual(["/welcome"]);
+    expect(links.map((el) => (el.props as { href: string }).href)).toEqual(["/workspaces", "/welcome"]);
     expect(text).toMatch(/See the invitations waiting for you/);
   });
 });

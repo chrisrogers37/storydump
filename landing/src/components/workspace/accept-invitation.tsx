@@ -94,12 +94,17 @@ export function AcceptRefusal({
     );
   }
   if (reason === "not_acceptable") {
+    // Someone who has joined gets this answer too, so their workspaces come first.
     // A newer link may have replaced this one, and the person's waiting
     // invitations, with "Email me the link again", are one page away (invitee invitation functions).
     return (
       <div className="space-y-1">
         <p role="alert" className="text-sm text-destructive">
           {ACCEPT_REFUSAL_COPY.not_acceptable}
+        </p>
+        <p className="text-sm">
+          Already joined?{" "}
+          <Link href="/workspaces" className="underline underline-offset-2">Open your workspaces</Link>.
         </p>
         <Link href="/welcome" className="text-sm underline underline-offset-2">
           See the invitations waiting for you

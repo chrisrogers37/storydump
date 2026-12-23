@@ -641,7 +641,9 @@ describe("every source Off is a state, never an error", () => {
     const html = draw(mix(ALL_OFF));
     expect(textOf(html)).toContain("No active sources.");
     expect(textOf(html)).toContain("Nothing is picked for posting while every source is off.");
-    expect(textOf(html)).toContain("whenever you are ready");
+    expect(textOf(html)).toContain("Turn one on below whenever you are ready.");
+    // A member has no switch to turn, so the notice names who has.
+    expect(textOf(draw(mix(ALL_OFF), { editable: false }))).toContain("every source is off. An admin can turn one on.");
     expect(html).not.toContain('role="alert"');
     for (const tag of switches(html)) expect(isDisabled(tag)).toBe(false);
     expect(button(html, "Reset to equal")).not.toBe("");
