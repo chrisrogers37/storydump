@@ -1,13 +1,14 @@
 import { LOCK_CLAUSES, REASON_CLAUSES } from "./command-client";
 import { isPlainCode } from "./refusal-facts";
+import type { LibraryPage } from "./dashboard-payloads";
 import type { TargetResult } from "./target-api";
 
 /**
  * What one chosen account can do with the items on a Library page.
  *
- * THE SERVER DECIDES, THIS SAYS. `GET …/library/eligibility` answers as the
- * schedule command would, and the command asks again when a Story is planned,
- * so an answer here is advice and never a permission.
+ * THE SERVER DECIDES, THIS SAYS. `GET …/library/eligibility`, or a page read with
+ * `usable_on`, answers as the schedule command would, and the command asks again
+ * when a Story is planned, so an answer here is advice and never a permission.
  */
 export type ItemEligibility = {
   eligible: boolean;
@@ -52,18 +53,32 @@ export function pageCheckCopy(answers: AccountCheck, account: string): string {
   return `${now} of ${items.length} can be scheduled on ${account} now${asks ? `, plus ${asks} after you confirm` : ""}.`;
 }
 
-/** The read's answer, all of it or none: a partly readable one is no verdict on any item. */
-export function readAccountCheck(result: TargetResult<unknown>): AccountCheck {
-  if (!result.ok) return result.status === 404 ? "account" : "unread";
-  const items = (result.data as { items?: unknown } | null)?.items;
-  if (!Array.isArray(items)) return "unread";
+/** The answers by item id, all of them or null: a partly readable list is no verdict on any item. */
+function readAnswers(items: unknown): Record<string, ItemEligibility> | null {
+  if (!Array.isArray(items)) return null;
   const answers: Record<string, ItemEligibility> = {};
   for (const row of items) {
     const { id, eligible, reason, in_the_way, overridable } = row ?? {};
     if (typeof id !== "string" || typeof eligible !== "boolean" || typeof overridable !== "boolean" ||
         !(reason === null || isPlainCode(reason)) ||
-        !Array.isArray(in_the_way) || !in_the_way.every(isPlainCode)) return "unread";
+        !Array.isArray(in_the_way) || !in_the_way.every(isPlainCode)) return null;
     answers[id] = { eligible, reason, in_the_way, overridable };
   }
   return answers;
+}
+
+/** What the check of a page's items came back with. */
+export function readAccountCheck(result: TargetResult<unknown>): AccountCheck {
+  if (!result.ok) return result.status === 404 ? "account" : "unread";
+  return readAnswers((result.data as { items?: unknown } | null)?.items) ?? "unread";
+}
+
+/**
+ * The answers of a page that lists only what the account can use, or null when
+ * an item has none that lets it in. That item was not checked (an API without
+ * the filter sends every item), so the page is not one to show.
+ */
+export function readUsableAnswers({ items, eligibility }: LibraryPage): Record<string, ItemEligibility> | null {
+  const answers = readAnswers(eligibility);
+  return answers && items.every(({ id }) => answers[id]?.eligible || answers[id]?.overridable) ? answers : null;
 }

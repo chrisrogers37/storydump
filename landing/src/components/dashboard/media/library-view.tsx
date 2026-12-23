@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { MediaGrid } from "./media-grid";
 import { accountChoiceLabel, plannableAccounts } from "./schedule-dialog";
 import { destinationName } from "@/lib/destination";
-import { pageCheckCopy, type AccountCheck } from "@/lib/library-eligibility";
+import { pageCheckCopy, type AccountCheck, type ItemEligibility } from "@/lib/library-eligibility";
 import type { ScheduleAccount } from "@/lib/library-schedule";
 import type { LibraryOptions, LibraryPage } from "@/lib/dashboard-payloads";
 import {
@@ -27,6 +27,7 @@ function LibraryFiltersForm({ filters, options, accounts }: {
   filters: LibraryFilters; options: LibraryOptions | null; accounts: ScheduleAccount[] | null;
 }) {
   const [mode, setMode] = useState(filters.date ?? "");
+  const [accountId, setAccountId] = useState(filters.account ?? "");
   const [error, setError] = useState<string | null>(null);
   const dates = mode === "original" || mode === "added";
   const currentSource = filters.source;
@@ -88,13 +89,17 @@ function LibraryFiltersForm({ filters, options, accounts }: {
       </label>
     </div>
     <label className="block space-y-1 text-sm sm:max-w-sm">Account
-      <select className={fieldClass} name="account" defaultValue={filters.account ?? ""}>
+      <select className={fieldClass} name="account" value={accountId} onChange={(event) => setAccountId(event.target.value)}>
         <option value="">No account</option>
         {filters.account && !accountListed && <option value={filters.account}>Selected account (details unavailable)</option>}
         {plannable.map((account) => <option key={account.id} value={account.id}>{accountChoiceLabel(account)}</option>)}
       </select>
     </label>
-    <p className="text-xs text-muted-foreground">Choosing an account marks what it can use now. It does not hide any items.</p>
+    <label className="flex items-center gap-2 text-sm has-disabled:text-muted-foreground">
+      <input type="checkbox" name="show" value="usable" disabled={!accountId} defaultChecked={!!filters.show} />
+      Show only what this account can use now
+    </label>
+    <p className="text-xs text-muted-foreground">Choosing an account marks what it can use now. Tick the box to hide everything else.</p>
     {!accounts && <p role="status" className="text-sm text-muted-foreground">Account choices could not be loaded.</p>}
     {filters.limit && <input type="hidden" name="limit" value={filters.limit} />}
     <p className="text-xs text-muted-foreground">Dates use the workspace calendar. Drive items can be filtered by Added. Test runs count toward rotation use.</p>
@@ -148,11 +153,13 @@ function useAccountCheck(check: Promise<AccountCheck> | null): AccountCheck {
   return answers;
 }
 
-export function LibraryView({ query, page, options, accounts, check, workspaceId }: {
+export function LibraryView({ query, page, options, accounts, check, usable, workspaceId }: {
   query: LibraryQuery; page: TargetResult<LibraryPage> | null; options: LibraryOptions | null; workspaceId: string;
   accounts: ScheduleAccount[] | null;
   /** What the chosen account can do with the page's items, still in flight; null when there is nothing to check. */
   check: Promise<AccountCheck> | null;
+  /** The same, as it came with a page that lists only what the account can use; null for any other page. */
+  usable: Record<string, ItemEligibility> | null;
 }) {
   const result = page?.ok ? page.data : null;
   const { filters, cursor } = query;
@@ -162,7 +169,15 @@ export function LibraryView({ query, page, options, accounts, check, workspaceId
   const canonical = libraryHref(filters, cursor ?? first);
   const urlIsSafe = canonical.length <= LIBRARY_URL_MAX;
   const next = result?.next ? libraryHref(filters, result.next) : null;
-  const answers = useAccountCheck(check);
+  const checkAnswers = useAccountCheck(check);
+  const answers = usable ?? (check && checkAnswers);
+
+  // An item that leaves the page, as one just planned does when only usable items
+  // are shown, takes the focus with it. The results take it over.
+  const focused = useRef<Element | null>(null);
+  useEffect(() => {
+    if (focused.current?.isConnected === false && document.activeElement === document.body) heading.current?.focus();
+  }, [page]);
 
   const [changedWorkspace, setChangedWorkspace] = useState(false);
   const verifySelection = useCallback(() => {
@@ -246,27 +261,32 @@ export function LibraryView({ query, page, options, accounts, check, workspaceId
   const invalidFilters = query.error === "filters" || query.error === "length" || failure?.status === 414;
   const filtered = Object.entries(filters).some(([key, value]) => key !== "limit" && key !== "account" && value);
   const checked = accounts?.find(({ id }) => id === filters.account);
+  const accountName = checked ? destinationName(checked) : "the selected account";
   const changed = result && cursor && cursor !== first && result.items.length === 0;
   return <LibrarySelection.Provider value={verifySelection}>
-    <div ref={attach} className="space-y-5" onClickCapture={checkAction} onSubmitCapture={checkAction}>
+    <div ref={attach} className="space-y-5" onClickCapture={checkAction} onSubmitCapture={checkAction}
+      onFocusCapture={(event) => { focused.current = event.target; }}>
       <LibraryFiltersForm filters={filters} options={options} accounts={accounts} />
       <div className="space-y-1">
         <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold">Library results</h2>
         <p className="text-sm text-muted-foreground">Indexed items only · Coverage unknown{result ? ` · ${result.workspace_tz}` : ""}</p>
         {result && <p role="status" className="text-sm">{result.items.length} {result.items.length === 1 ? "item" : "items"} on this page.</p>}
-        {check && <p role="status" className="text-sm">
-          {pageCheckCopy(answers, checked ? destinationName(checked) : "the selected account")}
-        </p>}
+        {answers && !!result?.items.length && <p role="status" className="text-sm">{pageCheckCopy(answers, accountName)}</p>}
       </div>
       {result ? (
         result.items.length ? <MediaGrid items={result.items} workspaceId={workspaceId} tz={result.workspace_tz}
-          accountId={filters.account} answers={check && answers} />
+          accountId={filters.account} answers={answers} />
           : changed ? <p>Results changed. Restart with these filters.</p>
+          : filters.show ? <p>Nothing that matches can be scheduled on {accountName} now.</p>
           : filtered ? <p>No indexed items match these filters.</p>
           : <EmptyLibrary options={options} />
       ) : <p role="alert">{resetCursor ? "This Library page has expired or the search changed. Restart with the current filters."
         : invalidFilters ? query.error === "filters" ? "Check the filter values and date range." : LIBRARY_LENGTH_COPY
+        : failure?.status === 404 && filters.show ? filters.source
+          ? "The selected source, account or workspace is unavailable. Clear the source, choose another account or check workspace access."
+          : pageCheckCopy("account", accountName)
         : failure?.status === 404 && filters.source ? "The selected source or workspace is unavailable. Clear the source or check workspace access."
+        : failure?.error === "library_read_timeout" && filters.show ? `Checking what ${accountName} can use took too long, so nothing is shown.`
         : "Your Library could not be loaded. Retry to check again."}</p>}
       <nav aria-label="Library pages" className="flex flex-wrap items-center gap-3">
         {previous && <Button variant="outline" onClick={() => window.history.back()}>Previous</Button>}
@@ -278,6 +298,9 @@ export function LibraryView({ query, page, options, accounts, check, workspaceId
         {result && <Button asChild variant="outline"><a href={urlIsSafe ? canonical : libraryHref(filters, cursor)}>Refresh this page</a></Button>}
         {(result || resetCursor) && <Button asChild variant="outline"><a href={libraryHref(filters)}>Restart results</a></Button>}
         {!result && !resetCursor && !invalidFilters && <Button asChild variant="outline"><a href={libraryHref(filters, cursor)}>Retry</a></Button>}
+        {filters.show && !result?.items.length && !resetCursor && !invalidFilters && <Button asChild variant="outline">
+          <a href={libraryHref({ ...filters, show: undefined })}>Show all items</a>
+        </Button>}
       </nav>
     </div>
   </LibrarySelection.Provider>;

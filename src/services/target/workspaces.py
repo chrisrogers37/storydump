@@ -50,6 +50,7 @@ from src.services.target import (
     identity,
     intent_ledger,
     invitations,
+    library_eligibility,
     oauth_states,
     offboarding,
     readers,
@@ -1078,6 +1079,7 @@ async def library_page(
     from_date: Optional[date] = None,
     to_date: Optional[date] = None,
     use: Optional[str] = None,
+    usable_on: Optional[uuid.UUID] = None,
     limit: int = 24,
     cursor: Optional[str] = None,
 ) -> Optional[dict]:
@@ -1086,6 +1088,12 @@ async def library_page(
     This is a live view with a creation-time fence. The cursor survives a deleted
     boundary row, but current observations, item state and filters still decide
     membership. The adapter supplies validated filters and an authorized session.
+
+    With ``usable_on``, an account, the page lists only what the schedule command
+    would take on it now, items it asks about first included, and carries each
+    one's answer as ``eligibility`` (`library_eligibility`). The whole archive is
+    asked before the page is cut. An account no story can be planned onto is None,
+    as a source that is not the workspace's is.
     """
     context = await readers.row(
         executor, _LIBRARY_CONTEXT, ws=workspace_id, source=source
@@ -1106,6 +1114,8 @@ async def library_page(
         to_date=to_date,
         use=use,
         limit=limit,
+        # Named only when set, so every other link keeps the scope it was made with.
+        **({} if usable_on is None else {"usable_on": usable_on}),
     )
     as_of, boundary = (
         (now, None)
@@ -1153,20 +1163,45 @@ async def library_page(
     elif use == "workspace_used":
         filters.append("m.times_posted > 0")
     if boundary is not None:
-        filters.append("(m.created_at < :at OR (m.created_at = :at AND m.id > :item))")
-        params["at"], params["item"] = boundary
+        filters.append(
+            "(m.created_at < :before OR (m.created_at = :before AND m.id > :item))"
+        )
+        params["before"], params["item"] = boundary
+
+    usable, answers, answered = "", "", ""
+    if usable_on is not None:
+        # The account is the last thing that can refuse the page. Past it, binds takes
+        # the read's only locks, and the page is the one statement left under them.
+        bound = await library_eligibility.binds(
+            executor,
+            workspace_id=workspace_id,
+            ig_account_id=str(usable_on),
+            source_id=source,
+        )
+        if bound is None:
+            return None
+        params |= bound
+        filters.append("m.id IN (SELECT media_item_id FROM usable)")
+        usable = (
+            "usable AS MATERIALIZED ("
+            f" SELECT * FROM ({library_eligibility.ANSWERS_SQL}) a"
+            " WHERE a.eligible OR a.overridable), "
+        )
+        answers = "".join(f" u.{field}," for field in library_eligibility.ANSWER_FIELDS)
+        answered = " JOIN usable u ON u.media_item_id = k.id"
 
     # Take one extra key to tell whether a continuation exists. Hydrate only
     # the kept keys, within this same statement's snapshot.
     rows = await readers.rows(
         executor,
-        "WITH page_keys AS MATERIALIZED ("
+        f"WITH {usable}page_keys AS MATERIALIZED ("
         " SELECT m.workspace_id, m.id, m.created_at FROM media_items m"
         f"{joins} WHERE {' AND '.join(filters)}"
         " ORDER BY m.created_at DESC, m.id LIMIT :probe)"
-        f" SELECT {_LIBRARY_COLUMNS},"
+        f" SELECT {_LIBRARY_COLUMNS},{answers}"
         " EXISTS (SELECT 1 FROM page_keys OFFSET :limit) AS has_next"
         " FROM (SELECT * FROM page_keys ORDER BY created_at DESC, id LIMIT :limit) k"
+        f"{answered}"
         " JOIN media_items m ON m.workspace_id = k.workspace_id AND m.id = k.id"
         f"{picture_joins('m.')} ORDER BY k.created_at DESC, k.id",
         **params,
@@ -1182,13 +1217,22 @@ async def library_page(
         if row["source_provider"] == "instagram_past_posts":
             row["file_name"] = vocabulary.PAST_POSTS_ITEM_NAME
         _past_posts_row(row)
-    return {
+    page = {
         "items": rows,
         "next": next_cursor,
         "first": _library_cursor(scope, as_of),
         "as_of": as_of,
         "workspace_tz": zone,
     }
+    if usable_on is not None:
+        page["eligibility"] = [
+            {
+                "id": row["id"],
+                **{key: row.pop(key) for key in library_eligibility.ANSWER_FIELDS},
+            }
+            for row in rows
+        ]
+    return page
 
 
 LIBRARY_OPTION_LIMIT = 100

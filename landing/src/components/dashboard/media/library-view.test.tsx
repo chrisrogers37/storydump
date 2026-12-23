@@ -40,14 +40,16 @@ async function show(
   rows = items,
   options: LibraryOptions | null = choices,
   query: LibraryQuery = { filters: {} },
-  { accounts = [], check = null }: Partial<Pick<ComponentProps<typeof LibraryView>, "accounts" | "check">> = {},
+  { accounts = [], check = null, usable = null }: Partial<Pick<ComponentProps<typeof LibraryView>, "accounts" | "check" | "usable">> = {},
+  failure?: { status: number; error: string },
 ) {
   await act(async () => {
     root.render(<>
       <LibraryHistory />
       <Activity mode={mode}><LibraryView
-        key={query.cursor} workspaceId="A" query={query} options={options} accounts={accounts} check={check}
-        page={{ ok: true, data: { items: rows, first: "cutoff", next: null, workspace_tz: "UTC", as_of: "2026-01-02" } }}
+        key={query.cursor} workspaceId="A" query={query} options={options} accounts={accounts} check={check} usable={usable}
+        page={failure ? { ok: false, ...failure }
+          : { ok: true, data: { items: rows, first: "cutoff", next: null, workspace_tz: "UTC", as_of: "2026-01-02" } }}
       /></Activity>
     </>);
   });
@@ -427,4 +429,71 @@ it("opens every dialog on the checked account, whatever the last one was changed
   expect(refresh).not.toHaveBeenCalled();
   await click("Schedule");
   expect(await plannedOnto()).toBe(second.id);
+});
+
+const usableOnly = { filters: { kind: "image", account: second.id, show: "usable" } };
+const asks = { eligible: false, reason: "locked", in_the_way: ["recent"], overridable: true };
+const link = (text: string) => [...host.querySelectorAll("a")].find(({ textContent }) => textContent === text);
+
+it("offers the filter once an account is chosen", async () => {
+  await show("visible", items, choices, { filters: {} }, { accounts: [first, second] });
+  const box = host.querySelector<HTMLInputElement>('input[name="show"]')!;
+  expect(box.closest("label")!.textContent).toBe("Show only what this account can use now");
+  expect(box.disabled).toBe(true);
+  await change(host.querySelector<HTMLSelectElement>('select[name="account"]')!, second.id);
+  expect(box.disabled).toBe(false);
+  expect(box.checked).toBe(false);
+});
+
+it("lists what the account can use, each item with its answer from the start", async () => {
+  const rows = [item, { ...item, id: "reused", file_name: "Reused photo" }];
+  await show("visible", rows, choices, usableOnly, { accounts: [first, second], usable: { item: answer, reused: asks } });
+  expect(host.querySelector<HTMLInputElement>('input[name="show"]')!.checked).toBe(true);
+  expect(host.textContent).toContain("1 of 2 can be scheduled on Second account now, plus 1 after you confirm.");
+  expect(host.textContent).toContain("Schedule will ask first: it was posted on this account recently.");
+  expect(host.textContent).not.toContain("Checking");
+  expect(link("Show all items")).toBeUndefined();
+});
+
+it("says when nothing that matches can be scheduled, and offers every item with its reason", async () => {
+  await show("visible", [], choices, usableOnly, { accounts: [first, second], usable: {} });
+  expect(host.textContent).toContain("Nothing that matches can be scheduled on Second account now.");
+  expect(host.textContent).not.toMatch(/0 of 0|No sources connected|No indexed items match/);
+  expect(link("Show all items")!.getAttribute("href")).toBe(`/dashboard/media?kind=image&account=${second.id}`);
+});
+
+it.each([
+  ["ran out of time", { status: 503, error: "library_read_timeout" }, {},
+    "Checking what Second account can use took too long, so nothing is shown."],
+  ["failed another way", { status: 503, error: "target_router_unreachable" }, {}, "Your Library could not be loaded."],
+  ["found an account that takes no Stories", { status: 404, error: "http_404" }, {},
+    "Stories can't be planned onto Second account. Choose another account."],
+  ["found no such account or source", { status: 404, error: "http_404" }, { source: first.id },
+    "The selected source, account or workspace is unavailable."],
+])("lists no item when the filtered read %s", async (_, failure, more, copy) => {
+  const query = { filters: { ...usableOnly.filters, ...more }, cursor: "page" };
+  const accounts = [first, second];
+  await show("visible", items, choices, query, { accounts, usable: { item: answer } });
+  expect(host.querySelector('button[aria-label^="Schedule"]')).toBeTruthy();
+  // The same page, read again: what it listed before goes too.
+  await show("visible", items, choices, query, { accounts }, failure);
+  expect(host.querySelector('[role="alert"]')!.textContent).toContain(copy);
+  expect(host.querySelector('button[aria-label^="Schedule"]')).toBeNull();
+  expect(host.textContent).not.toMatch(/on this page|an be scheduled/);
+  expect(link("Retry")!.getAttribute("href")).toContain("show=usable&cursor=page");
+  expect(link("Show all items")!.getAttribute("href")).not.toMatch(/show=|cursor=/);
+});
+
+it("moves to the results when a planned Story takes the focused card off the page", async () => {
+  answerSchedule();
+  const rows = [item, { ...item, id: "next", file_name: "Next photo" }];
+  const accounts = [first, second];
+  await show("visible", rows, choices, usableOnly, { accounts, usable: { item: answer, next: answer } });
+  await click("Schedule Instagram post");
+  await plannedOnto();
+  await press("Done");
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector('button[aria-label^="Schedule"]')));
+  await show("visible", [rows[1]], choices, usableOnly, { accounts, usable: { next: answer } });
+  expect(document.activeElement?.textContent).toBe("Library results");
 });

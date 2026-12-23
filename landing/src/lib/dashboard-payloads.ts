@@ -122,6 +122,8 @@ export type LibraryPage = {
   first: string;
   as_of: string;
   workspace_tz: string;
+  /** Each item's answer for the account a `usable_on` page is filtered by (`readUsableAnswers`). */
+  eligibility?: unknown;
 };
 export type LibrarySource = {
   id: string;
