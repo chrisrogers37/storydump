@@ -85,6 +85,11 @@ use the ledger verbs — `storydump jobs`, `storydump floating`,
 - Slots are the account's effective `posts_per_day` spread evenly across its
   posting hours in its `tz` — the account's override, else the workspace's
   (`fn_next_slot`, `src/models/target/ddl/04_functions.sql:155`). A paused or inactive workspace mints no `plan_slot`.
+  Its cursors stand still meanwhile, as every cursor does while no clock ticks.
+  A `plan_slot` job that runs more than the late window
+  (`WorkerConfig.planned_late_seconds`) after its slot mints no story: it moves
+  the cursor on past every slot that old (`skip_missed_slots`). Each slot is
+  judged by its own age, so one from inside the window still brings its story.
   The calendar's predicted slots are that function walked forward
   (`upcoming.py`), and its walk may start ahead of the cursor: it relies on
   the function answering ANY instant with a slot of one daily grid, a grid the

@@ -84,8 +84,8 @@ from src.services.target import (
     content_runway,
     outbox,
     prompts,
+    upcoming,
 )
-
 
 #: The advisory-lock key the clock elects on. A single fixed key, because there
 #: is exactly one clock for the deployment — the clock runs inside an
@@ -547,6 +547,55 @@ async def execute_plan_slot(
             ig_account_id,
         )
     return SlotOutcome(intent_id=str(row[0]))
+
+
+async def skip_missed_slots(
+    session, *, workspace_id: str, ig_account_id: str, slot_at, late_seconds: int
+) -> None:
+    """Move an account's cursor on from *slot_at*, a slot it missed, past every
+    slot more than *late_seconds* old. That is the line `plan_slot` judges a
+    slot by, so each is judged by its own age: one from inside the window is
+    still the clock's to plan.
+
+    A cursor stands still while its workspace is paused or being deleted, and
+    while no clock ticks. Afterwards the clock would walk it on from there, one
+    slot and one job a tick. This takes at once only the steps past the slots
+    that are too old now, each step the clock's own (`upcoming._NEXT_SLOT`), and
+    leaves the rest to the clock. It does not ask `fn_next_slot` from now: that
+    rounds to the nearest slot, so it could pass the next one over.
+
+    A cursor that is not that far back stays as it is.
+    """
+    await session.execute(
+        text(
+            "WITH RECURSIVE acct AS ("
+            f"  SELECT {upcoming._SLOT_SETTINGS}"
+            "    FROM ig_accounts a JOIN workspaces w ON w.id = a.workspace_id"
+            "   WHERE a.id = :acct AND a.workspace_id = :ws AND w.id = :ws"
+            "), walk (slot) AS ("
+            "  SELECT CAST(:slot AS timestamptz)"
+            # UNION, so a step that did not advance would end the walk.
+            "  UNION"
+            f"  SELECT {upcoming._NEXT_SLOT.format(after='s.slot')}"
+            "    FROM walk s CROSS JOIN acct a"
+            "   WHERE s.slot < now() - make_interval(secs => :late)"
+            ")"
+            " UPDATE ig_accounts SET next_slot_at = (SELECT max(slot) FROM walk)"
+            "  WHERE id = :acct AND workspace_id = :ws"
+            "    AND next_slot_at < now() - make_interval(secs => :late)"
+        ),
+        {
+            "slot": slot_at,
+            "acct": str(ig_account_id),
+            "ws": str(workspace_id),
+            "late": float(late_seconds),
+        },
+    )
+    logger.info(
+        "plan_slot: account %s missed its slot at %s; no story, on from the next",
+        ig_account_id,
+        slot_at,
+    )
 
 
 async def execute_reap_expired(

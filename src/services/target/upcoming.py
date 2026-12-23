@@ -54,7 +54,7 @@ Every such row says ``kind: predicted`` or ``kind: repeat`` and carries no
 state. It is a place, not a promise: `plan_slot` mints nothing for a slot with
 no eligible media, and a series can be stopped or moved before its next
 occurrence comes. A time that has come is left out, because the clock is
-minting it, or has.
+minting it, or has, or it was missed.
 """
 
 from __future__ import annotations
@@ -118,19 +118,24 @@ _PLANNED_SQL = (
 #: (`fn_clock_tick`): its function, over its settings, in its order.
 _NEXT_SLOT = "fn_next_slot({after}, a.eff_tz, a.eff_start, a.eff_end, a.eff_ppd)"
 
-#: `acct` is the accounts the clock posts for, each with the settings that leg
-#: advances its cursor by, under the leg's own names: the account's, else the
-#: workspace's. Each step of `slots` is that advance. A step is taken from
-#: every slot before the range's end, so an account's last one lands past it,
-#: and the outer filter drops that. `test_upcoming.py` pins the accounts, the
-#: settings and the step to the migration.
+#: The settings that leg advances a cursor by, under the leg's own names: the
+#: account's, else the workspace's.
+_SLOT_SETTINGS = (
+    "COALESCE(a.tz, w.tz) AS eff_tz,"
+    f" {_POSTS_PER_DAY_SQL} AS eff_ppd,"
+    " COALESCE(a.posting_hours_start, w.posting_hours_start) AS eff_start,"
+    " COALESCE(a.posting_hours_end, w.posting_hours_end) AS eff_end"
+)
+
+#: `acct` is the accounts the clock posts for, each with its settings. Each
+#: step of `slots` is the clock's advance. A step is taken from every slot
+#: before the range's end, so an account's last one lands past it, and the
+#: outer filter drops that. `test_upcoming.py` pins the accounts, the settings
+#: and the step to the migration.
 _PREDICTED_SQL = (
     "WITH RECURSIVE acct AS ("
     "  SELECT a.id, a.handle, a.display_name, a.next_slot_at, w.tz AS ws_tz,"
-    "         COALESCE(a.tz, w.tz) AS eff_tz,"
-    f"         {_POSTS_PER_DAY_SQL} AS eff_ppd,"
-    "         COALESCE(a.posting_hours_start, w.posting_hours_start) AS eff_start,"
-    "         COALESCE(a.posting_hours_end, w.posting_hours_end) AS eff_end"
+    f"         {_SLOT_SETTINGS}"
     "    FROM ig_accounts a JOIN workspaces w ON w.id = a.workspace_id"
     f"   WHERE a.workspace_id = :ws AND w.id = :ws AND {_POSTING_SQL}"
     "), bounds AS ("
