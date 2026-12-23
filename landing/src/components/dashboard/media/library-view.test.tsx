@@ -616,6 +616,78 @@ it("withdraws an open suggestion when a newer check says its source is off", asy
   expect(contextRead).toHaveBeenCalledTimes(1);
 });
 
+async function openCheckedDialog(from: "shortlist" | "library") {
+  await show("visible", items, choices, usableOnly, { accounts, usable: { item: answer } });
+  if (from === "shortlist") await press("Show shortlist");
+  contextRead.mockResolvedValueOnce(Response.json({ accounts, workspaceTz: "UTC" }))
+    .mockResolvedValueOnce(Response.json({ days: [], current: false, partial: false }));
+  await click("Schedule Instagram post");
+  const dialog = document.querySelector('[role="dialog"]')!;
+  await change(dialog.querySelector('input[type="datetime-local"]')!, "2027-03-09T18:00");
+  return dialog;
+}
+
+const submissions = () => contextRead.mock.calls.filter(([, init]) => init?.method === "POST")
+  .map(([, init]) => JSON.parse(String(init!.body)));
+
+it("offers one Story only from a shortlist and retries an unanswered request with the same submission", async () => {
+  const dialog = await openCheckedDialog("shortlist");
+  expect(dialog.querySelector('label[for$="-repeat"]')).toBeNull();
+  expect(dialog.textContent).toContain("Adds one extra Story.");
+  contextRead.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ outcome: "replayed" }));
+  await press("Schedule");
+  expect(dialog.textContent).toContain("couldn't confirm whether this Story was planned");
+  expect(refresh).not.toHaveBeenCalled();
+  expect(submissions()).toEqual([{
+    ig_account_id: second.id, media_item_id: item.id, local_at: "2027-03-09T18:00", submission_id: expect.any(String),
+  }]);
+  await press("Schedule");
+  expect(submissions()).toHaveLength(2);
+  expect(submissions()[1]).toEqual(submissions()[0]);
+  expect(dialog.textContent).toContain("One extra Story planned for Second account.");
+  await press("Done");
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["recent", "it was posted on this account recently"],
+  ["skip", "it was skipped recently"],
+])("withdraws a shortlist pick after a new %s lock without offering a second write", async (lock, reason) => {
+  const dialog = await openCheckedDialog("shortlist");
+  const locked = { ...asks, in_the_way: [lock] };
+  contextRead.mockResolvedValueOnce(Response.json({
+    error: "locked", facts: { in_the_way: locked.in_the_way, overridable: true },
+  }, { status: 409 }));
+  await press("Schedule");
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(reason);
+  expect(dialog.textContent).not.toMatch(/anyway/i);
+  expect(dialog.querySelector("form")).toBeNull();
+  await press("Check Library again");
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(picks()).toHaveLength(0);
+  expect(host.textContent).toContain("Checking suggestions");
+  await show("visible", items, choices, usableOnly, { accounts, usable: { item: locked } });
+  expect(picks()).toHaveLength(0);
+  expect(submissions()).toHaveLength(1);
+  expect(submissions()[0]).not.toHaveProperty("override_locks");
+});
+
+it("still lets an ordinary Library schedule repeat and asks separately to override a new lock", async () => {
+  const dialog = await openCheckedDialog("library");
+  await change(dialog.querySelectorAll("select")[1], "week");
+  contextRead.mockResolvedValueOnce(Response.json({
+    error: "locked", facts: { in_the_way: ["recent"], overridable: true },
+  }, { status: 409 })).mockResolvedValueOnce(Response.json({ outcome: "executed" }));
+  await press("Schedule");
+  expect(submissions()).toHaveLength(1);
+  expect(submissions()[0].repeat).toEqual({ unit: "week", every: 1, days: [2] });
+  expect(submissions()[0]).not.toHaveProperty("override_locks");
+  await press("Schedule anyway");
+  expect(submissions()).toHaveLength(2);
+  expect(submissions()[1]).toMatchObject({ repeat: submissions()[0].repeat, override_locks: true });
+});
+
 it("opens the existing Calendar link only for a confirmed pick and waits for fresh answers on return", async () => {
   const rows = [item, drive("B")];
   await show("visible", rows, choices, usableOnly, { accounts, usable: { item: answer, B: answer } });
