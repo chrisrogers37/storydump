@@ -309,7 +309,21 @@ class TestProofFourARedirectTowardAPrivateAddressIsRefused:
         assert approved.addresses == ()
 
     @pytest.mark.parametrize(
-        "addr", ["127.0.0.1", "10.0.0.5", "192.168.1.1", "169.254.169.254", "::1"]
+        "addr",
+        [
+            "127.0.0.1",
+            "10.0.0.5",
+            "192.168.1.1",
+            "169.254.169.254",
+            "::1",
+            # The shared address space, both ends, and as an IPv6 answer.
+            "100.64.0.0",
+            "100.127.255.255",
+            "::ffff:100.64.0.1",
+            # Global to `ipaddress`, and still no provider's address.
+            "224.0.0.1",
+            "fec0::1",
+        ],
     )
     def test_every_non_public_class_is_refused_including_the_metadata_address(
         self, addr
@@ -321,6 +335,25 @@ class TestProofFourARedirectTowardAPrivateAddressIsRefused:
                 policy,
                 resolver=self._resolver({"graph.instagram.com": [addr]}),
             )
+
+    @pytest.mark.parametrize(
+        "addr",
+        [
+            "93.184.216.34",
+            # The neighbours of the shared address space.
+            "100.63.255.255",
+            "100.128.0.0",
+            "2001:4860:4860::8888",
+        ],
+    )
+    def test_a_public_address_is_approved(self, addr):
+        """The pair: the refusals above are the address class, not the host."""
+        approved = validate_target(
+            ALLOWED,
+            EgressPolicy(),
+            resolver=self._resolver({"graph.instagram.com": [addr]}),
+        )
+        assert approved.addresses == (addr,)
 
     def test_a_host_resolving_to_BOTH_public_and_private_is_refused(self):
         """Checking only the first address is the DNS-rebinding shape."""

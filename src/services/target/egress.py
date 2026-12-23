@@ -34,8 +34,8 @@ Three independent refusals, because each catches what the others cannot:
   internet, and provider egress is a closed set. **This is the load-bearing
   control**, for the reason in the next paragraph.
 * **Address class** — every resolved address is checked, and a hostname
-  resolving to several addresses is refused if ANY is private. Checking only
-  the first is the DNS-rebinding shape.
+  resolving to several addresses is refused if ANY is not globally reachable.
+  Checking only the first is the DNS-rebinding shape.
 * **Cross-origin redirects** — refused outright. Same-origin redirects are
   followed, and each hop is re-validated from scratch: a redirect is an
   attacker-controlled URL, so validating only the original target would make
@@ -240,14 +240,20 @@ def _resolve_addresses(host: str):
 
 
 def _is_forbidden(addr: str) -> bool:
+    """Whether *addr* is anything but a globally reachable address. Neither
+    test is enough alone: `is_private` leaves out the shared address space
+    (`100.64.0.0/10`), and `is_global` takes in multicast and the retired
+    site-local range (`fec0::/10`)."""
     ip = ipaddress.ip_address(addr)
     return (
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_reserved
         or ip.is_multicast
         or ip.is_unspecified
+        or (ip.version == 6 and ip.is_site_local)
     )
 
 
@@ -333,7 +339,7 @@ def validate_target(
         if not addrs:
             raise EgressRefused(f"{host!r} resolved to no addresses")
         # EVERY address, not the first: a host resolving to one public and one
-        # private address is the DNS-rebinding shape and must be refused.
+        # non-public address is the DNS-rebinding shape and must be refused.
         for addr in addrs:
             if _is_forbidden(addr):
                 raise EgressRefused(

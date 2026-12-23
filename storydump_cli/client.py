@@ -12,6 +12,7 @@ and a client closed deterministically is one that never warns at exit.
 
 from __future__ import annotations
 
+import ipaddress
 from typing import Any, Mapping, Optional, Sequence
 from urllib.parse import quote, urlparse
 
@@ -56,12 +57,17 @@ def _segment(value: str) -> str:
     return quote(value, safe="")
 
 
-#: Plain http is for a development server on this machine and nothing else.
-LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
-
-
 class InsecureApiUrl(ConfigError):
     """A bearer would travel in the clear to a host that is not this machine."""
+
+
+def _is_this_machine(host: str) -> bool:
+    """``localhost``, or a loopback address in full. Only ``localhost`` is
+    taken by name: not ``127.example.com``, and not the short form ``127.1``."""
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
 
 
 def refuse_plain_http(base_url: str, *, allow: bool = False) -> None:
@@ -72,7 +78,7 @@ def refuse_plain_http(base_url: str, *, allow: bool = False) -> None:
     if parsed.scheme == "https" or allow:
         return
     host = (parsed.hostname or "").lower()
-    if parsed.scheme == "http" and (host in LOOPBACK_HOSTS or host.startswith("127.")):
+    if parsed.scheme == "http" and _is_this_machine(host):
         return
     raise InsecureApiUrl(
         f"refusing to send a token over plain http to {host or base_url!r}"
