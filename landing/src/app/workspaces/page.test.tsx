@@ -2,7 +2,7 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WORKSPACE_COOKIE } from "@/lib/workspace-selection";
 import WorkspacesPage from "./page";
 
@@ -37,7 +37,7 @@ async function create({
   vi.stubGlobal("fetch", async (path: string) => {
     if (path === "/api/workspaces") {
       account.workspaces = [
-        account.workspaces[0],
+        ...account.workspaces.filter(({ id }) => id !== NEW_WORKSPACE),
         { id: NEW_WORKSPACE, name: "Example studio", role: "owner", state: "active" },
       ];
       return Response.json(created, { status: 201 });
@@ -86,6 +86,27 @@ it("marks a workspace created here as current, with its next step still on the p
   expect(current).toEqual([expect.stringContaining("Example studio")]);
   expect(host.textContent).toContain("Connect Instagram");
   expect(host.textContent).toContain("Do this later");
+});
+
+describe("the fold with the create form", () => {
+  const fold = () => host.querySelector("details")!;
+
+  it("opens once no workspace is left, and stays open for the next step", async () => {
+    expect(host.textContent).toContain("Choose where to continue.");
+    expect(fold().open).toBe(false);
+
+    account.workspaces = [];
+    await act(draw);
+    expect(host.textContent).toContain("You no longer have a workspace here. Create one, or ask for a new invitation.");
+    expect(host.textContent).not.toContain("Choose where to continue.");
+    expect(fold().open).toBe(true);
+
+    await create();
+    expect(host.querySelector("ul")?.textContent).toContain("Example studio");
+    expect(host.textContent).not.toContain("You no longer have a workspace here.");
+    expect(fold().open).toBe(true);
+    expect(fold().textContent).toContain("Connect Instagram");
+  });
 });
 
 it.each([

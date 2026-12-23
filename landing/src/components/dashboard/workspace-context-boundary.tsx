@@ -11,7 +11,9 @@ import {
 } from "@/lib/workspace-context";
 import type { SessionUser } from "@/lib/session";
 import { PortalScope } from "@/components/ui/portal-scope";
+import { BeingDeleted } from "./being-deleted";
 import { DashboardHeader } from "./header";
+import { WorkspaceDeletionNotice } from "./workspace-deletion-notice";
 
 type Status = "ready" | "rechecking" | "checking" | "unavailable" | "changed" | "signed_out" | { renamedTo: string };
 
@@ -20,6 +22,7 @@ const showsLayout = (status: Status) => status === "ready" || status === "rechec
 
 const ViewContext = createContext<{
   scope: WorkspaceContext;
+  restoreDeadline: string | null;
   status: Status;
   pageMismatch: boolean;
   setPageMismatch: (mismatch: boolean) => void;
@@ -27,8 +30,10 @@ const ViewContext = createContext<{
   retry: () => void;
 } | null>(null);
 
-export function WorkspaceContextBoundary({ scope, children }: {
+export function WorkspaceContextBoundary({ scope, restoreDeadline = null, children }: {
   scope: WorkspaceContext;
+  /** Of a workspace being deleted: `restoreDeadline`'s words. */
+  restoreDeadline?: string | null;
   children: ReactNode;
 }) {
   const [status, setStatus] = useState<Status>("ready");
@@ -111,7 +116,7 @@ export function WorkspaceContextBoundary({ scope, children }: {
   }, []);
 
   return (
-    <ViewContext.Provider value={{ scope, status, pageMismatch, setPageMismatch, finishRefresh: setStatus, retry: () => check.current() }}>
+    <ViewContext.Provider value={{ scope, restoreDeadline, status, pageMismatch, setPageMismatch, finishRefresh: setStatus, retry: () => check.current() }}>
       <PortalScope.Provider value={{
         held: status !== "ready" || pageMismatch,
         rechecking: status === "rechecking" && !pageMismatch,
@@ -188,6 +193,7 @@ export function WorkspacePageScope({ scope, children }: {
   // keeps its geometry while controls and portals wait for the session.
   const hidden = mismatch || view.pageMismatch || !showsLayout(view.status);
   const held = hidden || view.status !== "ready";
+  const beingDeleted = scope.state === "offboarding";
   return (
     <>
       {hidden && (
@@ -203,7 +209,10 @@ export function WorkspacePageScope({ scope, children }: {
         <p className="sr-only">
           {scope.name} · {workspaceRoleLabels[scope.role]}
         </p>
-        {children}
+        {beingDeleted && (
+          <WorkspaceDeletionNotice role={scope.role} deadline={view.restoreDeadline} />
+        )}
+        <BeingDeleted.Provider value={beingDeleted}>{children}</BeingDeleted.Provider>
       </div>
     </>
   );

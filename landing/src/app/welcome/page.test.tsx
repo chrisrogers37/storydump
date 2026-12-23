@@ -70,6 +70,13 @@ it("leaves creation unavailable when the membership read failed", async () => {
   expect(stubs.invitations).not.toHaveBeenCalled();
 });
 
+it("says the account can't be opened right now, with a way to try again", async () => {
+  stubs.entry.mockResolvedValue({ kind: "unavailable" });
+  const html = await draw();
+  expect(html).toContain("Your account can’t be opened right now.");
+  expect(html).toContain('href="/welcome"');
+});
+
 it("keeps the returning workspace route", async () => {
   stubs.entry.mockResolvedValue({
     kind: "session",
