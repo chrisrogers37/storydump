@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { MediaGrid } from "./media-grid";
 import { accountChoiceLabel, plannableAccounts } from "./schedule-dialog";
 import { destinationName } from "@/lib/destination";
+import { libraryCoverage } from "@/lib/library-coverage";
 import { pageCheckCopy, type AccountCheck, type ItemEligibility } from "@/lib/library-eligibility";
 import type { ScheduleAccount } from "@/lib/library-schedule";
 import type { LibraryOptions, LibraryPage } from "@/lib/dashboard-payloads";
@@ -56,7 +57,7 @@ function LibraryFiltersForm({ filters, options, accounts, accountId, onAccount }
           <option value="">All sources</option>
           {currentSource && !sourceListed && <option value={currentSource}>Selected source (details unavailable)</option>}
           {options?.sources.map((source) => <option key={source.id} value={source.id}>
-            {source.label} · {source.provider === "gdrive" ? "Drive" : "Instagram"}{source.status === "off" ? " · Off" : source.status === "unavailable" ? " · Unavailable" : source.status === "unknown" ? " · Status unknown" : ""}
+            {source.label} · {source.provider === "gdrive" ? "Drive" : "Instagram"}{source.status === "off" ? " · Off" : source.status === "unavailable" ? " · Unavailable" : source.coverage === "paused" ? " · Paused" : source.status === "unknown" ? " · Status unknown" : ""}
           </option>)}
         </select>
       </label>
@@ -178,6 +179,7 @@ export function LibraryView({ query, page, options, accounts, check, usable, wor
   const [draftAccount, setDraftAccount] = useState(filters.account ?? "");
   const checkAnswers = useAccountCheck(check, filters.account);
   const answers = usable ?? checkAnswers.answers;
+  const coverage = libraryCoverage(options, filters);
 
   // An item that leaves the page, as one just planned does when only usable items
   // are shown, takes the focus with it. The results take it over.
@@ -277,7 +279,8 @@ export function LibraryView({ query, page, options, accounts, check, usable, wor
         accountId={draftAccount} onAccount={setDraftAccount} />
       <div className="space-y-1">
         <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold">Library results</h2>
-        <p className="text-sm text-muted-foreground">Indexed items only · Coverage unknown{result ? ` · ${result.workspace_tz}` : ""}</p>
+        <p className="text-sm text-muted-foreground">{["Indexed items only", coverage.summary, result?.workspace_tz].filter(Boolean).join(" · ")}</p>
+        {coverage.lines.map((line, i) => <p key={i} className="text-sm">{line}</p>)}
         {result && <p role="status" className="text-sm">{result.items.length} {result.items.length === 1 ? "item" : "items"} on this page.</p>}
         {answers && !!result?.items.length && <p role="status" className="text-sm">{pageCheckCopy(answers, accountName)}</p>}
       </div>

@@ -297,6 +297,25 @@ it.each([null, { ...choices, sources_truncated: true, sources: [off] },
   expect(host.textContent).not.toMatch(/No sources connected|past posts are Off/);
 });
 
+it("names the sources that are still being read, as the picker does", async () => {
+  await show("visible", items, { ...choices, sources: [
+    { id: "posts", label: "Example", provider: "instagram_past_posts", status: "connected", handle: "example", coverage: "indexing" },
+    { id: "old", label: "Old", provider: "gdrive", status: "unknown", coverage: "paused" },
+  ] });
+  expect(host.textContent).toContain("Indexed items only · UTC");
+  expect([...host.querySelectorAll("p")].map((line) => line.textContent)).toEqual(expect.arrayContaining([
+    "Indexing @example's past posts. Matching posts appear as indexing continues.", "Old: Paused.",
+  ]));
+  const picker = host.querySelector<HTMLSelectElement>('select[name="source"]')!;
+  expect([...picker.options].map((option) => option.text)).toEqual(["All sources", "Example · Instagram", "Old · Drive · Paused"]);
+});
+
+it("shows the results without a claim about coverage when the sources could not be read in time", async () => {
+  await show("visible", items, null);
+  expect(host.textContent).toContain("Indexed items only · Coverage unknown · UTC");
+  expect(host.textContent).toContain("1 item on this page.");
+});
+
 const first = { id: "11111111-1111-4111-8111-111111111111", state: "active" as const, display_name: "First account", handle: null, tz: null };
 const second = { ...first, id: "22222222-2222-4222-8222-222222222222", display_name: "Second account" };
 const checking = { filters: { account: second.id } };

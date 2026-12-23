@@ -857,7 +857,7 @@ async def library_options(
     response: Response,
     principal: Principal = Depends(require_session),
 ):
-    """Library picker choices. Source status does not report indexing coverage."""
+    """Library picker choices, each source with how far it has been read."""
     async with _library_session(request, ws, principal) as session:
         options = await workspaces.library_options(session, workspace_id=str(ws))
     response.headers["Cache-Control"] = "private, no-store"

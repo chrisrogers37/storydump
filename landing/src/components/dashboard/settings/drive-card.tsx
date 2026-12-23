@@ -11,6 +11,7 @@ import { PortalScope } from "@/components/ui/portal-scope";
 import { TONE_CLASS } from "@/components/dashboard/tone";
 import type { DriveStatus, SourceRow } from "@/lib/dashboard-payloads";
 import {
+  NOT_SYNCED_COPY,
   connectedFolderRefs,
   driveConnectControl,
   driveConnectRefusalCopy,
@@ -371,7 +372,7 @@ export function DriveCard({
                     <p className="text-sm text-muted-foreground">
                       {source.last_sync_success_at
                         ? `Last synced ${new Date(source.last_sync_success_at).toLocaleString()}`
-                        : "No sync has completed yet"}
+                        : NOT_SYNCED_COPY}
                       {source.folder_name === null && source.folder_ref
                         ? ` · folder ${source.folder_ref}`
                         : ""}

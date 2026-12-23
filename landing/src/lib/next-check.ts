@@ -1,5 +1,6 @@
 import { RESOLVED_IN, type Condition } from "./conditions";
-import type { WorkspaceConfig } from "./dashboard-payloads";
+import type { SourceRow, WorkspaceConfig } from "./dashboard-payloads";
+import { folderLine, sourceFolderName } from "./drive";
 import { NON_TERMINAL_STATES } from "./intents";
 import { provenanceLabel } from "./past-posts-media";
 import {
@@ -9,6 +10,7 @@ import {
   readinessDetail,
   readinessView,
   remedyLink,
+  sourceStatusBadges,
   zeroReason,
   type PossibleMatch,
   type Readiness,
@@ -68,9 +70,33 @@ function publishingCopy(config: WorkspaceConfig, hasOpenWork: boolean) {
   return null;
 }
 
+/**
+ * Why nothing matches when nothing is left out either: a folder is not syncing or has
+ * not finished its first sync, or the sources that are on hold no item. Empty otherwise.
+ *
+ * It speaks of the Library, not of the sources: one that is Off can hold items, and one
+ * that is on can have some that no sync has brought in.
+ */
+function emptyReason(mix: SourceMix, accountId: string, sourceRows: readonly SourceRow[]): string {
+  const views = mix.destinations.find((d) => d.accountId === accountId)?.sources ?? [];
+  const on = mix.rows.filter((row) => row.enabled).map((row) => ({
+    row,
+    source: sourceRows.find((source) => source.id === row.sourceId),
+    view: views.find((view) => view.sourceId === row.sourceId) ?? null,
+  }));
+  const unread = on.flatMap(({ row, source }) => {
+    if (row.provider !== "gdrive" || !source || (source.state === "active" && source.last_sync_success_at)) return [];
+    return folderLine(sourceFolderName(source), source.state === "active" ? "not_synced" : source.state);
+  });
+  if (unread.length > 0) return unread.join(" ");
+  const nothing = on.every(({ row, source, view }) =>
+    source && row.mediaCount === 0 && sourceStatusBadges(view).length === 0);
+  return nothing ? "Nothing from the sources that are on is in the Library yet." : "";
+}
+
 /** Facts for one already identified destination. Each read can be a different snapshot. */
 export function describeNextCheck({
-  workspaceId, config, account, runway, readiness, mix, conditions, intentsByState, now,
+  workspaceId, config, account, runway, readiness, mix, sourceRows, conditions, intentsByState, now,
 }: {
   workspaceId: string;
   config: WorkspaceConfig;
@@ -78,6 +104,7 @@ export function describeNextCheck({
   runway: RunwayAccount | undefined;
   readiness: Readiness | null;
   mix: SourceMix | null;
+  sourceRows: readonly SourceRow[];
   conditions: readonly Condition[];
   intentsByState: Record<string, number>;
   now: Date;
@@ -121,7 +148,7 @@ export function describeNextCheck({
     if (post) possibleMatch = { post, from: provenanceLabel(post.provenance, config.tz ?? "UTC") };
   } else if (destination.state === "zero_eligible") {
     details.push("No matches found so far.");
-    const why = zeroReason(destination);
+    const why = zeroReason(destination) || emptyReason(mix, account.id, sourceRows);
     if (why) details.push(why);
   }
   if (destination && destination.state !== "ready" && destination.state !== "zero_eligible") {

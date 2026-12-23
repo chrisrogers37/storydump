@@ -115,6 +115,20 @@ export function sourceStateLabel(state: string | null | undefined): string {
   return SOURCE_STATE_LABEL[state as SourceState] ?? (state || "Unknown state");
 }
 
+/** What the Drive card says in the place of a folder's last sync. */
+export const NOT_SYNCED_COPY = "No sync has completed yet";
+
+/** Why a folder may not be all there, beside its stored states. */
+const FOLDER_COPY: Record<string, string> = {
+  not_synced: NOT_SYNCED_COPY,
+  partial: "The last sync skipped part of this folder",
+};
+
+/** Why a folder may not be all there, in one sentence: `state` is a stored one or one of those above. */
+export function folderLine(name: string, state: string): string {
+  return `${name}: ${FOLDER_COPY[state] ?? sourceStateLabel(state)}.`;
+}
+
 /**
  * The non-removed Drive folders, in their order, shared by the Drive and
  * Approvals cards. Disconnect pauses folders but keeps their positions and

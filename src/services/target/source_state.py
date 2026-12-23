@@ -242,3 +242,14 @@ async def apply_past_posts_transition(
         **params,
     )
     return int(row["source_use_epoch"])
+
+
+#: When a past-posts source came into its current use, which is where its scan is
+#: judged from: the last switch :func:`apply_past_posts_transition` recorded for the
+#: epoch, or its creation. Alias the `media_sources` row `s`.
+IN_USE_SINCE_SQL = (
+    "COALESCE((SELECT max(e.created_at) FROM audit_events e"
+    " WHERE e.workspace_id = s.workspace_id AND e.entity_kind = 'instagram_source'"
+    " AND e.entity_id = s.id"
+    " AND e.detail->>'source_use_epoch' = s.source_use_epoch::text), s.created_at)"
+)

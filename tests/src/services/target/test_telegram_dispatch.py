@@ -1646,7 +1646,13 @@ class TestTheAdmitTap:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "outcome, answer",
-        [("admitted_before", "Already admitted"), ("signed_up", "Already signed up")],
+        [
+            (
+                "admitted_before",
+                "Already admitted. Send again is on the waitlist page.",
+            ),
+            ("signed_up", "Already signed up"),
+        ],
     )
     async def test_an_entry_admitted_before_says_so_on_the_ping(
         self, admit, outcome, answer

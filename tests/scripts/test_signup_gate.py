@@ -2277,6 +2277,67 @@ class TestSigninMailbox:
             assert response.headers["location"] == FRONT + "/login/mailbox"
             assert cookie_value(response, auth.MAILBOX_COOKIE) and not sender.sent
 
+    @pytest.mark.parametrize("hosted_domain", ["example.com", None])
+    @pytest.mark.parametrize("link", ["expired", "replaced", "used"])
+    async def test_an_admitted_address_needs_no_link_until_someone_uses_it(
+        self, world, monkeypatch, link, hosted_domain
+    ):
+        """What the sign-in page and the code page promise a person whose link
+        did not work. Another address gets nowhere with it. The address the
+        email went to signs up without it, at once where Google vouches for the
+        address and with a mailed code where it does not, unless the link was
+        used: that took the spot."""
+        kind = "vouched" if hosted_domain else "mailed-code"
+        address = f"no-link-{link}-{kind}@example.test"
+        claim = sessions.new_token()
+        execute(
+            world["owner"],
+            "INSERT INTO signup_admissions (email, claim_token_hash, emailed_at)"
+            " VALUES (%s, %s, now() - %s * interval '7 days')",
+            (address, sessions.token_hash(claim), int(link == "expired")),
+        )
+        if link == "replaced":
+            execute(
+                world["worker"],
+                "SELECT fn_signup_link(%s, %s)",
+                (address, sessions.token_hash(sessions.new_token())),
+            )
+        if link == "used":
+            assert await in_user_plane(
+                world["ingress"], lambda c: signup_admissions.claim(c, token=claim)
+            )
+        sender = RecordingSender()
+        async with api_client(world["ingress"], email=sender) as (client, _):
+
+            async def sign_in(email, claim=None):
+                return await _google_sign_in(
+                    client,
+                    monkeypatch,
+                    sub=email,
+                    email=email,
+                    claim=claim,
+                    hosted_domain=hosted_domain,
+                )
+
+            other = await sign_in(f"other-{address}", claim)
+            _refused(
+                other,
+                "/login?error=claim_refused" if hosted_domain else "/login/mailbox",
+            )
+            done = await sign_in(address)
+            if link == "used":
+                _refused(
+                    done,
+                    "/login?error=not_admitted" if hosted_domain else "/login/mailbox",
+                )
+                assert not sender.sent
+            elif hosted_domain is None:
+                cookie, code = _delivery(done, sender, address)
+                _welcomed(await _submit_code(client, cookie, code))
+            else:
+                _welcomed(done)
+            assert _users_with(world, address) == int(link != "used")
+
     async def test_challenge_budget_reserves_capacity_for_other_transactional_email(
         self, world, monkeypatch
     ):

@@ -18,6 +18,7 @@ import { CONNECTION_OUTCOMES } from "./connection-result";
 import { LIVE_ACCOUNT_STATES } from "./destination";
 import { addFolderRefusalCopy, driveFoldersRefusalCopy } from "./drive";
 import { DELIVERY_STATES, OVER_BUDGET_REASONS } from "./invitations";
+import { SOURCE_COVERAGE } from "./library-coverage";
 import { LIBRARY_CURSOR_REFUSED, LIBRARY_READ_TIMEOUT } from "./library-query";
 import { ADMIT_OUTCOMES, MAX_EMAIL_CHARS } from "./ops-waitlist";
 import { readinessStateLabel, readinessTone, sourceStatusBadges } from "./readiness";
@@ -384,5 +385,9 @@ describe("the wire spellings are the vocabulary's", () => {
     expect([LIBRARY_CURSOR_REFUSED]).toEqual(refusedBy("_library_cursor_refused"));
     const timedOut = apiFile("api/app.py").match(/exception_handler\(LibraryReadTimedOut\)[\s\S]*?_busy\("([a-z_]+)"\)/);
     expect(LIBRARY_READ_TIMEOUT).toBe(timedOut?.[1]);
+  });
+  it("how far a source of the Library has been read", () => {
+    // A word this page does not know reads as "Coverage unknown".
+    expect([...SOURCE_COVERAGE].sort()).toEqual(tuple("SOURCE_COVERAGE").sort());
   });
 });

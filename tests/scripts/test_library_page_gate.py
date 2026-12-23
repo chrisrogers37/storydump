@@ -1,5 +1,6 @@
 """Library reads through the authenticated router as svc_ingress."""
 
+import json
 from dataclasses import replace
 from datetime import datetime
 from uuid import uuid4
@@ -7,11 +8,14 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event
 
-from src.services.target import egress
+from src.services.target import egress, vocabulary, workspaces
+from tests.scripts import test_destination_readiness_gate as readiness
 from tests.scripts import test_instagram_observations_gate as obs
 from tests.scripts import test_instagram_sources_gate as foundation
 from tests.scripts import test_past_posts_preview_gate as preview
 from tests.scripts.conftest import seed_workspace_chain
+from tests.scripts.test_instagram_progress_gate import RecordedExecutor
+from tests.scripts.test_source_suitability_gate import activate
 
 pytestmark = pytest.mark.integration
 ingress = preview.ingress
@@ -474,6 +478,10 @@ async def test_library_options_are_bounded_scoped_and_exclude_removed_sources(
             "provider": "gdrive",
             "label": "Visible folder",
             "status": "connected",
+            "handle": None,
+            "display_name": None,
+            "coverage": "not_synced",
+            "oldest_observed_at": None,
         }
         assert "private-provider-ref" not in response.text
         assert "Removed folder" not in response.text
@@ -481,9 +489,201 @@ async def test_library_options_are_bounded_scoped_and_exclude_removed_sources(
         assert (await client.get(f"{_url(other)}/options")).status_code == 404
 
 
-async def test_library_options_name_off_sources_without_reporting_coverage(
+async def _picker(client, chain):
+    """The picker's sources by id, each with a coverage the page has words for,
+    from an API that reads past posts."""
+    client._transport.app.state.past_posts_capability = foundation.capability()
+    response = await client.get(f"{_url(chain)}/options")
+    assert response.status_code == 200, response.json()
+    sources = {row["id"]: row for row in response.json()["sources"]}
+    said = {row["coverage"] for row in sources.values()}
+    assert said <= set(vocabulary.SOURCE_COVERAGE)
+    return sources
+
+
+async def test_the_picker_and_the_posting_mix_say_the_same_of_past_posts(
     ingress, origin, sync_conn
 ):
+    """The picker's `coverage` in each state a scan can be in, beside the flags
+    the posting mix shows for the same source (`instagram_sync.status`)."""
+    source = await obs.enabled(ingress, origin)
+    sid = source["source_id"]
+    async with obs.uow(ingress, origin) as conn:
+        await activate(conn, origin["ws"])
+    done = {"complete": True, "checkpoint": {}}
+    limit = {"complete": True, "checkpoint": {"ceiling_reached": True}}
+
+    def save(**fields):
+        readiness.owner_write(
+            sync_conn,
+            "UPDATE media_sources SET sync_checkpoint = %s WHERE id = %s",
+            readiness.checkpoint(source["generation_id"], **fields),
+            sid,
+        )
+
+    async with preview.api(ingress, origin["user"], preview.unreachable()) as client:
+
+        async def said():
+            row = (await _picker(client, origin))[sid]
+            flags = await readiness.source_status(ingress, origin, sid)
+            mix = [
+                flag
+                for flag in ("needs_reconnect", "stalled", "indexing", "partial")
+                if flags[flag]
+            ]
+            assert row["coverage"] == (mix or ["complete"])[0]
+            assert row["oldest_observed_at"] == flags["coverage_from"]
+            return row["coverage"], row["oldest_observed_at"]
+
+        assert await said() == ("indexing", None)
+        posted = "2020-03-03T12:00:00+00:00"
+        await _observe(ingress, origin, source, "900000000101", posted)
+        assert await said() == ("indexing", posted)
+        readiness.age(sync_conn, sid)
+        assert await said() == ("stalled", posted)
+        save(recent=done, history=done, pending_helpers=["900000000101"])
+        assert await said() == ("indexing", posted)
+        save(recent=done, history=limit)
+        assert await said() == ("partial", posted)
+        save(recent=done, history=done)
+        assert await said() == ("complete", posted)
+        # Connected again, the account is read from the start.
+        await foundation.ensure(ingress, origin, foundation.authorization())
+        assert await said() == ("indexing", None)
+        readiness.owner_write(
+            sync_conn,
+            "UPDATE oauth_credentials SET state = 'revoked' WHERE workspace_id = %s",
+            origin["ws"],
+        )
+        assert await said() == ("needs_reconnect", None)
+    # The access is judged alike on a connection that does not read past posts.
+    async with obs.uow(ingress, origin) as conn:
+        options = await workspaces.library_options(conn, workspace_id=str(origin["ws"]))
+    assert [
+        row["coverage"]
+        for row in options["sources"]
+        if row["provider"] == "instagram_past_posts"
+    ] == ["needs_reconnect"]
+
+
+async def test_the_picker_reads_an_unreadable_scan_as_stalled(
+    ingress, origin, sync_conn
+):
+    """As the posting mix does, which says nothing else of it, not even that its
+    access was refused. The other sources keep their own answer."""
+    source = await obs.enabled(ingress, origin)
+    async with obs.uow(ingress, origin) as conn:
+        await activate(conn, origin["ws"])
+    readiness.owner_write(
+        sync_conn,
+        "UPDATE media_sources SET sync_checkpoint = %s, state = 'error' WHERE id = %s",
+        readiness.checkpoint(source["generation_id"], revision=-1),
+        source["source_id"],
+    )
+    async with preview.api(ingress, origin["user"], preview.unreachable()) as client:
+        picker = await _picker(client, origin)
+    assert picker[source["source_id"]]["coverage"] == "stalled"
+    assert picker[origin["src"]]["coverage"] == "not_synced"
+
+
+async def test_past_posts_that_are_off_read_off_whatever_refuses_them(
+    ingress, origin, sync_conn
+):
+    source = await obs.enabled(ingress, origin)
+    sid = source["source_id"]
+    async with obs.uow(ingress, origin) as conn:
+        await activate(conn, origin["ws"])
+    async with preview.api(ingress, origin["user"], preview.unreachable()) as client:
+
+        async def coverage():
+            return (await _picker(client, origin))[sid]["coverage"]
+
+        # First a source in `error`, then an active one whose access ran out.
+        state = "UPDATE media_sources SET state = %s WHERE id = %s"
+        readiness.owner_write(sync_conn, state, "error", sid)
+        assert await coverage() == "needs_reconnect"
+        await preview.switch(ingress, origin, source, 0)
+        assert await coverage() == "off"
+        readiness.owner_write(sync_conn, state, "active", sid)
+        readiness.owner_write(
+            sync_conn,
+            "UPDATE oauth_credentials SET expires_at = now() - interval '1 day'"
+            " WHERE workspace_id = %s",
+            origin["ws"],
+        )
+        assert await coverage() == "off"
+
+
+async def test_the_picker_says_how_far_every_folder_is_synced_in_one_statement(
+    ingress, origin, sync_conn
+):
+    await obs.enabled(ingress, origin)
+    async with obs.uow(ingress, origin) as conn:
+        await activate(conn, origin["ws"])
+    whole = {"v": 2, "walk": "w", "whole": True}
+    # A walk under way: the folder it is in, those it still has to list, those it has.
+    under_way = {
+        "v": 2,
+        "walk": "w",
+        "current": {"id": "1"},
+        "queue": [{"id": "2"}],
+        "visited": ["1"],
+    }
+    folders = {
+        "Synced": ("active", whole),
+        "Off": ("active", whole),
+        "Syncing again": (
+            "active",
+            {**under_way, "last_whole_started_at": "2026-04-19T03:30:00+00:00"},
+        ),
+        "Too many folders": ("active", {"v": 2, "walk": "w", "truncated": True}),
+        "Skipping": ("active", {**under_way, "partial": True}),
+        "Picked again": ("active", None),
+        "Stopped": ("error", {"v": 2}),
+        "Paused": ("paused", whole),
+    }
+    with sync_conn, sync_conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO media_sources (workspace_id, provider, config, state, sync_checkpoint,"
+            " last_sync_success_at) VALUES"
+            " (%s, 'gdrive', jsonb_build_object('v', 1, 'folder_name', %s::text), %s, %s, now())",
+            [
+                (origin["ws"], name, state, json.dumps(walk) if walk else None)
+                for name, (state, walk) in folders.items()
+            ],
+        )
+        cur.execute(
+            "INSERT INTO category_post_case_mix (workspace_id, source_id, category, ratio)"
+            " SELECT workspace_id, id, 'synthetic', 0 FROM media_sources"
+            " WHERE workspace_id = %s AND config->>'folder_name' = 'Off'",
+            (origin["ws"],),
+        )
+    async with obs.uow(ingress, origin) as conn:
+        recorded = RecordedExecutor(conn)
+        options = await workspaces.library_options(
+            recorded, workspace_id=str(origin["ws"])
+        )
+    assert {row["label"]: row["coverage"] for row in options["sources"]} == {
+        # This connection does not read past posts, so nothing goes on indexing them.
+        "Instagram past posts": "partial",
+        "Drive folder": "not_synced",
+        "Synced": "complete",
+        # A folder goes on syncing while it is Off.
+        "Off": "complete",
+        # Neither a walk under way nor a fresh cursor says how the last walk ended.
+        # When the last whole one began does not either: one since can have skipped.
+        "Syncing again": None,
+        "Picked again": None,
+        "Too many folders": "partial",
+        "Skipping": "partial",
+        "Stopped": "error",
+        "Paused": "paused",
+    }
+    # Every source in one statement, and the categories in another.
+    assert len(recorded.calls) == 2
+
+
+async def test_library_options_name_off_sources(ingress, origin, sync_conn):
     source = await obs.enabled(ingress, origin)
     await preview.switch(ingress, origin, source, 0)
     with sync_conn, sync_conn.cursor() as cur:
@@ -502,6 +702,10 @@ async def test_library_options_name_off_sources_without_reporting_coverage(
                     "provider": "instagram_past_posts",
                     "label": "Instagram past posts",
                     "status": "off",
+                    "handle": None,
+                    "display_name": None,
+                    "coverage": "off",
+                    "oldest_observed_at": None,
                 }
             ],
             "sources_truncated": False,

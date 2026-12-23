@@ -248,6 +248,25 @@ describe("browser auth route handlers over HTTP", () => {
     expect(content).not.toBe(resolveContent(flow, "denied"));
   });
 
+  it("sends a sign-in whose answer went missing to the page that says so, at each of its steps", async () => {
+    const start = await import("../app/auth/google/route");
+    const claimStart = await import("../app/auth/google/claim/route");
+    const callback = await import("../app/auth/google/callback/route");
+    const code = await import("../app/auth/google/mailbox/route");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    respond = res => res.destroy();
+    const replies = [
+      await start.GET(get("/auth/google")),
+      await claimStart.POST(post("/auth/google/claim", "claim=hello")),
+      await callback.GET(get("/auth/google/callback?code=c&state=s")),
+      await code.POST(post("/auth/google/mailbox", "code=12345678")),
+    ];
+    expect(incoming).toHaveLength(replies.length);
+    for (const reply of replies) {
+      expect(reply.headers.get("location")).toBe("/auth/error?reason=unavailable");
+    }
+  });
+
   it("logs only the fixed route, category and status for upstream failures", async () => {
     const path = "/auth/google/callback";
     const { GET } = await import("../app/auth/google/callback/route");
