@@ -40,7 +40,8 @@ errors and the executor routes on type — each class selects one behavior:
   "the media could not be fetched"). Definitive for the call, not for the
   file: the pipeline rides its own short ladder on it.
 - :class:`MetaLostResponse` — the transport died (timeout, connection loss,
-  5xx): the call may or may not have landed and NO ANSWER exists, which is
+  5xx), or the answer is a redirect the egress floor does not follow: the call
+  may or may not have landed and NO USABLE ANSWER came back, which is
   why it is deliberately NOT a MetaError subclass. The executor catches
   exactly this type: on a publish it parks ``publishing_ambiguous`` with zero
   retries; on a container create it resolves the permit
@@ -80,7 +81,7 @@ OAUTH_ERROR_CODE = 190
 
 
 class MetaLostResponse(StorydumpError):
-    """The transport died mid-call: no answer exists, the effect is UNKNOWN.
+    """No usable answer came back: the effect is UNKNOWN.
     Deliberately not a MetaError — those are definitive ANSWERS."""
 
 

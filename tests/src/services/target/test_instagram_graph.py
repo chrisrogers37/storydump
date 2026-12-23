@@ -261,6 +261,18 @@ class TestTheTaxonomy:
             await a.publish(REF, "ctr-1")
         assert info.value.code == 0 and "refused" in str(info.value)
 
+    async def test_a_publish_answered_by_a_refused_redirect_is_lost(self):
+        """The other side of the refusal above: this call was made, and the
+        floor refused to follow its answer. The publish may have landed."""
+
+        def handler(request):
+            return httpx.Response(
+                302, headers={"location": "https://www.instagram.com/"}
+            )
+
+        with pytest.raises(MetaLostResponse, match="cross-host redirect"):
+            await _adapter(handler).publish(REF, "ctr-1")
+
     async def test_a_5xx_and_a_non_json_answer_are_lost_responses(self):
         def five(request):
             return httpx.Response(503, json={"error": {"message": "down", "code": 2}})
