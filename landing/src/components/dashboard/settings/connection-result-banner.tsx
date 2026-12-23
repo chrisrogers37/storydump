@@ -49,7 +49,7 @@ export function ConnectionResultBanner({
   const current = !superseded && !editor?.uncertain &&
     result.currentMixRevision === result.mixRevision && sourceMixRevision === result.mixRevision &&
     (result.outcome === "reconnected_preserved" || result.historyEnabled === (result.outcome === "connected_history_on"));
-  const canEnable = current && !result.historyEnabled && pastPostsAvailable;
+  const canEnable = current && !result.historyEnabled && pastPostsAvailable && !editor?.activationUnavailable;
   const overview = {
     href: "/dashboard",
     label: result.historyEnabled ? "See current status" : "Check sources on Overview",

@@ -167,6 +167,7 @@ export default async function SettingsPage({
           editable={isAdmin}
           readId={revision}
           source={ready ? sourceMix : null}
+          receiptRevision={connectionResult?.currentMixRevision}
           legacy={ready ? legacyMix : null}
         >
           {children}
