@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { LibraryItem } from "./dashboard-payloads";
-import { pickDetail, shortlist } from "./library-shortlist";
+import { pickDetail, shortlist, shortlistGroup } from "./library-shortlist";
 
 const photo = (id: string, changes: Partial<LibraryItem> = {}): LibraryItem => ({
   id, source_id: "folder", file_name: id, media_kind: "image", mime_type: "image/jpeg",
@@ -46,7 +46,7 @@ it("uses at most one slide per source and parent even when the count is unknown 
   });
   const rows = [slide(1, "a"), slide(2, "a"), slide(1, "b"), photo("c"), photo("d")];
   expect(shortlist(rows, checked(rows))).toEqual({ picks: ["a1", "b1", "c"], spare: "d" });
-  expect(shortlist(rows, checked(rows), { picks: ["d", "b1", "c"], passed: ["a1"] }))
+  expect(shortlist(rows, checked(rows), { picks: ["d", "b1", "c"], passedGroups: [shortlistGroup(rows[0])] }))
     .toEqual({ picks: ["d", "b1", "c"], spare: null });
   expect(shortlist(rows, { ...checked(rows), a1: { ...yes, eligible: false, reason: "live_intent" } }).picks)
     .toEqual(["a2", "b1", "c"]);
@@ -54,7 +54,7 @@ it("uses at most one slide per source and parent even when the count is unknown 
 
 it("preserves the person's remaining picks but never carries missing or newly blocked items forward", () => {
   const rows = [photo("b"), photo("c", { has_thumbnail: false }), photo("d"), photo("e")];
-  const edits = { picks: ["a", "b", "c"], passed: ["d"] };
+  const edits = { picks: ["a", "b", "c"], passedGroups: ["d"] };
   const changed = { ...checked(rows), b: { ...yes, eligible: false, reason: "source_off" } };
   expect(shortlist(rows, changed, edits)).toEqual({ picks: ["c"], spare: "e" });
   expect(shortlist(rows, changed, { ...edits, picks: [] }).picks).toEqual([]);

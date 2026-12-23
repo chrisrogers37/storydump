@@ -2,12 +2,17 @@ import type { LibraryItem } from "./dashboard-payloads";
 import type { AccountCheck } from "./library-eligibility";
 import { pastPostsProvenance } from "./past-posts-media";
 
-export type Shortlist = { picks: string[]; passed: string[] };
+export type Shortlist = { picks: string[]; passedGroups: string[] };
 
 /** A parent reference is meaningful only within one workspace page and source. */
 export function slideGroup(item: LibraryItem) {
   const parent = pastPostsProvenance(item)?.slide?.post_ref;
   return item.source_id && parent ? `${item.source_id}:${parent}` : null;
+}
+
+/** Remember the group when a pick is passed. A refresh can remove that slide. */
+export function shortlistGroup(item: LibraryItem) {
+  return slideGroup(item) ?? item.id;
 }
 
 /** Only describe variety that is still visible after a swap or dismissal. */
@@ -34,15 +39,14 @@ export function pickDetail(item: LibraryItem, picks: LibraryItem[]): string | nu
  * then stable page order. There is no per-account use history in this read.
  */
 export function shortlist(items: readonly LibraryItem[], answers: AccountCheck | null, edits?: Shortlist | null) {
-  const group = (item: LibraryItem) => slideGroup(item) ?? item.id;
-  const taken = new Set(items.filter((item) => edits?.passed.includes(item.id)).map(group));
+  const taken = new Set(edits?.passedGroups);
   const candidates = items.filter((item) => {
     const answer = answers && typeof answers !== "string" && answers[item.id];
     return answer && answer.eligible && answer.reason === null && !answer.overridable && !answer.in_the_way.length;
   });
   const chosen: LibraryItem[] = [];
   function take(item: LibraryItem) {
-    taken.add(group(item));
+    taken.add(shortlistGroup(item));
     chosen.push(item);
   }
   function variety(row: LibraryItem) {
@@ -51,7 +55,7 @@ export function shortlist(items: readonly LibraryItem[], answers: AccountCheck |
       .filter((field) => row[field] && chosen.every((other) => other[field] !== row[field])).length;
   }
   function next() {
-    return candidates.filter((item) => !taken.has(group(item)))
+    return candidates.filter((item) => !taken.has(shortlistGroup(item)))
       .sort((a, b) => variety(b) - variety(a) || a.times_posted - b.times_posted)[0];
   }
 
@@ -59,7 +63,7 @@ export function shortlist(items: readonly LibraryItem[], answers: AccountCheck |
     // Dismissing leaves a gap. Only an explicit swap fills a place.
     for (const id of edits.picks) {
       const row = candidates.find((item) => item.id === id);
-      if (row && !taken.has(group(row))) take(row);
+      if (row && !taken.has(shortlistGroup(row))) take(row);
     }
   } else {
     while (chosen.length < 3) {
