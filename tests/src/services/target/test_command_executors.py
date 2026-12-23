@@ -638,6 +638,9 @@ class TestTheReviewCardIsTheTenantsToResolve:
         assert {"nothing_to_confirm", "may_have_posted"} <= set(commands.REASONS)
 
 
+ACCOUNT = "7a1c3d5e-0000-4000-8000-00000000000a"
+
+
 class TestRemovingAnAccountGivesUpItsParkedReviews:
     """`disable_account` flags an account's live intents; a parked row has no
     worker checkpoint to honour the flag at, so the removal IS its give-up:
@@ -681,13 +684,13 @@ class TestRemovingAnAccountGivesUpItsParkedReviews:
             workspace_id="ws",
             actor_user_id="admin",
             channel="web",
-            args={"ig_account_id": "a1"},
+            args={"ig_account_id": ACCOUNT},
         )
         out = await command_executors.disable_account(_Session(), command)
         assert out.outcome == "executed"
         assert removed["order"] == [
-            ("past_posts", "ws", "a1"),
-            ("destination", "ws", "a1"),
+            ("past_posts", "ws", ACCOUNT),
+            ("destination", "ws", ACCOUNT),
         ], (
             "the past-posts source (and the source prefix it takes) goes before the disable"
         )
@@ -707,7 +710,7 @@ class TestRemovingAnAccountGivesUpItsParkedReviews:
             workspace_id="ws",
             actor_user_id="admin",
             channel="web",
-            args={"ig_account_id": "a1"},
+            args={"ig_account_id": ACCOUNT},
         )
         await command_executors.disable_account(_Session(), command)
         assert removed["verdicts"] == [] and removed["restates"] == []
@@ -1017,6 +1020,33 @@ class TestTheFoldersApprovalPosition:
             )
         assert refused.value.reason == "invalid_args"
         assert "source_id" in str(refused.value)
+        assert ex.statements == []
+
+
+class TestAnIdIsParsedFirst:
+    @pytest.mark.parametrize(
+        "kind, name",
+        [
+            ("sync_now", "source_id"),
+            ("remove_member", "user_id"),
+            ("disable_account", "ig_account_id"),
+            ("account_settings_change", "ig_account_id"),
+        ],
+    )
+    async def test_a_string_that_is_not_an_id_is_refused_by_name(self, kind, name):
+        ex = _ScriptedExecutor()
+        ex.info = {}  # where `sync_now` looks for the past-posts capability
+        command = Command(
+            kind=kind,
+            workspace_id="ws",
+            actor_user_id="u1",
+            channel="web",
+            args={name: "not-an-id", "settings": {"posts_per_day": 3}},
+        )
+        with pytest.raises(commands.CommandRefused) as refused:
+            await commands.REGISTRY[kind](ex, command)
+        assert refused.value.reason == "invalid_args"
+        assert f"{name} is not an id" in str(refused.value)
         assert ex.statements == []
 
 
