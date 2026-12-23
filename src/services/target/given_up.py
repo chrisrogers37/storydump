@@ -99,7 +99,7 @@ _NO_ANSWER = {
 }
 _REFUSED = frozenset({"MetaRetryableError", "MetaTerminalError", "MetaCapDeferral"})
 #: Instagram's answers the account's own people mend, by connecting again: a
-#: dead token (190), a session that ended (102), a permission that is gone (10,
+#: dead token or an ended session (190, 102), a permission that is gone (10,
 #: 200-299). And the day's posting limit (9), which passes by itself.
 THE_ACCOUNTS_OWN = frozenset(
     {OAUTH_ERROR_CODE, 102, 10, *range(200, 300), CAP_ERROR_CODE}
