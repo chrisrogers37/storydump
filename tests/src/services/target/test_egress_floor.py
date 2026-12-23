@@ -32,6 +32,7 @@ from src.services.target.egress import (
     EgressAnswerLost,
     EgressBudgetExhausted,
     EgressPolicy,
+    EgressRedirectRefused,
     EgressRefused,
     ResponseTooLarge,
     request,
@@ -558,6 +559,45 @@ class TestTheByteCapBoundsMemoryRatherThanReportingAfterwards:
                 resolver=lambda h: ["93.184.216.34"],
             )
         assert len(resp.content) == 3072 and stream.pulled == 3
+
+
+class TestARefusedRedirectIsItsOwnCase:
+    """The request was sent and answered, so what it did is unknown, and the
+    type says so whichever rule refused the redirect."""
+
+    @pytest.mark.parametrize(
+        "location, policy, hop",
+        [
+            ("https://evil.example/x", EgressPolicy(), None),
+            ("http://graph.instagram.com/x", EgressPolicy(), None),
+            (
+                "https://graph.instagram.com/x",
+                EgressPolicy(allow_redirects=False),
+                None,
+            ),
+            ("https://graph.instagram.com/x", EgressPolicy(), ["10.0.0.5"]),
+            ("https://graph.instagram.com/x", EgressPolicy(), []),
+        ],
+        ids=["host", "scheme", "policy", "hop-address", "hop-without-address"],
+    )
+    async def test_every_refusal_after_the_answer_says_so(self, location, policy, hop):
+        lookups = iter([["93.184.216.34"], hop])
+        sent = []
+
+        def redirect(request):
+            sent.append(request)
+            return httpx.Response(302, headers={"location": location})
+
+        async with httpx.AsyncClient(transport=_transport(redirect)) as client:
+            with pytest.raises(EgressRedirectRefused):
+                await request(
+                    client,
+                    "POST",
+                    ALLOWED,
+                    policy=policy,
+                    resolver=lambda host: next(lookups),
+                )
+        assert len(sent) == 1
 
 
 class TestTheRedirectRefusalSurvivesAChain:

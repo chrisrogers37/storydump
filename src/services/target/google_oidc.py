@@ -115,8 +115,12 @@ async def code_grant(
     The one request shape both Google legs share: sign-in (below) and the
     Drive connect leg (:mod:`google_drive_oauth`). What a non-200 or a missing
     field MEANS differs per leg, so each caller raises its own refusal; the
-    floor's own refusals (host, budget) propagate as themselves. The body is
-    never logged — it carries bearer tokens.
+    floor's own refusals (host, budget, redirect, lost answer) propagate as
+    themselves. The body is never logged: it carries bearer tokens.
+
+    The code is good for one use, so it is sent once: not again after a lost
+    answer, and not on to a redirect. Only a connection that never opened is
+    tried again.
 
     ``code_verifier`` is a PKCE leg's verifier (RFC 7636 §4.5) — the
     Drive connect leg sends one; sign-in sends none, and its form is
@@ -135,7 +139,9 @@ async def code_grant(
         client,
         "POST",
         TOKEN_URL,
-        policy=EgressPolicy(timeout_class="standard"),
+        policy=EgressPolicy(
+            timeout_class="standard", retry_after_send=False, allow_redirects=False
+        ),
         data=data,
     )
     try:

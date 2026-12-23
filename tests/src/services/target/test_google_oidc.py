@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from src.services.target import google_oidc as oidc
+from src.services.target.egress import EgressPolicy
 from tests.src.api.conftest import unsigned_id_token
 from tests.src.services.target.conftest import capture_egress
 
@@ -203,7 +204,11 @@ class TestExchangeCode:
         assert seen["data"]["grant_type"] == "authorization_code"
         assert seen["data"]["code"] == "c0de"
         assert seen["data"]["redirect_uri"] == "https://api.test/auth/google/callback"
-        assert seen["policy"].timeout_class == "standard"
+        # One code, one send. The attempts left are for a connection that never
+        # opened.
+        assert seen["policy"] == EgressPolicy(
+            timeout_class="standard", retry_after_send=False, allow_redirects=False
+        )
         # Exactly these five: the verifier the Drive leg sends
         # never rides sign-in's grant.
         assert set(seen["data"]) == {
