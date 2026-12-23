@@ -34,6 +34,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import uuid
 from datetime import UTC, date, datetime
 from typing import Any, Mapping, Optional, Sequence
@@ -56,10 +57,15 @@ from src.services.target import (
     readers,
     service_tokens,
     source_policy,
+    source_state,
 )
 from src.services.target._dbapi import driver_error_is
+from src.services.target.drive_adapter import walk_saw_whole_tree
+from src.services.target.instagram_sources import is_activated
 from src.services.target.publish_cap import _SPENDS_CAP_SQL
 from src.services.target.unit_of_work import apply_gucs
+
+logger = logging.getLogger(__name__)
 
 #: `workspaces.name` is VARCHAR(100).
 NAME_MAX = 100
@@ -177,7 +183,7 @@ async def create_workspace(
     conversion_evidence=None,
 ) -> str:
     """Create legacy-compatible state until trusted conversion evidence is present."""
-    from src.services.target import versioned_mix, source_state
+    from src.services.target import versioned_mix
     from src.services.target.mix_conversion import MixConversionEvidence
 
     if protocol_version not in (None, 1, 2) or isinstance(protocol_version, bool):
@@ -1263,29 +1269,105 @@ SELECT category FROM choices ORDER BY n
 """
 
 
+#: What a picker source is sent with, beside its `coverage`.
+_PICKER_FIELDS = (
+    "id",
+    "provider",
+    "label",
+    "status",
+    "handle",
+    "display_name",
+    "oldest_observed_at",
+)
+
+
+def _source_coverage(row) -> Optional[str]:
+    """How far one of the picker's sources has been read (`vocabulary.SOURCE_COVERAGE`).
+    The first that fits counts. None when it is not known.
+
+    A folder goes on syncing while it is Off, past posts do not. Past posts are
+    judged by the rules the posting mix shows them by, which reads a scan it
+    cannot read as stalled too.
+    """
+    # Late, because `instagram_sync` imports this module through `media_sync`.
+    from src.services.target import instagram_sync
+
+    if row["provider"] == GDRIVE_PROVIDER:
+        if row["state"] != "active":
+            return row["state"]
+        if not row["last_sync_success_at"]:
+            return "not_synced"
+        walk = row["sync_checkpoint"] or {}
+        if walk.get("truncated") or walk.get("partial"):
+            return "partial"
+        # A walk under way does not say how the last one ended.
+        return "complete" if walk_saw_whole_tree(walk) else None
+    if not row["enabled"]:
+        return "off"
+    generation = row["generation_id"]
+    try:
+        scan = instagram_sync.scan_progress(
+            row["sync_checkpoint"],
+            generation_id=generation,
+            admitted=row["admitted"],
+            since=row["since"],
+            now=row["now"],
+        )
+    except instagram_sync.PastPostsCheckpointRefused as exc:
+        logger.warning(
+            "past-posts source %s: checkpoint unreadable (%s); read as stalled",
+            row["id"],
+            exc.reason,
+        )
+        return "stalled"
+    flags = scan | instagram_sync.account_access(row, generation_id=generation)
+    states = ("needs_reconnect", "stalled", "indexing", "partial")
+    return next((state for state in states if flags[state]), "complete")
+
+
 async def library_options(executor, *, workspace_id: str) -> dict:
-    """Bounded source labels and indexed category values without coverage scans."""
+    """The Library's picker: the sources, each with how far it has been read, and
+    the indexed category values. Bounded, and nothing is counted."""
+    from src.services.target import instagram_sync
+
     sources = await readers.rows(
         executor,
-        "WITH picked AS MATERIALIZED ("
-        " SELECT s.id, s.workspace_id, s.provider, s.config->>'folder_name' AS folder_name,"
-        " s.origin_ig_account_id, s.state, s.created_at FROM media_sources s"
+        "WITH picked AS MATERIALIZED (SELECT s.* FROM media_sources s"
         f" WHERE s.workspace_id = :ws AND {CONNECTED_SQL}"
-        " ORDER BY s.created_at, s.id LIMIT :probe)"
+        " ORDER BY s.created_at, s.id LIMIT :probe),"
+        # Past posts alone: a folder is synced, which its own row says.
+        " scans AS MATERIALIZED ("
+        " SELECT s.id AS source_id, r.admitted, r.generation_id::text AS generation_id,"
+        f" {instagram_sync.ACCESS_FACTS_SQL},"
+        f" {source_state.IN_USE_SINCE_SQL} AS since, clock_timestamp() AS now,"
+        " (SELECT min(i.original_at) FROM instagram_media_index i"
+        "  WHERE i.workspace_id = s.workspace_id AND i.source_id = s.id"
+        "  AND i.data_generation_id = r.generation_id) AS oldest_observed_at"
+        f" FROM picked s{instagram_sync.ACCESS_JOINS_SQL} CROSS JOIN LATERAL"
+        " fn_source_read_authority(s.workspace_id, s.id, CAST(:activated AS boolean)) r"
+        " WHERE s.provider = 'instagram_past_posts')"
         " SELECT s.id, s.provider,"
-        " CASE WHEN s.provider = 'gdrive' THEN COALESCE(NULLIF(s.folder_name,''),'Drive folder')"
+        " CASE WHEN s.provider = 'gdrive'"
+        " THEN COALESCE(NULLIF(s.config->>'folder_name',''),'Drive folder')"
         " ELSE COALESCE(NULLIF(a.display_name,''),NULLIF(a.handle,''),'Instagram past posts')"
         " END AS label,"
         " CASE WHEN s.state = 'error' THEN 'unavailable'"
         " WHEN x.ratio = 0 THEN 'off'"
-        " WHEN s.state = 'active' THEN 'connected' ELSE 'unknown' END AS status"
+        " WHEN s.state = 'active' THEN 'connected' ELSE 'unknown' END AS status,"
+        " a.handle, a.display_name,"
+        # What `_source_coverage` reads. A folder's cursor lists its folders while it walks.
+        " s.state, s.last_sync_success_at, COALESCE(x.ratio > 0, false) AS enabled,"
+        " CASE WHEN s.provider = 'gdrive' THEN s.sync_checkpoint - 'queue' - 'visited'"
+        " ELSE s.sync_checkpoint END AS sync_checkpoint, r.*"
         " FROM picked s LEFT JOIN ig_accounts a"
         " ON a.workspace_id = s.workspace_id AND a.id = s.origin_ig_account_id"
         " LEFT JOIN category_post_case_mix x ON x.workspace_id = s.workspace_id"
         " AND x.source_id = s.id AND x.effective_to IS NULL"
+        " LEFT JOIN scans r ON r.source_id = s.id"
         " ORDER BY s.created_at, s.id",
         ws=workspace_id,
         probe=LIBRARY_OPTION_LIMIT + 1,
+        activated=is_activated(executor.info.get("past_posts_capability")),
     )
     categories = await readers.rows(
         executor,
@@ -1294,7 +1376,11 @@ async def library_options(executor, *, workspace_id: str) -> dict:
         probe=LIBRARY_OPTION_LIMIT + 1,
     )
     return {
-        "sources": sources[:LIBRARY_OPTION_LIMIT],
+        "sources": [
+            {field: row[field] for field in _PICKER_FIELDS}
+            | {"coverage": _source_coverage(row)}
+            for row in sources[:LIBRARY_OPTION_LIMIT]
+        ],
         "sources_truncated": len(sources) > LIBRARY_OPTION_LIMIT,
         "categories": [row["category"] for row in categories[:LIBRARY_OPTION_LIMIT]],
         "categories_truncated": len(categories) > LIBRARY_OPTION_LIMIT,
