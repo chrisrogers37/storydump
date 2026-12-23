@@ -106,7 +106,7 @@ const ASK: Partial<Record<RowAction, (intent: Intent, repeats: string | null) =>
   resolve_cancel: (intent) => ({
     title: "Give up on this post?",
     body: intent.stopped_by_switch
-      ? `Ask Storydump to cancel ${intent.file_name}. Wait for confirmation and check Instagram before posting it yourself.`
+      ? `Give up cancels only this attempt. Storydump may pick ${intent.file_name} again in a later slot. Wait for confirmation and check Instagram before posting it yourself.`
       : `Storydump will stop trying to post ${intent.file_name}. If you can already see it on Instagram, choose It posted instead.`,
     answers: [{ text: "Give up", variant: "destructive", action: "resolve_cancel" }],
   }),
@@ -115,7 +115,7 @@ const ASK: Partial<Record<RowAction, (intent: Intent, repeats: string | null) =>
   retry: (intent) => ({
     title: "Is it on your story?",
     body: intent.stopped_by_switch
-      ? `Check Instagram first. If you already posted ${intent.file_name} yourself, choose Give up to avoid a duplicate.`
+      ? `Check Instagram first. If you already posted ${intent.file_name} yourself, choose Give up to stop this attempt.`
       : `Check Instagram first. If ${intent.file_name} is already there, choose It posted — posting again would show it twice. If it is not there, post it again.`,
     answers: [{ text: "Not there — post again", variant: "destructive", action: "retry" }],
   }),

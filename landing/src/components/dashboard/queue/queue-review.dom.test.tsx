@@ -238,6 +238,7 @@ it.each([
       .find((button) => button.textContent === "Give up")!;
     await act(async () => giveUp(host).click());
     const dialog = document.querySelector("[role=dialog]")!;
+    expect(dialog.textContent).toContain("Give up cancels only this attempt. Storydump may pick Instagram post again in a later slot.");
     expect(dialog.textContent).toContain("Wait for confirmation and check Instagram");
     await act(async () => giveUp(dialog).click());
     expect(refresh).toHaveBeenCalledOnce();

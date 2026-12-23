@@ -733,7 +733,9 @@ async def _park_if_manual(session, ctx: _Ctx) -> bool:
         notice=(
             "Direct publishing was off when this Story was ready. "
             "To post it yourself, choose Give up in Queue, wait for confirmation "
-            "and check Instagram first. To retry, turn publishing back on and reopen Queue."
+            "and check Instagram first. Give up stops only this attempt. "
+            "Storydump may pick the same file again in a later slot. "
+            "To retry, turn publishing back on and reopen Queue."
         ),
         error=_review_error(
             "PublishingDisabled", "direct publishing was off", "publishing_disabled"

@@ -1108,6 +1108,7 @@ class TestPauseAndDryRun:
         _says_why(pipe_db, intent, binding, "publishing_disabled")
         notice = _notices(pipe_db, intent, binding)[0]
         assert "Give up in Queue, wait for confirmation" in notice
+        assert "may pick the same file again in a later slot" in notice
         assert "turn publishing back on and reopen Queue" in notice
         assert _job_row(pipe_db, job["id"])["state"] == "review_required"
         assert _bucket(pipe_db, _today_utc()) in (None, 0)
