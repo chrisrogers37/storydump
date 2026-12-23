@@ -81,9 +81,9 @@ export default function SetupOverview() {
               <UiTerm>Settings &rarr; Publishing &rarr; Posting mix</UiTerm>.
             </p>
             <p className="mt-2">
-              Return to <UiTerm>Overview</UiTerm> to see possible matches and
-              the next scheduled check when available. If no posts match,
-              look for the reason there before changing your settings.
+              On <UiTerm>Overview</UiTerm>, check your sources and how much
+              content is available. If no posts match, look there for the
+              reason before changing your settings.
             </p>
             <p className="mt-2">
               In <UiTerm>Settings &rarr; Publishing</UiTerm>, check your time zone
@@ -96,7 +96,11 @@ export default function SetupOverview() {
             <p>
               A scheduled check looks for eligible media. It may find nothing
               to review. Open <UiTerm>Queue</UiTerm> on the web to see anything
-              waiting for you. With <UiTerm>Post to Instagram for me</UiTerm>{" "}
+              waiting for you. If the <UiTerm>All</UiTerm> view is empty, it
+              shows the next scheduled check when available.
+            </p>
+            <p className="mt-2">
+              With <UiTerm>Post to Instagram for me</UiTerm>{" "}
               off, post it yourself in Instagram and choose <UiTerm>Posted myself</UiTerm>{" "}
               afterward. When direct publishing is enabled, your approval settings
               determine which Stories need a decision. Dry run simulates publishing.

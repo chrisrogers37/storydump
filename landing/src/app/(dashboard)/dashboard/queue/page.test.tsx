@@ -64,7 +64,7 @@ it("keeps a Planned view of no scheduled extras independent of regular Queue act
   const planned = await render("planned");
   expect(read.mock.calls).toEqual([["", context.workspaceId], [queuePath + "&origin=planned", context.workspaceId]]);
   expect(planned).toContain("Nothing is planned");
-  expect(planned).not.toMatch(/Nothing to review is visible here|Example photo/);
+  expect(planned).not.toMatch(/Nothing to review is visible here|Example photo|Open Overview|next scheduled check/i);
   const all = await render();
   expect(all).toContain("Example photo");
   expect(all).not.toMatch(/Nothing to review is visible here|Review this Story/);
@@ -131,7 +131,7 @@ it("continues to draw nonempty rows through QueueList", async () => {
 describe("an empty Queue's next check", () => {
   // Overview's own sentence for the same reads (overview-conditions.test.tsx).
   const CHECK = "Next scheduled check is Wednesday, Dec 16, 2026 at 9:00 AM EST (UTC-05:00). A check may find nothing to review.";
-  const POINTER = "Check Overview for the next scheduled check.";
+  const POINTER = "Check Overview to see if your account or sources need attention.";
   const config = { id: context.workspaceId, state: "active", tz: "America/New_York", is_paused: false };
   const account = {
     id: "account", state: "active", credential_status: "active", tz: null, next_slot_at: "2026-12-16T14:00:00Z",
@@ -169,7 +169,14 @@ describe("an empty Queue's next check", () => {
   });
   afterEach(() => { vi.useRealTimers(); });
 
-  it("is named in Overview's words, in place of the pointer to it", async () => {
+  function expectSourceGuidance(html: string) {
+    expect(html).toContain(POINTER);
+    expect(html).toContain('href="/dashboard"');
+    expect(html).toContain("Open Overview");
+    expect(html).not.toMatch(/next scheduled check/i);
+  }
+
+  it("shows confirmed timing in place of the source guidance", async () => {
     answer();
     const html = await settled();
     expect(html).toContain(CHECK);
@@ -210,8 +217,7 @@ describe("an empty Queue's next check", () => {
     });
     const html = await settled();
     expect(html).toContain(detail);
-    expect(html).toContain(POINTER);
-    expect(html).not.toContain("Next scheduled check is");
+    expectSourceGuidance(html);
   });
 
   it.each([
@@ -227,8 +233,7 @@ describe("an empty Queue's next check", () => {
   ])("isn't promised when %s", async (_case, over) => {
     answer(over);
     const html = await settled();
-    expect(html).toContain(POINTER);
-    expect(html).not.toContain("Next scheduled check is");
+    expectSourceGuidance(html);
   });
 
   it("doesn't keep the Queue waiting while its reads are slow", async () => {
@@ -237,7 +242,7 @@ describe("an empty Queue's next check", () => {
     read.mockImplementation((path) => path === "" || path === queuePath ? quick(path) : new Promise(() => {}));
     const html = await render();
     expect(html).toContain("Nothing to review is visible here");
-    expect(html).toContain(POINTER);
+    expectSourceGuidance(html);
     expect(html).toContain("Refresh Queue");
     // A refresh stays pending until these answer, so each one has a limit.
     for (const [, , options] of read.mock.calls.slice(2)) expect(options?.signal).toBeInstanceOf(AbortSignal);

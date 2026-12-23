@@ -33,14 +33,16 @@ follow these steps.
 2. If past posts are off or unavailable, connect Google Drive read-only
    under **Settings › Connections** and choose **Add folder** for a folder
    with eligible photos or videos. Check **Posting mix** and your schedule
-   and time zone under **Settings › Publishing**. Return to **Overview** for
-   possible matches and the next scheduled check when available. A check
-   may find no eligible media.
-3. Check **Queue** for Stories awaiting a decision. With **Post to Instagram
-   for me** off, post it in Instagram yourself and choose **Posted myself**
-   afterward. With direct publishing on, **Approve** requests publication
-   when offered. Approval rules can also decide without a tap. **Dry Run
-   Mode** simulates API publishing. **Pause Posting** holds new scheduled checks.
+   and time zone under **Settings › Publishing**. On **Overview**, check your
+   sources and how much content is available. A scheduled check may find
+   no eligible media.
+3. Check **Queue** for Stories awaiting a decision. If the **All** view is
+   empty, it shows the next scheduled check when available.
+   With **Post to Instagram for me** off, post it in Instagram yourself
+   and choose **Posted myself** afterward. With direct publishing on,
+   **Approve** requests publication when offered. Approval rules can also
+   decide without a tap. **Dry Run Mode** simulates API publishing.
+   **Pause Posting** holds new scheduled checks.
 
 | To … | Where |
 |------|-------|

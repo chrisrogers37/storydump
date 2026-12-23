@@ -32,6 +32,13 @@ function expectMemberPath(prose: string) {
   )
 }
 
+function expectCheckGuidance(prose: string) {
+  const guidance = prose.replace(/\*\*/g, "").replace(/\s+/g, " ")
+  expect(guidance).toMatch(/Overview[^.]*sources[^.]*content/i)
+  expect(guidance).not.toMatch(/Overview[^.]*next scheduled check/i)
+  expect(guidance).toMatch(/Queue[^.]*\. [^.]*All view is empty[^.]*next scheduled check when available/i)
+}
+
 describe("reading the web setup journey", () => {
   it("keeps access gated and presents a path from Google to web Queue", () => {
     const html = renderToStaticMarkup(<Setup />)
@@ -43,7 +50,8 @@ describe("reading the web setup journey", () => {
     expectConsentOrder(text(html))
     expect(text(html)).toContain("your own past feed posts")
     expect(text(html)).toMatch(/past posts are off or unavailable.+Google Drive folder/)
-    expect(text(html)).toMatch(/Overview.+next scheduled check.+no posts match/i)
+    expectCheckGuidance(text(html))
+    expect(text(html)).toMatch(/Overview.+no posts match/i)
     expect(text(html)).toContain("It may find nothing to review")
     expect(text(html)).toContain("Post to Instagram for me")
     expect(text(html)).toContain("Posted myself")
@@ -80,6 +88,7 @@ describe("reading the web setup journey", () => {
     expect(userGuide).toContain("Telegram review cards are optional")
     expectMemberPath(userGuide)
     expectConsentOrder(userGuide)
+    expectCheckGuidance(userGuide)
     const label = "Library"
     expect(text(renderToStaticMarkup(<Sidebar />))).toContain(label)
     expect(userGuide).toContain(`**${label}**`)
