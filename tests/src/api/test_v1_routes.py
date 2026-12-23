@@ -494,6 +494,20 @@ class TestCommands:
         assert cmd.args == {"intent_id": INTENT}
         assert tenant[0] == ("uow", WS, PRINCIPAL.user_id)
 
+    def test_a_workspace_id_without_hyphens_reaches_the_port_as_the_id(
+        self, client, signed_in, tenant, port
+    ):
+        """`offboard_workspace` keys its job by the id the port is handed."""
+        resp = client.post(
+            f"/api/v1/workspaces/{WS.replace('-', '')}/commands/offboard_workspace",
+            json={"confirm": True},
+            headers=KEY,
+        )
+        assert resp.status_code == 200
+        (cmd,) = port["execute"]
+        assert cmd.workspace_id == WS
+        assert tenant[0] == ("uow", WS, PRINCIPAL.user_id)
+
     def test_after_commit_work_runs_once_the_unit_of_work_has_closed(
         self, client, signed_in, port, monkeypatch, app
     ):

@@ -327,9 +327,11 @@ async def enqueue(
     (`outbox.enqueue`, `media_sync`); building JSON inside the statement is
     what asyncpg cannot type. *unless_pending* declines to mint when a
     ready/leased job already holds *serialization_key* (the demand-sync case:
-    a second row would only queue behind the first) and returns None. Every
-    bind is cast explicitly because the guarded form is an INSERT … SELECT,
-    whose parameters carry no target-column type.
+    a second row would only queue behind the first) and returns None. That
+    check and `uq_jobs_serialized_lease` compare the key as text: a key built
+    from an id takes the id as the database writes it, never as a person typed
+    it. Every bind is cast explicitly because the guarded form is an
+    INSERT … SELECT, whose parameters carry no target-column type.
     """
     guard = (
         " WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE serialization_key = :key"
