@@ -93,7 +93,8 @@ export function MediaGrid({ items, workspaceId, tz, accountId, answers, shortlis
   const [invalidated, setInvalidated] = useState<AccountCheck | null>(null);
   const [fromShortlist, setFromShortlist] = useState(false);
   const waiting = checking || (!!invalidated && invalidated === answers);
-  const current = !waiting && answers && typeof answers === "object" ? answers : null;
+  const answered = answers && typeof answers === "object" ? answers : null;
+  const current = waiting ? null : answered;
   const { picks, spare } = shortlist(items, current, edits);
   const showing = !!shortlistAccount && expanded;
   const canReset = !!edits && (edits.passed.length > 0 || picks.length < edits.picks.length);
@@ -139,7 +140,7 @@ export function MediaGrid({ items, workspaceId, tz, accountId, answers, shortlis
       // The pick hides immediately until a fresh check, so the opening
       // button cannot receive the dialog's return focus.
       if (fromShortlist) opener.current = toggle.current;
-      if (answers && typeof answers === "object") setInvalidated(answers);
+      if (answered) setInvalidated(answered);
       router.refresh();
     }
   }

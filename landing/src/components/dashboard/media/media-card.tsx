@@ -156,10 +156,11 @@ export function MediaCard({
     },
     workspaceId,
   );
+  const pick = !!suggestionActions;
 
   return (
-    <Card hidden={hidden} className={suggestionActions ? "min-w-0 gap-0 overflow-hidden py-0" : "overflow-hidden"}>
-      <div className={`relative flex items-center justify-center overflow-hidden bg-muted text-muted-foreground ${suggestionActions ? "h-64 shrink-0" : "h-32"}`}>
+    <Card hidden={hidden} className={pick ? "min-w-0 gap-0 overflow-hidden py-0" : "overflow-hidden"}>
+      <div className={`relative flex items-center justify-center overflow-hidden bg-muted text-muted-foreground ${pick ? "h-64 shrink-0" : "h-32"}`}>
         {picture ? (
           <LibraryPreview
             key={picture}
@@ -167,18 +168,18 @@ export function MediaCard({
             alt={item.file_name}
             kind={origin ? "instagram" : "drive"}
             budget={previewBudget}
-            whole={!!suggestionActions}
+            whole={pick}
           />
-        ) : suggestionActions ? <span className="text-sm">Preview unavailable</span> : null}
+        ) : pick ? <span className="text-sm">Preview unavailable</span> : null}
         <span className="pointer-events-none absolute bottom-2 right-2 rounded bg-background/90 px-1 text-xs uppercase tracking-wider">
           {item.mime_type?.split("/")[1] || item.media_kind || "file"}
         </span>
       </div>
-      <CardContent className={suggestionActions ? "flex flex-1 flex-col gap-2 p-4" : "space-y-2 p-3"}>
+      <CardContent className={pick ? "flex flex-1 flex-col gap-2 p-4" : "space-y-2 p-3"}>
         <p className="truncate text-sm font-medium" title={item.file_name}>
           {item.file_name}
         </p>
-        {origin?.slide && !suggestionActions && <p className="text-xs font-medium">{slideLabel(origin.slide)}</p>}
+        {origin?.slide && !pick && <p className="text-xs font-medium">{slideLabel(origin.slide)}</p>}
         {origin && (
           <div className="space-y-0.5 text-xs text-muted-foreground">
             <p>{provenanceLabel({ ...origin, original_at: null }, tz)}</p>
@@ -210,15 +211,15 @@ export function MediaCard({
         <div className="mt-auto flex flex-wrap justify-end gap-2">
           {suggestionActions || <LinkDialog item={item} onSubmit={saveLink} />}
           <Button
-            variant={suggestionActions ? "default" : "outline"}
-            data-pick={suggestionActions ? "" : undefined}
+            variant={pick ? "default" : "outline"}
+            data-pick={pick ? "" : undefined}
             size="sm"
             aria-label={`Schedule ${item.file_name}`}
             onClick={(event) => onSchedule(item, event.currentTarget)}
           >
             Schedule…
           </Button>
-          {!suggestionActions && <Button
+          {!pick && <Button
             variant={autoApprove ? "default" : "outline"}
             size="sm"
             aria-pressed={autoApprove}
