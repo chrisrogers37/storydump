@@ -695,19 +695,29 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(html).not.toMatch(/starts publishing|was posted|you post it yourself/);
   });
 
+  const everySourceOff = () => scheduledOwner({
+    destinations: { state: "sources_off", tone: "inert", candidates: 0, partial_coverage: false, sources: [] },
+    runway: { candidates: 0 },
+    mix: {
+      rows: CONVERTED.rows.map((row) => ({ ...row, enabled: false, target_share: "0", ratio: "0" })),
+      guidance: { active: 1, ready: 0, intentional: "all_sources_off", incomplete: [] },
+    },
+  });
+
   it("offers an optional route back to Posting mix when every source is Off", async () => {
-    scheduledOwner({
-      destinations: { state: "sources_off", tone: "inert", candidates: 0, partial_coverage: false, sources: [] },
-      runway: { candidates: 0 },
-      mix: {
-        rows: CONVERTED.rows.map((row) => ({ ...row, enabled: false, target_share: "0", ratio: "0" })),
-        guidance: { active: 1, ready: 0, intentional: "all_sources_off", incomplete: [] },
-      },
-    });
+    everySourceOff();
     const html = await rendered();
     expect(html).toContain("Every source is Off");
     expect(html.match(/>Open Posting mix<\/button>/g)).toHaveLength(1);
     expect(html).toContain(CHECK);
+  });
+
+  it("tells a member who can turn a source on, with no button", async () => {
+    everySourceOff();
+    viewer.role = "member";
+    const html = await rendered();
+    expect(html).toContain("Nothing is drawn while every source is Off. An admin can turn one on in Posting mix.");
+    expect(html).not.toContain(">Open Posting mix</button>");
   });
 
   it.each([
@@ -726,10 +736,18 @@ describe("a converted workspace's overview (protocol 2)", () => {
   });
 
   it("preserves a source remedy even if the next clock check can be confirmed", async () => {
+    scheduledOwner({ destinations: { state: "error", candidates: 0, remedy: "retry" }, runway: { candidates: 0 } });
+    const html = await rendered();
+    expect(html).toContain("A source @example_handle posts from has stopped working.");
+    expect(html).toContain(">Check @example_handle's past posts</button>");
+    expect(html).toContain(CHECK);
+  });
+
+  it("says when a stalled scan runs again, with no button for it", async () => {
     scheduledOwner({ destinations: { state: "stalled", candidates: 0, remedy: "retry" }, runway: { candidates: 0 } });
     const html = await rendered();
-    expect(html).toContain("past posts has stalled");
-    expect(html).toContain(">Check @example_handle's past posts</button>");
+    expect(html).toContain("Indexing @example_handle's past posts has stalled. Storydump tries again within a day.");
+    expect(html).not.toContain("past posts</button>");
     expect(html).toContain(CHECK);
   });
 
