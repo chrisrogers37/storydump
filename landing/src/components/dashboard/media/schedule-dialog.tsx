@@ -238,6 +238,7 @@ export function ScheduleDialog({
   item,
   targets,
   checkedAccountId = "",
+  suggestion,
   onClose,
   returnFocusTo,
   loadingTargets = false,
@@ -248,9 +249,11 @@ export function ScheduleDialog({
   targets: ScheduleTargets;
   /** The account the Library is checked for: each item's dialog opens on it. */
   checkedAccountId?: string;
+  /** A shortlist pick belongs only to the account checked on that page. */
+  suggestion?: "current" | "changed";
   loadingTargets?: boolean;
-  /** Told whether a story was planned, or may have been: a try can lose its answer. */
-  onClose: (scheduled: boolean) => void;
+  /** Refresh after a possible save or when a suggestion needs checking again. */
+  onClose: (recheck: boolean) => void;
   /**
    * Where focus goes on close. Radix returns it to a `DialogTrigger`, and this
    * dialog opens from state, so without it focus falls to the page's top.
@@ -258,7 +261,9 @@ export function ScheduleDialog({
   returnFocusTo: RefObject<HTMLElement | null>;
 }) {
   const ids = useId();
-  const accounts = plannableAccounts(targets?.accounts ?? []);
+  const accounts = plannableAccounts(targets?.accounts ?? [])
+    .filter(({ id }) => !suggestion || id === checkedAccountId);
+  const changed = suggestion === "changed" || (!!suggestion && !!targets && !accounts.length);
   const [accountId, setAccountId] = useState("");
   const [localAt, setLocalAt] = useState("");
   const [repeat, setRepeat] = useState<RepeatForm>(NO_REPEAT);
@@ -275,18 +280,22 @@ export function ScheduleDialog({
    * been cancelled, and its replay would still say it is planned.
    */
   const openTries = useRef(new Map<string, () => Promise<ScheduleResult>>());
+  const attempted = useRef(false);
 
   function close() {
     setLocalAt("");
     setRepeat(NO_REPEAT);
     setPhase({ kind: "form", notice: null });
     if (checkedAccountId) setAccountId("");
-    onClose(phase.kind === "done" || openTries.current.size > 0);
+    // A refusal (even after backing out of an override) can invalidate a pick.
+    onClose(phase.kind === "done" || openTries.current.size > 0 || changed || (!!suggestion && attempted.current));
+    attempted.current = false;
     openTries.current.clear();
   }
 
   async function submit() {
-    if (!item || !account || !zone || !localAt || phase.kind === "done") return;
+    if (changed || !item || !account || !zone || !localAt || phase.kind === "done") return;
+    attempted.current = true;
     const plan = schedulePlan(phase.kind, {
       accountId: account.id,
       itemId: item.id,
@@ -395,7 +404,11 @@ export function ScheduleDialog({
       );
     }
 
-    if (accounts.length === 0) {
+    if (changed && phase.kind !== "done") {
+      return <p role="alert">This pick or its account could not be confirmed. Close to check the Library again.</p>;
+    }
+
+    if (accounts.length === 0 && phase.kind !== "done") {
       return (
         <>
           <p className="text-sm">

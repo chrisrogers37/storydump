@@ -24,11 +24,11 @@ const PENDING_HISTORY_KEY = "storydump.library.next";
 const fieldClass = "min-w-0 w-full rounded-md border border-input bg-background px-2 py-2 text-sm";
 type Entry = { workspaceId: string; canGoBack: boolean };
 
-function LibraryFiltersForm({ filters, options, accounts }: {
+function LibraryFiltersForm({ filters, options, accounts, accountId, onAccount }: {
   filters: LibraryFilters; options: LibraryOptions | null; accounts: ScheduleAccount[] | null;
+  accountId: string; onAccount: (id: string) => void;
 }) {
   const [mode, setMode] = useState(filters.date ?? "");
-  const [accountId, setAccountId] = useState(filters.account ?? "");
   const [error, setError] = useState<string | null>(null);
   const dates = mode === "original" || mode === "added";
   const currentSource = filters.source;
@@ -90,7 +90,7 @@ function LibraryFiltersForm({ filters, options, accounts }: {
       </label>
     </div>
     <label className="block space-y-1 text-sm sm:max-w-sm">Account
-      <select className={fieldClass} name="account" value={accountId} onChange={(event) => setAccountId(event.target.value)}>
+      <select className={fieldClass} name="account" value={accountId} onChange={(event) => onAccount(event.target.value)}>
         <option value="">No account</option>
         {filters.account && !accountListed && <option value={filters.account}>Selected account (details unavailable)</option>}
         {plannable.map((account) => <option key={account.id} value={account.id}>{accountChoiceLabel(account)}</option>)}
@@ -100,7 +100,7 @@ function LibraryFiltersForm({ filters, options, accounts }: {
       <input type="checkbox" name="show" value="usable" disabled={!accountId} defaultChecked={!!filters.show} />
       Show only what this account can use now
     </label>
-    <p className="text-xs text-muted-foreground">Choosing an account marks what it can use now. Tick the box to hide everything else.</p>
+    <p className="text-xs text-muted-foreground">Choose an account and apply filters to check items and see suggestions. Tick the box to hide what it can’t use.</p>
     {!accounts && <p role="status" className="text-sm text-muted-foreground">Account choices could not be loaded.</p>}
     {filters.limit && <input type="hidden" name="limit" value={filters.limit} />}
     <p className="text-xs text-muted-foreground">Dates use the workspace calendar. Drive items can be filtered by Added. Test runs count toward rotation use.</p>
@@ -143,15 +143,20 @@ function EmptyLibrary({ options }: { options: LibraryOptions | null }) {
  * the last answers until the new ones come. So state and not `use`: a refresh is
  * a transition, which `use` would keep waiting for its answers.
  */
-function useAccountCheck(check: Promise<AccountCheck> | null): AccountCheck {
-  const [answers, setAnswers] = useState<AccountCheck>("pending");
+function useAccountCheck(check: Promise<AccountCheck> | null, account?: string) {
+  const [read, setRead] = useState<{ check: typeof check; account?: string; answers: AccountCheck }>();
   useEffect(() => {
     let current = true;
-    const settle = (next: AccountCheck) => { if (current) setAnswers(next); };
+    const settle = (answers: AccountCheck) => { if (current) setRead({ check, account, answers }); };
     check?.then(settle, () => settle("unread"));
     return () => { current = false; };
-  }, [check]);
-  return answers;
+  }, [check, account]);
+  // Ordinary cards keep their last answer during a refresh. Suggestions wait
+  // for this exact read, even when all the same item IDs are still present.
+  return {
+    answers: check && (read && read.account === account ? read.answers : "pending" as const),
+    current: read?.check === check && read?.account === account,
+  };
 }
 
 export function LibraryView({ query, page, options, accounts, check, usable, workspaceId }: {
@@ -170,8 +175,9 @@ export function LibraryView({ query, page, options, accounts, check, usable, wor
   const canonical = libraryHref(filters, cursor ?? first);
   const urlIsSafe = canonical.length <= LIBRARY_URL_MAX;
   const next = result?.next ? libraryHref(filters, result.next) : null;
-  const checkAnswers = useAccountCheck(check);
-  const answers = usable ?? (check && checkAnswers);
+  const [draftAccount, setDraftAccount] = useState(filters.account ?? "");
+  const checkAnswers = useAccountCheck(check, filters.account);
+  const answers = usable ?? checkAnswers.answers;
 
   // An item that leaves the page, as one just planned does when only usable items
   // are shown, takes the focus with it. The results take it over.
@@ -267,7 +273,8 @@ export function LibraryView({ query, page, options, accounts, check, usable, wor
   return <LibrarySelection.Provider value={verifySelection}>
     <div ref={attach} className="space-y-5" onClickCapture={checkAction} onSubmitCapture={checkAction}
       onFocusCapture={(event) => { focused.current = event.target; }}>
-      <LibraryFiltersForm filters={filters} options={options} accounts={accounts} />
+      <LibraryFiltersForm filters={filters} options={options} accounts={accounts}
+        accountId={draftAccount} onAccount={setDraftAccount} />
       <div className="space-y-1">
         <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold">Library results</h2>
         <p className="text-sm text-muted-foreground">Indexed items only · Coverage unknown{result ? ` · ${result.workspace_tz}` : ""}</p>
@@ -275,8 +282,11 @@ export function LibraryView({ query, page, options, accounts, check, usable, wor
         {answers && !!result?.items.length && <p role="status" className="text-sm">{pageCheckCopy(answers, accountName)}</p>}
       </div>
       {result ? (
-        result.items.length ? <MediaGrid items={result.items} workspaceId={workspaceId} tz={result.workspace_tz}
-          accountId={filters.account} answers={answers} />
+        result.items.length ? <MediaGrid key={filters.account} items={result.items} workspaceId={workspaceId} tz={result.workspace_tz}
+          accountId={filters.account} answers={answers}
+          shortlistAccount={checked && draftAccount === checked.id && plannableAccounts([checked]).length
+            ? accountChoiceLabel(checked) : undefined}
+          checking={!!check && !checkAnswers.current} />
           : changed ? <p>Results changed. Restart with these filters.</p>
           : filters.show ? <p>Nothing that matches can be scheduled on {accountName} now.</p>
           : filtered ? <p>No indexed items match these filters.</p>
