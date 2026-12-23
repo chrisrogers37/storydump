@@ -525,3 +525,248 @@ it("moves to the results when a planned Story takes the focused card off the pag
   await show("visible", [rows[1]], choices, usableOnly, { accounts, usable: { next: answer } });
   expect(document.activeElement?.textContent).toBe("Library results");
 });
+
+const drive = (id: string): LibraryItem => ({ ...item, id, file_name: id, provenance: null, has_thumbnail: false });
+const picks = () => [...host.querySelectorAll<HTMLButtonElement>("[data-pick]")];
+const names = () => picks().map((button) => button.getAttribute("aria-label"));
+const accounts = [first, second];
+
+it("previews once across views and swaps, dismisses and resets without any writes", async () => {
+  const rows = [item, drive("B"), drive("C"), drive("D"), drive("locked")];
+  const usable = { item: answer, B: answer, C: answer, D: answer, locked: asks };
+  await show("visible", rows, choices, usableOnly, { accounts, usable });
+  vi.mocked(loadLibraryPreview).mockResolvedValueOnce("data:image/jpeg;base64,YQ==");
+  await click("Show preview");
+  const picture = host.querySelector("img");
+  expect(picture).toBeTruthy();
+  await press("Show shortlist");
+  expect(names()).toEqual(["Schedule Instagram post", "Schedule B", "Schedule C"]);
+  expect(host.textContent).toContain("from this page only");
+  expect(host.querySelector("img")).toBe(picture);
+  expect(picks()[1].closest('[data-slot="card"]')!.textContent).toContain("Preview unavailable");
+  for (const button of picks()) {
+    const card = button.closest('[data-slot="card"]')!;
+    expect(card.textContent).toContain("Workspace rotation · None recorded");
+    expect(card.textContent).toContain("Can be scheduled on Second account.");
+    expect(card.textContent).not.toMatch(/Never|Auto-approve|Link…/);
+  }
+  await click("Swap B");
+  expect(names()).toEqual(["Schedule Instagram post", "Schedule D", "Schedule C"]);
+  expect(document.activeElement).toBe(picks()[1]);
+  expect(host.textContent).toContain("No more alternatives on this page");
+  await click("Dismiss D");
+  expect(names()).toEqual(["Schedule Instagram post", "Schedule C"]);
+  await press("Back to results");
+  await press("Show shortlist");
+  expect(names()).toEqual(["Schedule Instagram post", "Schedule C"]);
+  await click("Dismiss C");
+  await click("Dismiss Instagram post");
+  expect(picks()).toHaveLength(0);
+  expect(host.textContent).toContain("No picks left");
+  await press("Reset");
+  expect(names()).toEqual(["Schedule Instagram post", "Schedule B", "Schedule C"]);
+  await press("Back to results");
+  expect(host.querySelector("img")).toBe(picture);
+  expect(loadLibraryPreview).toHaveBeenCalledTimes(1);
+  expect(contextRead).not.toHaveBeenCalled();
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it("keeps other picks usable after a failed preview and holds the view on a workspace change", async () => {
+  const rows = [item, drive("B")];
+  await show("visible", rows, choices, checking, { accounts, check: Promise.resolve({ item: answer, B: answer }) });
+  await press("Show shortlist");
+  vi.mocked(loadLibraryPreview).mockRejectedValueOnce(new Error("Missing"));
+  await click("Show preview");
+  expect(picks()[0].closest('[data-slot="card"]')!.textContent).toContain("Retry preview");
+  await click("Dismiss Instagram post");
+  expect(names()).toEqual(["Schedule B"]);
+  select("B");
+  await click("Dismiss B");
+  expectHeld();
+  expect(contextRead).not.toHaveBeenCalled();
+});
+
+it("withdraws picks while refreshing and never suggests an override, a missing item or another account's result", async () => {
+  await show("visible", items, choices, checking, { accounts, check: Promise.resolve({ item: answer }) });
+  await press("Show shortlist");
+  const next = Promise.withResolvers<AccountCheck>();
+  await show("visible", items, choices, checking, { accounts, check: next.promise });
+  expect(picks()).toHaveLength(0);
+  expect(host.textContent).toContain("Checking suggestions");
+  await act(async () => next.resolve({ item: asks }));
+  expect(picks()).toHaveLength(0);
+  await press("Back to results");
+  expect(host.textContent).toContain("Schedule will ask first");
+  await show("visible", items, choices, checking, { accounts, check: Promise.resolve({ item: answer }) });
+  await press("Show shortlist");
+  await show("visible", [drive("new")], choices, checking, { accounts, check: Promise.resolve({ new: answer }) });
+  expect(picks()).toHaveLength(0);
+  await change(host.querySelector<HTMLSelectElement>('select[name="account"]')!, first.id);
+  expect(host.textContent).not.toContain("Shortlist for Second account");
+  const other = { filters: { account: first.id }, cursor: "different" };
+  await show("visible", items, choices, other, { accounts, check: Promise.resolve({ item: { ...answer, eligible: false, reason: "destination_not_allowed" } }) });
+  expect(host.textContent).toContain("Shortlist for First account");
+  expect(picks()).toHaveLength(0);
+  expect(host.textContent).toContain("its source isn't used for this account");
+});
+
+it("never falls back to another account when the checked one goes away", async () => {
+  await show("visible", items, choices, usableOnly, { accounts, usable: { item: answer } });
+  await press("Show shortlist");
+  contextRead.mockResolvedValueOnce(Response.json({ accounts: [first], workspaceTz: "UTC" }));
+  await act(async () => picks()[0].click());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("This pick or its account");
+  expect(dialog.querySelector("form")).toBeNull();
+  expect(contextRead.mock.calls.map(([url]) => url)).toEqual(["/api/workspaces/A/library/schedule-context"]);
+});
+
+it("withdraws an open suggestion when a newer check says its source is off", async () => {
+  await show("visible", items, choices, checking, { accounts, check: Promise.resolve({ item: answer }) });
+  await press("Show shortlist");
+  contextRead.mockResolvedValueOnce(Response.json({ accounts, workspaceTz: "UTC" }));
+  await act(async () => picks()[0].click());
+  expect(document.querySelector('[role="dialog"] form')).toBeTruthy();
+  const off = { ...answer, eligible: false, reason: "source_off" };
+  await show("visible", items, choices, checking, { accounts, check: Promise.resolve({ item: off }) });
+  expect(document.querySelector('[role="dialog"] form')).toBeNull();
+  expect(document.querySelector('[role="dialog"] [role="alert"]')).toBeTruthy();
+  expect(contextRead).toHaveBeenCalledTimes(1);
+});
+
+async function openCheckedDialog(from: "shortlist" | "library") {
+  await show("visible", items, choices, usableOnly, { accounts, usable: { item: answer } });
+  if (from === "shortlist") await press("Show shortlist");
+  contextRead.mockResolvedValueOnce(Response.json({ accounts, workspaceTz: "UTC" }))
+    .mockResolvedValueOnce(Response.json({ days: [], current: false, partial: false }));
+  await click("Schedule Instagram post");
+  const dialog = document.querySelector('[role="dialog"]')!;
+  await change(dialog.querySelector('input[type="datetime-local"]')!, "2027-03-09T18:00");
+  return dialog;
+}
+
+const submissions = () => contextRead.mock.calls.filter(([, init]) => init?.method === "POST")
+  .map(([, init]) => JSON.parse(String(init!.body)));
+
+it("offers one Story only from a shortlist and retries an unanswered request with the same submission", async () => {
+  const dialog = await openCheckedDialog("shortlist");
+  expect(dialog.querySelector('label[for$="-repeat"]')).toBeNull();
+  expect(dialog.textContent).toContain("Adds one extra Story.");
+  contextRead.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ outcome: "replayed" }));
+  await press("Schedule");
+  expect(dialog.textContent).toContain("couldn't confirm whether this Story was planned");
+  expect(refresh).not.toHaveBeenCalled();
+  expect(submissions()).toEqual([{
+    ig_account_id: second.id, media_item_id: item.id, local_at: "2027-03-09T18:00", submission_id: expect.any(String),
+  }]);
+  await press("Schedule");
+  expect(submissions()).toHaveLength(2);
+  expect(submissions()[1]).toEqual(submissions()[0]);
+  expect(dialog.textContent).toContain("One extra Story planned for Second account.");
+  await press("Done");
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["recent", "it was posted on this account recently"],
+  ["skip", "it was skipped recently"],
+])("withdraws a shortlist pick after a new %s lock without offering a second write", async (lock, reason) => {
+  const dialog = await openCheckedDialog("shortlist");
+  const locked = { ...asks, in_the_way: [lock] };
+  contextRead.mockResolvedValueOnce(Response.json({
+    error: "locked", facts: { in_the_way: locked.in_the_way, overridable: true },
+  }, { status: 409 }));
+  await press("Schedule");
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(reason);
+  expect(dialog.textContent).not.toMatch(/anyway/i);
+  expect(dialog.querySelector("form")).toBeNull();
+  await press("Check Library again");
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(picks()).toHaveLength(0);
+  expect(host.textContent).toContain("Checking suggestions");
+  await show("visible", items, choices, usableOnly, { accounts, usable: { item: locked } });
+  expect(picks()).toHaveLength(0);
+  expect(submissions()).toHaveLength(1);
+  expect(submissions()[0]).not.toHaveProperty("override_locks");
+});
+
+it("still lets an ordinary Library schedule repeat and asks separately to override a new lock", async () => {
+  const dialog = await openCheckedDialog("library");
+  await change(dialog.querySelectorAll("select")[1], "week");
+  contextRead.mockResolvedValueOnce(Response.json({
+    error: "locked", facts: { in_the_way: ["recent"], overridable: true },
+  }, { status: 409 })).mockResolvedValueOnce(Response.json({ outcome: "executed" }));
+  await press("Schedule");
+  expect(submissions()).toHaveLength(1);
+  expect(submissions()[0].repeat).toEqual({ unit: "week", every: 1, days: [2] });
+  expect(submissions()[0]).not.toHaveProperty("override_locks");
+  await press("Schedule anyway");
+  expect(submissions()).toHaveLength(2);
+  expect(submissions()[1]).toMatchObject({ repeat: submissions()[0].repeat, override_locks: true });
+});
+
+it("opens the existing Calendar link only for a confirmed pick and waits for fresh answers on return", async () => {
+  const rows = [item, drive("B")];
+  await show("visible", rows, choices, usableOnly, { accounts, usable: { item: answer, B: answer } });
+  await press("Show shortlist");
+  contextRead.mockResolvedValueOnce(Response.json({ accounts, workspaceTz: "UTC" }))
+    .mockResolvedValueOnce(Response.json({ days: [], current: false, partial: false }))
+    .mockResolvedValueOnce(Response.json({ outcome: "executed", schedule_slot_at: "2027-03-09T18:00:00Z", tz: "UTC" }));
+  await act(async () => picks()[0].click());
+  expect(await plannedOnto()).toBe(second.id);
+  expect(document.querySelector('[role="dialog"] a')?.getAttribute("href")).toBe("/dashboard/media/calendar?day=2027-03-09");
+  await press("Done");
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(picks()).toHaveLength(0);
+  await show("visible", [rows[1]], choices, usableOnly, { accounts, usable: { B: answer } });
+  expect(names()).toEqual(["Schedule B"]);
+});
+
+it("shows the checked week across midnight and a clock change, then links a conflict only after one explicit confirmation", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2027-03-01T12:00:00Z") });
+  try {
+    const zone = "America/New_York";
+    const target = { ...second, tz: zone };
+    const taken = "2027-03-15T03:30:00+00:00";
+    const week = { current: false, partial: false, days: [
+      { date: "2027-03-13", planned: [], repeats: [], slots: [{ at: "2027-03-13T14:00:00Z" }] },
+      { date: "2027-03-14", planned: [{ at: taken, name: "existing.jpg" }],
+        repeats: [{ at: "2027-03-14T14:00:00Z", name: "series.jpg" }], slots: [{ at: "2027-03-14T13:00:00Z" }] },
+    ] };
+    contextRead.mockResolvedValueOnce(Response.json({ accounts: [first, target], workspaceTz: "UTC" }))
+      .mockResolvedValueOnce(Response.json(week))
+      .mockResolvedValueOnce(Response.json({ error: "illegal_transition", facts: {
+        existing: { state: "scheduled", origin: "planned", cancel_requested: false, schedule_slot_at: taken },
+      } }, { status: 409 }));
+    await show("visible", items, choices, usableOnly, { accounts: [first, target], usable: { item: answer } });
+    await press("Show shortlist");
+    await act(async () => picks()[0].click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    await change(dialog.querySelector('input[type="datetime-local"]')!, "2027-03-14T22:00");
+    expect(contextRead.mock.calls.map(([url, init]) => [url, init?.method ?? "GET"])).toEqual([
+      ["/api/workspaces/A/library/schedule-context", "GET"],
+      [`/api/workspaces/A/library/schedule-week?account=${second.id}&from=2027-03-08&tz=America%2FNew_York`, "GET"],
+    ]);
+    expect(dialog.textContent).not.toContain("First account");
+    expect(dialog.textContent).toContain("Adds one extra Story.");
+    expect(dialog.textContent).toContain("Planned11:30 PM existing.jpg");
+    expect(dialog.textContent).toContain("Repeats10:00 AM series.jpg");
+    expect(dialog.textContent?.match(/Regular slots9:00 AM/g)).toHaveLength(2);
+    await press("Schedule");
+    expect(contextRead).toHaveBeenCalledTimes(3);
+    const [url, init] = contextRead.mock.calls[2];
+    expect([url, init?.method]).toEqual(["/api/workspaces/A/commands/schedule_item", "POST"]);
+    expect(JSON.parse(String(init?.body))).toEqual({
+      ig_account_id: second.id, media_item_id: item.id, local_at: "2027-03-14T22:00", submission_id: expect.any(String),
+    });
+    expect(dialog.textContent).toContain("already scheduled on that account");
+    expect(dialog.querySelector("a")?.getAttribute("href")).toBe("/dashboard/media/calendar?day=2027-03-15");
+    await press("Cancel");
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(picks()).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

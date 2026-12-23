@@ -71,9 +71,8 @@ import { instant } from "@/lib/zoned-dates";
  * functions below, which `schedule-dialog.test.ts` pins; the component holds
  * state, the tries that got no answer included.
  *
- * It may repeat (#485): the chosen time is the first occurrence, and when one
- * ends the ledger makes the next. The rule rides as chosen and the port judges
- * it.
+ * A regular Library plan may repeat (#485). A shortlist pick is always one
+ * extra Story and never overrides a lock.
  */
 
 export type ScheduleZone = { zone: string; source: "account" | "workspace" | "default" };
@@ -177,27 +176,32 @@ export function askedOutcome({ localAt, repeat }: SchedulePlan, tz: string): Sch
   };
 }
 
+type ScheduleFrom = "form" | "confirm" | "shortlist";
+
 export type ScheduleStep =
   | { kind: "done"; outcome: ScheduledOutcome }
   | { kind: "confirm"; copy: string }
+  | { kind: "withdrawn"; copy: string }
   | { kind: "unanswered"; copy: string }
   | { kind: "refused"; copy: string; takenAt?: string };
 
 /**
- * Where one answer from the port leaves the dialog. The override is offered
- * only on the port's word that it can be (`facts.overridable`), and only once:
- * a refusal of the override itself is final. No answer settles nothing, and once
+ * Only an ordinary Library form can offer an override, once and on the
+ * port's word (`facts.overridable`). No answer settles nothing, and once
  * a try got none (`maybePlanned`) no sentence says that nothing happened.
  * `takenAt` is the time of the story that already has the item, unless it is
  * being cancelled.
  */
-export function scheduleStep(result: ScheduleResult, overriding: boolean, maybePlanned = false): ScheduleStep {
+export function scheduleStep(result: ScheduleResult, from: ScheduleFrom, maybePlanned = false): ScheduleStep {
   if (result.ok) return { kind: "done", outcome: scheduledOutcome(result.data) };
-  if (result.error === "locked" && result.facts?.overridable === true && !overriding) {
+  if (from === "form" && result.error === "locked" && result.facts?.overridable === true) {
     return { kind: "confirm", copy: scheduleOverrideCopy(result.facts) };
   }
   const copy = scheduleRefusalCopy(result.error, result.status, result.facts, maybePlanned);
   if (unanswered(result.status)) return { kind: "unanswered", copy };
+  if (from === "shortlist" && (result.error === "locked" || result.error === "media_unsuitable")) {
+    return { kind: "withdrawn", copy };
+  }
   const existing = result.facts?.existing;
   return { kind: "refused", copy, takenAt: existing?.cancel_requested ? undefined : existing?.schedule_slot_at };
 }
@@ -208,9 +212,10 @@ export function scheduleStep(result: ScheduleResult, overriding: boolean, maybeP
  * word sends `override_locks`, and the form never does.
  */
 export function schedulePlan(
-  from: "form" | "confirm",
+  from: ScheduleFrom,
   pick: Omit<SchedulePlan, "overrideLocks">,
 ): SchedulePlan {
+  if (from === "shortlist") return { accountId: pick.accountId, itemId: pick.itemId, localAt: pick.localAt };
   return from === "confirm" ? { ...pick, overrideLocks: true } : { ...pick };
 }
 
@@ -231,6 +236,7 @@ function takenNotice(slot: Slot, now: Date): Notice {
 type Phase =
   | { kind: "form"; notice: Notice | null }
   | { kind: "confirm"; copy: string; notice: Notice | null }
+  | { kind: "withdrawn"; copy: string }
   | { kind: "done"; outcome: ScheduledOutcome; accountName: string };
 
 export function ScheduleDialog({
@@ -238,6 +244,7 @@ export function ScheduleDialog({
   item,
   targets,
   checkedAccountId = "",
+  suggestion,
   onClose,
   returnFocusTo,
   loadingTargets = false,
@@ -248,9 +255,11 @@ export function ScheduleDialog({
   targets: ScheduleTargets;
   /** The account the Library is checked for: each item's dialog opens on it. */
   checkedAccountId?: string;
+  /** A shortlist pick belongs only to the account checked on that page. */
+  suggestion?: "current" | "changed";
   loadingTargets?: boolean;
-  /** Told whether a story was planned, or may have been: a try can lose its answer. */
-  onClose: (scheduled: boolean) => void;
+  /** Refresh after a possible save or when a suggestion needs checking again. */
+  onClose: (recheck: boolean) => void;
   /**
    * Where focus goes on close. Radix returns it to a `DialogTrigger`, and this
    * dialog opens from state, so without it focus falls to the page's top.
@@ -258,7 +267,9 @@ export function ScheduleDialog({
   returnFocusTo: RefObject<HTMLElement | null>;
 }) {
   const ids = useId();
-  const accounts = plannableAccounts(targets?.accounts ?? []);
+  const accounts = plannableAccounts(targets?.accounts ?? [])
+    .filter(({ id }) => !suggestion || id === checkedAccountId);
+  const changed = suggestion === "changed" || (!!suggestion && !!targets && !accounts.length);
   const [accountId, setAccountId] = useState("");
   const [localAt, setLocalAt] = useState("");
   const [repeat, setRepeat] = useState<RepeatForm>(NO_REPEAT);
@@ -275,23 +286,28 @@ export function ScheduleDialog({
    * been cancelled, and its replay would still say it is planned.
    */
   const openTries = useRef(new Map<string, () => Promise<ScheduleResult>>());
+  const attempted = useRef(false);
 
   function close() {
     setLocalAt("");
     setRepeat(NO_REPEAT);
     setPhase({ kind: "form", notice: null });
     if (checkedAccountId) setAccountId("");
-    onClose(phase.kind === "done" || openTries.current.size > 0);
+    // A refusal can invalidate a pick. Recheck before offering it again.
+    onClose(phase.kind === "done" || openTries.current.size > 0 || changed || (!!suggestion && attempted.current));
+    attempted.current = false;
     openTries.current.clear();
   }
 
   async function submit() {
-    if (!item || !account || !zone || !localAt || phase.kind === "done") return;
-    const plan = schedulePlan(phase.kind, {
+    if (changed || !item || !account || !zone || !localAt || phase.kind === "done" || phase.kind === "withdrawn") return;
+    attempted.current = true;
+    const from = suggestion ? "shortlist" : phase.kind;
+    const plan = schedulePlan(from, {
       accountId: account.id,
       itemId: item.id,
       localAt,
-      repeat: ruleFromForm(repeat),
+      repeat: reviewedRepeat,
     });
     // An alert whose text does not change is not read again, so the same
     // refusal twice would pass in silence: clear it before asking.
@@ -302,13 +318,15 @@ export function ScheduleDialog({
     try {
       const result = await (again ? again() : submitScheduleItem(workspaceId, plan));
       if (result.retry) openTries.current.set(asked, result.retry);
-      const step = scheduleStep(result, plan.overrideLocks === true, openTries.current.size > 0);
+      const step = scheduleStep(result, from, openTries.current.size > 0);
       if (step.kind === "done") {
         const replayed = result.ok && result.data.outcome === "replayed";
         const outcome = replayed ? askedOutcome(plan, zone.zone) : step.outcome;
         setPhase({ kind: "done", outcome, accountName: destinationName(account) });
       } else if (step.kind === "confirm") {
         setPhase({ kind: "confirm", copy: step.copy, notice: null });
+      } else if (step.kind === "withdrawn") {
+        setPhase(step);
       } else if (step.kind === "unanswered") {
         // A person stays on the step they pressed from.
         setPhase({ ...phase, notice: { copy: step.copy } });
@@ -337,14 +355,14 @@ export function ScheduleDialog({
     );
   }
 
-  const notice = phase.kind !== "done" && phase.notice && (
+  const notice = (phase.kind === "form" || phase.kind === "confirm") && phase.notice && (
     <p id={`${ids}-notice`} role="alert" className="text-sm text-destructive">
       {phase.notice.copy}
       {phase.notice.place && storyLink(phase.notice.place)}
     </p>
   );
 
-  const reviewedRepeat = ruleFromForm(repeat);
+  const reviewedRepeat = suggestion ? null : ruleFromForm(repeat);
   const automationCopy = `When due, this Story posts without another tap only if Post to Instagram for me is on and an approval rule, such as ${RULE_LABELS.auto}, covers it. Stories waiting for review appear in Queue.`;
   const additionNotice = (
     <div id={`${ids}-addition`} className="space-y-1 rounded-md border p-3 text-sm">
@@ -395,7 +413,22 @@ export function ScheduleDialog({
       );
     }
 
-    if (accounts.length === 0) {
+    if (phase.kind === "withdrawn" || (changed && phase.kind !== "done")) {
+      return (
+        <>
+          <p id={`${ids}-withdrawn`} role="alert" className="text-sm">
+            {phase.kind === "withdrawn" ? phase.copy : "This pick or its account could not be confirmed."}
+          </p>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button autoFocus disabled={pending} aria-describedby={`${ids}-withdrawn`}>Check Library again</Button>
+            </DialogClose>
+          </DialogFooter>
+        </>
+      );
+    }
+
+    if (accounts.length === 0 && phase.kind !== "done") {
       return (
         <>
           <p className="text-sm">
@@ -533,7 +566,7 @@ export function ScheduleDialog({
                 </p>
               )}
             </div>
-            <RepeatFields form={repeat} localAt={localAt} onChange={setRepeat} disabled={pending} />
+            {!suggestion && <RepeatFields form={repeat} localAt={localAt} onChange={setRepeat} disabled={pending} />}
           </>,
         )}
         {notice}

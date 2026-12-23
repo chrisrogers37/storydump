@@ -13,11 +13,13 @@ import { scrollParent, watchProximity } from "@/lib/preview-loader";
 
 type State = "idle" | "waiting" | "ready" | "failed" | "limit";
 
-export function LibraryPreview({ url, kind, alt, budget }: {
+export function LibraryPreview({ url, kind, alt, budget, whole }: {
   url: string;
   kind: PreviewKind;
   alt: string;
   budget: LibraryPreviewBudget;
+  /** Show the full thumbnail while comparing Story ideas. */
+  whole?: boolean;
 }) {
   const verifySelection = useContext(LibrarySelection);
   const box = useRef<HTMLDivElement>(null);
@@ -107,7 +109,8 @@ export function LibraryPreview({ url, kind, alt, budget }: {
       {state === "ready" && picture ? (
         // Raster bytes already came through the existing thumbnail proxy.
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={picture} alt={alt} className="h-full w-full object-cover" onError={() => { setPicture(undefined); setState("failed"); }} />
+        <img src={picture} alt={alt} className={whole ? "absolute inset-0 h-full w-full object-contain" : "h-full w-full object-cover"}
+          onError={() => { setPicture(undefined); setState("failed"); }} />
       ) : atLimit ? (
         <p className="relative z-10 rounded bg-muted px-2 text-xs">Preview limit reached. Use Next or refresh this page to preview more items.</p>
       ) : state === "waiting" ? (

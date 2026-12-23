@@ -149,12 +149,12 @@ describe("scheduleStep — where one answer from the port leaves the dialog", ()
 
   it("is done when the port planned it", () => {
     expect(
-      scheduleStep({ ok: true, data: { outcome: "executed", warnings: [] } }, false),
+      scheduleStep({ ok: true, data: { outcome: "executed", warnings: [] } }, "form"),
     ).toMatchObject({ kind: "done" });
   });
 
   it("asks before overriding a lock the port says can be overridden", () => {
-    expect(scheduleStep(overridable, false)).toEqual({
+    expect(scheduleStep(overridable, "form")).toEqual({
       kind: "confirm",
       copy: "It was posted on this account recently. Schedule it anyway?",
     });
@@ -164,13 +164,13 @@ describe("scheduleStep — where one answer from the port leaves the dialog", ()
     expect(
       scheduleStep(
         { ok: false, error: "locked", status: 409, facts: { overridable: false, in_the_way: ["reject"] } },
-        false,
+        "form",
       ).kind,
     ).toBe("refused");
   });
 
   it("never offers it without the port's word that it can be overridden", () => {
-    expect(scheduleStep({ ok: false, error: "locked", status: 409 }, false).kind).toBe("refused");
+    expect(scheduleStep({ ok: false, error: "locked", status: 409 }, "form").kind).toBe("refused");
   });
 
   it("takes the port's word over the lock kinds: a warning beside a blocker is refused", () => {
@@ -184,13 +184,21 @@ describe("scheduleStep — where one answer from the port leaves the dialog", ()
           status: 409,
           facts: { overridable: false, in_the_way: ["item_removed", "skip"] },
         },
-        false,
+        "form",
       ).kind,
     ).toBe("refused");
   });
 
   it("does not ask twice: a refusal of the override itself is final", () => {
-    expect(scheduleStep(overridable, true).kind).toBe("refused");
+    expect(scheduleStep(overridable, "confirm").kind).toBe("refused");
+  });
+
+  it("withdraws an unsuitable pick but treats a lost answer as retryable", () => {
+    const unsuitable = {
+      ok: false as const, error: "media_unsuitable", status: 409, facts: { source_reason: "source_off" },
+    };
+    expect(scheduleStep(unsuitable, "shortlist").kind).toBe("withdrawn");
+    expect(scheduleStep({ ...overridable, status: 503 }, "shortlist").kind).toBe("unanswered");
   });
 });
 
@@ -225,5 +233,9 @@ describe("schedulePlan — what one press sends", () => {
       repeat: weekly,
       overrideLocks: true,
     });
+  });
+
+  it("never carries a stale repeat into a shortlist submission", () => {
+    expect(schedulePlan("shortlist", { ...pick, repeat: { unit: "day" } })).toStrictEqual(pick);
   });
 });

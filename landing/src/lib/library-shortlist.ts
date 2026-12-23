@@ -1,0 +1,72 @@
+import type { LibraryItem } from "./dashboard-payloads";
+import type { AccountCheck } from "./library-eligibility";
+import { pastPostsProvenance } from "./past-posts-media";
+
+export type Shortlist = { picks: string[]; passed: string[] };
+
+/** A parent reference is meaningful only within one workspace page and source. */
+export function slideGroup(item: LibraryItem) {
+  const parent = pastPostsProvenance(item)?.slide?.post_ref;
+  return item.source_id && parent ? `${item.source_id}:${parent}` : null;
+}
+
+/** Only describe variety that is still visible after a swap or dismissal. */
+export function pickDetail(item: LibraryItem, picks: LibraryItem[]): string | null {
+  const others = picks.filter(({ id }) => id !== item.id);
+  if (!others.length) return null;
+  if (others.every((other) => other.media_kind !== item.media_kind)) {
+    if (item.media_kind === "video") return "The only video in these picks.";
+    if (item.media_kind === "image") return "The only photo in these picks.";
+  }
+  if (item.source_id && others.every((other) => other.source_id && other.source_id !== item.source_id)) {
+    return "From a different source than the other picks.";
+  }
+  if (item.category && others.every((other) => other.category && other.category !== item.category)) {
+    return "The only pick in this category.";
+  }
+  return null;
+}
+
+/**
+ * One checked page, never the archive. A cursor fences imports, not eligibility.
+ * Keep only current, unqualified yes answers, even on a usable-only page.
+ * Prefer new sources, categories and formats, then less workspace rotation,
+ * then stable page order. There is no per-account use history in this read.
+ */
+export function shortlist(items: readonly LibraryItem[], answers: AccountCheck | null, edits?: Shortlist | null) {
+  const group = (item: LibraryItem) => slideGroup(item) ?? item.id;
+  const taken = new Set(items.filter((item) => edits?.passed.includes(item.id)).map(group));
+  const candidates = items.filter((item) => {
+    const answer = answers && typeof answers !== "string" && answers[item.id];
+    return answer && answer.eligible && answer.reason === null && !answer.overridable && !answer.in_the_way.length;
+  });
+  const chosen: LibraryItem[] = [];
+  function take(item: LibraryItem) {
+    taken.add(group(item));
+    chosen.push(item);
+  }
+  function variety(row: LibraryItem) {
+    if (!chosen.length) return 0;
+    return (["source_id", "category", "media_kind"] as const)
+      .filter((field) => row[field] && chosen.every((other) => other[field] !== row[field])).length;
+  }
+  function next() {
+    return candidates.filter((item) => !taken.has(group(item)))
+      .sort((a, b) => variety(b) - variety(a) || a.times_posted - b.times_posted)[0];
+  }
+
+  if (edits) {
+    // Dismissing leaves a gap. Only an explicit swap fills a place.
+    for (const id of edits.picks) {
+      const row = candidates.find((item) => item.id === id);
+      if (row && !taken.has(group(row))) take(row);
+    }
+  } else {
+    while (chosen.length < 3) {
+      const row = next();
+      if (!row) break;
+      take(row);
+    }
+  }
+  return { picks: chosen.map(({ id }) => id), spare: next()?.id ?? null };
+}
