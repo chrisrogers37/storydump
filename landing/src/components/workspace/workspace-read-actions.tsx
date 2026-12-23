@@ -9,8 +9,17 @@ import { resolveWorkspaceContext, workspaceEditorKey, type WorkspaceContext } fr
 import { readWorkspaceSession } from "@/lib/workspace-context-client";
 import { selectionIsCurrent } from "@/lib/workspace-selection";
 
+// One map per layout, so the two are read side by side. `rest` is the look of
+// every action but the main one.
+const layouts = {
+  /** Beside each other, in a panel among others. */
+  row: { actions: "flex flex-wrap gap-2", size: "sm", rest: "outline", button: "h-auto max-w-full whitespace-normal py-1.5 text-left" },
+  /** Under each other across a card that is one step. */
+  step: { actions: "grid gap-2", size: "xl", rest: "ghost", button: undefined },
+} as const;
+
 export function WorkspaceReadActions({
-  workspaceId, actions, children, navigateInPlace, retry = false, resumeSettings,
+  workspaceId, actions, children, navigateInPlace, retry = false, resumeSettings, layout = "row",
 }: {
   workspaceId: string;
   actions: readonly { href: string; label: string }[];
@@ -18,6 +27,7 @@ export function WorkspaceReadActions({
   navigateInPlace?: { href: string; open: () => void };
   retry?: boolean;
   resumeSettings?: WorkspaceContext;
+  layout?: keyof typeof layouts;
 }) {
   const [stale, setStale] = useState(false);
 
@@ -52,10 +62,11 @@ export function WorkspaceReadActions({
     );
   }
 
+  const look = layouts[layout];
   return (
     <div className="space-y-3">
       {children}
-      <div className="flex flex-wrap gap-2">
+      <div className={look.actions}>
         {resumeSettings && (
           <ResumeSettings scope={resumeSettings} check={checkSelection} onScopeChange={() => setStale(true)} />
         )}
@@ -64,8 +75,8 @@ export function WorkspaceReadActions({
           <Button
             key={href}
             type="button"
-            size="sm"
-            variant={index === 0 && !retry && !resumeSettings ? "default" : "outline"}
+            size={look.size}
+            variant={index === 0 && !retry && !resumeSettings ? "default" : look.rest}
             data-mix-leave={navigateInPlace?.href !== href || undefined}
             // Same-tab activation checks the selection again, including after Back.
             onClick={() => {
@@ -73,7 +84,7 @@ export function WorkspaceReadActions({
               if (navigateInPlace?.href === href) navigateInPlace.open();
               else window.location.assign(href);
             }}
-            className="h-auto max-w-full whitespace-normal py-1.5 text-left"
+            className={look.button}
           >
             {label}
           </Button>

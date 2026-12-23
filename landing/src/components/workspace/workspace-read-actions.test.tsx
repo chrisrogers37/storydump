@@ -107,6 +107,11 @@ it("keeps the Queue and schedule actions distinct", () => {
   expect(assign.mock.calls).toEqual([["/dashboard/queue"], ["/dashboard/settings?tab=general"]]);
 });
 
+it("draws the first action as the main one and the next with a border", () => {
+  panel();
+  expect(Array.from(host.querySelectorAll("button"), (b) => b.dataset.variant)).toEqual(["default", "outline"]);
+});
+
 it.each(["mount", "click", "focus", "pageshow", "visibilitychange"])(
   "replaces stale actions with a workspace choice on %s even after a switch back",
   (event) => {

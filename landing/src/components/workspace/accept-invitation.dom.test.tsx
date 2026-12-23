@@ -61,3 +61,15 @@ it("leads someone who has already joined to their workspaces", async () => {
   expect(host.querySelector('a[href="/workspaces"]')?.textContent).toBe("Open your workspaces");
   expect(navigation.push).not.toHaveBeenCalled();
 });
+
+it("offers the email check, then another account, when the address is not the invited one", async () => {
+  await accept({ ok: false, status: 403, error: "identity_mismatch" });
+  const ways = Array.from(host.querySelectorAll<HTMLElement>("a, button"));
+  expect(ways.map((way) => way.textContent)).toEqual([
+    "Accept invitation",
+    "Verify your email",
+    "Use a different account",
+  ]);
+  expect(ways.map((way) => way.dataset.variant)).toEqual(["default", "outline", undefined]);
+  expect(ways[1].getAttribute("href")).toBe("/join/sample/start");
+});

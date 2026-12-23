@@ -9,6 +9,7 @@ import { PROVIDER_SETTINGS } from "@/lib/provider-settings";
 import { createWorkspaceRefusalCopy } from "@/lib/refusal-copy";
 import { WORKSPACE_NAME_MAX } from "@/lib/workspace-name";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { WorkspaceReadActions } from "@/components/workspace/workspace-read-actions";
 
 /**
@@ -132,7 +133,7 @@ export function CreateWorkspaceForm({ autoFocus = false, refreshOnCreate = false
         <label htmlFor="workspace-name" className="text-sm font-medium">
           Workspace name
         </label>
-        <input
+        <Input
           id="workspace-name"
           name="name"
           value={name}
@@ -142,7 +143,7 @@ export function CreateWorkspaceForm({ autoFocus = false, refreshOnCreate = false
           placeholder="e.g. Northside Coffee"
           aria-invalid={tooLong || undefined}
           aria-describedby={error || tooLong ? "workspace-name-error" : undefined}
-          className="w-full rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-ring"
+          className="bg-background"
         />
         {(tooLong || error) && (
           <p id="workspace-name-error" role="alert" className="text-sm text-destructive">
@@ -154,11 +155,11 @@ export function CreateWorkspaceForm({ autoFocus = false, refreshOnCreate = false
       </div>
 
       {checkWorkspaces ? (
-        <Button asChild size="lg" className="w-full">
+        <Button asChild size="xl" className="w-full">
           <a href="/workspaces">Check workspaces</a>
         </Button>
       ) : (
-        <Button type="submit" size="lg" className="w-full" disabled={!canSubmit}>
+        <Button type="submit" size="xl" className="w-full" disabled={!canSubmit}>
           {pending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
           {pending ? "Creating…" : "Create workspace"}
         </Button>
@@ -180,6 +181,7 @@ function ContinueSetup({ workspaceId, name }: { workspaceId: string; name: strin
   return (
     <WorkspaceReadActions
       workspaceId={workspaceId}
+      layout="step"
       actions={[
         { href: PROVIDER_SETTINGS.instagram.openHref, label: "Connect Instagram" },
         { href: "/dashboard", label: "Do this later" },

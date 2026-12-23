@@ -55,7 +55,7 @@ export default async function ClaimPage({
             </button>
           </form>
         ) : (
-          <Link href="/login" className={buttonVariants({ size: "lg", className: "w-full" })}>
+          <Link href="/login" className={buttonVariants({ size: "xl", className: "w-full" })}>
             {INVALID_COPY.link}
           </Link>
         )}

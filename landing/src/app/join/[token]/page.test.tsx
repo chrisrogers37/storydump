@@ -6,11 +6,11 @@ const getSession = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/session", () => ({ getSession }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
 
-/** The line that says who would accept, up to its "Use a different account" button. */
+/** The line that says who would accept, with the "Use a different account" button under it. */
 async function signedInAs(session: { displayName: string; email?: string }) {
   getSession.mockResolvedValue(session);
   const html = renderToStaticMarkup(await JoinPage({ params: Promise.resolve({ token: "sample" }) }));
-  return html.match(/(Signed in as [^<]*) <button[^>]*>Use a different account/)?.[1];
+  return html.match(/(Signed in as [^<]*)<\/p><button[^>]*>Use a different account/)?.[1];
 }
 
 // An invitation is accepted only with the address it was sent to, and two accounts can carry one name.
