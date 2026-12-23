@@ -7,7 +7,7 @@ import { breadcrumbList } from "@/lib/json-ld"
 import { JsonLd } from "@/components/seo/json-ld"
 
 const description =
-  "Practical guides on automating Instagram Stories — scheduling, Google Drive workflows, Telegram approvals, and the Instagram Graph API."
+  "Find photos for your next Instagram Story, review them with your team and choose who posts."
 
 export const metadata: Metadata = pageMetadata({
   title: "Blog",

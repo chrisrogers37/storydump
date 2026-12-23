@@ -63,7 +63,7 @@ export const useCases = [
     title: "Approve Instagram Stories in your team’s Telegram group",
     navLabel: "Team approvals",
     closing: "Give your team a place to review Stories.",
-    lastModified: "2026-12-15",
+    lastModified: "2026-12-22",
   },
   {
     slug: "instagram-stories-for-online-stores",
@@ -76,7 +76,7 @@ export const useCases = [
     title: "Instagram Stories for your online store",
     navLabel: "Online stores",
     closing: "Put your shop’s media to work in Stories.",
-    lastModified: "2026-12-15",
+    lastModified: "2026-12-22",
   },
 ] as const satisfies readonly UseCase[]
 

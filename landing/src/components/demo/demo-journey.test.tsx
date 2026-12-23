@@ -111,6 +111,31 @@ it("uses a local default for any unknown example", async () => {
   expect(new URL(frames()[0]).pathname).toBe("/examples/dj.webp");
 });
 
+it("explains when scheduled suggestions need Drive without requiring Telegram", async () => {
+  await render(<DemoQueue />);
+  expect(host.textContent).toMatch(
+    /past posts are off or unavailable.+scheduled suggestions need an enabled Drive folder with eligible media/i,
+  );
+  expect(host.textContent).toContain("Telegram is optional.");
+});
+
+it("explains direct publishing without offering it and forgets practice decisions on a fresh visit", async () => {
+  await render(<DemoQueue />);
+  await press("Use this photo");
+  expect(example().textContent).toMatch(/live workspace.+direct publishing.+Approve asks.+API/);
+  expect(example().textContent).toMatch(/rule.+without a tap/i);
+  expect(buttons("Approve")).toHaveLength(0);
+  expect(buttons("Post now")).toHaveLength(0);
+  await press("Posted myself");
+  expect(buttons("Posted myself")).toHaveLength(5);
+
+  await act(async () => root.render(null));
+  await render(<DemoQueue />);
+  expect(buttons("Use this photo")).toHaveLength(1);
+  expect(buttons("Posted myself")).toHaveLength(6);
+  expect(host.textContent).not.toContain("Sample only.");
+});
+
 it("carries one illustration into a local manual handoff and retains it across navigation", async () => {
   await render(<FeedReviewExample overview />);
   const source = frames()[0];
@@ -160,6 +185,7 @@ it("counts only practice decisions, keeps the close dismissed and resets the who
   await press("Reject");
   await press("Reject", dialog());
   expect(invitation()?.textContent).toContain("small batches");
+  expect(invitation()?.textContent).toContain("Got a link to join? Open it to sign in.");
   expect([...invitation()!.querySelectorAll("a")].map((a) => a.getAttribute("href")))
     .toEqual(["/#waitlist", "/login"]);
   await press("Close sample invitation");

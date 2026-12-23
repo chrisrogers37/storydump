@@ -33,7 +33,11 @@ export function DemoQueue() {
       <div>
         <h2 className="text-lg font-semibold">Practice with the sample Queue</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          These separate examples use files from Google Drive, an optional source.
+          These examples use Google Drive. If Instagram past posts are off or unavailable,
+          scheduled suggestions need an enabled Drive folder with eligible media.
+          Telegram is optional.
+        </p>
+        <p className="mt-1 text-sm text-muted-foreground">
           Choices stay in this sample. Reset or reload to start over. Times are in {SAMPLE_ZONE_NAME}.
         </p>
       </div>

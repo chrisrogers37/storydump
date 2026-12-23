@@ -21,6 +21,7 @@ export function DemoEndPanel() {
         <p className="font-medium">You tried the sample decisions.</p>
         <p className="text-sm text-muted-foreground">
           We’re inviting people in small batches as spots open.
+          Got a link to join? Open it to sign in.
         </p>
       </div>
       <DemoCta />
