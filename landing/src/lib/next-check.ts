@@ -1,7 +1,7 @@
 import { RESOLVED_IN, type Condition } from "./conditions";
 import type { WorkspaceConfig } from "./dashboard-payloads";
 import { NON_TERMINAL_STATES } from "./intents";
-import { provenanceLabel } from "./past-posts-media";
+import { PAST_POSTS_PROVIDER, provenanceLabel } from "./past-posts-media";
 import {
   count,
   coverageLine,
@@ -117,7 +117,7 @@ export function describeNextCheck({
       .filter((s) => s.assignable === true && s.candidates !== 0);
     const provider = sources?.length === 1 && sources[0].candidates === candidates
       ? mix.rows.find((row) => row.enabled && row.sourceId === sources[0].sourceId)?.provider : null;
-    const from = provider === "instagram_past_posts" ? " from past posts" : provider === "gdrive" ? " from Google Drive" : "";
+    const from = provider === PAST_POSTS_PROVIDER ? " from past posts" : provider === "gdrive" ? " from Google Drive" : "";
     details.push(`${candidates} possible ${candidates === 1 ? "match" : "matches"}${from}.`);
     const post = destination.possibleMatch;
     if (post) possibleMatch = { post, from: provenanceLabel(post.provenance, config.tz ?? "UTC") };
