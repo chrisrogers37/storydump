@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { notFound } from "next/navigation";
 import { EnrollmentControls } from "@/components/ops/enrollment-controls";
 import { AdmitAddress, WaitlistAction } from "@/components/ops/waitlist-actions";
@@ -5,10 +6,11 @@ import { Card } from "@/components/ui/card";
 import { Notice } from "@/components/ui/notice";
 import { PageHeader } from "@/design/page-header";
 import {
+  countLine,
   joinedLabel,
+  stateDetail,
   STATE_LABELS,
   WAITLIST_COPY,
-  waitingLine,
   waitlistRows,
 } from "@/lib/ops-waitlist";
 import { enrollmentPolicy } from "@/lib/enrollment";
@@ -20,10 +22,22 @@ export const metadata = { title: "Waitlist" };
 /** The API's refusals that make this page the site's 404. */
 const REFUSED = new Set([401, 403, 404]);
 
+/** A row's line, a dot after each part but the last. It breaks between parts, never inside one. */
+function Line({ parts }: { parts: readonly string[] }) {
+  return parts.map((part, i) => (
+    <Fragment key={part}>
+      {i > 0 && " "}
+      <span className="whitespace-nowrap">{i < parts.length - 1 ? `${part} ·` : part}</span>
+    </Fragment>
+  ));
+}
+
 /**
  * The waitlist and every admission made off it, newest first (#1723), each
  * with where it stands: waiting → Admit; admitted or emailed → Send again;
- * signed up → nothing. Above it, a field admits any address.
+ * signed up → nothing. Beside the state, since when an address is let in and
+ * when its link ends; over the table, how many are let in and haven't signed
+ * up. Above it, a field admits any address.
  *
  * ── Its own refusal is what holds ──────────────────────────────────────────
  *
@@ -45,6 +59,7 @@ export default async function OpsWaitlistPage() {
   const policy = intake.ok ? enrollmentPolicy(intake.data) : null;
   const freshDisabled = !policy?.can_admit;
   const expectedRevision = policy?.mode === "managed" ? policy.revision : undefined;
+  const now = new Date();
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -65,8 +80,9 @@ export default async function OpsWaitlistPage() {
       ) : (
         <section aria-labelledby="waitlist-rows" className="space-y-2">
           <h2 id="waitlist-rows" className="text-sm font-semibold">
-            {waitingLine(rows)}
+            {countLine(rows)}
           </h2>
+          <p className="text-xs text-muted-foreground">{WAITLIST_COPY.clock}</p>
           <div className="overflow-x-auto rounded-xl border bg-card">
             <table className="w-full text-sm">
               <thead>
@@ -75,7 +91,7 @@ export default async function OpsWaitlistPage() {
                     Address
                   </th>
                   <th scope="col" className="hidden px-4 py-2 font-medium sm:table-cell">
-                    Joined (UTC)
+                    Joined
                   </th>
                   <th scope="col" className="hidden px-4 py-2 font-medium sm:table-cell">
                     State
@@ -88,6 +104,7 @@ export default async function OpsWaitlistPage() {
               <tbody>
                 {rows.map((row) => {
                   const stateLabel = STATE_LABELS[row.state];
+                  const detail = stateDetail(row, now);
                   const joined = joinedLabel(row);
                   return (
                     <tr key={row.email} className="border-b align-top last:border-b-0">
@@ -96,14 +113,19 @@ export default async function OpsWaitlistPage() {
                         {/* A phone has room for the address and its action: the
                             two columns beside them fold into one line under it. */}
                         <span className="mt-0.5 block text-xs text-muted-foreground sm:hidden">
-                          {stateLabel} · {joined}
+                          <Line parts={[stateLabel, ...detail, row.joinedAt === null ? joined : `joined ${joined}`]} />
                         </span>
                       </td>
                       <td className="hidden px-4 py-3 whitespace-nowrap text-muted-foreground sm:table-cell">
                         {joined}
                       </td>
-                      <td className="hidden px-4 py-3 whitespace-nowrap sm:table-cell">
+                      <td className="hidden px-4 py-3 sm:table-cell">
                         {stateLabel}
+                        {detail.length > 0 && (
+                          <span className="block text-xs text-muted-foreground">
+                            <Line parts={detail} />
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <WaitlistAction email={row.email} state={row.state} freshDisabled={freshDisabled} expectedRevision={expectedRevision} />
