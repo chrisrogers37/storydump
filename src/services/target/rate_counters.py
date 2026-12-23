@@ -63,6 +63,26 @@ async def count(session, *, scope: str, key: str, window_start: datetime) -> int
     return int(row[0]) if row is not None else 0
 
 
+async def last_window(
+    session, *, scope: str, key: str, window_start: datetime
+) -> Optional[tuple[int, datetime]]:
+    """The newest window of *key* before the one at *window_start*: its count,
+    and when its first hit came. None when no row of one is left
+    (`scheduler.execute_retention_sweep`). A READ that spends nothing."""
+    row = (
+        await session.execute(
+            text(
+                "SELECT count, created_at FROM rate_counters"
+                " WHERE scope = :scope AND key = :key"
+                "   AND window_start < :window_start"
+                " ORDER BY window_start DESC LIMIT 1"
+            ),
+            {"scope": scope, "key": key, "window_start": window_start},
+        )
+    ).first()
+    return (int(row[0]), row[1]) if row is not None else None
+
+
 async def increment(
     session,
     *,

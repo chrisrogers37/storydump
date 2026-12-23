@@ -1,15 +1,26 @@
-"""The operators' Telegram message (`telegram_ops_notice`): sent once per key
-and window to each operator who has linked Telegram, and never raised."""
+"""The operators' Telegram message (`telegram_ops_notice`): sent once per cause
+and window to each operator who has linked Telegram, with how often the cause
+has come since the last one, and never raised."""
 
+import asyncio
 import logging
+from datetime import datetime, timezone
 
 import pytest
 
+from src.channels import telegram_ops_notice
 from src.channels.telegram_ops_notice import OpsNotice
 from src.channels.telegram_transport import TelegramRefused
+from src.services.target.given_up import GivenUp, SoFar
 from tests.src.channels.test_telegram_waitlist_ping import _to
 
 ONE, TWO = "424242", "535353"
+
+STORAGE = GivenUp("storage", "Story", "The storage refused it.", "look at it.")
+MAIL = GivenUp("signup_mail", "sign-up mail", "The mail was refused.", "look at it.")
+
+FIRST = SoFar(1, None)
+LAST = datetime(2026, 9, 12, 14, 2, tzinfo=timezone.utc)
 
 
 class _Sends:
@@ -28,33 +39,36 @@ class _Sends:
 
 
 class _Latch:
-    """The window's latch: True for the first claim of each key, as the
-    `rate_counters` row answers."""
+    """The window's latch: *so_far* for the first claim of each key and None
+    for every later one, as the `rate_counters` row answers."""
 
-    def __init__(self):
+    def __init__(self, so_far=FIRST):
         self.claims = []
+        self._so_far = so_far
 
     async def __call__(self, key):
         first = key not in self.claims
         self.claims.append(key)
-        return first
+        return self._so_far if first else None
 
 
 async def _fails(*_):
     raise RuntimeError("pool exhausted")
 
 
-async def test_a_notice_goes_to_every_linked_operator_once_per_key():
-    sends = _Sends()
-    notice = OpsNotice(sends, _to(ONE, TWO), _Latch())
-    await notice("spec_drift:9004/2207052", "first")
-    await notice("spec_drift:9004/2207052", "again")
-    await notice("spec_drift:36003/None", "other")
+async def test_a_cause_goes_to_every_linked_operator_once_a_window():
+    """The second time in the window sends nothing, and the message says how
+    many there were since the last one, as the latch answers."""
+    sends, so_far = _Sends(), SoFar(10, LAST)
+    notice = OpsNotice(sends, _to(ONE, TWO), _Latch(so_far))
+    await notice(STORAGE)
+    await notice(STORAGE)
+    await notice(MAIL)
     assert sends.sent == [
-        (ONE, "first"),
-        (TWO, "first"),
-        (ONE, "other"),
-        (TWO, "other"),
+        (ONE, STORAGE.text(so_far)),
+        (TWO, STORAGE.text(so_far)),
+        (ONE, MAIL.text(so_far)),
+        (TWO, MAIL.text(so_far)),
     ]
 
 
@@ -63,7 +77,7 @@ async def test_nothing_is_claimed_while_no_operator_has_linked_telegram(caplog):
     operator links still goes."""
     sends, latch = _Sends(), _Latch()
     with caplog.at_level(logging.WARNING):
-        await OpsNotice(sends, _to(), latch)("k", "text")
+        await OpsNotice(sends, _to(), latch)(STORAGE)
     assert latch.claims == [] and sends.sent == []
     assert "no one in OPS_USER_IDS has linked Telegram" in caplog.text
 
@@ -71,8 +85,8 @@ async def test_nothing_is_claimed_while_no_operator_has_linked_telegram(caplog):
 async def test_a_refused_send_is_logged_and_the_next_operator_still_gets_it(caplog):
     sends = _Sends(refuse={ONE})
     with caplog.at_level(logging.ERROR):
-        await OpsNotice(sends, _to(ONE, TWO), _Latch())("k", "text")
-    assert sends.sent == [(TWO, "text")]
+        await OpsNotice(sends, _to(ONE, TWO), _Latch())(STORAGE)
+    assert sends.sent == [(TWO, STORAGE.text(FIRST))]
     assert "not sent to one operator: Forbidden" in caplog.text
     assert ONE not in caplog.text, "no chat id in a log line"
 
@@ -86,5 +100,18 @@ async def test_a_notice_whose_read_fails_is_logged_and_never_raised(broken, capl
         _fails if broken == "claim" else _Latch(),
     )
     with caplog.at_level(logging.ERROR):
-        await notice("k", "text")
+        await notice(STORAGE)
     assert sends.sent == [] and "NOT SENT" in caplog.text
+
+
+async def test_a_send_that_hangs_ends_with_the_notices_own_time(monkeypatch, caplog):
+    """The lane that gave something up waits for the notice, so it may take
+    only so long."""
+
+    async def hangs(chat, text, *, reply_markup=None):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(telegram_ops_notice, "NOTICE_SECONDS", 0.01)
+    with caplog.at_level(logging.ERROR):
+        await asyncio.wait_for(OpsNotice(hangs, _to(ONE), _Latch())(STORAGE), 5)
+    assert "ops notice storage: NOT SENT in" in caplog.text

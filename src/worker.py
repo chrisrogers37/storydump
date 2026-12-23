@@ -121,23 +121,34 @@ def _precheck_from_env(env):
     return UsagePrecheck()
 
 
-async def _claim_ops_notice(engine, key: str, window_seconds: int) -> bool:
-    """The ops notice's latch: True for the first claim of *key* in the
-    current window, in a transaction of its own (`rate_counters`)."""
+#: Where a window's row stops counting: far past what one day can bring.
+_OPS_NOTICE_COUNTED = 1_000_000
+
+
+async def _claim_ops_notice(engine, key: str, window_seconds: int):
+    """The ops notice's latch, in a transaction of its own (`rate_counters`):
+    for the first claim of *key* in the current window, how often it has come
+    since its last notice, this time included, and when that notice went
+    (`given_up.SoFar`). None for every later claim, which the window's row
+    counts for the next notice to say."""
     from src.channels import telegram_ops_notice
     from src.services.target import rate_counters
+    from src.services.target.given_up import SoFar
     from src.utils.datetime_utils import utcnow
 
-    window = rate_counters.window_start(utcnow(), window_seconds)
+    row = {
+        "scope": telegram_ops_notice.SCOPE,
+        "key": key,
+        "window_start": rate_counters.window_start(utcnow(), window_seconds),
+    }
     async with engine.begin() as conn:
-        claimed = await rate_counters.increment(
-            conn,
-            scope=telegram_ops_notice.SCOPE,
-            key=key,
-            window_start=window,
-            limit=1,
-        )
-    return claimed is not None
+        times = await rate_counters.increment(conn, **row, limit=_OPS_NOTICE_COUNTED)
+        if times != 1:
+            return None
+        # The last window's first hit was told. The rest of them, and this one,
+        # are as many as that window counted.
+        last = await rate_counters.last_window(conn, **row)
+    return SoFar(*last) if last is not None else SoFar(1, None)
 
 
 def _ops_notice_from(engine, transport, config):
@@ -532,6 +543,7 @@ def compose(
             config=config,
             worker_name=f"{name}-{lane}-{k}{stamp}",
             past_posts_capability=deps.past_posts_capability,
+            ops_notice=deps.ops_notice,
         )
         for lane in TASK_CONNECTIONS
         for k in range(config.concurrency_for(lane))

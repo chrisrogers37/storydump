@@ -37,6 +37,7 @@ from datetime import date, datetime, timedelta, timezone
 import psycopg2
 import pytest
 
+from src.services.target.given_up import SoFar
 from src.services.target.meta_adapter import StubMetaAdapter
 from src.services.target.drive_adapter import DriveTerminalError
 from src.services.target.publish_pipeline import (
@@ -4280,21 +4281,22 @@ class TestTheSweepsLegOrder:
 
 
 class _Told:
-    """The operators' notice, recording each (key, text) it is handed."""
+    """The operators' notice, recording the key and the words of each it is
+    handed."""
 
     def __init__(self):
         self.told = []
 
-    async def __call__(self, key, text):
-        self.told.append((key, text))
+    async def __call__(self, notice):
+        self.told.append((notice.key, notice.text(SoFar(1, None))))
 
 
 class TestARefusalOfACheckedFileIsRecordedAndTold:
     """When Meta refuses a file our checks passed and the refusal ends the
     story, its `spec_drift` (our facts beside Meta's answer) is recorded on
-    the permit, or beside a dead container's reason, and the run tells the
-    operators. A refusal that says nothing about the file, or one the story
-    still retries, records and tells nothing."""
+    the permit, or beside a dead container's reason. A refusal that says
+    nothing about the file, or one the story still retries, records nothing.
+    After the run the operators hear what it gave up, which `given_up` says."""
 
     def _container_permit(self, pipe_db, intent):
         return [o for o in _ops(pipe_db, intent) if o["op_kind"] == "container_create"][
@@ -4332,8 +4334,8 @@ class TestARefusalOfACheckedFileIsRecordedAndTold:
         }, "the reason as last_error records it"
         assert drift["ours"]["length"] == 137673
         assert drift["ours"]["limits"] == {"bytes": 8_000_000}
-        assert [key for key, _ in told.told] == ["spec_drift:36003/2207009"]
-        assert "The aspect ratio is not supported." in told.told[0][1]
+        assert [key for key, _ in told.told] == ["instagram:36003/2207009"]
+        assert "“The aspect ratio is not supported”" in told.told[0][1]
 
     def test_throttling_that_ends_the_story_is_not_a_drift(self, pipe_db):
         intent, ref = _new_intent(pipe_db)
@@ -4347,7 +4349,7 @@ class TestARefusalOfACheckedFileIsRecordedAndTold:
         )
         assert outcome == POISONED
         assert "spec_drift" not in self._container_permit(pipe_db, intent)["response"]
-        assert told.told == []
+        assert [key for key, _ in told.told] == ["instagram:4"]
 
     def test_a_refusal_the_story_still_retries_records_nothing_yet(self, pipe_db):
         from src.services.target.meta_adapter import MetaRetryableError
@@ -4392,7 +4394,7 @@ class TestARefusalOfACheckedFileIsRecordedAndTold:
             reason,
         )
         assert error["spec_drift"]["ours"]["length"] == 137673
-        assert [key for key, _ in told.told] == ["spec_drift:container:ERROR"]
+        assert [key for key, _ in told.told] == ["instagram:ERROR"]
 
     def _drifts(self, pipe_db, intent):
         """Every `spec_drift` the story records: on its permits, and beside
@@ -4443,16 +4445,25 @@ class TestARefusalOfACheckedFileIsRecordedAndTold:
 
     @pytest.mark.parametrize("edge", ["create", "publish"])
     @pytest.mark.parametrize(
-        "code", [0, 9, 190, 3, 102, 10, 200, 299, 341, 368, 4, 17, 32, 613, 80002]
+        "code,keys",
+        [
+            (0, ["error:MetaRetryableError"]),
+            *((code, []) for code in (9, 190, 102, 10, 200, 299)),
+            *(
+                (code, [f"instagram:{code}"])
+                for code in (3, 341, 368, 4, 17, 32, 613, 80002)
+            ),
+        ],
     )
     def test_a_refusal_that_says_nothing_about_the_file_is_not_a_drift(
-        self, pipe_db, edge, code
+        self, pipe_db, edge, code, keys
     ):
         """An answer that is not the file's that ends the story, at the create
-        call or at the publish call, records and tells nothing: no call made
-        (0), the posting cap (9), a dead token (190), a session or capability
-        answer (3, 102), a permission answer (10, and 200 and 299 for the
-        range), a limit (341, 368) or throttling."""
+        call or at the publish call, records no drift: no call made (0), the
+        posting cap (9), a dead token (190), a session or capability answer
+        (3, 102), a permission answer (10, and 200 and 299 for the range), a
+        limit (341, 368) or throttling. The operators hear of it unless the
+        account's own people mend it or it passes by itself (*keys*)."""
         from src.services.target.meta_adapter import MetaRetryableError
 
         meta = self._refusing(
@@ -4464,13 +4475,13 @@ class TestARefusalOfACheckedFileIsRecordedAndTold:
         kinds = {o["op_kind"] for o in _ops(pipe_db, intent)}
         assert ("publish" in kinds) == (edge == "publish"), "refused at the edge"
         assert self._drifts(pipe_db, intent) == []
-        assert told.told == []
+        assert [key for key, _ in told.told] == keys
 
     def test_the_posting_cap_at_the_container_call_is_not_a_drift(self, pipe_db):
         """The cap reaches the pipeline as `MetaCapDeferral` (code 9). The
         publish call defers on it; at the container call it ends the story on
-        its last attempt like any other answer, and records and tells
-        nothing."""
+        its last attempt like any other answer. It passes by itself, so it is
+        neither recorded nor told."""
         from src.services.target.meta_adapter import CAP_ERROR_CODE, MetaCapDeferral
 
         meta = self._refusing(
@@ -4501,13 +4512,13 @@ class TestARefusalOfACheckedFileIsRecordedAndTold:
         assert outcome == POISONED
         (permit,) = [o for o in _ops(pipe_db, intent) if o["op_kind"] == "publish"]
         assert permit["response"]["spec_drift"]["meta"]["code"] == 36003
-        assert [key for key, _ in told.told] == ["spec_drift:36003/2207009"]
+        assert [key for key, _ in told.told] == ["instagram:36003/2207009"]
 
     @pytest.mark.parametrize(
         "waits,outcome,keys",
         [
             (1, RETRY_SCHEDULED, []),
-            (len(FETCH_RETRY_SECONDS), POISONED, ["spec_drift:9004/2207052"]),
+            (len(FETCH_RETRY_SECONDS), POISONED, ["instagram:9004/2207052"]),
         ],
         ids=["waits-left", "waits-spent"],
     )
@@ -4549,7 +4560,7 @@ class TestARefusalOfACheckedFileIsRecordedAndTold:
 
     def test_an_expired_container_is_not_a_drift(self, pipe_db):
         """An EXPIRED container only waited too long: ending the story on it
-        says nothing about the file, so nothing is recorded or told."""
+        says nothing about the file, so no drift is recorded."""
         from src.services.target.instagram_graph import ContainerStatus
 
         meta = StubMetaAdapter(
@@ -4561,24 +4572,103 @@ class TestARefusalOfACheckedFileIsRecordedAndTold:
         error = _intent_row(pipe_db, intent)["last_error"]["error"]
         assert (error["type"], error["status_code"]) == ("ContainerDead", "EXPIRED")
         assert self._drifts(pipe_db, intent) == []
-        assert told.told == []
+        assert [key for key, _ in told.told] == ["no_answer:Instagram"]
 
-    def test_the_latch_claims_a_key_once_a_window_under_the_worker_login(self, pipe_db):
-        """The ops notice's latch (`worker._claim_ops_notice`): the first claim
-        of a key in a window is the only one that wins, and its row is in the
+    def test_a_story_that_fails_for_good_is_told_too(self, pipe_db):
+        """An answer that ends the story as `failed`, not in review."""
+        from src.services.target.meta_adapter import MetaTerminalError
+
+        meta = self._refusing(
+            "publish", lambda: MetaTerminalError(code=9004, message="no file")
+        )
+        told = _Told()
+        intent, outcome = self._ends(pipe_db, meta, told)
+        assert outcome == FAILED
+        assert _intent_row(pipe_db, intent)["state"] == "failed"
+        assert [key for key, _ in told.told] == ["instagram:9004"]
+
+    def test_a_notice_that_fails_changes_nothing_about_the_story(self, pipe_db):
+        async def fails(notice):
+            raise RuntimeError("telegram is down")
+
+        meta = StubMetaAdapter(create_outcomes=["retryable"])
+        intent, ref = _new_intent(pipe_db)
+        job = _leased_job(pipe_db, intent, ref=ref, attempts=5, max_attempts=5)
+        outcome = _run(
+            run_publish_pipeline(
+                job, **_deps(pipe_db, meta, FakeTransit(), ops_notice=fails)
+            )
+        )
+        assert outcome == POISONED
+        assert _intent_row(pipe_db, intent)["state"] == "review_required"
+        assert _job_row(pipe_db, job["id"])["state"] == "review_required"
+
+    @pytest.mark.parametrize(
+        "attempts,outcome,keys",
+        [(4, RETRY_SCHEDULED, []), (5, POISONED, ["storage"])],
+        ids=["tries-left", "tries-spent"],
+    )
+    def test_an_upload_the_storage_refuses_is_told_once_its_tries_are_spent(
+        self, pipe_db, attempts, outcome, keys
+    ):
+        from src.services.target.transit import TransitError
+
+        class _Refuses(FakeTransit):
+            async def upload(self, content, *, workspace_id, media_kind):
+                raise TransitError("transit upload failed: Error: over the plan")
+
+        intent, ref = _new_intent(pipe_db)
+        job = _leased_job(pipe_db, intent, ref=ref, attempts=attempts, max_attempts=5)
+        told = _Told()
+        assert (
+            _run(
+                run_publish_pipeline(
+                    job,
+                    **_deps(pipe_db, StubMetaAdapter(), _Refuses(), ops_notice=told),
+                )
+            )
+            == outcome
+        )
+        assert [key for key, _ in told.told] == keys
+
+    def test_the_latch_claims_a_key_once_a_window_and_counts_on(self, pipe_db):
+        """The ops notice's latch (`worker._claim_ops_notice`) under the
+        worker's login: the first claim of a key in a window is the only one
+        that wins, its row counts the later ones, and the next window's first
+        claim answers how many came since, and since when. The row is in the
         `ops_notice` scope, the one migration 005 admits."""
+        from sqlalchemy import text
+        from sqlalchemy.ext.asyncio import create_async_engine
+        from sqlalchemy.pool import NullPool
+
         from src.channels import telegram_ops_notice
         from src.worker import _claim_ops_notice
+        from tests.scripts.conftest import as_user
 
-        key = f"spec_drift:test/{uuid.uuid4()}"
-        claims = [
-            _run(_claim_ops_notice(pipe_db["engine"], key, 86400)) for _ in range(2)
-        ]
-        assert claims == [True, False]
-        assert telegram_ops_notice.SCOPE == "ops_notice"
-        assert _exec(
-            pipe_db,
-            "SELECT scope FROM rate_counters WHERE key = %s",
-            (key,),
-            fetch=True,
-        ) == [("ops_notice",)]
+        key = f"test/{uuid.uuid4()}"
+        engine = create_async_engine(
+            async_url(as_user(pipe_db["owner"], "svc_worker")),
+            poolclass=NullPool,
+        )
+
+        async def claims(times):
+            async with engine.connect() as conn:
+                who = (await conn.execute(text("SELECT current_user"))).scalar()
+                assert who == "svc_worker"
+            return [await _claim_ops_notice(engine, key, 86400) for _ in range(times)]
+
+        try:
+            assert _run(claims(3)) == [SoFar(1, None), None, None]
+            # That window is over: its notice told of one, and two went untold.
+            ((scope, told_at),) = _exec(
+                pipe_db,
+                "UPDATE rate_counters SET window_start = window_start - interval '1 day',"
+                " created_at = created_at - interval '1 day'"
+                " WHERE key = %s RETURNING scope, created_at",
+                (key,),
+                fetch=True,
+            )
+            assert scope == telegram_ops_notice.SCOPE == "ops_notice"
+            assert _run(claims(2)) == [SoFar(3, told_at), None]
+        finally:
+            _run(engine.dispose())

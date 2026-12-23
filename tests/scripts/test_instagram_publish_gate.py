@@ -916,6 +916,71 @@ async def test_actual_past_posts_pipeline_never_uses_drive_fetch_and_copies_both
         )
 
 
+async def run_and_tell(engine, job, *, past_posts, transit):
+    """How the pipeline ends *job*, and the causes it told the operators."""
+    from src.services.target.meta_adapter import StubMetaAdapter
+
+    told = []
+
+    async def notice(given_up):
+        told.append(given_up.key)
+
+    outcome = await publish_pipeline.run_publish_pipeline(
+        job,
+        engine=engine,
+        meta=StubMetaAdapter(),
+        transit=transit,
+        media_fetch=None,
+        past_posts=past_posts,
+        ops_notice=notice,
+        sleep=no_sleep,
+    )
+    return outcome, told
+
+
+async def test_an_upload_the_storage_never_confirmed_is_told_to_the_operators(
+    past_posts_engine, origin
+):
+    """A past post whose upload brought no answer that proves it parks at
+    once, and the operators hear that the media storage did not carry it."""
+    _, _, _, job, coordinator, _ = await ready(past_posts_engine, origin)
+    assert await run_and_tell(
+        past_posts_engine,
+        job,
+        past_posts=coordinator,
+        transit=Transit(uncertain=True),
+    ) == (publish_pipeline.POISONED, ["storage"])
+
+
+@pytest.mark.parametrize(
+    "reads_past_posts,key",
+    [(True, "storage"), (False, "error:past_posts_pipeline_not_configured")],
+    ids=["an-upload-never-confirmed", "a-worker-that-cannot-read"],
+)
+async def test_an_approved_past_post_that_ends_before_its_upload_is_told_too(
+    past_posts_engine, origin, reads_past_posts, key
+):
+    m = module()
+    _, _, intent, job, coordinator, _ = await ready(past_posts_engine, origin)
+    transit = Transit(uncertain=True)
+    with pytest.raises(m.PastPostsEffectRefused, match="past_posts_upload_uncertain"):
+        await coordinator.stage(
+            engine=past_posts_engine, job=job, intent_id=intent, transit=transit
+        )
+    async with observations.uow(past_posts_engine, origin) as conn:
+        await conn.execute(
+            text("UPDATE post_intents SET state='approved' WHERE id=:id"),
+            dict(id=intent),
+        )
+    assert await run_and_tell(
+        past_posts_engine,
+        job,
+        past_posts=coordinator if reads_past_posts else None,
+        transit=transit,
+    ) == (publish_pipeline.POISONED, [key])
+    assert len(transit.calls) == 1, "nothing was uploaded again"
+
+
 async def test_container_ready_restaging_recreates_container_with_new_generation(
     past_posts_engine, origin
 ):

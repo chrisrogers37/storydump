@@ -108,6 +108,7 @@ from sqlalchemy import text
 from src.exceptions.base import StorydumpError
 from src.services.target import (
     audit,
+    given_up,
     intent_ledger,
     jobs,
     media_validation,
@@ -126,7 +127,6 @@ from src.services.target.media_adapters import (
 )
 from src.services.target.jobs import assert_lease, finalize_job, reschedule_job
 from src.services.target.meta_adapter import (
-    CAP_ERROR_CODE,
     OAUTH_ERROR_CODE,
     MetaCapDeferral,
     MetaError,
@@ -234,8 +234,9 @@ class _Ctx:
         self.past_posts = job.get("_past_posts_pipeline")
         #: What this run's readiness probe read of the story frame.
         self.probe: Optional[dict] = None
-        #: The drift this run recorded (`_note_drift`), told after the run.
-        self.drift: Optional[dict] = None
+        #: The reason this run gave the story up on, as `last_error` records it:
+        #: told after the run (`_tell_ops`).
+        self.gave_up_on: Optional[dict] = None
 
     @property
     def intent_id(self) -> str:
@@ -323,8 +324,8 @@ async def run_publish_pipeline(
 
     *job* is the claimed row (as `fn_claim_job` returns it). *meta*,
     *transit* and *media_fetch* are the injected provider seams (module
-    docstring), and *ops_notice* tells the operators a drift the run
-    records (`_tell_ops`). Returns one of the outcome constants; raises on
+    docstring), and *ops_notice* tells the operators what the run gives up
+    (`_tell_ops`). Returns one of the outcome constants; raises on
     anything unexpected — a crashed run must look crashed.
     """
     job = dict(job)
@@ -336,6 +337,21 @@ async def run_publish_pipeline(
         async with uow.begin() as session:
             await finalize_job(session, job["id"], job["lease_token"], "failed")
         return FAILED
+
+    async def refused(exc) -> str:
+        """The wait or the end a past post's refusal brings, told if it is the
+        end."""
+        outcome = await _past_posts_refusal(
+            uow,
+            ctx,
+            exc.reason,
+            backoff_seconds,
+            now_fn,
+            transit=transit,
+            evidence=refusal_evidence.of(exc),
+        )
+        await _tell_ops(ctx, ops_notice)
+        return outcome
 
     state = ctx.intent["state"]
 
@@ -372,13 +388,10 @@ async def run_publish_pipeline(
             from src.services.target import instagram_publish
 
             if past_posts is None:
-                return await _past_posts_refusal(
-                    uow,
-                    ctx,
-                    "past_posts_pipeline_not_configured",
-                    backoff_seconds,
-                    now_fn,
-                    transit=transit,
+                return await refused(
+                    instagram_publish.PastPostsEffectRefused(
+                        "past_posts_pipeline_not_configured"
+                    )
                 )
             try:
                 await past_posts.prepare_capture(
@@ -393,15 +406,7 @@ async def run_publish_pipeline(
                 source_policy.MediaAdmissionPending,
                 SourceReadRefused,
             ) as exc:
-                return await _past_posts_refusal(
-                    uow,
-                    ctx,
-                    exc.reason,
-                    backoff_seconds,
-                    now_fn,
-                    transit=transit,
-                    evidence=refusal_evidence.of(exc),
-                )
+                return await refused(exc)
         if ctx.intent.get("is_paused") and not ctx.intent["cancel_requested"]:
             # Pause Posting holds an approved intent here, before the cap is
             # spent: the job waits and re-checks; the card keeps its line. A
@@ -491,23 +496,15 @@ async def run_publish_pipeline(
             now_fn=now_fn,
             sleep=sleep,
         )
-        await _tell_ops(ctx, ops_notice)
-        return outcome
     except (
         instagram_publish.PastPostsEffectRefused,
         media_adapters.MediaSourceFenceDrop,
         source_policy.MediaAdmissionPending,
         SourceReadRefused,
     ) as exc:
-        return await _past_posts_refusal(
-            uow,
-            ctx,
-            exc.reason,
-            backoff_seconds,
-            now_fn,
-            transit=transit,
-            evidence=refusal_evidence.of(exc),
-        )
+        return await refused(exc)
+    await _tell_ops(ctx, ops_notice)
+    return outcome
 
 
 async def _load(uow, job: dict) -> Optional[_Ctx]:
@@ -997,8 +994,7 @@ async def _retry_or_poison(
     exhausted = poison_now or spent
     if spec_drift and exhausted and error is not None:
         # The story ends on a refusal of Meta's that may be about its file:
-        # recorded with our facts on the permit, else beside the reason, and
-        # told after the run (`_tell_ops`).
+        # recorded with our facts on the permit, else beside the reason.
         drift = _note_drift(ctx, error["error"])
         if resolve_op_id is not None:
             resolve_response = {**(resolve_response or {}), "spec_drift": drift}
@@ -1072,6 +1068,7 @@ async def _retry_or_poison(
             await finalize_job(
                 session, ctx.job["id"], ctx.job["lease_token"], "review_required"
             )
+            ctx.gave_up_on = error["error"]
             return POISONED
         if step_back_to is not None:
             await session.execute(
@@ -1904,16 +1901,15 @@ def _error_of(exc: BaseException) -> dict:
     return {"v": 1, "error": error}
 
 
-#: Meta's error codes that say nothing about the file: the adapter's own 0
-#: (no call was made: the egress floor refused it, or the key ring would not
-#: load; `instagram_graph`), a dead or missing token (190), a session or
-#: capability answer (102, 3), a permission answer (10, 200-299), the posting
-#: cap (9), a limit (341, 368) and throttling (Graph's 4, 17, 32 and 613, and
-#: Instagram's 80002). Any other refusal that ends a story whose frame passed
-#: our checks is a drift (`_about_the_file`).
-NOT_ABOUT_THE_FILE = frozenset(
-    {0, CAP_ERROR_CODE, OAUTH_ERROR_CODE, 3, 10, 102, 4, 17, 32, 341, 368, 613, 80002}
-) | frozenset(range(200, 300))
+#: Meta's error codes that say nothing about the file: the account's own
+#: (`given_up.THE_ACCOUNTS_OWN`: a dead or missing token, a session or
+#: permission answer, the posting cap), the adapter's own 0 (no call was made:
+#: the egress floor refused it, or the key ring would not load;
+#: `instagram_graph`), a capability answer (3), a limit (341, 368) and
+#: throttling (Graph's 4, 17, 32 and 613, and Instagram's 80002). Any other
+#: refusal that ends a story whose frame passed our checks is a drift
+#: (`_about_the_file`).
+NOT_ABOUT_THE_FILE = given_up.THE_ACCOUNTS_OWN | {0, 3, 4, 17, 32, 341, 368, 613, 80002}
 
 
 def _about_the_file(exc: BaseException) -> bool:
@@ -1926,15 +1922,15 @@ def _note_drift(ctx: _Ctx, answer: dict) -> dict:
     """This run's `spec_drift`: what our checks read of the story's frame and
     the limits they held it to, beside Meta's *answer* (the reason as
     `last_error` records it) — the sign that Meta's spec moved under a number
-    of ours. The frame is this run's probe, else the one the story's
-    container permit recorded."""
+    of ours, logged here and recorded by the caller. The frame is this run's
+    probe, else the one the story's container permit recorded."""
     probe = ctx.probe
     if probe is None:
         ref = (ctx.latest("container_create") or {}).get("response_ref") or {}
         if isinstance(ref, str):
             ref = json.loads(ref)
         probe = ref.get("probe") or {}
-    ctx.drift = {
+    drift = {
         "ours": {
             "length": probe.get("length"),
             "container": probe.get("container"),
@@ -1943,62 +1939,25 @@ def _note_drift(ctx: _Ctx, answer: dict) -> dict:
         },
         "meta": answer,
     }
-    return ctx.drift
+    logger.warning(
+        "publish_pipeline intent %s: Meta refused a file our checks passed; they"
+        " read %s",
+        ctx.intent_id,
+        drift["ours"],
+    )
+    return drift
 
 
 async def _tell_ops(ctx: _Ctx, ops_notice) -> None:
-    """After the run, its drift for the operators (`WorkerDeps.ops_notice`):
-    at most once a window per Meta answer, and always one log line. Never
-    raises: the job is already finalized, and the drift recorded."""
-    if ctx.drift is None:
-        return
-    try:
-        key, text = _drift_notice(ctx, ctx.drift)
-        logger.warning(
-            "publish_pipeline intent %s: Meta refused a file our checks passed"
-            " (%s) — recorded with our facts; %s",
-            ctx.intent_id,
-            key,
-            "telling the operators" if ops_notice else "no ops notice on this worker",
+    """After the run, what it gave up, for the operators
+    (`WorkerDeps.ops_notice`). Never raises: the job is already finalized."""
+    if ctx.gave_up_on is not None:
+        await given_up.tell(
+            ops_notice,
+            f"publish_pipeline intent {ctx.intent_id}",
+            given_up.of_story,
+            ctx.gave_up_on,
         )
-        if ops_notice is not None:
-            await ops_notice(key, text)
-    except Exception:  # noqa: BLE001 — the job is finalized and the drift recorded
-        logger.exception(
-            "publish_pipeline intent %s: drift recorded, NO OPERATOR WAS TOLD",
-            ctx.intent_id,
-        )
-
-
-def _drift_notice(ctx: _Ctx, drift: dict) -> tuple[str, str]:
-    """A drift's latch key and the operators' message: Meta's answer, as a
-    chat line carries Meta's words (`refusal_evidence.chat_words`), and what
-    our checks read."""
-    meta, ours = drift["meta"], drift["ours"]
-    if meta.get("type") == "ContainerDead":
-        key = f"spec_drift:container:{meta.get('status_code')}"
-        said = f"container {meta.get('status_code')}: {meta.get('status') or 'no reason given'}"
-    else:
-        key = f"spec_drift:{meta.get('code')}/{meta.get('subcode')}"
-        said = meta.get("message") or f"code {meta.get('code')}"
-    container = ours.get("container") or {}
-    audio = (
-        ", ".join(
-            f"{a.get('codec')} {a.get('channels')} ch {a.get('hz')} Hz"
-            for a in container.get("audio") or ()
-        )
-        or "none read"
-    )
-    text = (
-        "Instagram refused a story file that passed storydump's checks: its"
-        " spec may have moved under one of our numbers.\n\n"
-        f"Meta: {refusal_evidence.chat_words(said)}\n"
-        f"Ours: {ours.get('length')} bytes; moov first {container.get('moov_first')};"
-        f" edit lists {container.get('edit_lists')}; audio {audio}\n\n"
-        f"Story {ctx.intent_id}: `storydump story {ctx.intent_id}` shows the"
-        " whole record."
-    )
-    return key, text
 
 
 async def _await_ready(ctx: _Ctx, meta, sleep) -> str:
@@ -2141,8 +2100,7 @@ async def _fail_terminal(
     sweep would otherwise hold it for up to two days."""
     at = now_fn() if now_fn is not None else datetime.now(timezone.utc)
     if _about_the_file(exc):
-        # Meta refused it for good: recorded with our facts on the permit, and
-        # told after the run (`_tell_ops`).
+        # Meta refused it for good: recorded with our facts on the permit.
         drift = _note_drift(ctx, _error_of(exc)["error"])
         record = {**(record or {}), "spec_drift": drift}
     async with _leased_tx(uow, ctx.job) as session:
@@ -2197,6 +2155,7 @@ async def _fail_terminal(
         )
         await finalize_job(session, ctx.job["id"], ctx.job["lease_token"], "failed")
     await _destroy_transit_best_effort(ctx, transit)
+    ctx.gave_up_on = _error_of(exc)["error"]
     return FAILED
 
 
@@ -2757,6 +2716,7 @@ async def _past_posts_refusal(
                 await finalize_job(
                     session, ctx.job["id"], ctx.job["lease_token"], "review_required"
                 )
+                ctx.gave_up_on = error["error"]
                 return POISONED
             if current == "publishing":
                 await _step_back(session, ctx)
