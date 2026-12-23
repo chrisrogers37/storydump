@@ -362,6 +362,9 @@ _REVIEW = {
     "approved_stale": lambda r: (
         f"we lost track of this story for {_counted(r.get('days'), 'day', 'days')}"
     ),
+    "publishing_disabled": lambda r: (
+        "direct publishing was off when this Story was ready"
+    ),
 }
 #: The kinds `review_error` records, which a card says as "Why" (`label`).
 REVIEW_KINDS = frozenset(_REVIEW)

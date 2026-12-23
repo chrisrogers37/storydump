@@ -197,6 +197,7 @@ CONTAINER_GONE_CODE = 24
 CONTAINER_GONE_RETRY_SECONDS = (10, 30, 60)
 DEFERRED_META_CAP = "deferred_meta_cap"
 PARKED_AMBIGUOUS = "parked_ambiguous"
+PARKED_MANUAL = "parked_manual"
 RETRY_SCHEDULED = "retry_scheduled"
 POISONED = "poisoned"
 FAILED = "failed"
@@ -363,6 +364,10 @@ async def run_publish_pipeline(
     if state == "approved":
         if ctx.intent["cancel_requested"]:
             return await _honour_cancel(uow, ctx, transit)
+        if not ctx.dry_run and not ctx.intent["api_publishing_enabled"]:
+            # Go straight to review, before any capture or provider read.
+            # Admission honours this observation even if the switch flips back.
+            return await _commit_admission(uow, ctx, backoff_seconds, now_fn, transit)
         if ctx.intent.get("provider") == "instagram_past_posts":
             from src.services.target import instagram_publish
 
@@ -519,7 +524,7 @@ async def _load(uow, job: dict) -> Optional[_Ctx]:
                         "       i.media_item_id, i.ig_account_id, i.ig_container_id,"
                         "       i.transit_asset_ref, i.cap_consumed_on, i.attempts_by_step,"
                         "       a.provider_account_ref, i.workspace_id,"
-                        "       w.is_paused,"
+                        "       w.is_paused, w.api_publishing_enabled,"
                         "       m.source_id, m.mime_type,"
                         "       s.provider, s.config AS source_config, s.state AS source_state,"
                         "       COALESCE(a.posts_per_day, w.posts_per_day) AS eff_ppd,"
@@ -645,7 +650,7 @@ async def _admit(
     stop = await _advisory_precheck(uow, ctx, meta, precheck, backoff_seconds, now_fn)
     if stop is not None:
         return stop
-    return await _flip_to_publishing(uow, ctx, backoff_seconds, now_fn, transit)
+    return await _commit_admission(uow, ctx, backoff_seconds, now_fn, transit)
 
 
 async def _advisory_precheck(
@@ -699,17 +704,60 @@ async def _advisory_precheck(
     return None
 
 
-async def _flip_to_publishing(
+async def _park_if_manual(session, ctx: _Ctx) -> bool:
+    """Stop a waiting approval before it spends a new debit or starts an attempt.
+
+    The lease transaction already locks the workspace and intent. Read the
+    switch again here because preparation and the quota read ran outside it.
+    After the flip, a publishing intent owns its permits and recovery as usual.
+    """
+    if ctx.dry_run:
+        return False
+    if ctx.intent["api_publishing_enabled"] and await session.scalar(
+        text("SELECT api_publishing_enabled FROM workspaces WHERE id = :ws"),
+        {"ws": ctx.workspace_id},
+    ):
+        return False
+    if await session.scalar(
+        text("SELECT cancel_requested FROM post_intents WHERE id = :intent"),
+        {"intent": ctx.intent_id},
+    ):
+        # Use the flip's existing late-cancel path, including refund and cleanup.
+        raise IntentNotApproved("cancel requested before manual review")
+    parked = await park_for_review(
+        session,
+        workspace_id=ctx.workspace_id,
+        intent_id=ctx.intent_id,
+        from_state="approved",
+        tz=ctx.tz,
+        notice=(
+            "Direct publishing was off when this Story was ready. "
+            "Choose Give up in Queue before posting it yourself in Instagram."
+        ),
+        error=_review_error(
+            "PublishingDisabled", "direct publishing was off", "publishing_disabled"
+        ),
+    )
+    if not parked:
+        raise IntentNotApproved("story moved before manual review")
+    await finalize_job(
+        session, ctx.job["id"], ctx.job["lease_token"], "review_required"
+    )
+    return True
+
+
+async def _commit_admission(
     uow, ctx: _Ctx, backoff_seconds, now_fn, transit
 ) -> Optional[str]:
-    """The flip — `approved → publishing` with the cap debit and key
-    4 — and the routing of every answer it can give: proceed (None, into the
-    ladder), a cancel the flip itself refused, or a deferral (busy, cap) that
-    reschedules and says so. `IntentNotApproved` is the race that moved the
-    intent while we held the job; the UoW rolled back and the route is
-    whatever it became."""
+    """Return a manual story to review or flip `approved → publishing` with
+    the cap debit and account lock. Only a successful flip returns None.
+    A late cancel takes precedence over review. A busy account or spent cap
+    reschedules the job. On a race, roll back and follow the intent's state.
+    """
     try:
         async with _leased_tx(uow, ctx.job) as session:
+            if await _park_if_manual(session, ctx):
+                return PARKED_MANUAL
             flip = await publish_cap.flip_to_publishing(
                 session,
                 intent_id=ctx.intent_id,

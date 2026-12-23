@@ -47,6 +47,7 @@ from src.services.target.publish_pipeline import (
     FAILED,
     NOT_ABOUT_THE_FILE,
     PARKED_AMBIGUOUS,
+    PARKED_MANUAL,
     POISONED,
     POSTED,
     RETRY_SCHEDULED,
@@ -108,6 +109,11 @@ def _clean_slate(pipe_db):
     account's next_slot_at. A leaked today-row flips a later test's flip from
     PROCEED to DEFERRED — a cross-test heisenfailure this fixture deletes as
     a class rather than remembering per test."""
+    _exec(
+        pipe_db,
+        "UPDATE workspaces SET api_publishing_enabled = true, is_paused = false WHERE id = %s",
+        (pipe_db["ws"],),
+    )
     yield
     _exec(
         pipe_db,
@@ -1086,6 +1092,89 @@ class TestPauseAndDryRun:
             (value, pipe_db["ws"]),
         )
 
+    @pytest.mark.parametrize("rule", [None, "auto"])
+    def test_turning_publishing_off_while_paused_returns_approvals_to_review(
+        self, pipe_db, rule
+    ):
+        self._flag(pipe_db, "is_paused", True)
+        intent, ref = _new_intent(pipe_db, approval_rule=rule)
+        binding = _seed_card(pipe_db, intent)
+        job = _leased_job(pipe_db, intent, ref=ref)
+        self._flag(pipe_db, "api_publishing_enabled", False)
+        self._flag(pipe_db, "is_paused", False)
+        meta, transit = StubMetaAdapter(), FakeTransit()
+        deps = _deps(pipe_db, meta, transit, precheck=UsagePrecheck(ttl_seconds=300))
+        assert _run(run_publish_pipeline(job, **deps)) == PARKED_MANUAL
+        _says_why(pipe_db, intent, binding, "publishing_disabled")
+        assert "Give up" in _notices(pipe_db, intent, binding)[0]
+        assert _job_row(pipe_db, job["id"])["state"] == "review_required"
+        assert _bucket(pipe_db, _today_utc()) in (None, 0)
+        assert _ops(pipe_db, intent) == []
+        assert meta.usage_calls == transit.upload_calls == []
+
+        # Turning the switch back on cannot revive that approval.
+        self._flag(pipe_db, "api_publishing_enabled", True)
+        duplicate = _leased_job(pipe_db, intent, ref=ref)
+        assert _run(run_publish_pipeline(duplicate, **deps)) == CANCELLED
+        assert _intent_row(pipe_db, intent)["state"] == "review_required"
+        assert len(_notices(pipe_db, intent, binding)) == 1
+        assert meta.create_calls == meta.publish_calls == []
+
+    @pytest.mark.parametrize("cancel", [False, True])
+    def test_switch_off_during_quota_read_prevents_the_flip(self, pipe_db, cancel):
+        intent, ref = _new_intent(pipe_db)
+        job = _leased_job(pipe_db, intent, ref=ref)
+
+        class SwitchOff:
+            async def check(_, *args, **kwargs):
+                self._flag(pipe_db, "api_publishing_enabled", False)
+                if cancel:
+                    _exec(
+                        pipe_db,
+                        "UPDATE post_intents SET cancel_requested = true WHERE id = %s",
+                        (intent,),
+                    )
+                return "proceed"
+
+        meta, transit = StubMetaAdapter(), FakeTransit()
+        deps = _deps(pipe_db, meta, transit, precheck=SwitchOff())
+        result = _run(run_publish_pipeline(job, **deps))
+        assert result == (CANCELLED if cancel else PARKED_MANUAL)
+        assert _intent_row(pipe_db, intent)["state"] == (
+            "cancelled" if cancel else "review_required"
+        )
+        assert _bucket(pipe_db, _today_utc()) in (None, 0)
+        assert transit.upload_calls == meta.create_calls == meta.publish_calls == []
+
+    def test_a_refused_publish_is_not_retried_after_switch_off(self, pipe_db):
+        intent, ref = _new_intent(pipe_db)
+        job = _leased_job(pipe_db, intent, ref=ref)
+        meta = StubMetaAdapter(publish_outcomes=["error_9"])
+        deps = _deps(pipe_db, meta)
+        assert _run(run_publish_pipeline(job, **deps)) == DEFERRED_META_CAP
+        original_ops = _ops(pipe_db, intent)
+        self._flag(pipe_db, "api_publishing_enabled", False)
+        retry = _reclaim(pipe_db, job["id"])
+        assert _run(run_publish_pipeline(retry, **deps)) == PARKED_MANUAL
+        assert _ops(pipe_db, intent) == original_ops
+        assert _bucket(pipe_db, _today_utc()) == 1
+        assert len(meta.publish_calls) == 1
+
+    def test_an_in_flight_publish_keeps_its_receipt_after_switch_off(self, pipe_db):
+        intent, ref = _new_intent(pipe_db)
+        job = _leased_job(pipe_db, intent, ref=ref)
+
+        class SwitchOffAtPublish(StubMetaAdapter):
+            async def publish(adapter, *args, **kwargs):
+                self._flag(pipe_db, "api_publishing_enabled", False)
+                return await super().publish(*args, **kwargs)
+
+        meta = SwitchOffAtPublish()
+        assert _run(run_publish_pipeline(job, **_deps(pipe_db, meta))) == POSTED
+        assert _intent_row(pipe_db, intent)["ig_media_id"]
+        assert len(meta.publish_calls) == 1
+        assert _job_row(pipe_db, job["id"])["state"] == "succeeded"
+
     def test_a_paused_workspace_holds_the_job_and_spends_nothing(self, pipe_db):
         from src.services.target.publish_pipeline import DEFERRED_PAUSED
 
@@ -1129,6 +1218,7 @@ class TestPauseAndDryRun:
         self._flag(pipe_db, "dry_run_mode", False)
         intent, ref = _new_intent(pipe_db)
         job = _leased_job(pipe_db, intent, ref=ref, dry_run=True)
+        self._flag(pipe_db, "api_publishing_enabled", False)
         binding = _exec(
             pipe_db,
             "INSERT INTO channel_bindings (workspace_id, channel, external_ref)"
@@ -1376,8 +1466,9 @@ class TestKillResume:
             "resume from container_created re-does nothing upstream"
         )
 
+    @pytest.mark.parametrize("enabled", [True, False])
     def test_K5_kill_between_publish_permit_and_call_parks_with_ZERO_calls(
-        self, pipe_db
+        self, pipe_db, enabled
     ):
         """THE named case, verbatim in the gate: 'a kill between permit and
         publish call lands publishing_ambiguous with ZERO retries'. The
@@ -1391,6 +1482,11 @@ class TestKillResume:
         assert meta.publish_calls == []
         assert _intent_row(pipe_db, intent)["publish_step"] == "publish_called", (
             "the permit IS the durable record that a publish may have been attempted"
+        )
+        _exec(
+            pipe_db,
+            "UPDATE workspaces SET api_publishing_enabled = %s WHERE id = %s",
+            (enabled, pipe_db["ws"]),
         )
         job2 = _reclaim(pipe_db, job["id"])
         outcome = _run(run_publish_pipeline(job2, **_deps(pipe_db, meta)))

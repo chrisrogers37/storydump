@@ -484,6 +484,12 @@ it and the story stays open. You can post in Instagram yourself and then tap
 **Posted myself**. Once an owner or admin enables direct publishing, a new tap
 on **Post now** on the same waiting card requests publication.
 
+If a person or rule already approved a story, the worker checks the switch
+again before starting or retrying. When it finds publishing off, the story
+returns to Queue for review. Choose **Give up** before posting by hand.
+Turning the switch back on leaves that review open until someone decides.
+An attempt already in progress can finish. Dry runs keep their original mode.
+
 A posted story locks its media for that account for the workspace's
 repost period (30 days by default; `posted_effects`,
 `src/services/target/intent_ledger.py:184`), **Skip** locks it for the skip

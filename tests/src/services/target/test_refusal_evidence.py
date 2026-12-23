@@ -1295,6 +1295,11 @@ REVIEW_SENTENCES = [
         "we lost track of this story for 3 days",
         id="approved-stale",
     ),
+    pytest.param(
+        refusal_evidence.evidence("publishing_disabled"),
+        "direct publishing was off when this Story was ready",
+        id="publishing-disabled",
+    ),
 ]
 
 #: Every kind `plain` speaks of: those with a case above, and local validation.
