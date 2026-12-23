@@ -208,7 +208,7 @@ it("distinguishes a stopped retry from a publish with an uncertain receipt", () 
   render(row, false);
   expect(buttonNames()).toContain("It posted");
   render({ ...row, stopped_by_switch: true }, false);
-  expect(host.textContent).toContain("Choose Give up before posting it yourself");
+  expect(host.textContent).toContain("choose Give up, wait for confirmation and check Instagram first");
   expect(buttonNames()).toContain("Give up");
   expect(buttonNames()).not.toContain("It posted");
   expect(buttonNames()).not.toContain("Post again");
@@ -217,6 +217,35 @@ it("distinguishes a stopped retry from a publish with an uncertain receipt", () 
   expect(buttonNames()).not.toContain("It posted");
   expect(send).not.toHaveBeenCalled();
 });
+
+it.each([
+  { reply: { outcome: "executed", state: "cancelled", intent_id: story.id }, tone: "status", copy: "Storydump cancelled this Story. Check Instagram" },
+  { reply: { outcome: "answered", state: "posted", intent_id: story.id }, tone: "alert", copy: "already marked as posted. Don’t post it again" },
+  { reply: { outcome: "answered", state: "publishing", intent_id: story.id }, tone: "alert", copy: "Cancellation wasn’t confirmed" },
+  { reply: { outcome: "executed", state: "cancelled", intent_id: "other" }, tone: "alert", copy: "Cancellation wasn’t confirmed" },
+  { reply: { outcome: "replayed" }, tone: "alert", copy: "Cancellation wasn’t confirmed" },
+  { reply: null, tone: "alert", copy: "Cancellation wasn’t confirmed" },
+])("keeps the stopped Story’s Give up result visible even after the last row leaves Queue ($reply)",
+  async ({ reply, tone, copy }) => {
+    await drawQueue([{ ...pendingStory, state: "review_required", stopped_by_switch: true }], false);
+    const command = vi.fn(async () => {
+      if (!reply) throw new Error("offline");
+      return Response.json(reply);
+    });
+    vi.stubGlobal("fetch", command);
+    const giveUp = (scope: ParentNode) => [...scope.querySelectorAll("button")]
+      .find((button) => button.textContent === "Give up")!;
+    await act(async () => giveUp(host).click());
+    const dialog = document.querySelector("[role=dialog]")!;
+    expect(dialog.textContent).toContain("Wait for confirmation and check Instagram");
+    await act(async () => giveUp(dialog).click());
+    expect(refresh).toHaveBeenCalledOnce();
+    await drawQueue([], false);
+    const notice = host.querySelector(`[role=${tone}]`);
+    expect(notice?.textContent).toContain("Instagram post");
+    expect(notice?.textContent).toContain(copy);
+    expect(command).toHaveBeenCalledOnce();
+  });
 
 it("renders both known clocks and offsets across the repeated hour", () => {
   render(story, false, false, "America/Los_Angeles");

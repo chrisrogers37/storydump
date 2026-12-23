@@ -1106,7 +1106,9 @@ class TestPauseAndDryRun:
         deps = _deps(pipe_db, meta, transit, precheck=UsagePrecheck(ttl_seconds=300))
         assert _run(run_publish_pipeline(job, **deps)) == PARKED_MANUAL
         _says_why(pipe_db, intent, binding, "publishing_disabled")
-        assert "Give up" in _notices(pipe_db, intent, binding)[0]
+        notice = _notices(pipe_db, intent, binding)[0]
+        assert "Give up in Queue, wait for confirmation" in notice
+        assert "turn publishing back on and reopen Queue" in notice
         assert _job_row(pipe_db, job["id"])["state"] == "review_required"
         assert _bucket(pipe_db, _today_utc()) in (None, 0)
         assert _ops(pipe_db, intent) == []

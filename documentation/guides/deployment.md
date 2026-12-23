@@ -486,8 +486,10 @@ on **Post now** on the same waiting card requests publication.
 
 If a person or rule already approved a story, the worker checks the switch
 again before starting or retrying. When it finds publishing off, the story
-returns to Queue for review. Choose **Give up** before posting by hand.
-Turning the switch back on leaves that review open until someone decides.
+returns to Queue for review. To post by hand, choose **Give up** in Queue,
+wait for cancellation confirmation and check Instagram first. To retry,
+turn publishing back on and reopen Queue. Older Telegram cards may still
+hide the retry button. Turning the switch back on leaves the review open.
 An attempt already in progress can finish. Dry runs keep their original mode.
 
 A posted story locks its media for that account for the workspace's

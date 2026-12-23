@@ -106,7 +106,7 @@ const ASK: Partial<Record<RowAction, (intent: Intent, repeats: string | null) =>
   resolve_cancel: (intent) => ({
     title: "Give up on this post?",
     body: intent.stopped_by_switch
-      ? `This ends the review for ${intent.file_name}. You can then post it yourself in Instagram.`
+      ? `Ask Storydump to cancel ${intent.file_name}. Wait for confirmation and check Instagram before posting it yourself.`
       : `Storydump will stop trying to post ${intent.file_name}. If you can already see it on Instagram, choose It posted instead.`,
     answers: [{ text: "Give up", variant: "destructive", action: "resolve_cancel" }],
   }),
@@ -200,7 +200,7 @@ const SERIES_REJECT = "Reject ends this series and excludes the item from rotati
 
 function reviewGuidance(intent: Intent, actions: RowAction[], settings?: ReviewSettings): string[] | null {
   if (intent.stopped_by_switch && actions.includes("resolve_cancel")) {
-    return ["Direct publishing was off when this Story was ready. Choose Give up before posting it yourself in Instagram."];
+    return ["Direct publishing was off when this Story was ready. To post it yourself, choose Give up, wait for confirmation and check Instagram first."];
   }
   if (!settings || intent.state !== "awaiting_approval" || intent.approval_rule ||
       intent.cancel_requested || !actions.some((action) =>
