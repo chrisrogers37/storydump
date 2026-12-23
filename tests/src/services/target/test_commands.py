@@ -51,6 +51,10 @@ from src.services.target.commands import (
 from src.services.target.webhook_ingress import DeliveryReplayed
 from src.services.target.workspaces import InvalidWorkspaceArgs
 
+# Any uuid serves: the executors only parse these.
+ACCOUNT = "7a1c3d5e-0000-4000-8000-00000000000a"
+MEMBER = "7a1c3d5e-0000-4000-8000-00000000000d"
+
 DOC = (
     pathlib.Path(__file__).resolve().parents[4]
     / "tests/fixtures/design_rows/01-target-architecture.md"
@@ -452,7 +456,7 @@ class TestDisableAccountIsInThePort:
             workspace_id="ws",
             actor_user_id="u",
             channel="web",
-            args={"ig_account_id": "acct"},
+            args={"ig_account_id": ACCOUNT},
         )
         with pytest.raises(port.CommandRefused) as info:
             await command_executors.disable_account(object(), command)
@@ -478,12 +482,12 @@ class TestDisableAccountIsInThePort:
             workspace_id="ws",
             actor_user_id="u",
             channel="web",
-            args={"ig_account_id": "acct"},
+            args={"ig_account_id": ACCOUNT},
         )
         result = await command_executors.disable_account(object(), command)
         assert result.outcome == "executed"
         assert result.data == {
-            "ig_account_id": "acct",
+            "ig_account_id": ACCOUNT,
             "state": "disabled",
             "credential_revoked": True,
             "intents_cancelled": 2,
@@ -532,7 +536,7 @@ class TestRemoveMember:
     """An admin removes membership explicitly — the revoke for every
     join edge. Owner and self are refused by name; a non-member is not found."""
 
-    def _command(self, user_id="u-2", actor="u-1"):
+    def _command(self, user_id=MEMBER, actor="u-1"):
         return port.Command(
             kind="remove_member",
             workspace_id="ws",
@@ -545,13 +549,13 @@ class TestRemoveMember:
         from src.services.target import command_executors, workspaces
 
         async def remove_member(session, *, workspace_id, user_id, by_user_id):
-            assert (workspace_id, user_id, by_user_id) == ("ws", "u-2", "u-1")
+            assert (workspace_id, user_id, by_user_id) == ("ws", MEMBER, "u-1")
             return "member"
 
         monkeypatch.setattr(workspaces, "remove_member", remove_member)
         result = await command_executors.remove_member(object(), self._command())
         assert result.outcome == "executed"
-        assert result.data == {"user_id": "u-2", "removed_role": "member"}
+        assert result.data == {"user_id": MEMBER, "removed_role": "member"}
 
     @pytest.mark.parametrize(
         "raised, reason",

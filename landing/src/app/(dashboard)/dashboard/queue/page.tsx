@@ -18,7 +18,7 @@ import { QueueFilter } from "@/components/dashboard/queue/queue-filter";
 import { QueueList, RefreshQueue } from "@/components/dashboard/queue/queue-list";
 import { QueueHeader } from "@/components/dashboard/page-headers";
 import { nextCheckTime } from "@/lib/next-check";
-import { parseReadiness } from "@/lib/readiness";
+import { parseReadiness, readinessDetail } from "@/lib/readiness";
 import type { RunwayResponse } from "@/lib/runway";
 import { PAUSED_CHECKS_COPY } from "@/lib/schedule";
 import { knownTimeZone } from "@/lib/zoned-dates";
@@ -31,9 +31,8 @@ import { knownTimeZone } from "@/lib/zoned-dates";
 const QUEUE_LIMIT = LIST_LIMIT_MAX;
 
 /**
- * The next regular check, by the rule Overview confirms it with for a
- * workspace with one account. Null when a read fails, takes too long or can't
- * confirm a time.
+ * A single account's next regular check and any confirmed reason it has
+ * no matches. A failed or slow read leaves the pointer to Overview in place.
  */
 async function readNextCheck(workspaceId: string, config: WorkspaceConfig) {
   // The first view doesn't wait for these reads, but a refresh does.
@@ -48,13 +47,14 @@ async function readNextCheck(workspaceId: string, config: WorkspaceConfig) {
     const [account] = accounts.data.accounts;
     const readiness = parseReadiness(mix.data)?.destinations.find(({ accountId }) => accountId === account.id);
     if (!readiness) return null;
-    return nextCheckTime(
-      config,
-      account,
-      runway.data.accounts.find(({ id }) => id === account.id),
-      readiness.state,
-      new Date(),
-    );
+    const supply = runway.data.accounts.find(({ id }) => id === account.id);
+    const check = nextCheckTime(config, account, supply, readiness.state, new Date());
+    // Supply and timing can each be known without the other.
+    const reason = account.state === "active" && account.credential_status === "active" &&
+      readiness.candidates === 0 && supply?.candidates === 0 &&
+      ["zero_eligible", "indexing", "sources_off", "no_assignable_source"].includes(readiness.state)
+      ? readinessDetail(readiness) : null;
+    return { check, reason };
   } catch {
     // An answer in a shape this page doesn't know confirms nothing.
     return null;
@@ -63,22 +63,23 @@ async function readNextCheck(workspaceId: string, config: WorkspaceConfig) {
 
 /** The empty Queue. It points to Overview for the next check until `nextCheck` can name it. */
 function NothingToReview({ nextCheck }: { nextCheck?: ReturnType<typeof readNextCheck> }) {
-  const check = nextCheck ? use(nextCheck) : null;
+  const status = nextCheck ? use(nextCheck) : null;
+  const check = status?.check;
   return (
     <EmptyState
       icon={ListChecks}
       title="Nothing to review is visible here"
-      description={check
+      description={status?.reason ?? (check
         ? "A review can close before you return."
-        : "A scheduled check may find no match, and a review can close before you return. Check Overview for the next scheduled check."}
+        : "A scheduled check may find no match, and a review can close before you return.")}
       action={{ label: "Open Overview", href: "/dashboard" }}
     >
-      {check && (
+      {check ? (
         <>
           <p>{check.text}</p>
           <DeviceCheckTime instant={check.instant} zone={check.zone} />
         </>
-      )}
+      ) : <p>Check Overview for the next scheduled check.</p>}
     </EmptyState>
   );
 }

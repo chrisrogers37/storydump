@@ -1,4 +1,5 @@
-import { WAITLIST_HREF } from "../content";
+import Link from "next/link";
+import { SIGNED_UP, STUCK, WAITLIST_HREF } from "../content";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -55,8 +56,15 @@ export default async function MailboxPage({
         </form>
       </Card>
       <p className="text-sm text-muted-foreground">
+        No email after a few minutes, not even in spam? This address may not have a spot, or your link may no longer work.<br />
+        Did the link come to another address? <Link href="/login" className="underline">Sign in</Link> with that one.<br />
+        {SIGNED_UP}<br />
+        New here? <a href={WAITLIST_HREF} className="underline">Join the waitlist</a>.<br />
+        {STUCK.lead}<a href={STUCK.href} className="underline">{STUCK.link}</a>{STUCK.tail}
+      </p>
+      <p className="text-sm text-muted-foreground">
         If your code has expired, reopen your invitation or sign-up link. For a regular sign-in,{" "}
-        <a href="/auth/google?verify=mailbox" className="underline">request a new code</a>. If you’re waiting for access, <a href={WAITLIST_HREF} className="underline">join the waitlist</a>.
+        <a href="/auth/google?verify=mailbox" className="underline">request a new code</a>.
       </p>
     </Screen>
   );

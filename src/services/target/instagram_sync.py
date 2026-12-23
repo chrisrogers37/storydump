@@ -20,7 +20,7 @@ from typing import Awaitable, Callable, Any
 from sqlalchemy import text
 
 from src.services.target import instagram_catalog, jobs, readers, source_policy
-from src.services.target import past_posts_lifecycle
+from src.services.target import past_posts_lifecycle, source_state
 from src.services.target import source_read_admission as admission
 from src.services.target.instagram_sources import PastPostsCapability, is_activated
 from src.services.target.media_sync import BASELINE_SECONDS
@@ -360,6 +360,112 @@ def _require_interval(expected_progress_interval_seconds):
         raise ValueError("positive expected progress interval required")
 
 
+#: What :func:`account_access` judges a past-posts source by, beside its `state`, and the
+#: joins these facts come from. Alias its `media_sources` row `s`.
+ACCESS_FACTS_SQL = (
+    "COALESCE((s.config->>'removed')::boolean,false) AS removed,"
+    "a.state AS origin_state,a.provider_account_ref,g.lifecycle,"
+    "c.state AS credential_state,"
+    "(c.expires_at IS NULL OR c.expires_at>clock_timestamp()) AS unexpired,"
+    "EXISTS(SELECT 1 FROM media_source_destinations d WHERE d.workspace_id=s.workspace_id"
+    " AND d.source_id=s.id AND d.ig_account_id=s.origin_ig_account_id"
+    " AND d.state='active') AS assigned"
+)
+ACCESS_JOINS_SQL = (
+    " LEFT JOIN ig_accounts a ON a.workspace_id=s.workspace_id"
+    " AND a.id=s.origin_ig_account_id"
+    " LEFT JOIN instagram_past_posts_generations g ON g.workspace_id=s.workspace_id"
+    " AND g.source_id=s.id AND g.id=s.current_authorization_generation_id"
+    " LEFT JOIN oauth_credentials c ON c.workspace_id=g.workspace_id"
+    " AND c.ig_account_id=g.origin_ig_account_id AND c.id=g.credential_id"
+)
+
+
+def account_access(facts, *, generation_id) -> dict:
+    """Whether the account a past-posts source reads is connected, and whether the
+    source waits for it to be connected again.
+
+    One rule for every page that shows it, as :func:`scan_progress` is.
+    """
+    retired = facts["removed"]
+    connected = bool(
+        not retired
+        and generation_id
+        and facts["lifecycle"] == "active"
+        and facts["credential_state"] == "active"
+        and facts["unexpired"]
+        and facts["origin_state"] == "active"
+        and not (facts["provider_account_ref"] or "manual:").startswith("manual:")
+        and facts["assigned"]
+    )
+    return dict(
+        connected=connected,
+        needs_reconnect=bool(
+            not retired and (not connected or facts["state"] == "error")
+        ),
+    )
+
+
+def scan_progress(
+    stored,
+    *,
+    generation_id,
+    admitted,
+    since,
+    now,
+    expected_progress_interval_seconds=BASELINE_SECONDS,
+) -> dict:
+    """What a past-posts source's saved checkpoint says of its scan.
+
+    One rule for every page that shows it: :func:`status`, and the Library's
+    source picker (`workspaces.library_options`). *generation_id* is the counted
+    generation, and another one's checkpoint counts as none. *admitted* is
+    whether the source is on and may be read now, *since* when it was last
+    switched, or created.
+
+    Raises :class:`PastPostsCheckpointRefused` when the checkpoint is not
+    readable: a malformed envelope (:func:`_require_envelope`) or a progress time
+    that does not parse. What an unreadable scan shows is the caller's to decide.
+    """
+    cp = stored or {}
+    cp = cp if isinstance(cp, dict) and cp.get("generation_id") == generation_id else {}
+    if cp:
+        # The checkpoint of the counted generation is read below by indexing
+        # into its lanes, queues and progress: it is the sync's own envelope or
+        # a named refusal, which the pages that show it degrade.
+        _require_envelope(cp)
+    helpers = len(cp.get("pending_helpers", [])) + len(cp.get("deferred_helpers", []))
+    remaining = helpers > 0 or not all(
+        cp.get(lane, {}).get("complete", False) for lane in ("recent", "history")
+    )
+    indexing = bool(admitted and remaining)
+    anchors = [since]
+    for value in cp.get("progress", {}).values():
+        if isinstance(value, dict) and value.get("last_committed_at"):
+            try:
+                at = datetime.fromisoformat(value["last_committed_at"])
+                if at.utcoffset() is not None:
+                    anchors.append(at)
+            except (TypeError, ValueError):
+                raise PastPostsCheckpointRefused() from None
+    return dict(
+        pending_helpers=helpers,
+        indexing=indexing,
+        partial=bool(
+            remaining
+            or any(
+                cp.get(lane, {}).get("checkpoint", {}).get("ceiling_reached", False)
+                for lane in ("recent", "history")
+            )
+        ),
+        stalled=bool(
+            indexing
+            and (now - max(anchors)).total_seconds()
+            >= 2 * expected_progress_interval_seconds
+        ),
+    )
+
+
 async def status(
     conn,
     *,
@@ -397,7 +503,10 @@ async def status(
     generation = str(authority["generation_id"]) if authority["generation_id"] else None
     health = await readers.row(
         conn,
-        "SELECT s.state,COALESCE((s.config->>'removed')::boolean,false) AS removed,s.created_at,s.source_use_epoch,s.sync_checkpoint,COALESCE(x.ratio>0,false) AS enabled,a.state AS origin_state,a.provider_account_ref,g.lifecycle,c.state AS credential_state,(c.expires_at IS NULL OR c.expires_at>clock_timestamp()) AS unexpired,EXISTS(SELECT 1 FROM media_source_destinations d WHERE d.workspace_id=s.workspace_id AND d.source_id=s.id AND d.ig_account_id=s.origin_ig_account_id AND d.state='active') AS assigned FROM media_sources s LEFT JOIN category_post_case_mix x ON x.workspace_id=s.workspace_id AND x.source_id=s.id AND x.effective_to IS NULL LEFT JOIN ig_accounts a ON a.workspace_id=s.workspace_id AND a.id=s.origin_ig_account_id LEFT JOIN instagram_past_posts_generations g ON g.workspace_id=s.workspace_id AND g.source_id=s.id AND g.id=s.current_authorization_generation_id LEFT JOIN oauth_credentials c ON c.workspace_id=g.workspace_id AND c.ig_account_id=g.origin_ig_account_id AND c.id=g.credential_id WHERE s.workspace_id=:ws AND s.id=:sid",
+        f"SELECT s.state,s.sync_checkpoint,COALESCE(x.ratio>0,false) AS enabled,{ACCESS_FACTS_SQL}"
+        " FROM media_sources s LEFT JOIN category_post_case_mix x ON x.workspace_id=s.workspace_id"
+        f" AND x.source_id=s.id AND x.effective_to IS NULL{ACCESS_JOINS_SQL}"
+        " WHERE s.workspace_id=:ws AND s.id=:sid",
         ws=ws,
         sid=sid,
     )
@@ -424,46 +533,21 @@ async def status(
         sid=sid,
         gid=generation,
     )
-    cp = (_checkpoint if _checkpoint is not None else health["sync_checkpoint"]) or {}
-    cp = cp if isinstance(cp, dict) and cp.get("generation_id") == generation else {}
-    if cp:
-        # The checkpoint of the counted generation is read below by indexing
-        # into its lanes, queues and progress: it is the sync's own envelope or
-        # a named refusal, which the mix projection degrades.
-        _require_envelope(cp)
-    helpers = len(cp.get("pending_helpers", [])) + len(cp.get("deferred_helpers", []))
-    remaining = helpers > 0 or not all(
-        cp.get(lane, {}).get("complete", False) for lane in ("recent", "history")
-    )
-    retired = health["removed"]
-    connected = bool(
-        not retired
-        and generation
-        and health["lifecycle"] == "active"
-        and health["credential_state"] == "active"
-        and health["unexpired"]
-        and health["origin_state"] == "active"
-        and not (health["provider_account_ref"] or "manual:").startswith("manual:")
-        and health["assigned"]
-    )
-    enabled = bool(health["enabled"] and not retired)
-    indexing = bool(enabled and authority["admitted"] and remaining)
-    audit = await readers.row(
+    enabled = bool(health["enabled"] and not health["removed"])
+    use = await readers.row(
         conn,
-        "SELECT max(created_at) AS at FROM audit_events WHERE workspace_id=:ws AND entity_kind='instagram_source' AND entity_id=:sid AND detail->>'source_use_epoch'=CAST(:epoch AS text)",
+        f"SELECT {source_state.IN_USE_SINCE_SQL} AS since FROM media_sources s WHERE s.workspace_id=:ws AND s.id=:sid",
         ws=ws,
         sid=sid,
-        epoch=str(health["source_use_epoch"]),
     )
-    anchors = [audit["at"] or health["created_at"]]
-    for value in cp.get("progress", {}).values():
-        if isinstance(value, dict) and value.get("last_committed_at"):
-            try:
-                at = datetime.fromisoformat(value["last_committed_at"])
-                if at.utcoffset() is not None:
-                    anchors.append(at)
-            except (TypeError, ValueError):
-                raise PastPostsCheckpointRefused() from None
+    scan = scan_progress(
+        _checkpoint if _checkpoint is not None else health["sync_checkpoint"],
+        generation_id=generation,
+        admitted=enabled and authority["admitted"],
+        since=use["since"],
+        now=context.evaluated_at,
+        expected_progress_interval_seconds=expected_progress_interval_seconds,
+    )
     return dict(
         generation_id=generation,
         observed=int(facts["observed"]),
@@ -476,26 +560,10 @@ async def status(
         if facts["coverage_from"]
         else None,
         coverage_to=facts["coverage_to"].isoformat() if facts["coverage_to"] else None,
-        pending_helpers=helpers,
-        connected=connected,
         enabled=enabled,
         usable=bool(authority["admitted"]),
-        indexing=indexing,
-        partial=bool(
-            remaining
-            or any(
-                cp.get(lane, {}).get("checkpoint", {}).get("ceiling_reached", False)
-                for lane in ("recent", "history")
-            )
-        ),
-        needs_reconnect=bool(
-            not retired and (not connected or health["state"] == "error")
-        ),
-        stalled=bool(
-            indexing
-            and (context.evaluated_at - max(anchors)).total_seconds()
-            >= 2 * expected_progress_interval_seconds
-        ),
+        **account_access(health, generation_id=generation),
+        **scan,
     )
 
 

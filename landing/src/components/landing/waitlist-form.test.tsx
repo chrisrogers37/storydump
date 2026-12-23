@@ -12,6 +12,7 @@ declare const jsdom: { window: Window };
 const typo = "name@gmial.com";
 const suggestedAddress = "name@gmail.com";
 const registrationKey = "storydump-waitlist-registered";
+const unconfirmed = "We couldn’t confirm your signup. It’s safe to try again.";
 const fetchWaitlist = vi.fn<typeof fetch>();
 
 let host: HTMLDivElement;
@@ -70,15 +71,7 @@ beforeEach(async () => {
   sessionStorage.clear();
   host = document.createElement("div");
   document.body.append(host);
-  root = createRoot(host);
-  await act(async () => {
-    root.render(
-      <>
-        <WaitlistForm />
-        <WaitlistForm variant="footer" />
-      </>,
-    );
-  });
+  await openPage();
 });
 
 afterEach(async () => {
@@ -90,11 +83,30 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+async function openPage() {
+  root = createRoot(host);
+  await act(async () => {
+    root.render(
+      <>
+        <WaitlistForm />
+        <WaitlistForm variant="footer" />
+      </>,
+    );
+  });
+}
+
+/** A new visit in the same browser: only what it stored is left. */
+async function reload() {
+  await act(async () => root.unmount());
+  await openPage();
+}
+
 describe("rendered waitlist form", () => {
   it.each([
     { name: "busy reply", status: 429, message: "The list is busy.", invalid: false },
-    { name: "failed reply", status: 500, message: "Please try again.", invalid: true },
-    { name: "network failure", status: null, message: "Something went wrong. Please try again.", invalid: true },
+    { name: "failed reply", status: 500, message: unconfirmed, invalid: false },
+    { name: "network failure", status: null, message: unconfirmed, invalid: false },
+    { name: "refused address", status: 400, message: "Please enter a valid email address.", invalid: true },
   ])("shows a hint, sends as typed and retries immediately after a $name", async (failure) => {
     const pending = Promise.withResolvers<Response>();
     fetchWaitlist.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(success());
@@ -194,5 +206,51 @@ describe("rendered waitlist form", () => {
     expect(localStorage.length).toBe(1);
     expect(localStorage.getItem(registrationKey)).toBe("true");
     expect(sessionStorage.length).toBe(0);
+  });
+
+  it("brings the form back for another address on a later visit", async () => {
+    const address = "second@example.com";
+    localStorage.setItem(registrationKey, "true");
+    await reload();
+    expect(element("#waitlist[role=status]").textContent).toContain("already on the list");
+
+    const another = element<HTMLButtonElement>("#waitlist[role=status] button");
+    expect(another.textContent).toBe("Use another address");
+    await click(another);
+    expect(emailInput().value).toBe("");
+    expect(document.activeElement).toBe(emailInput());
+    expect(element("#waitlist-footer[role=status] button").textContent).toBe("Use another address");
+
+    fetchWaitlist.mockResolvedValueOnce(success());
+    await enterEmail(address);
+    await click(joinButton());
+    expect(fetchWaitlist).toHaveBeenCalledTimes(1);
+    expectRequest(1, address);
+    expect(element("#waitlist[role=status]").textContent).toContain(`Signed up as ${address}.`);
+  });
+
+  it("still remembers the signup when the returned form is left unsent", async () => {
+    localStorage.setItem(registrationKey, "true");
+    await reload();
+    await click(element<HTMLButtonElement>("#waitlist[role=status] button"));
+    expect(emailInput().value).toBe("");
+
+    await reload();
+    expect(element("#waitlist[role=status]").textContent).toContain("already on the list");
+  });
+
+  it("keeps the returned form after a failed send and an edit", async () => {
+    localStorage.setItem(registrationKey, "true");
+    await reload();
+    await click(element<HTMLButtonElement>("#waitlist[role=status] button"));
+
+    fetchWaitlist.mockResolvedValueOnce(response(500, { status: "error", message: unconfirmed }));
+    await enterEmail("second@example.com");
+    await click(joinButton());
+    expect(element("#waitlist [role=alert]").textContent).toBe(unconfirmed);
+
+    await enterEmail("third@example.com");
+    expect(host.querySelector("#waitlist [role=alert]")).toBeNull();
+    expect(emailInput().value).toBe("third@example.com");
   });
 });

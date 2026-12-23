@@ -130,6 +130,13 @@ export type LibrarySource = {
   label: string;
   provider: "gdrive" | "instagram_past_posts";
   status: "connected" | "off" | "unavailable" | "unknown";
+  /** An Instagram source's account, for the sentences that name it. */
+  handle?: string | null;
+  display_name?: string | null;
+  /** How far the source has been read (`workspaces._source_coverage`); null when that is not known. */
+  coverage?: string | null;
+  /** The oldest post indexed from an Instagram source: coverage evidence only. */
+  oldest_observed_at?: string | null;
 };
 export type LibraryOptions = {
   sources: LibrarySource[];

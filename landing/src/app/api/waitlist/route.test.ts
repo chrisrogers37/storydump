@@ -50,8 +50,6 @@ describe("POST /api/waitlist", () => {
 
   it.each([
     [503, "target_router_unreachable"],
-    // One visitor's own limit: no reason of its own, so not "busy".
-    [429, "http_429"],
     [403, "full"],
     // The site deployed before the API: the route is not there yet.
     [404, "http_404"],
@@ -62,21 +60,26 @@ describe("POST /api/waitlist", () => {
     expect(res.status).toBe(500)
     expect(await res.json()).toEqual({
       status: "error",
-      message: "Something went wrong. Please try again.",
+      message: "We couldn’t confirm your signup. It’s safe to try again.",
     })
     expect(console.error).toHaveBeenCalledWith("waitlist signup failed:", status, error)
   })
 
-  it.each(["full", "busy"])(
+  it.each([
+    ["full", "Lots of people are joining right now. Please try again in a minute."],
+    ["busy", "Lots of people are joining right now. Please try again in a minute."],
+    // One visitor's own limit, which the API answers without a reason.
+    ["http_429", "Please try again in a minute."],
+  ])(
     "logs the API's 429 %s and tells the visitor to try again in a minute",
-    async (error) => {
+    async (error, message) => {
       targetFetch.mockResolvedValue({ ok: false, status: 429, error })
       const res = await POST(signup("someone@example.com"))
       expect(res.status).toBe(429)
       expect(await res.json()).toEqual({
         status: "error",
         reason: "busy",
-        message: "Lots of people are joining right now. Please try again in a minute.",
+        message,
       })
       expect(console.error).toHaveBeenCalledWith("waitlist signup failed:", 429, error)
     },

@@ -891,8 +891,10 @@ _INSTANT = (
 
 
 def _id_arg(command: Command, name: str) -> str:
-    """`_arg` for an id: a string that is not one is refused by name, not
-    left to a failed cast the database answers with a 500."""
+    """`_arg` for an id. Any spelling of one (upper case, no hyphens, braces)
+    comes back as the database writes it, so a job key built from it matches
+    one built from the row's own id. A string that is not an id is refused by
+    name, not left to a failed cast the database answers with a 500."""
     value = _arg(command, name)
     try:
         return str(uuid.UUID(value))
@@ -1649,7 +1651,7 @@ async def sync_now(session, command: Command, *, capability=None) -> CommandResu
     # composition root injected (`principal`, `work_loop`), None by default.
     if capability is None:
         capability = session.info.get("past_posts_capability")
-    source_id = _arg(command, "source_id")
+    source_id = _id_arg(command, "source_id")
     source = (
         await session.execute(
             text(
@@ -1760,7 +1762,7 @@ async def remove_member(session, command: Command) -> CommandResult:
     join edge — invitations and the Telegram group path alike. The owner is
     never removable here (`transfer_ownership` is that edge) and nobody
     removes themselves through this command; both are `illegal_transition`."""
-    user_id = _arg(command, "user_id")
+    user_id = _id_arg(command, "user_id")
     try:
         role = await workspaces.remove_member(
             session,
@@ -1801,7 +1803,7 @@ async def disable_account(session, command: Command) -> CommandResult:
     credential and intent rows below. Every other source is untouched, and the
     source stays the account's to restore on reconnect.
     """
-    account_id = _arg(command, "ig_account_id")
+    account_id = _id_arg(command, "ig_account_id")
     await past_posts_lifecycle.remove_account_past_posts(
         session, workspace_id=command.workspace_id, ig_account_id=account_id
     )
@@ -1969,7 +1971,7 @@ async def account_settings_change(session, command: Command) -> CommandResult:
     one after. Recomputing here would be a second scheduling authority beside
     the clock, and scheduling is the clock's alone.
     """
-    account_id = _arg(command, "ig_account_id")
+    account_id = _id_arg(command, "ig_account_id")
     changes = command.args.get("settings")
     if not isinstance(changes, dict):
         raise CommandRefused("invalid_args", "settings must be an object")
