@@ -1,6 +1,7 @@
 import { parseLegacyMix, type CategoryMixResponse } from "./category-mix";
 import type { DriveStatus, SourceRow, StatsResponse, WorkspaceConfig } from "./dashboard-payloads";
 import type { ChannelBinding, Destination, WorkspaceMember } from "./types";
+import { scheduleInstant } from "./zoned-dates";
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -26,20 +27,12 @@ const nullableText = (value: unknown) => value === null || typeof value === "str
 const includes = (value: unknown, options: string[]) => typeof value === "string" && options.includes(value);
 const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
-function restoreDeadline(value: unknown): string | null {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(value) || !Number.isFinite(Date.parse(value))) return null;
-  // Date.parse rolls some impossible days into the next month. Check the
-  // calendar day the card shows, preserving the server's time zone.
-  const day = value.slice(0, 10);
-  return new Date(day).toISOString().startsWith(day) ? value : null;
-}
-
 export function settingsWorkspace(data: unknown, workspaceId: string, workspaceState: string): WorkspaceConfig | null {
   const config = record(data);
   // Validate scope here. Field-specific readers still check what they use,
   // so an incomplete schedule does not turn a known boolean into unknown.
   if (config?.id !== workspaceId || config.state !== workspaceState) return null;
-  return { ...config, restorable_until: restoreDeadline(config.restorable_until) } as WorkspaceConfig;
+  return { ...config, restorable_until: scheduleInstant(config.restorable_until) ? config.restorable_until : null } as WorkspaceConfig;
 }
 
 export function settingsAccounts(data: unknown) {

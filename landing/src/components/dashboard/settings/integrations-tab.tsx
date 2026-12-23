@@ -1,16 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Notice } from "@/components/ui/notice";
+import { BeingDeleted } from "@/components/dashboard/being-deleted";
 import type {
   DriveStatus,
   SettingsView,
   SourceRow,
 } from "@/lib/dashboard-payloads";
 import type { ChannelBinding } from "@/lib/types";
+import { listedDriveSources, sourceFolderName } from "@/lib/drive";
 import type { SourceMix } from "@/lib/source-mix";
 import { DriveCard } from "./drive-card";
+import { EndingConnection } from "./ending-connection";
 import { TelegramCard } from "./telegram-card";
 
 /**
@@ -78,6 +81,7 @@ export function IntegrationsTab({
 }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const beingDeleted = useContext(BeingDeleted);
 
   return (
     <div className="space-y-5">
@@ -91,17 +95,21 @@ export function IntegrationsTab({
           {notice}
         </Notice>
       )}
-      <DriveCard
-        sources={sources}
-        drive={drive}
-        mix={mix}
-        mixEstablished={mixEstablished}
-        isAdmin={isAdmin}
-        canSync={canSync}
-        workspaceId={workspaceId}
-        onError={setError}
-        onNotice={setNotice}
-      />
+      {beingDeleted ? (
+        <EndingConnection provider="drive" names={listedDriveSources(sources).map(sourceFolderName)} />
+      ) : (
+        <DriveCard
+          sources={sources}
+          drive={drive}
+          mix={mix}
+          mixEstablished={mixEstablished}
+          isAdmin={isAdmin}
+          canSync={canSync}
+          workspaceId={workspaceId}
+          onError={setError}
+          onNotice={setNotice}
+        />
+      )}
       {/* `bindings` is passed straight through: `null` is NOT `[]` here. The
           card says "could not be loaded" for one and "none bound yet" for the
           other, so the only default is the parameter's own, above. */}

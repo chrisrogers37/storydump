@@ -154,6 +154,10 @@ export default async function DashboardPage() {
     .filter((row) => !nextCheck || row.key !== account.id)
     .map((row) => notes[row.key] ? { ...row, note: notes[row.key] } : row);
 
+  // Nothing is left to fix, set up or fill in a workspace being deleted. The
+  // notice above the page says so, and the history below it stays.
+  const beingDeleted = context.state === "offboarding";
+
   const content = (
     <div className="space-y-6">
       <PageHeader
@@ -161,16 +165,18 @@ export default async function DashboardPage() {
         description="Last 30 days of posting activity."
       />
 
-      <ConditionsPanel
-        conditions={conditions}
-        setupStep={setupStep}
-        readiness={readiness}
-        nextCheck={nextCheck ? { workspaceId, ...nextCheck } : null}
-      />
+      {!beingDeleted && (
+        <ConditionsPanel
+          conditions={conditions}
+          setupStep={setupStep}
+          readiness={readiness}
+          nextCheck={nextCheck ? { workspaceId, ...nextCheck } : null}
+        />
+      )}
 
       <AnalyticsCards summary={summary} />
 
-      {(!nextCheck || runway.length > 0) && (
+      {!beingDeleted && (!nextCheck || runway.length > 0) && (
         <RunwayCard rows={runway} belowDays={runwayResult.data.below_days} />
       )}
 
