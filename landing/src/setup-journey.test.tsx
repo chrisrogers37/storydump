@@ -125,6 +125,21 @@ describe("use-case pages", () => {
     expect(html).toContain('id="waitlist"')
     expect(text(html)).toContain("Free during beta")
     expect(hubMetadata.openGraph).not.toMatchObject({ title: expect.stringMatching(/every day/i) })
+    const subtitle = new URLSearchParams({
+      subtitle: "Eligible past posts or Drive folders, with web or Telegram review.",
+    })
+    expect(hubMetadata.openGraph?.images).toMatchObject([{ url: expect.stringContaining(subtitle.toString()) }])
+  })
+
+  it("explains when scheduled suggestions need Drive in the introduction", async () => {
+    const params = Promise.resolve({ slug: "google-drive-to-instagram-stories" })
+    const html = renderToStaticMarkup(await UseCase({ params }))
+    const intro = text(html.split("</h1>")[1]?.split("</p>")[0] ?? "")
+    expect(intro).toContain("read-only")
+    expect(intro).toMatch(
+      /past posts are off or unavailable.+enable a Drive folder with eligible media for scheduled suggestions/i,
+    )
+    expect(intro).not.toContain("optional source")
   })
 
   it.each(useCases)("shares the setup path on $slug", async ({ slug }) => {
@@ -135,14 +150,17 @@ describe("use-case pages", () => {
     expect(section).toContain('href="#waitlist"')
     expect(section).toContain('href="/setup/instagram"')
     expect(section).toContain('href="/setup"')
+    expect(section).toContain('href="/setup/media-organize"')
     expect(section).toContain('href="/setup/connect"')
     expectMemberPath(text(section))
     expect(text(section)).toMatch(/sign in with Google and choose or create a workspace\. In Settings, choose Connect Instagram/)
     expect(text(section)).toMatch(/choose whether to reuse your own past feed posts before selecting Continue to Instagram/)
-    expect(text(section)).toContain("Google Drive is another optional source.")
+    expect(text(section)).toMatch(
+      /past posts are off or unavailable.+scheduled suggestions need an enabled Google Drive folder with eligible media/i,
+    )
+    expect(text(section)).not.toContain("optional source")
     expect(text(section)).toContain("open Queue on the web for any Story waiting for a decision")
     expect(text(section)).toContain("Telegram review is optional")
-    expect(section).not.toContain('href="/setup/media-organize"')
     expect(JSON.stringify(metadata)).not.toMatch(/every day|one tap posts|today’s Story|right on time/i)
     expect(html).toContain('id="waitlist"')
   })

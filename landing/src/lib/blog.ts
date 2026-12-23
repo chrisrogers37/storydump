@@ -17,11 +17,12 @@ export interface BlogPost {
 export const posts: BlogPost[] = [
   {
     slug: "automate-instagram-stories",
-    title: "How to Automate Instagram Stories in 2026",
+    title: "What Can You Automate in Instagram Stories?",
     description:
-      "Automate everything up to the tap: a Google Drive library, a schedule you set and a one-tap approval in Telegram or on the web, step by step.",
+      "Find older photos and choose when to review a Story yourself or let a rule approve it.",
     date: "2026-10-10",
-    readTime: "6 min read",
+    updated: "2026-12-22",
+    readTime: "2 min read",
     keywords: [
       "automate instagram stories",
       "instagram story automation",
@@ -31,12 +32,13 @@ export const posts: BlogPost[] = [
   },
   {
     slug: "google-drive-instagram-integration",
-    title: "Google Drive to Instagram: The Missing Integration",
+    title: "How to Use Google Drive for Instagram Stories",
     seoTitle: "How to Post Instagram Stories From Google Drive",
     description:
-      "Your media lives in Google Drive and your audience on Instagram. Here's how to post Stories from a Drive folder without downloading and re-uploading.",
+      "Choose which Drive folders to use and see how a photo gets from your Library to a Story.",
     date: "2026-10-06",
-    readTime: "5 min read",
+    updated: "2026-12-22",
+    readTime: "2 min read",
     keywords: [
       "google drive instagram integration",
       "instagram google drive",
@@ -48,9 +50,10 @@ export const posts: BlogPost[] = [
     slug: "telegram-instagram-approval-workflow",
     title: "Approving Instagram Stories in Telegram",
     description:
-      "A one-tap approval step for your team's Instagram Stories, in a Telegram group or on the web: see the real photo, decide, and everyone sees who did.",
+      "See who can act on a Telegram card, what Post now does and why a Story might already be approved.",
     date: "2026-10-04",
-    readTime: "4 min read",
+    updated: "2026-12-22",
+    readTime: "2 min read",
     keywords: [
       "telegram bot for instagram",
       "instagram content approval",

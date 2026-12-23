@@ -1,130 +1,58 @@
 import Link from "next/link"
-import { TrackedLink } from "@/components/analytics/tracked-link"
-import { blogCta } from "./shared"
 
 export function TelegramInstagramApproval() {
   return (
     <>
       <p>
-        Every content schedule needs an approval step. Without one,
-        you&apos;re one out-of-date announcement or half-finished design
-        away from posting something you&apos;d rather not. The question is
-        where that step should live.
+        “Did anyone share that photo yet?” If your team already talks in
+        Telegram, a review card can help you decide who’s posting.
+        Telegram is optional. You can review waiting Stories in the web
+        Queue without linking a chat.
       </p>
 
-      <h2>Where approvals usually end up</h2>
-      <ul>
-        <li>
-          <strong>A busy team chat</strong>: the approval request scrolls
-          away under everything else.
-        </li>
-        <li>
-          <strong>Email</strong>: fine for a weekly plan, slow for a Story
-          that is due this morning.
-        </li>
-        <li>
-          <strong>A separate app</strong>: one more login for a decision
-          that takes two seconds.
-        </li>
-      </ul>
+      <h2>Who can use a card?</h2>
       <p>
-        A good approval step shows you the actual photo, lets you decide in
-        one tap, and tells everyone else it&apos;s handled.
+        An owner or admin can{" "}
+        <Link href="/setup/connect">connect a Telegram group</Link>.
+        Workspace members who’ve linked their own Telegram accounts can
+        use the buttons on the card.
+      </p>
+      <p>
+        If Instagram past posts are off or unavailable, scheduled suggestions
+        need an enabled Google Drive folder with eligible media. Some checks
+        find nothing to review.
       </p>
 
-      <h2>Why a Telegram group works well</h2>
+      <h2>What do the buttons do?</h2>
       <ul>
         <li>
-          <strong>Buttons under the photo</strong>: a Telegram bot can send
-          the photo with its choices right below it. One tap and it&apos;s
-          decided.
+          <strong>Posted myself</strong> tells the team you already shared
+          the Story. Post it in Instagram first.
         </li>
         <li>
-          <strong>The real photo</strong>: you see what will go out, not a
-          file name.
+          <strong>Skip</strong> sets the item aside for a while.{" "}
+          <strong>Reject</strong> takes it out of rotation for the whole
+          workspace.
         </li>
         <li>
-          <strong>Notifications</strong>: the card arrives on your phone when
-          the Story is due.
-        </li>
-        <li>
-          <strong>The whole team</strong>: in a group, anyone can take it,
-          and everyone sees who did.
+          <strong>Post now</strong> asks Storydump to post through Instagram’s
+          API when direct publishing is available and enabled. If it’s off,
+          the button explains how to turn it on and leaves the Story waiting.
         </li>
       </ul>
 
-      <h2>The approval flow</h2>
-      <ol>
-        <li>
-          On your schedule, Storydump picks the next Story from your Google
-          Drive library.
-        </li>
-        <li>
-          The card arrives in your team&apos;s Telegram group with the photo,
-          the account and the time slot. Every waiting card includes{" "}
-          <strong>Post now</strong>. If direct publishing is off, tapping
-          it explains how to turn it on and leaves the Story waiting.
-        </li>
-        <li>
-          With direct publishing on, <strong>Post now</strong> requests
-          publishing through Instagram&apos;s official API. To post by hand,
-          tap <strong>Open Instagram</strong>, share the Story, then tap{" "}
-          <strong>Posted myself</strong>. <strong>Skip</strong> puts it
-          back for later, and <strong>Reject</strong> means it won&apos;t
-          come up again.
-        </li>
-        <li>
-          Once someone makes a decision, the card shows what happened,
-          who tapped and when.
-        </li>
-      </ol>
-      <p>Nothing posts until you say so.</p>
-
-      <h2>Setting it up</h2>
+      <h2>Why does a card already say Approved?</h2>
       <p>
-        An admin adds your Telegram group to the workspace once. Each
-        teammate links their own Telegram account to Storydump, so a tap
-        counts as theirs; a tap from someone who hasn&apos;t linked asks
-        them to link first.
+        With direct publishing on, a rule your team chose can approve an
+        eligible Story without a tap. The card can show the rule’s name in
+        place of a teammate’s. An approval alone doesn’t tell you the Story
+        went live. Check the result before posting it yourself.
       </p>
-
-      <h2>Several accounts</h2>
       <p>
-        Every card names the Instagram account it&apos;s for. A workspace has
-        one schedule and one posting mix, so a brand that needs its own
-        schedule gets its own workspace, and its own Telegram group.
-      </p>
-
-      <h2>Not on Telegram?</h2>
-      <p>
-        Telegram is optional. The same Story waits in your Queue on the web,
-        with the same decisions, so a team can work from either or both.
-        More on the{" "}
+        See an example of{" "}
         <Link href="/use-cases/approve-instagram-stories-in-telegram">
-          Instagram Story approval in Telegram
-        </Link>
-        .
-      </p>
-      <p>
-        Want the cards on your phone? Get the free app from{" "}
-        <a
-          href="https://telegram.org/apps"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          Telegram&apos;s apps page
-        </a>
-        , create your account in it, then link it to Storydump.
-      </p>
-      <p>
-        <Link href="/">Storydump</Link> is in a free beta and invites people
-        in small batches;{" "}
-        <TrackedLink href="/#waitlist" track={blogCta}>
-          join the waitlist
-        </TrackedLink>{" "}
-        to get a spot, or{" "}
-        <Link href="/demo">see a sample workspace</Link>{" "}
-        first. Nothing in it is real, and nothing posts.
+          a card after a teammate posts
+        </Link>.
       </p>
     </>
   )

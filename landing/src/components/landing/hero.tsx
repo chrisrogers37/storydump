@@ -19,7 +19,7 @@ export function Hero() {
             another Story<span aria-hidden="true" className="text-tap">.</span>
           </h1>
           <p className="mt-3 max-w-lg text-base text-pretty leading-snug text-ink/80 lg:mt-5 lg:text-xl lg:leading-normal">
-            Storydump finds photos worth sharing again from your professional Instagram feed.
+            Storydump can suggest photos from your professional Instagram feed.
           </p>
         </div>
         <StoryPair />
@@ -29,6 +29,7 @@ export function Hero() {
             Story it or skip it?{" "}
             <span className="inline-block">You or a teammate decide.</span>
           </strong>
+          In this example, you post in Instagram.
         </p>
         <div className="min-w-0 self-start">
           <HeroSignup compact />

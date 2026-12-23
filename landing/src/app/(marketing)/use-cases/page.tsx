@@ -14,7 +14,7 @@ export const metadata: Metadata = pageMetadata({
     "How creators and small teams prepare Instagram Stories from eligible past posts or Google Drive and review them on the web or in Telegram.",
   path: useCasesPath,
   ogTitle: "Make more of the media you already have.",
-  ogSubtitle: "Past posts, optional Drive folders, and web or Telegram review.",
+  ogSubtitle: "Eligible past posts or Drive folders, with web or Telegram review.",
 })
 
 export default function UseCasesIndex() {

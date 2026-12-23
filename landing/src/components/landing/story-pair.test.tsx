@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 import Home, { metadata } from "@/app/(marketing)/page"
+import UseCasePage from "@/app/(marketing)/use-cases/[slug]/page"
 import { exampleAsset, examples } from "@/lib/demo/creator-examples"
 import { faqs } from "@/config/faqs"
 import { ACTION_LABELS, actionsFor } from "@/lib/intents"
@@ -51,6 +52,7 @@ describe("the manual Story example", () => {
       "We bring back an old post.",
       "Story it or skip it?",
       "You or a teammate decide.",
+      "In this example, you post in Instagram.",
       'id="waitlist"',
     ]
     let last = -1
@@ -71,6 +73,15 @@ describe("the manual Story example", () => {
     expect(review).toContain("indefinitely")
     expect(page).not.toMatch(/Post now|one tap posts|let a rule you set approve/i)
   })
+
+  it.each(["approve-instagram-stories-in-telegram", "instagram-stories-for-online-stores"])(
+    "links the practice decision on %s to the sample Queue",
+    async (slug) => {
+      const page = await UseCasePage({ params: Promise.resolve({ slug }) })
+      const html = renderToStaticMarkup(page)
+      expect(html).toMatch(/href="\/demo\/queue"[^>]*>[^<]*sample Queue<\/a>\. Nothing posts there\./)
+    },
+  )
 
   it("keeps the FAQ, its analytics labels and the page description in step", () => {
     for (const { question } of faqs) expect(page).toContain(question)
