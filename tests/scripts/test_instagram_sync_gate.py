@@ -9,12 +9,17 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.services.target import jobs
-from src.services.target.media_adapters import MediaPage, MediaTurnCounters
+from src.services.target.media_adapters import (
+    MediaCredentialDead,
+    MediaPage,
+    MediaTurnCounters,
+)
 from tests.scripts import test_source_read_admission_gate as admission
 from tests.scripts import test_instagram_sources_gate as foundation
 from tests.scripts import test_instagram_observations_gate as obs
 from tests.scripts import test_instagram_slides_gate as slides
 from tests.scripts.conftest import as_user, async_url
+from tests.scripts.test_w6_sync_gate import _bind, _notifications
 
 pytestmark = [pytest.mark.integration]
 past_posts_engine = foundation.past_posts_engine
@@ -400,8 +405,6 @@ async def test_lease_loss_during_provider_rolls_back_without_continuation(
 async def test_late_persistent_error_is_source_fenced(
     world_db, past_posts_engine, origin
 ):
-    from src.services.target.media_adapters import MediaCredentialDead
-
     m = service()
     src = await admission.ready(past_posts_engine, origin)
     worker, job, c = await leased(world_db, past_posts_engine, origin, src)
@@ -416,20 +419,16 @@ async def test_late_persistent_error_is_source_fenced(
                     ),
                     dict(sid=src["source_id"]),
                 )
-            raise MediaCredentialDead("secret provider detail")
+            dead = MediaCredentialDead("secret provider detail")
+            dead.token_refused = True
+            raise dead
 
         result = await m.run_sync(
             worker, job, ports=await ports(m, Adapter(page(), late_error), c)
         )
         assert result.drop_reason == "source_off"
         assert await state(past_posts_engine, origin, src) == before
-        async with obs.uow(past_posts_engine, origin) as conn:
-            row = await obs.row(
-                conn,
-                "SELECT state,alerted_at FROM media_sources WHERE id=:sid",
-                sid=src["source_id"],
-            )
-            assert row["state"] == "active" and row["alerted_at"] is None
+        assert await marks(worker, origin) == ("active", "active", "active")
     finally:
         await worker.dispose()
 
@@ -1023,7 +1022,7 @@ async def test_recent_history_share_one_adapter_listing_ceiling(
         await worker.dispose()
 
 
-async def quality_ports(module, capture, response):
+async def quality_ports(module, capture, response, access=None):
     import httpx
     from src.services.target import egress, instagram_past_posts_adapter as past_posts
     from src.services.target.unit_of_work import in_transaction
@@ -1040,7 +1039,7 @@ async def quality_ports(module, capture, response):
     async def prepare(captured, provider):
         assert captured == capture
 
-        async def access(source_id, *, workspace_id):
+        async def readable(source_id, *, workspace_id):
             from src.services.target.instagram_past_posts_adapter import PastPostsAccess
 
             return PastPostsAccess(
@@ -1048,7 +1047,7 @@ async def quality_ports(module, capture, response):
             )
 
         return past_posts.InstagramPastPostsAdapter(
-            access_provider=access,
+            access_provider=access or readable,
             admission_provider=provider,
             client=client,
             graph_version="v26.0",
@@ -1613,13 +1612,79 @@ async def test_malformed_child_identity_defers_proven_carousel_without_retiremen
         await worker.dispose()
 
 
+async def marks(engine, origin):
+    """What a refused scan could mark: the account, its access and its source."""
+    async with obs.uow(engine, origin) as conn:
+        row = await obs.row(
+            conn,
+            "SELECT a.state AS account,c.state AS access,s.state AS source"
+            " FROM ig_accounts a JOIN oauth_credentials c ON c.ig_account_id=a.id"
+            " JOIN media_sources s ON s.origin_ig_account_id=a.id WHERE a.id=:id",
+            id=str(origin["iga"]),
+        )
+    return row["account"], row["access"], row["source"]
+
+
+@pytest.mark.parametrize(
+    "why", ["reconnected", "renewed", "permission", "temporary", "unreadable"]
+)
+async def test_a_scan_ends_no_access_that_may_still_be_good(
+    world_db, past_posts_engine, origin, why
+):
+    """The person reconnects, or the weekly renewal swaps the token, while
+    Instagram refuses the old one; a 401 that is not about the token; a refusal
+    marked temporary; a stored token no key reads. None marks anything. The
+    scan is tried again, except after a reconnect, which starts its own."""
+    import httpx
+    from src.services.target import past_posts_composition
+
+    m = service()
+    _, worker, job, c = await quality_source(world_db, past_posts_engine, origin)
+
+    async def response(request):
+        if why == "reconnected":
+            await foundation.ensure(worker, origin, foundation.authorization())
+        if why == "renewed":
+            async with obs.uow(worker, origin) as conn:
+                await conn.execute(
+                    text(
+                        "UPDATE oauth_credentials SET encrypted_payload='renewed' WHERE id=:cid"
+                    ),
+                    dict(cid=str(origin["credential"])),
+                )
+        status, code = (401, 10) if why == "permission" else (400, 190)
+        error = {"code": code, "message": "no", "is_transient": why == "temporary"}
+        return httpx.Response(status, json={"error": error})
+
+    # The fixture's stored payload is no ring ciphertext, so no key reads it.
+    unreadable = past_posts_composition.access_provider(
+        worker, capture=c, capability=foundation.capability()
+    )
+    injected, client, requests = await quality_ports(
+        m, c, response, access=unreadable if why == "unreadable" else None
+    )
+    try:
+        if why == "reconnected":
+            result = await m.run_sync(worker, job, ports=injected)
+            assert result.drop_reason == "source_generation_changed"
+        else:
+            with pytest.raises(MediaCredentialDead):
+                await m.run_sync(worker, job, ports=injected)
+        assert len(requests) == (0 if why == "unreadable" else 1)
+        assert await marks(worker, origin) == ("active", "active", "active")
+    finally:
+        await client.aclose()
+        await worker.dispose()
+
+
 @pytest.mark.parametrize("kind", ["listing", "helper_fallback"])
-@pytest.mark.parametrize("landing", ["error", "source", "checkpoint", "lease"])
+@pytest.mark.parametrize("landing", ["rejected", "source", "checkpoint", "lease"])
 async def test_real_grant_death_reports_actual_attempts(
-    world_db, past_posts_engine, origin, kind, landing, monkeypatch
+    world_db, past_posts_engine, origin, sync_conn, kind, landing, monkeypatch
 ):
     import httpx
 
+    binding = _bind(sync_conn, origin["ws"])
     m = service()
     src, worker, job, c = await quality_source(world_db, past_posts_engine, origin)
     if kind == "helper_fallback":
@@ -1689,7 +1754,7 @@ async def test_real_grant_death_reports_actual_attempts(
                 (
                     await conn.execute(
                         text(
-                            "SELECT state,alerted_at,sync_checkpoint FROM media_sources WHERE id=:sid"
+                            "SELECT alerted_at,sync_checkpoint FROM media_sources WHERE id=:sid"
                         ),
                         dict(sid=src["source_id"]),
                     )
@@ -1697,11 +1762,21 @@ async def test_real_grant_death_reports_actual_attempts(
                 .mappings()
                 .one()
             )
-            assert row["state"] == ("error" if landing == "error" else "active")
-            assert (row["alerted_at"] is not None) == (landing == "error")
             assert "private credential payload" not in json.dumps(
                 row["sync_checkpoint"]
             )
+        # The account asks for the reconnect, and its own prompt tells the chat:
+        # the scan sends nothing.
+        account = (
+            ("reauth_required", "expired")
+            if landing == "rejected"
+            else ("active", "active")
+        )
+        assert (
+            await marks(worker, origin),
+            row["alerted_at"],
+            _notifications(sync_conn, binding),
+        ) == ((*account, "active"), None, [])
     finally:
         await client.aclose()
         await worker.dispose()

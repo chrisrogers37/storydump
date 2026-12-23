@@ -6,7 +6,7 @@ import {
   destinationName,
   destinationStateBadge,
 } from "./destination";
-import { sourceFolderName, sourceStateLabel } from "./drive";
+import { listedDriveSources, sourceFolderName, sourceStateLabel } from "./drive";
 import { POSTING_MIX_HREF } from "./fragment-scroll";
 import type { Destination } from "./types";
 
@@ -62,7 +62,7 @@ export type ConditionInputs = {
     Destination,
     "id" | "handle" | "display_name" | "state" | "credential_status"
   >[];
-  sources: Pick<SourceRow, "id" | "state" | "folder_name">[];
+  sources: Pick<SourceRow, "id" | "provider" | "state" | "folder_name">[];
   /** `stats.intents_by_state` — counted where the rows are, never a bounded list re-summed. */
   intentsByState: Record<string, number>;
 };
@@ -102,8 +102,9 @@ export function deriveConditions({
 
   // `error` is the state reserved for a failed sync, which stops the folder
   // until a reconnect or a re-pick re-arms it. A removed or disconnected
-  // folder is `paused`: a decision, not a condition.
-  for (const source of sources) {
+  // folder is `paused`: a decision, not a condition. The line leads to the
+  // Drive card, so it names what that card lists: never past posts.
+  for (const source of listedDriveSources(sources)) {
     if (source.state !== "error") continue;
     conditions.push({
       key: `source:${source.id}`,

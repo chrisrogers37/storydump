@@ -495,7 +495,10 @@ class InstagramPastPostsAdapter:
                 or meta_adapter.ErrorObject()
             )
             if error.code in (190, 102) or response.status_code == 401:
-                raise MediaCredentialDead("Reconnect this Instagram account")
+                dead = MediaCredentialDead("Reconnect this Instagram account")
+                # A 401 can also be about a permission or a limit.
+                dead.token_refused = error.code in (190, 102) and not error.is_transient
+                raise dead
             if (
                 response.status_code >= 500
                 or response.status_code == 429
