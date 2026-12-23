@@ -84,9 +84,11 @@ export function WaitlistAction({ email, state, freshDisabled = false, expectedRe
 
   return (
     <div className="flex flex-col items-end gap-1">
+      {/* 44px on a phone, where a thumb taps it, as are the field and button below. */}
       <Button
         type="button"
         size="sm"
+        className="h-11 sm:h-8"
         variant={resend ? "outline" : "default"}
         disabled={status.pending || (!resend && freshDisabled)}
         aria-busy={status.pending}
@@ -135,8 +137,9 @@ export function AdmitAddress({ disabled = false, expectedRevision }: { disabled?
           autoCapitalize="none"
           spellCheck={false}
           placeholder="person@example.com"
+          className="h-11 sm:h-9"
         />
-        <Button type="submit" disabled={status.pending || disabled} aria-busy={status.pending}>
+        <Button type="submit" className="h-11 sm:h-9" disabled={status.pending || disabled} aria-busy={status.pending}>
           {status.pending && <Loader2 className="animate-spin" aria-hidden />}
           {status.pending ? WAITLIST_COPY.admitting : WAITLIST_COPY.admit}
         </Button>
