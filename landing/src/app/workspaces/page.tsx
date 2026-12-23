@@ -1,11 +1,10 @@
 import { redirect } from "next/navigation";
-import { Plus } from "lucide-react";
 import { resolveEntrySession } from "@/lib/entry-session";
 import { listMyInvitations } from "@/lib/workspaces";
 import { verifiedMemberships } from "@/lib/workspace-context";
 import { WorkspaceList } from "@/components/workspace/workspace-list";
 import { InvitationsForYou } from "@/components/workspace/invitations-for-you";
-import { CreateWorkspaceForm } from "@/components/workspace/create-workspace-form";
+import { NewWorkspace } from "@/components/workspace/new-workspace";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
 import { noindexMetadata } from "@/lib/seo";
 import { PageHeader } from "@/design/page-header";
@@ -26,8 +25,8 @@ export const metadata = {
  * above the list would push the thing they came for below the fold on a phone
  * and make the rare act the first thing they read.
  *
- * A user with NO workspaces never sees this page at all — /welcome owns that
- * state and is a better version of it, so there is no empty state to design.
+ * With no workspace at all, /welcome is the page. Only someone who has just lost
+ * their last one stays here, reads that, and finds the form open.
  */
 export default async function WorkspacesPage({ searchParams }: {
   searchParams: Promise<{ context?: string | string[] }>;
@@ -76,30 +75,21 @@ export default async function WorkspacesPage({ searchParams }: {
 
       <InvitationsForYou mine={invitations} email={session.email ?? null} needsVerification={session.emailNeedsVerification} />
 
-      <p role={recovery === "lost" ? "status" : undefined} className="text-sm text-muted-foreground">
-        {recovery === "lost" ? "The previous workspace is no longer available. " : ""}
-        Choose where to continue. If you followed a saved link, reopen it after choosing.
-      </p>
       {workspaces.length > 0 ? (
-        <WorkspaceList workspaces={workspaces} activeId={session.activeWorkspaceId} userId={session.userId} />
+        <>
+          <p role={recovery === "lost" ? "status" : undefined} className="text-sm text-muted-foreground">
+            {recovery === "lost" ? "The previous workspace is no longer available. " : ""}
+            Choose where to continue. If you followed a saved link, reopen it after choosing.
+          </p>
+          <WorkspaceList workspaces={workspaces} activeId={session.activeWorkspaceId} userId={session.userId} />
+        </>
       ) : (
-        <p className="text-sm text-muted-foreground">You don’t currently have access to any workspaces.</p>
+        <p role="status" className="text-sm text-muted-foreground">
+          You no longer have a workspace here. Create one, or ask for a new invitation.
+        </p>
       )}
 
-      {/* Deliberately NOT a card. Given the same border, radius and background
-          as the list above it, this reads as a third workspace whose name
-          has not loaded — or as an empty text field. Both are worse than
-          plain text: the control has to be legible as an action, and the
-          cheapest way to make it one is to stop it looking like the data. */}
-      <details className="group">
-        <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">
-          <Plus className="h-4 w-4 transition-transform group-open:rotate-45" aria-hidden />
-          New workspace
-        </summary>
-        <div className="pt-4">
-          <CreateWorkspaceForm refreshOnCreate />
-        </div>
-      </details>
+      <NewWorkspace hasNone={workspaces.length === 0} />
     </Screen>
   );
 }

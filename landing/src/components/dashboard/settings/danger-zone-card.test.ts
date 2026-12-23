@@ -4,10 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
 
-import { DangerZoneCard, deletionConfirmed, restoreDeadlineCopy } from "./danger-zone-card";
+import { DangerZoneCard, deletionConfirmed } from "./danger-zone-card";
 
 /**
- * The two pure decisions behind the Delete / Restore card (#1127).
+ * The pure decision behind the Delete / Restore card (#1127).
  *
  * Typing the workspace name is the front end's half of "owner (explicit,
  * confirmed)". It has to be an exact match of the name on screen: a
@@ -36,16 +36,6 @@ describe("deletionConfirmed", () => {
   });
 });
 
-describe("restoreDeadlineCopy", () => {
-  it("states the day the window closes, from the server's deadline", () => {
-    expect(restoreDeadlineCopy("2026-10-02T15:00:00Z")).toBe("until 2026-10-02");
-  });
-
-  it("says the window exists without inventing a date when the server gave none", () => {
-    expect(restoreDeadlineCopy(null)).toBe("until the grace period ends");
-  });
-});
-
 /**
  * The card's one button, which is where focus has to end up (#1577).
  *
@@ -60,7 +50,7 @@ describe("the card's button", () => {
         workspaceId: "ws-1",
         workspaceName: "Northside Coffee",
         state,
-        restorableUntil: "2026-11-08T15:00:00Z",
+        restorableUntil: "November 8 at 10:00 AM EST",
       }),
     );
 

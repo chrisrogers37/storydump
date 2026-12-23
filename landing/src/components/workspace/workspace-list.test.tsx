@@ -45,6 +45,17 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it("says which workspace is being deleted", async () => {
+  await act(async () => root.render(
+    <WorkspaceList userId="creator" activeId={null} workspaces={[
+      { id: "c", name: "Sample C", role: "admin", state: "offboarding" },
+    ]} />,
+  ));
+  const row = host.querySelector("button")!;
+  expect(row.textContent).toBe("Sample CAdminBeing deleted");
+  expect(row.getAttribute("aria-label")).toBe("Open Sample C, Admin, Being deleted");
+});
+
 describe("workspace chooser freshness", () => {
   it("notifies other tabs as soon as selection succeeds even if verification then fails", async () => {
     const verification = Promise.withResolvers<Response>();

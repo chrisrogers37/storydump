@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { NextStep } from "./being-deleted";
 
 interface EmptyStateProps {
   icon: LucideIcon;
@@ -23,23 +24,25 @@ export function EmptyState({ icon: Icon, title, description, children, action }:
         <Icon className="h-6 w-6 text-muted-foreground" />
       </div>
       <h3 className="page-title text-lg">{title}</h3>
-      <div className="text-sm text-muted-foreground mt-1 max-w-xs space-y-1">
-        <p>{description}</p>
-        {children}
-      </div>
-      {action && (
-        <div className="mt-4">
-          {action.href ? (
-            <Button variant="outline" size="sm" asChild>
-              <Link href={action.href}>{action.label}</Link>
-            </Button>
-          ) : (
-            <Button variant="outline" size="sm" onClick={action.onClick}>
-              {action.label}
-            </Button>
-          )}
+      <NextStep>
+        <div className="text-sm text-muted-foreground mt-1 max-w-xs space-y-1">
+          <p>{description}</p>
+          {children}
         </div>
-      )}
+        {action && (
+          <div className="mt-4">
+            {action.href ? (
+              <Button variant="outline" size="sm" asChild>
+                <Link href={action.href}>{action.label}</Link>
+              </Button>
+            ) : (
+              <Button variant="outline" size="sm" onClick={action.onClick}>
+                {action.label}
+              </Button>
+            )}
+          </div>
+        )}
+      </NextStep>
     </div>
   );
 }
