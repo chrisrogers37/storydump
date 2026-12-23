@@ -181,6 +181,14 @@ describe("telegramGroupLinkRefusalCopy", () => {
   it("says the deployment is not set up on a 503", () => {
     expect(telegramGroupLinkRefusalCopy("http_503")).toMatch(/not set up/i);
   });
+  it("sends a person whose Telegram was unlinked since the page loaded to a reload first", () => {
+    expect(telegramGroupLinkRefusalCopy("link_telegram_first")).toBe(
+      "Your Telegram account is no longer linked to your Storydump account. Reload this page, link it, then add the group.",
+    );
+  });
+  it("does not read a 409 without a name as that", () => {
+    expect(telegramGroupLinkRefusalCopy("http_409")).toBe(telegramGroupLinkRefusalCopy("something_unforeseen"));
+  });
 });
 
 describe("removeTelegramGroup", () => {
@@ -252,5 +260,8 @@ describe("telegramUnlinkRefusalCopy", () => {
   });
   it("says it is still linked on anything else", () => {
     expect(telegramUnlinkRefusalCopy("http_500")).toMatch(/still linked/i);
+  });
+  it("does not read a 409 without a name as the only identity", () => {
+    expect(telegramUnlinkRefusalCopy("http_409")).toBe(telegramUnlinkRefusalCopy("something_unforeseen"));
   });
 });

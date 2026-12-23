@@ -268,7 +268,7 @@ async def test_cursor_source_and_membership_refusals(ingress, archive, sync_conn
         ):
             response = await client.get(_url(workspace), params=params)
             assert response.status_code == 422
-            assert response.json() == {"detail": "invalid_library_cursor"}
+            assert response.json()["reason"] == "invalid_library_cursor"
         for source in (other["src"], str(uuid4())):
             response = await client.get(_url(chain), params={"source": source})
             assert response.status_code == 404 and response.json() == {

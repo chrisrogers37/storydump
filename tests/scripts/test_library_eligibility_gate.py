@@ -402,7 +402,7 @@ async def test_a_page_link_belongs_to_its_account_and_to_the_filter(
     ):
         response = await web.get(_url(origin), params=params)
         assert response.status_code == 422
-        assert response.json() == {"detail": "invalid_library_cursor"}
+        assert response.json()["reason"] == "invalid_library_cursor"
 
     other = seed_workspace_chain(sync_conn, "usable-other")
     with sync_conn, sync_conn.cursor() as cur:
@@ -460,5 +460,6 @@ async def test_a_filtered_read_that_runs_out_of_time_lists_no_item(
         async with asyncio.timeout(10):
             response = await web.get(_url(origin), params=usable)
     assert response.status_code == 503
-    assert response.json() == {"detail": "library_read_timeout"}
+    assert response.json().keys() == {"detail", "reason"}
+    assert response.json()["reason"] == "library_read_timeout"
     assert _items(await _get(web, origin, **usable))

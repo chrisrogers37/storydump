@@ -484,6 +484,15 @@ it.each([
   expect(link("Show all items")!.getAttribute("href")).not.toMatch(/show=|cursor=/);
 });
 
+it("says when a page link is out of date, and offers a restart instead of a retry", async () => {
+  const query = { filters: { kind: "image" }, cursor: "page" };
+  await show("visible", items, choices, query, {}, { status: 422, error: "invalid_library_cursor" });
+  expect(host.querySelector('[role="alert"]')!.textContent)
+    .toBe("This Library page has expired or the search changed. Restart with the current filters.");
+  expect(link("Restart results")!.getAttribute("href")).toBe("/dashboard/media?kind=image");
+  expect(link("Retry")).toBeUndefined();
+});
+
 it("moves to the results when a planned Story takes the focused card off the page", async () => {
   answerSchedule();
   const rows = [item, { ...item, id: "next", file_name: "Next photo" }];

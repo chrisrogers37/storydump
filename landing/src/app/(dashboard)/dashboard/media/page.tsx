@@ -5,7 +5,7 @@ import { LibraryHeader } from "@/components/dashboard/page-headers";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { requireWorkspacePage } from "@/lib/page-guards";
 import { workspaceFetch } from "@/lib/workspaces";
-import { libraryParams, libraryRead, readLibraryQuery } from "@/lib/library-query";
+import { LIBRARY_READ_TIMEOUT, libraryParams, libraryRead, readLibraryQuery } from "@/lib/library-query";
 import { readAccountCheck, readUsableAnswers } from "@/lib/library-eligibility";
 import { readScheduleTargets } from "@/lib/library-schedule";
 import type { AccountsResponse, LibraryOptions, LibraryPage } from "@/lib/dashboard-payloads";
@@ -35,10 +35,7 @@ export default async function MediaLibraryPage({
   const { account, show } = query.filters;
   const limit = AbortSignal.timeout(1500);
   const [read, options, accounts] = await Promise.all([
-    query.error ? null : workspaceFetch<LibraryPage>(
-      libraryRead(query), workspaceId,
-      { signal: limit, errorDetails: ["invalid_library_cursor", "library_read_timeout"] },
-    ),
+    query.error ? null : workspaceFetch<LibraryPage>(libraryRead(query), workspaceId, { signal: limit }),
     // Picker suggestions are optional. Leave most of the page budget for matches
     // and keep exact category entry available if this smaller read stalls.
     workspaceFetch<LibraryOptions>("library/options", workspaceId, { signal: AbortSignal.timeout(350) }),
@@ -48,7 +45,7 @@ export default async function MediaLibraryPage({
   // Never list an item the account was not checked for as one it can use.
   const page = show && read?.ok && !usable ? { ok: false as const, status: 502, error: "unchecked_items" }
     // This page's own limit is the same news as the API's.
-    : read && !read.ok && limit.aborted ? { ...read, error: "library_read_timeout" }
+    : read && !read.ok && limit.aborted ? { ...read, error: LIBRARY_READ_TIMEOUT }
     : read;
   const items = page?.ok ? page.data.items : [];
   // Not awaited: the results draw at once and the answers fill in as they come.

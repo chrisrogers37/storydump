@@ -13,7 +13,8 @@ import { pageCheckCopy, type AccountCheck, type ItemEligibility } from "@/lib/li
 import type { ScheduleAccount } from "@/lib/library-schedule";
 import type { LibraryOptions, LibraryPage } from "@/lib/dashboard-payloads";
 import {
-  filtersFromForm, isPreviousLibraryVisit, libraryHref, LIBRARY_LENGTH_COPY, LIBRARY_PATH, LIBRARY_URL_MAX,
+  filtersFromForm, isPreviousLibraryVisit, libraryHref,
+  LIBRARY_CURSOR_REFUSED, LIBRARY_LENGTH_COPY, LIBRARY_PATH, LIBRARY_READ_TIMEOUT, LIBRARY_URL_MAX,
   type LibraryFilters, type LibraryQuery,
 } from "@/lib/library-query";
 import { isSelectedWorkspace } from "@/lib/workspace-selection";
@@ -257,7 +258,7 @@ export function LibraryView({ query, page, options, accounts, check, usable, wor
   }
 
   const failure = !page?.ok ? page : null;
-  const resetCursor = query.error === "cursor" || failure?.error === "invalid_library_cursor";
+  const resetCursor = query.error === "cursor" || failure?.error === LIBRARY_CURSOR_REFUSED;
   const invalidFilters = query.error === "filters" || query.error === "length" || failure?.status === 414;
   const filtered = Object.entries(filters).some(([key, value]) => key !== "limit" && key !== "account" && value);
   const checked = accounts?.find(({ id }) => id === filters.account);
@@ -286,7 +287,7 @@ export function LibraryView({ query, page, options, accounts, check, usable, wor
           ? "The selected source, account or workspace is unavailable. Clear the source, choose another account or check workspace access."
           : pageCheckCopy("account", accountName)
         : failure?.status === 404 && filters.source ? "The selected source or workspace is unavailable. Clear the source or check workspace access."
-        : failure?.error === "library_read_timeout" && filters.show ? `Checking what ${accountName} can use took too long, so nothing is shown.`
+        : failure?.error === LIBRARY_READ_TIMEOUT && filters.show ? `Checking what ${accountName} can use took too long, so nothing is shown.`
         : "Your Library could not be loaded. Retry to check again."}</p>}
       <nav aria-label="Library pages" className="flex flex-wrap items-center gap-3">
         {previous && <Button variant="outline" onClick={() => window.history.back()}>Previous</Button>}

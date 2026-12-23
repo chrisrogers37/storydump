@@ -1,0 +1,3 @@
+### Fixed
+
+- **The Drive folder browser says what is in the way, and what to do about it (#100).** With no Drive connected, with an access that no longer works, or while Google Drive was not available, it asked a person to try again shortly. It now says to connect Drive, to reconnect it, or to try again in a moment, and it says when Google would not open a folder. Adding a folder now says what is in the way too, and that nothing was added. Adding a Telegram group from a page that still shows an unlinked account as linked now asks for a reload first. The API sends the code of these refusals in `reason`, and the Library's two (an outdated page link, a read that ran out of time) with them. That is now the only field the web takes a refusal's code from.

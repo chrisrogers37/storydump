@@ -143,7 +143,9 @@ MANUAL_REF_PREFIX = "manual:"
 
 
 class ProvisioningRefused(StorydumpError):
-    """A provisioning step the tier will not take, with the reason NAMED.
+    """A step the tier will not take, with the reason NAMED. The `/api/v1` routes
+    raise it for refusals of their own too: the app answers it with `reason`,
+    where the web reads a code.
 
     Named rather than typed per case because every caller does the same thing
     with it — renders the reason — and the set is small enough to read whole.

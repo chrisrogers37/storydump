@@ -200,7 +200,6 @@ describe("showing only what the chosen account can use", () => {
     expect(view.props.page).toBe(late);
     expect(view.props.usable).toBeNull();
     expect(workspaceFetch).toHaveBeenCalledTimes(3);
-    expect(workspaceFetch.mock.calls[0][2].errorDetails).toContain("library_read_timeout");
   });
 
   it("says the same when the page's own limit cuts the read off", async () => {

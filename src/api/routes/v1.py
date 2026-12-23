@@ -55,6 +55,7 @@ from src.api.principal import (
 from src.api import google_client, instagram_client
 from src.api import principal as principal_mod
 from src.config.settings import settings
+from src.exceptions.base import StorydumpError
 from src.services.target.drive_adapter import (
     DriveLostResponse,
     DriveRetryableError,
@@ -369,7 +370,9 @@ async def telegram_unlink(
     async with engine.begin() as conn:
         outcome = await identity.unlink_telegram(conn, user_id=principal.user_id)
     if outcome == "last_identity":
-        raise HTTPException(status_code=409, detail="last_identity")
+        raise provisioning.ProvisioningRefused(
+            "last_identity", "the account's only identity stays linked"
+        )
     return {"outcome": outcome}
 
 
@@ -433,7 +436,9 @@ async def telegram_group_bind_link(
             )
             is None
         ):
-            raise HTTPException(status_code=409, detail="link_telegram_first")
+            raise provisioning.ProvisioningRefused(
+                "link_telegram_first", "link your own Telegram account first"
+            )
         link = await channel_bind.issue_bind_state(
             session,
             user_id=principal.user_id,
@@ -729,8 +734,12 @@ LIBRARY_PAGE_MAX = 24
 # Clients should submit stored labels verbatim. Labels beyond this query budget
 # remain visible and browsable without an exact category filter.
 _LIBRARY_CATEGORY_MAX = 4096
-_LIBRARY_CURSOR_ERROR = "invalid_library_cursor"
 _LIBRARY_DATE_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+
+
+class LibraryReadTimedOut(StorydumpError):
+    """A Library read ran past LIBRARY_READ_SECONDS: load, as a pool wait is,
+    which the app answers with a 503 to retry."""
 
 
 @asynccontextmanager
@@ -743,9 +752,15 @@ async def _library_session(request: Request, ws: uuid.UUID, principal: Principal
             ) as session:
                 yield session
     except TimeoutError:
-        raise HTTPException(
-            status_code=503, detail="library_read_timeout", headers={"Retry-After": "1"}
-        ) from None
+        raise LibraryReadTimedOut from None
+
+
+def _library_cursor_refused() -> provisioning.ProvisioningRefused:
+    """The Library can't continue from the cursor it was sent, as one kept from
+    another search. The filters still stand. A function, like `not_found`."""
+    return provisioning.ProvisioningRefused(
+        "invalid_library_cursor", "start again without this cursor"
+    )
 
 
 @router.get("/workspaces/{ws}/library")
@@ -789,7 +804,7 @@ async def library_page(
             len(cursors) != 1
             or not 1 <= len(cursors[0]) <= workspaces.LIBRARY_CURSOR_MAX
         ):
-            raise HTTPException(status_code=422, detail=_LIBRARY_CURSOR_ERROR)
+            raise _library_cursor_refused()
         cursor = cursors[0]
     # An empty category is invalid. Whitespace in a stored category remains
     # significant, so preserve the original string for matching and cursor scope.
@@ -828,7 +843,7 @@ async def library_page(
                 cursor=cursor,
             )
     except workspaces.InvalidLibraryCursor:
-        raise HTTPException(status_code=422, detail=_LIBRARY_CURSOR_ERROR) from None
+        raise _library_cursor_refused() from None
     if page is None:
         raise principal_mod.not_found()
     response.headers["Cache-Control"] = "private, no-store"
@@ -1122,9 +1137,11 @@ async def create_source(
     is a resource, idempotent under an advisory lock — see
     `provisioning.get_or_create_media_source` — and, since the grant is the
     workspace's, refused by name when there is no usable grant to read it
-    with (`drive_not_connected`, 409): a folder nobody can list is not a
-    source, it is a promise. And only by the person who granted it
-    (`drive_not_yours`, 403; `oauth_credentials.granted_by_user_id`): a pick reads that person's Drive
+    with (`drive_not_connected` when the workspace never connected,
+    `drive_reconnect_needed` when its grant is expired or revoked, both 409):
+    a folder nobody can list is not a source, it is a promise. And only by the
+    person who granted it (`drive_not_yours`, 403;
+    `oauth_credentials.granted_by_user_id`): a pick reads that person's Drive
     and adds a folder from it, so it is the folder browser's rule, re-pick and
     revival included. With a grant the row is ARMED for its first sync in this
     transaction (`media_sync.rearm_after_connect`), which also revives a
@@ -1135,8 +1152,7 @@ async def create_source(
     folder_name = body.get("folder_name")
     async with principal_mod.admin_session(request, str(ws), principal) as session:
         grant = await workspaces.drive_status(session, workspace_id=str(ws))
-        if grant["status"] != "active":
-            raise HTTPException(status_code=409, detail="drive_not_connected")
+        _require_drive_grant(grant)
         if not await workspaces.may_browse_drive(
             session, workspace_id=str(ws), user_id=principal.user_id
         ):
@@ -1362,11 +1378,17 @@ async def _drive_read():
     try:
         yield
     except media_sync.DriveCredentialDead as exc:
-        raise HTTPException(status_code=409, detail="drive_grant_refused") from exc
+        raise provisioning.ProvisioningRefused(
+            "drive_grant_refused", "reconnect Google Drive first"
+        ) from exc
     except (DriveRetryableError, DriveLostResponse) as exc:
-        raise HTTPException(status_code=503, detail="drive_unavailable") from exc
+        raise provisioning.ProvisioningRefused(
+            "drive_unavailable", "Google gave no usable answer"
+        ) from exc
     except (DriveTerminalError, media_sync.DriveSourceGone) as exc:
-        raise HTTPException(status_code=502, detail="drive_refused") from exc
+        raise provisioning.ProvisioningRefused(
+            "drive_refused", "Google refused the read, or the folder is gone"
+        ) from exc
 
 
 def _drive_adapter(request: Request):
@@ -1376,6 +1398,19 @@ def _drive_adapter(request: Request):
     return google_drive_adapter.GoogleDriveAdapter(
         token_provider=drive_credentials.provider_from_engine(require_engine(request))
     )
+
+
+def _require_drive_grant(grant: dict) -> None:
+    """The folder browser's and the pick's check of the workspace's grant, by
+    its projected status (`workspaces.drive_status`)."""
+    if grant["status"] == "none":
+        raise provisioning.ProvisioningRefused(
+            "drive_not_connected", "connect Google Drive first"
+        )
+    if grant["status"] != "active":
+        raise provisioning.ProvisioningRefused(
+            "drive_reconnect_needed", "reconnect Google Drive first"
+        )
 
 
 def _drive_not_yours() -> provisioning.ProvisioningRefused:
@@ -1429,11 +1464,10 @@ async def list_drive_folders(
         parent == google_drive_adapter.SHARED_ROOT
         or google_drive_adapter.is_folder_id(parent)
     ):
-        raise HTTPException(status_code=400, detail="invalid_parent")
-    if grant["status"] == "none":
-        raise HTTPException(status_code=409, detail="drive_not_connected")
-    if grant["status"] != "active":
-        raise HTTPException(status_code=409, detail="drive_reconnect_needed")
+        raise provisioning.ProvisioningRefused(
+            "invalid_parent", "parent is not a Drive folder id"
+        )
+    _require_drive_grant(grant)
     if not mine:
         raise _drive_not_yours()
     async with _drive_read():
