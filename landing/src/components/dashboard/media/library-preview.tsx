@@ -10,6 +10,7 @@ import {
   type PreviewKind,
 } from "@/lib/library-previews";
 import { scrollParent, watchProximity } from "@/lib/preview-loader";
+import { cn } from "@/lib/utils";
 
 type State = "idle" | "waiting" | "ready" | "failed" | "limit";
 
@@ -18,7 +19,7 @@ export function LibraryPreview({ url, kind, alt, budget, whole }: {
   kind: PreviewKind;
   alt: string;
   budget: LibraryPreviewBudget;
-  /** Show the full thumbnail while comparing Story ideas. */
+  /** Show the full thumbnail on a wide screen too, while comparing Story ideas. A phone always does. */
   whole?: boolean;
 }) {
   const verifySelection = useContext(LibrarySelection);
@@ -109,7 +110,8 @@ export function LibraryPreview({ url, kind, alt, budget, whole }: {
       {state === "ready" && picture ? (
         // Raster bytes already came through the existing thumbnail proxy.
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={picture} alt={alt} className={whole ? "absolute inset-0 h-full w-full object-contain" : "h-full w-full object-cover"}
+        <img src={picture} alt={alt}
+          className={cn("absolute inset-0 h-full w-full object-contain", !whole && "sm:static sm:object-cover")}
           onError={() => { setPicture(undefined); setState("failed"); }} />
       ) : atLimit ? (
         <p className="relative z-10 rounded bg-muted px-2 text-xs">Preview limit reached. Use Next or refresh this page to preview more items.</p>

@@ -157,10 +157,12 @@ export function MediaCard({
     workspaceId,
   );
   const pick = !!suggestionActions;
+  // As high before a picture loads as after. A phone has the room to show it whole.
+  const box = pick ? "h-64 shrink-0" : picture ? "h-64 sm:h-32" : "h-32";
 
   return (
     <Card hidden={hidden} className={pick ? "min-w-0 gap-0 overflow-hidden py-0" : "overflow-hidden"}>
-      <div className={`relative flex items-center justify-center overflow-hidden bg-muted text-muted-foreground ${pick ? "h-64 shrink-0" : "h-32"}`}>
+      <div className={`relative flex items-center justify-center overflow-hidden bg-muted text-muted-foreground ${box}`}>
         {picture ? (
           <LibraryPreview
             key={picture}
