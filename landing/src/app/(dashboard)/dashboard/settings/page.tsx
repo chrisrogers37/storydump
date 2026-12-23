@@ -5,6 +5,7 @@ import { WorkspacePageScope } from "@/components/dashboard/workspace-context-bou
 import { targetFetch } from "@/lib/target-api";
 import { workspaceFetch } from "@/lib/workspaces";
 import { workspaceEditorKey } from "@/lib/workspace-context";
+import { restoreDeadline } from "@/lib/workspace-deletion";
 import {
   deriveSettings,
   type AccountsResponse,
@@ -360,7 +361,7 @@ export default async function SettingsPage({
               workspaceId={workspaceId}
               workspaceName={workspaceName}
               workspaceState={config?.state ?? context.state}
-              restorableUntil={config?.restorable_until ?? null}
+              restorableUntil={config && restoreDeadline(config)}
               isOwner={isOwner && ready}
               isAdmin={isAdmin && ready}
             />

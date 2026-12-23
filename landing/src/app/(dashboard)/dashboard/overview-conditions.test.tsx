@@ -5,9 +5,10 @@
  * with its two doors mocked — the session guard and the target fetch — and the
  * returned element tree is read without rendering it (`environment: "node"`).
  *
- * Every test of the overview page uses this one harness: `answer()` is the
+ * Every test of the overview page alone uses this one harness: `answer()` is the
  * single table of the reads the page makes, so a read the page adds is answered
- * in one place rather than in copies that drift apart.
+ * in one place rather than in copies that drift apart. `being-deleted.test.tsx`
+ * draws the page in the real layout, beside Settings, from a table of its own.
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";

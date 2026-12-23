@@ -36,5 +36,6 @@ describe("dashboard shell and page scope", () => {
     expect(tree).toContain('<a href="/workspaces"');
     expect(tree).not.toContain("Fixture edit");
     expect(tree).not.toContain("Sample B");
+    expect(tree).not.toContain("being deleted");
   });
 });
