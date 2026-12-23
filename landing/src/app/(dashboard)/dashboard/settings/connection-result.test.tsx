@@ -192,7 +192,7 @@ describe("the final Settings result", () => {
     expect(historic).toContain("Earlier result.");
     expect(historic).toContain("The posting mix has changed since this result.");
     expect(historic).toContain("Current Instagram status could not be confirmed.");
-    expect(historic).not.toMatch(/Example creator|Check schedule|Turn past posts on|Connect Instagram|role="tab"/);
+    expect(historic).not.toMatch(/Example creator|Check schedule|turn past posts on|Connect Instagram|role="tab"/i);
 
     missingStats = false;
     const current = (await page(params)).markup();
@@ -316,14 +316,14 @@ describe("the banner says the outcome", () => {
   it("says where to turn past posts on when a reconnect keeps them Off, and only then", () => {
     const off = bannerText(parsed({ outcome: "reconnected_preserved", history_enabled: false }));
     expect(off).toContain(
-      "Instagram reconnected. Your past-posts setting was kept: Off. Turn past posts on in Posting mix.",
+      "Instagram reconnected. Your past-posts setting was kept: Off. You can turn past posts on later in Posting mix.",
     );
     const on = bannerText(parsed({ outcome: "reconnected_preserved", history_enabled: true }));
     expect(on).toContain("Your past-posts setting was kept: On.");
-    expect(on).not.toContain("Turn past posts on");
+    expect(on).not.toMatch(/turn past posts on/i);
   });
 
-  it("keeps the mix remedy and offers current status only for a current On result", () => {
+  it("keeps the mix remedy and distinguishes current On and Off results", () => {
     const conflict = renderToStaticMarkup(
       createElement(ConnectionResultBanner, {
         workspaceId: "ws-1",
@@ -331,12 +331,12 @@ describe("the banner says the outcome", () => {
       }),
     );
     expect(conflict).toContain(">Review posting mix</button>");
-    expect(conflict).not.toContain("See current status");
+    expect(conflict).toContain("Check sources on Overview");
     expect(bannerText(parsed())).toContain("See current status");
     expect(bannerText(parsed())).toContain("Open Posting mix");
     expect(bannerText(parsed())).toContain("Check schedule");
     expect(bannerText(parsed({ outcome: "reconnected_preserved" }))).toContain("See current status");
-    expect(bannerText(parsed({ outcome: "reconnected_preserved", history_enabled: false }))).not.toContain("See current status");
+    expect(bannerText(parsed({ outcome: "reconnected_preserved", history_enabled: false }))).toContain("Check sources on Overview");
     expect(bannerText(parsed({ current_mix_revision: 11 }))).not.toContain("See current status");
     expect(bannerText(parsed({ current_mix_revision: null }))).not.toContain("See current status");
   });

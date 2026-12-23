@@ -60,7 +60,7 @@ export function parseConnectionResult(data: unknown): ConnectionResult | null {
  * enablement, so Off stays Off until it is turned on in Posting mix. The dialog
  * before the redirect and the banner after it say the same words.
  */
-export const TURN_ON_PAST_POSTS_COPY = "Turn past posts on in Posting mix.";
+export const TURN_ON_PAST_POSTS_COPY = "You can turn past posts on later in Posting mix.";
 
 /** What happened, in the outcome's own sentence. */
 export function connectionOutcomeCopy(result: ConnectionResult, offerMix = true): string {

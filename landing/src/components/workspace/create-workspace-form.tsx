@@ -187,8 +187,12 @@ function ContinueSetup({ workspaceId, name }: { workspaceId: string; name: strin
     >
       <p ref={title} tabIndex={-1} className="wrap-anywhere font-medium">{name} is ready.</p>
       <p className="text-sm text-muted-foreground">
-        Next, connect the Instagram account your Stories will be posted to. Google Drive and
-        Telegram are optional. If you do this later, you’ll find the step on Overview.
+        Connect the Instagram account for your Stories. If offered, choose whether
+        to reuse its eligible past posts. If past posts are off
+        or unavailable, you’ll need a Google Drive folder with eligible photos or videos.
+      </p>
+      <p className="text-sm text-muted-foreground">
+        Review Stories in the web Queue. Telegram is optional. You can resume setup on Overview.
       </p>
     </WorkspaceReadActions>
   );

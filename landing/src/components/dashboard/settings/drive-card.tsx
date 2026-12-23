@@ -277,8 +277,10 @@ export function DriveCard({
                   {driveActive
                     ? `Connected${driveConnectedSince(drive) ? ` since ${driveConnectedSince(drive)}` : ""}. The folders below sync from this Google account.`
                     : drive.status === "none"
-                      ? "Connect the Google account whose Drive holds your media, then pick the folders to sync."
-                      : "Google no longer accepts this workspace's access. Reconnect to resume syncing."}
+                      ? "You can skip Drive if you use eligible Instagram past posts. If past posts are off or unavailable, scheduled Stories need an enabled Drive folder with eligible media."
+                      : isAdmin
+                        ? "Google no longer accepts this workspace's access. Reconnect to resume syncing."
+                        : "Google no longer accepts this workspace's access. An owner or admin can reconnect Drive to resume syncing."}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -339,11 +341,14 @@ export function DriveCard({
           )}
           {driveSources.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              {driveActive
-                ? "No folder is picked yet. Add one to start syncing."
-                : drive?.status === "none"
-                  ? "Connect Google Drive to pick the folders to sync."
-                  : "No connected folders were found. Check the Drive connection status above."}
+              {driveActive && "No folder is picked yet."}
+              {driveActive && canChangeFolders && " Add one to start syncing."}
+              {driveActive && !isAdmin && " An owner or admin can add a folder."}
+              {drive?.status === "none" && (isAdmin
+                ? "To use Drive, select Connect Google Drive, then choose Add folder."
+                : "An owner or admin can connect Drive and add a folder.")}
+              {!driveActive && drive?.status !== "none" &&
+                "No connected folders were found. Check the Drive connection status above."}
             </p>
           ) : (
             <ul className="divide-y">

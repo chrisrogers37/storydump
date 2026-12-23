@@ -27,20 +27,30 @@ export function ConnectionResultBanner({
     label: review ? "Review posting mix" : RESOLVED_IN.mix.action,
   };
   const schedule = { href: RESOLVED_IN.schedule.href, label: RESOLVED_IN.schedule.action };
-  const currentOn = (result.outcome === "connected_history_on" || result.outcome === "reconnected_preserved") &&
-    result.historyEnabled &&
-    result.currentMixRevision === result.mixRevision;
+  const current = result.currentMixRevision === result.mixRevision &&
+    (result.outcome === "reconnected_preserved" || result.historyEnabled === (result.outcome === "connected_history_on"));
+  const overview = {
+    href: "/dashboard",
+    label: result.historyEnabled ? "See current status" : "Check sources on Overview",
+  };
   return (
     <Notice tone="success">
       <WorkspaceReadActions
         workspaceId={workspaceId}
         navigateInPlace={openSchedule}
-        actions={currentOn ? [{ href: "/dashboard", label: "See current status" }, mix, schedule] : [mix, schedule]}
+        actions={!current ? [mix, schedule] : review ? [mix, overview, schedule] : [overview, mix, schedule]}
       >
         <p className="break-words">
-          <span className="font-medium">{connectionOutcomeCopy(result)}</span>
+          <span className="font-medium">{connectionOutcomeCopy(result, current)}</span>
           {superseded && <> {SUPERSEDED_COPY}</>}
         </p>
+        {current && (
+          <p>
+            {!result.historyEnabled && "With past posts Off, scheduled checks need eligible media from a Google Drive folder. "}
+            Overview shows possible matches and the next scheduled check when available.
+            Review waiting Stories in Queue.
+          </p>
+        )}
       </WorkspaceReadActions>
     </Notice>
   );

@@ -52,8 +52,39 @@ it("navigates to the live status and mix destinations after connection", () => {
     />,
   ));
   press("See current status");
+  expect(host.textContent).toMatch(/Overview.+next scheduled check.+Queue/);
+  expect(host.textContent).not.toContain("Google Drive");
   press("Open Posting mix");
   expect(assign.mock.calls).toEqual([["/dashboard"], ["/dashboard/settings?tab=general#posting-mix"]]);
+});
+
+it.each(["connected_history_off", "reconnected_preserved", "connected_history_off_mix_conflict"] as const)(
+  "offers a workspace-checked way to see sources after %s without changing the mix",
+  (outcome) => {
+    act(() => root.render(
+      <ConnectionResultBanner workspaceId="ws-1"
+        result={{ outcome, accountId: "account", historyEnabled: false, mixRevision: 3, currentMixRevision: 3 }} />,
+    ));
+    expect(host.textContent).toMatch(/Off.+Google Drive folder/);
+    if (outcome === "connected_history_off_mix_conflict") {
+      expect(host.querySelector("button")?.textContent).toBe("Review posting mix");
+    }
+    press("Check sources on Overview");
+    expect(assign).toHaveBeenCalledExactlyOnceWith("/dashboard");
+    select("ws-2");
+    press("Check sources on Overview");
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("a")?.getAttribute("href")).toBe("/workspaces");
+  },
+);
+
+it.each([null, 4])("keeps an old Off result historical on reload with revision %s", (currentMixRevision) => {
+  act(() => root.render(
+    <ConnectionResultBanner workspaceId="ws-1"
+      result={{ outcome: "reconnected_preserved", accountId: "account", historyEnabled: false, mixRevision: 3, currentMixRevision }} />,
+  ));
+  expect(host.textContent).toContain("was kept: Off.");
+  expect(host.textContent).not.toMatch(/Google Drive|turn past posts on|Check sources on Overview/i);
 });
 
 function panel() {

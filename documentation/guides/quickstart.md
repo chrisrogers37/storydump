@@ -30,10 +30,12 @@ follow these steps.
    eligible media from your own past feed posts, then select **Continue to
    Instagram**. On Instagram's screen, review the account access and content
    publishing permissions. Reconnecting keeps your saved past-posts setting.
-2. Under **Settings › Publishing**, check **Posting mix** and the **Posting
-   Schedule**. A scheduled check may find no eligible media. To add other
-   media, optionally connect Google Drive read-only under **Connections**
-   and choose **Add folder**. You can also link a Telegram group there.
+2. If past posts are off or unavailable, connect Google Drive read-only
+   under **Settings › Connections** and choose **Add folder** for a folder
+   with eligible photos or videos. Check **Posting mix** and your schedule
+   and time zone under **Settings › Publishing**. Return to **Overview** for
+   possible matches and the next scheduled check when available. A check
+   may find no eligible media.
 3. Check **Queue** for Stories awaiting a decision. With **Post to Instagram
    for me** off, post it in Instagram yourself and choose **Posted myself**
    afterward. With direct publishing on, **Approve** requests publication
