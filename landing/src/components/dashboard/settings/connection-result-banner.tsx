@@ -2,6 +2,7 @@
 
 import { Notice } from "@/components/ui/notice";
 import { WorkspaceReadActions } from "@/components/workspace/workspace-read-actions";
+import { useMixReadEvidence } from "./mix-drafts";
 import { useCheckSchedule } from "./settings-tabs";
 import { RESOLVED_IN } from "@/lib/conditions";
 import {
@@ -12,14 +13,16 @@ import {
 } from "@/lib/connection-result";
 
 export function ConnectionResultBanner({
-  result, workspaceId, sourceMixRevision,
+  result, workspaceId, sourceMixRevision, editable = false,
 }: {
   result: ConnectionResult;
   workspaceId: string;
   sourceMixRevision: number | null;
+  editable?: boolean;
 }) {
   const openSchedule = useCheckSchedule();
-  const superseded = isSuperseded(result, sourceMixRevision);
+  const editor = useMixReadEvidence();
+  const superseded = isSuperseded(result, sourceMixRevision, editor?.latestRevision);
   const review = result.outcome === "connected_history_off_mix_conflict";
   // A document navigation opens General. ScrollToHash then reveals the mix
   // card inside the dashboard's scroll container after it mounts.
@@ -29,8 +32,9 @@ export function ConnectionResultBanner({
   };
   const schedule = { href: RESOLVED_IN.schedule.href, label: RESOLVED_IN.schedule.action };
   const queue = { href: RESOLVED_IN.queue.href, label: RESOLVED_IN.queue.action };
-  // The mix can change between reading the receipt and loading Settings.
-  const current = result.currentMixRevision === result.mixRevision && sourceMixRevision === result.mixRevision &&
+  // Editor evidence can retire advice, but never replace either server read.
+  const current = !superseded && !editor?.uncertain &&
+    result.currentMixRevision === result.mixRevision && sourceMixRevision === result.mixRevision &&
     (result.outcome === "reconnected_preserved" || result.historyEnabled === (result.outcome === "connected_history_on"));
   const overview = {
     href: "/dashboard",
@@ -44,7 +48,8 @@ export function ConnectionResultBanner({
         actions={!current ? [mix, schedule] : review ? [mix, overview, queue, schedule] : [overview, mix, queue, schedule]}
       >
         <p className="break-words">
-          <span className="font-medium">{connectionOutcomeCopy(result, current)}</span>
+          <span className="font-medium">{connectionOutcomeCopy(result, current && editable)}</span>
+          {current && !editable && !result.historyEnabled && " A workspace owner or admin can turn past posts on in Posting mix."}
           {superseded && <> {SUPERSEDED_COPY}</>}
         </p>
         {current && (

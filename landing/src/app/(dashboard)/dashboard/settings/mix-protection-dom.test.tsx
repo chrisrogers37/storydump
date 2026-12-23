@@ -248,6 +248,53 @@ describe("provider receipt recovery with mounted drafts", () => {
     });
   }
 
+  const receipt = () => container.querySelector('[aria-labelledby="instagram-connection-result"]')!.textContent!;
+  const off = withPolicy(v2(8, "0", "1"));
+  const on = withPolicy(v2(9));
+
+  async function previewPastPosts() {
+    openReceipt();
+    await draw(off, { fromAddress: true });
+    await click(button("Check schedule"));
+    request.mockResolvedValueOnce(Response.json({ ...on, revision: 8 }));
+    await click(button("Instagram past posts @synthetic"));
+    expect(receipt()).toContain("Google Drive folder");
+    expect(receipt()).toContain("You can turn them on");
+    expect(receipt()).toContain("Open Queue");
+  }
+
+  it("retires Off guidance as soon as the editor saves, even if the mix read fails or lags", async () => {
+    await previewPastPosts();
+    request.mockResolvedValueOnce(Response.json(on));
+    await click(button("Confirm"));
+    expect(writes()).toHaveLength(1);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(receipt()).toContain("Past posts were left Off.");
+    expect(receipt()).toContain("The posting mix has changed");
+    expect(receipt()).not.toMatch(/Google Drive|turn them on/);
+    await draw(off, { fromAddress: true, failed: "category-mix" });
+    expect(receipt()).not.toMatch(/Google Drive|turn them on/);
+    await draw(off, { fromAddress: true });
+    expect(receipt()).not.toMatch(/Google Drive|turn them on/);
+    expect(receipt()).toContain("Check schedule");
+  });
+
+  it("withholds current advice during a write and a lost reply until the saved mix is verified", async () => {
+    await previewPastPosts();
+    const saved = Promise.withResolvers<Response>();
+    request.mockReturnValueOnce(saved.promise);
+    await click(button("Confirm"));
+    expect(writes()).toHaveLength(1);
+    expect(receipt()).not.toMatch(/Google Drive|turn them on|mix has changed/);
+    await act(async () => saved.reject(new Error("lost reply")));
+    expect(visibleStatus()).toContain("couldn’t confirm");
+    expect(receipt()).toContain("Past posts were left Off.");
+    expect(receipt()).not.toMatch(/Google Drive|turn them on|mix has changed/);
+    await draw(off, { fromAddress: true });
+    expect(receipt()).toContain("Google Drive folder");
+    expect(receipt()).toContain("You can turn them on");
+  });
+
   it("keeps exact percentages and schedule through 503, permanent 404 and a deliberate return without the receipt", async () => {
     openReceipt();
     await draw(v2(), { fromAddress: true });

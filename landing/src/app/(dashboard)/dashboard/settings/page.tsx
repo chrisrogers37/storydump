@@ -262,7 +262,12 @@ export default async function SettingsPage({
           <section aria-labelledby="instagram-connection-result" className="space-y-2">
             <h2 id="instagram-connection-result" tabIndex={-1} className="scroll-mt-6 font-semibold">Instagram connection result</h2>
             <ScrollToHash target="instagram-connection-result" />
-            <ConnectionResultBanner result={connectionResult} workspaceId={workspaceId} sourceMixRevision={sourceMix?.revision ?? null} />
+            <ConnectionResultBanner
+              result={connectionResult}
+              workspaceId={workspaceId}
+              sourceMixRevision={sourceMix?.revision ?? null}
+              editable={isAdmin}
+            />
           </section>
         )}
 

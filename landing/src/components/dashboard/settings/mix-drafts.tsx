@@ -81,8 +81,8 @@ function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<Read
     return () => { current.current = null; };
   }, [readId, usable]);
 
-  const behind = !!source && (source.revision < Math.max(observed.revision, flow.local?.revision ?? 0) ||
-    awaitingReload(flow, source));
+  const latestRevision = Math.max(observed.revision, flow.local?.revision ?? 0, flow.conflictRevision ?? 0);
+  const behind = !!source && source.revision < latestRevision;
   // Record each committed server snapshot or workspace hold once. Render
   // reconciliation keeps an outdated draft out of the interactive frame.
   if (observed.readId !== readId || observed.held !== held || observed.readAvailable !== readAvailable ||
@@ -273,6 +273,7 @@ function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<Read
 
   return {
     flow, editDraft, weights, updateLegacy, reviewLegacy, saveLegacy, runV2, reload, discard, cancelChange,
+    latestRevision,
     confirmingChange: activeOperation?.kind === "confirm_change",
     savingDraft: activeOperation?.kind === "save_draft",
     foreignDraft, behind, held, usable, busy, policyScope, v1Review, v1Waiting, readAvailable,
@@ -300,6 +301,16 @@ function ScopedMixDrafts({ children, ...props }: ReadProps) {
       </MixDepartureGuard>
     </MixDraftContext.Provider>
   );
+}
+
+/** A receipt can outlive the mix read it arrived with. A preview alone changes nothing. */
+export function useMixReadEvidence() {
+  const owner = useContext(MixDraftContext);
+  if (!owner) return null;
+  return {
+    latestRevision: owner.latestRevision,
+    uncertain: owner.held || owner.confirmingChange || owner.savingDraft || !!owner.flow.unconfirmed,
+  };
 }
 
 export function useMixDrafts() {
