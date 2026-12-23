@@ -61,7 +61,7 @@ async function readNextCheck(workspaceId: string, config: WorkspaceConfig) {
   }
 }
 
-/** The empty Queue. It points to Overview for the next check until `nextCheck` can name it. */
+/** When timing is unknown, point to account and source status on Overview. */
 function NothingToReview({ nextCheck }: { nextCheck?: ReturnType<typeof readNextCheck> }) {
   const status = nextCheck ? use(nextCheck) : null;
   const check = status?.check;
@@ -79,7 +79,7 @@ function NothingToReview({ nextCheck }: { nextCheck?: ReturnType<typeof readNext
           <p>{check.text}</p>
           <DeviceCheckTime instant={check.instant} zone={check.zone} />
         </>
-      ) : <p>Check Overview for the next scheduled check.</p>}
+      ) : <p>Check Overview to see if your account or sources need attention.</p>}
     </EmptyState>
   );
 }
