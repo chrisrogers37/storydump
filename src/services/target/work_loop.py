@@ -48,6 +48,7 @@ from src.services.target import (
     past_posts_reconciliation,
     bindings,
     content_runway,
+    given_up,
     jobs,
     offboarding,
     outbox,
@@ -166,9 +167,9 @@ class WorkerConfig:
     stranded_alert_limit: int = 200  # rows re-alerted per beat
     # The "no media available" notice for a missed slot: once per account per 24 h.
     no_media_notice_after_seconds: int = 24 * 3600
-    # An operator notice goes out once per key per window
-    # (`telegram_ops_notice`): an Instagram refusal of a checked file, once a
-    # day per Meta answer.
+    # The operators' notice (`telegram_ops_notice`) goes out once per cause and
+    # window: a sign-up mail, a Story or a job given up (`given_up`). Its number
+    # comes from an earlier window's row, kept `rate_counters_keep_seconds`.
     ops_notice_window_seconds: int = 24 * 3600
     # The runway notice's level, in days of eligible content: told once
     # below it, re-armed a margin above it (`content_runway.REARM_MARGIN_DAYS`).
@@ -314,8 +315,8 @@ class WorkerDeps:
     #: `TARGET_USAGE_PRECHECK_ENABLED` composes it.
     precheck: Any = None
     #: The operators' notice (`telegram_ops_notice.OpsNotice`), handed to the
-    #: publish pipeline; None without a bot or `OPS_USER_IDS`, and then what it
-    #: would say is logged instead.
+    #: publish pipeline and to every lane's loop; None without a bot or
+    #: `OPS_USER_IDS`, and then what was given up is logged only.
     ops_notice: Any = None
     engine: Any = None
     config: WorkerConfig = field(default_factory=WorkerConfig)
@@ -1237,6 +1238,7 @@ class WorkLoop:
         config: WorkerConfig,
         worker_name: str,
         past_posts_capability=None,
+        ops_notice=None,
     ):
         self._claim_conn = claim_conn
         #: A claim checks out a pooled connection, claims (the door
@@ -1253,6 +1255,9 @@ class WorkLoop:
         #: The past-posts source's activation: the claim door and a spent sync's re-arm
         #: judge a past-posts source by it, and None is an inactive past-posts source.
         self._past_posts_capability = past_posts_capability
+        #: The operators' notice, told what a spent job gave up (`given_up`), or
+        #: None.
+        self._ops_notice = ops_notice
         self.processed = 0
         self.parked = 0
         self.failures = 0
@@ -1400,7 +1405,7 @@ class WorkLoop:
                 "job %s fenced during finalize; another owner won", job["id"]
             )
             self.fenced += 1
-        except Exception:
+        except Exception as exc:
             self.failures += 1
             self.consecutive_errors += 1
             now = utcnow()
@@ -1456,6 +1461,16 @@ class WorkLoop:
                         " will lapse",
                         job["id"],
                         kind,
+                    )
+                else:
+                    # The job has ended and its session is closed: nothing a
+                    # notice does can hold it up or run it again.
+                    await given_up.tell(
+                        self._ops_notice,
+                        f"job {job['id']} ({kind})",
+                        given_up.of_job,
+                        job,
+                        exc,
                     )
                 return
             backoff = jobs.backoff_seconds(

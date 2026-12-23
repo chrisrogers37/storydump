@@ -2,17 +2,20 @@
 sentence when a float is spent names the minutes since the float began when
 the row carries that start, and falls back to "several tries" for any start
 it cannot read — including a naive/aware mix, which raises `TypeError`, not
-`ValueError` (#1306). The operators' drift message masks an object id in
-Meta's words, as a card line does."""
+`ValueError` (#1306). After the run the operators hear what it gave up
+(`given_up`)."""
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-import pytest
-
-from src.services.target.publish_pipeline import _drift_notice, _poison_notice
+from src.services.target.publish_pipeline import (
+    _note_drift,
+    _poison_notice,
+    _tell_ops,
+)
 
 
 class _Ctx:
@@ -51,36 +54,35 @@ class TestThePoisonNotice:
         assert "after several tries" in _poison_notice(ctx, naive_now)
 
 
-#: An invented object id of the length Instagram's run to.
-OBJECT_ID = "12345678901234567"
+class _Told:
+    """The operators' notice, recording the key of each it is handed."""
+
+    def __init__(self):
+        self.keys = []
+
+    async def __call__(self, notice):
+        self.keys.append(notice.key)
 
 
-class TestTheDriftNotice:
-    """Meta's words in the operators' message may name the object they refer
-    to: the record keeps the id, and the message says `<id>`, as a card line
-    does."""
+class TestWhatTheOperatorsHearAfterTheRun:
+    async def test_a_story_given_up_is_told(self):
+        ctx = SimpleNamespace(intent_id="intent-1", gave_up_on={"type": "TransitError"})
+        told = _Told()
+        await _tell_ops(ctx, told)
+        assert told.keys == ["storage"]
 
-    @pytest.mark.parametrize(
-        "meta",
-        [
-            {
-                "type": "MetaRetryableError",
-                "code": 100,
-                "subcode": 33,
-                "message": f"meta error 100/33: Object with ID '{OBJECT_ID}'"
-                " does not exist",
-            },
-            {
-                "type": "ContainerDead",
-                "status_code": "ERROR",
-                "status": f"Error: container {OBJECT_ID} could not be processed",
-            },
-        ],
-        ids=["message", "status"],
+    async def test_a_run_that_gave_nothing_up_tells_nothing(self):
+        told = _Told()
+        await _tell_ops(SimpleNamespace(intent_id="intent-1", gave_up_on=None), told)
+        assert told.keys == []
+
+
+def test_a_drift_is_logged_with_what_our_checks_read_of_the_file(caplog):
+    ctx = SimpleNamespace(
+        intent_id="intent-1", probe={"length": 137673}, intent={"media_kind": "image"}
     )
-    def test_an_object_id_in_metas_words_is_masked(self, meta):
-        key, text = _drift_notice(
-            SimpleNamespace(intent_id="intent-1"), {"meta": meta, "ours": {}}
-        )
-        assert OBJECT_ID not in text and OBJECT_ID not in key
-        assert "Meta: " in text and "<id>" in text
+    with caplog.at_level(logging.WARNING):
+        drift = _note_drift(ctx, {"code": 36003})
+    assert drift["ours"]["length"] == 137673
+    (line,) = caplog.messages
+    assert "a file our checks passed" in line and str(drift["ours"]) in line

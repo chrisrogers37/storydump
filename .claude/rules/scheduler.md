@@ -8,6 +8,7 @@ paths:
   - "src/services/target/work_loop.py"
   - "src/services/target/jobs.py"
   - "src/services/target/publish_pipeline.py"
+  - "src/services/target/given_up.py"
   - "src/services/target/publish_cap.py"
   - "src/services/target/reconciler.py"
 ---
@@ -236,17 +237,27 @@ be written. Only the empty library's notice, where nothing was minted, parks a
   refuse only with their `REFUSE_*` switches. Everything read rides the
   probe's observation onto the container permit, with the encoding the frame
   was derived with.
-- **A refusal of a checked file is a drift, recorded and told.** When Meta
+- **A refusal of a checked file is a drift, and recorded.** When Meta
   refuses a container or a publish and the refusal ends the story (a dead
   container with status `ERROR`, or any create or publish error that parks or
   fails it, except an answer that says nothing about the file: no call made,
   a dead token, a session, capability or permission answer, the posting cap,
   a limit or throttling, `NOT_ABOUT_THE_FILE`), its
   `spec_drift`, our facts beside Meta's answer, goes on the permit, or beside
-  a dead container's reason in `last_error`. After the run the operators get
-  one direct message per Meta answer per day (`WorkerDeps.ops_notice`,
-  `src/channels/telegram_ops_notice.py`, latched by the `rate_counters` scope
-  `ops_notice`); a worker without the bot or `OPS_USER_IDS` logs it instead.
+  a dead container's reason in `last_error`. After the run the worker logs what
+  our checks read of the file.
+- **What is given up is told to the operators, once a day per cause**
+  (`given_up.py`). Once a story has ended in the pipeline, or a job `failed` in
+  the loop, `given_up.tell` writes one log line and hands one notice to
+  `WorkerDeps.ops_notice` (`src/channels/telegram_ops_notice.py`): a sign-up
+  mail after its last try, a file the media storage did not carry, a refusal of
+  Instagram's by its code, nothing usable in time from Instagram or Google
+  Drive, an error nobody expected. What the workspace's own people mend is not
+  told: lost access, a folder no longer shared, a file no story can use. The
+  latch is a `rate_counters` row in the scope `ops_notice`, and it counts on for
+  the rest of the day, so the next notice says how many came since the last. The
+  notice runs after the end has committed, takes at most `NOTICE_SECONDS` and
+  never raises; a worker without the bot or `OPS_USER_IDS` only logs the line.
 - **Only the cadence spends the daily cap.** A planned story
   (`origin = 'planned'`) neither spends it nor waits on a spent day: the flip
   stamps its `cap_consumed_on` without a debit, and the refunds return nothing

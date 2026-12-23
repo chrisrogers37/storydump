@@ -29,6 +29,8 @@ from src.services.target import (
     unit_of_work,
     work_loop,
 )
+from src.services.target.given_up import SoFar
+from src.services.target.media_adapters import MediaCredentialDead
 from src.services.target.past_posts_activation import PastPostsActivationEvidence
 from src.services.target.instagram_sources import PastPostsCapability
 from src.services.target.jobs import SELF_FINALIZED, JobFenced
@@ -922,6 +924,7 @@ class TestAJobThatReachedNobodyIsNotASuccess:
         loop._registry = {"deliver_outbox": executor}
         loop._config = WorkerConfig()
         loop._past_posts_capability = None
+        loop._ops_notice = None
         loop.processed = loop.parked = loop.failures = 0
         loop.fenced = loop.undeliverable = loop.consecutive_errors = 0
         loop.exhausted = 0
@@ -1790,6 +1793,7 @@ class TestTheBudgetCeiling:
         loop._registry = {"sync_media_source": executor, "deliver_outbox": executor}
         loop._config = WorkerConfig()
         loop._past_posts_capability = None
+        loop._ops_notice = None
         loop.processed = loop.parked = loop.failures = 0
         loop.fenced = loop.undeliverable = loop.consecutive_errors = loop.exhausted = 0
 
@@ -2269,6 +2273,77 @@ class _ProviderTakesIt(RecordingSender):
         return await super().send(to=to, subject=subject, body=body)
 
 
+class _OpsNotice:
+    """The operators' notice, recording each it is handed as its key and its
+    words, and what the loop had finalized by then."""
+
+    def __init__(self, calls, fails=None):
+        self.told, self.finalized_before = [], []
+        self._calls, self._fails = calls, fails
+
+    async def __call__(self, notice):
+        self.told.append((notice.key, notice.text(SoFar(1, None))))
+        self.finalized_before.append(list(self._calls["finalized"]))
+        if self._fails is not None:
+            raise self._fails
+
+
+class TestWhatASpentJobTellsTheOperators:
+    """A job whose budget is spent on an error nobody expected goes to the
+    operators' notice (`given_up`) once it has ended, and nothing the notice
+    does changes how it ended."""
+
+    _loop = TestTheBudgetCeiling._loop
+    _job = staticmethod(TestTheBudgetCeiling._job)
+
+    def _spent_on(self, monkeypatch, exc, *, fails=None):
+        async def executor(session, job):
+            raise exc
+
+        loop, calls = self._loop(monkeypatch, executor=executor)
+        loop._ops_notice = _OpsNotice(calls, fails)
+        return loop, calls, loop._ops_notice
+
+    async def test_it_is_told_after_the_job_has_ended(self, monkeypatch):
+        loop, _, notice = self._spent_on(monkeypatch, RuntimeError("boom"))
+        await loop._run_job(self._job(attempts=5, max_attempts=5))
+        ((key, text),) = notice.told
+        assert key == "error:RuntimeError"
+        assert "boom" not in text, "the machine detail stays in the log"
+        assert notice.finalized_before == [["failed"]]
+
+    async def test_a_job_still_retried_tells_nothing(self, monkeypatch):
+        loop, calls, notice = self._spent_on(monkeypatch, RuntimeError("boom"))
+        await loop._run_job(self._job(attempts=2))
+        assert notice.told == [] and len(calls["rescheduled"]) == 1
+
+    async def test_lost_access_is_the_workspaces_to_read(self, monkeypatch):
+        loop, calls, notice = self._spent_on(
+            monkeypatch, MediaCredentialDead("reconnect")
+        )
+        await loop._run_job(self._job(attempts=5, max_attempts=5))
+        assert notice.told == [] and len(calls["notices"]) == 1
+
+    async def test_a_notice_that_fails_changes_nothing_about_the_job(self, monkeypatch):
+        loop, calls, notice = self._spent_on(
+            monkeypatch, RuntimeError("boom"), fails=RuntimeError("telegram is down")
+        )
+        await loop._run_job(self._job(attempts=5, max_attempts=5))
+        assert len(notice.told) == 1
+        assert calls["finalized"] == ["failed"] and calls["rescheduled"] == []
+        assert (loop.failures, loop.exhausted, loop.fenced) == (1, 1, 0)
+
+    async def test_a_job_another_owner_took_is_theirs_to_tell(self, monkeypatch):
+        loop, _, notice = self._spent_on(monkeypatch, RuntimeError("boom"))
+
+        async def fenced(*args):
+            raise JobFenced("another owner won")
+
+        monkeypatch.setattr(work_loop.jobs, "finalize_job", fenced)
+        await loop._run_job(self._job(attempts=5, max_attempts=5))
+        assert notice.told == [] and (loop.fenced, loop.exhausted) == (1, 0)
+
+
 class TestAnAdmissionEmailWhoseLinkFailsToStore:
     """The provider took an admission's email, and then storing its
     link failed: the store raised, or its transaction's commit was refused.
@@ -2425,6 +2500,19 @@ class TestAnAdmissionEmailWhoseLinkFailsToStore:
         for secret in storage.secrets:
             assert secret not in caplog.text
 
+    async def test_on_the_last_attempt_the_operators_hear_of_the_mail_and_of_nobody(
+        self, monkeypatch
+    ):
+        storage, _, loop, calls = self._composed(monkeypatch, fault="store")
+        loop._ops_notice = notice = _OpsNotice(calls)
+
+        await loop._run_job(self._claimed(attempts=5, lease_token="lease-5"))
+
+        ((key, text),) = notice.told
+        assert key == "signup_mail"
+        for secret in storage.secrets:
+            assert secret not in text
+
 
 class TestAFailureToRecordAFailureDoesNotTakeTheLane:
     """The failure path opens its own checkout; a pool wait or a database
@@ -2462,6 +2550,7 @@ class TestAFailureToRecordAFailureDoesNotTakeTheLane:
         loop._registry = {"k": executor}
         loop._config = WorkerConfig()
         loop._past_posts_capability = None
+        loop._ops_notice = None
         loop.processed = loop.parked = loop.failures = 0
         loop.fenced = loop.undeliverable = loop.consecutive_errors = loop.exhausted = 0
         loop.claim_waits = 0
@@ -2547,6 +2636,7 @@ class TestAnExecutorThatFinalizesItself:
         loop._registry = {"publish_pipeline": executor}
         loop._config = WorkerConfig()
         loop._past_posts_capability = None
+        loop._ops_notice = None
         loop.processed = loop.parked = loop.failures = 0
         loop.fenced = loop.undeliverable = loop.consecutive_errors = loop.exhausted = 0
 
@@ -2738,6 +2828,7 @@ class TestAnExecutorThatOwnsItsTransactions:
         loop._registry = {"k": executor}
         loop._config = WorkerConfig()
         loop._past_posts_capability = None
+        loop._ops_notice = None
         loop.processed = loop.parked = loop.failures = 0
         loop.fenced = loop.undeliverable = loop.consecutive_errors = loop.exhausted = 0
 
