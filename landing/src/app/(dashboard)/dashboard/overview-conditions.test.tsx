@@ -452,6 +452,7 @@ describe("a converted workspace's overview (protocol 2)", () => {
     runway = {},
     stats = {},
     mix = {},
+    sources = [],
   }: {
     config?: Record<string, unknown>;
     destinations?: Record<string, unknown>;
@@ -459,6 +460,7 @@ describe("a converted workspace's overview (protocol 2)", () => {
     runway?: Record<string, unknown>;
     stats?: Record<string, number>;
     mix?: Record<string, unknown>;
+    sources?: Record<string, unknown>[];
   } = {}) {
     viewer.role = "owner";
     answer({
@@ -489,6 +491,7 @@ describe("a converted workspace's overview (protocol 2)", () => {
         guidance: { active: 1, ready: 1, intentional: null, incomplete: [] },
         ...mix,
       }),
+      sources: ok({ sources }),
     });
   }
 
@@ -588,6 +591,37 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(html).not.toContain("possible match");
     expect(html).toContain("Review @example_handle's past-posts settings");
     expect(html).toContain(CHECK);
+  });
+
+  it.each<[string, { folder?: object; row?: object; posts?: object }, string | null]>([
+    ["a folder is in its first sync", { folder: { last_sync_success_at: null } }, "Event photos: No sync has completed yet."],
+    ["a folder is paused", { folder: { state: "paused" } }, "Event photos: Paused."],
+    ["its sources are empty", {}, "Nothing from the sources that are on is in the Library yet."],
+    ["only a folder that is Off was never synced", { folder: { last_sync_success_at: null }, row: { enabled: false } }, "Nothing from the sources that are on is in the Library yet."],
+    ["only a source that is Off holds items", { row: { enabled: false, media_count: 40 } }, "Nothing from the sources that are on is in the Library yet."],
+    ["a source holds items", { row: { media_count: 40 } }, null],
+    ["the past posts were not all read", { posts: { partial_coverage: true } }, null],
+  ])("says why nothing matches when %s", async (_, { folder, row, posts }, reason) => {
+    scheduledOwner({
+      destinations: {
+        state: "zero_eligible", candidates: 0, partial_coverage: false,
+        sources: [{ source_id: IG, assignable: true, ...posts }, { source_id: DRIVE, assignable: true }],
+      },
+      runway: { candidates: 0 },
+      mix: { rows: CONVERTED.rows.map((r) => ({ ...r, enabled: true, media_count: 0, ...(r.source_id === DRIVE && row) })) },
+      sources: [
+        // A past-posts source has no last sync, whatever has been read of it.
+        { id: IG, provider: "instagram_past_posts", state: "active", folder_name: null, last_sync_success_at: null },
+        {
+          id: DRIVE, provider: "gdrive", state: "active", folder_name: "Event photos",
+          last_sync_success_at: "2026-12-01T00:00:00Z", ...folder,
+        },
+      ],
+    });
+    const { nextCheck } = await panelOf();
+    const said = nextCheck!.details.filter((line) => /^Event photos|in the Library yet/.test(line));
+    expect(said).toEqual(reason ? [reason] : []);
+    expect(nextCheck!.details[0]).toBe("No matches found so far.");
   });
 
   it("opens the Library while nothing qualifies because it is locked", async () => {
