@@ -115,18 +115,26 @@ export function MediaGrid({ items, workspaceId, tz, accountId, answers, shortlis
     focusIndex.current = null;
   }, [edits]);
 
-  function changePick(id: string, replacement: string | null) {
-    const next = replacement ? picks.map((pick) => pick === id ? replacement : pick) : picks.filter((pick) => pick !== id);
-    focusIndex.current = Math.min(picks.indexOf(id), next.length - 1);
-    setEdits({ picks: next, passed: [...(edits?.passed ?? []), id] });
+  function changePick(id: string, action: "swap" | "dismiss") {
+    const index = picks.indexOf(id);
+    const next = picks.filter((pick) => pick !== id);
+    const passed = [...(edits?.passed ?? []), id];
+    if (action === "swap") {
+      // Rank against the picks that stay, excluding the outgoing carousel too.
+      const { spare: replacement } = shortlist(items, current, { picks: next, passed });
+      if (!replacement) return;
+      next.splice(index, 0, replacement);
+    }
+    focusIndex.current = Math.min(index, next.length - 1);
+    setEdits({ picks: next, passed });
   }
 
   function controls(row: LibraryItem) {
     return <>
       <Button type="button" size="sm" variant="ghost" aria-label={`Dismiss ${row.file_name}`}
-        onClick={() => changePick(row.id, null)}>Dismiss</Button>
+        onClick={() => changePick(row.id, "dismiss")}>Dismiss</Button>
       {spare && <Button type="button" size="sm" variant="outline" aria-label={`Swap ${row.file_name}`}
-        onClick={() => changePick(row.id, spare)}>Swap</Button>}
+        onClick={() => changePick(row.id, "swap")}>Swap</Button>}
     </>;
   }
 

@@ -572,6 +572,25 @@ it("previews once across views and swaps, dismisses and resets without any write
   expect(refresh).not.toHaveBeenCalled();
 });
 
+it("ranks swaps against the retained picks and leaves the whole outgoing carousel out", async () => {
+  const slide = (position: number): LibraryItem => ({
+    ...item, id: `slide${position}`, source_id: "posts", media_kind: "video", mime_type: "video/mp4",
+    provenance: { ...item.provenance!, slide: { post_ref: "post", position, count: 2 } },
+  });
+  const video = { ...drive("Video"), media_kind: "video", mime_type: "video/mp4" };
+  const rows = [drive("A"), slide(1), slide(2), drive("B"), drive("C"), video];
+  const usable = Object.fromEntries(rows.map(({ id }) => [id, answer]));
+  await show("visible", rows, choices, usableOnly, { accounts, usable });
+  await press("Show shortlist");
+  expect(names()).toEqual(["Schedule A", "Schedule Instagram post, slide 1 of 2", "Schedule B"]);
+  await click("Swap Instagram post");
+  expect(names()).toEqual(["Schedule A", "Schedule Video", "Schedule B"]);
+  await click("Swap Video");
+  expect(names()).toEqual(["Schedule A", "Schedule C", "Schedule B"]);
+  expect(host.textContent).toContain("No more alternatives on this page");
+  expect(contextRead).not.toHaveBeenCalled();
+});
+
 it("keeps other picks usable after a failed preview and holds the view on a workspace change", async () => {
   const rows = [item, drive("B")];
   await show("visible", rows, choices, checking, { accounts, check: Promise.resolve({ item: answer, B: answer }) });
@@ -690,6 +709,19 @@ it.each([
   expect(picks()).toHaveLength(0);
   expect(submissions()).toHaveLength(1);
   expect(submissions()[0]).not.toHaveProperty("override_locks");
+});
+
+it.each(["account", "item"])("withdraws a shortlist pick when the %s disappears after opening", async (missing) => {
+  const dialog = await openCheckedDialog("shortlist");
+  contextRead.mockResolvedValueOnce(Response.json({ error: "not_found", facts: { missing } }, { status: 404 }));
+  await press("Schedule");
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(`That ${missing} is no longer`);
+  expect(dialog.querySelector("form")).toBeNull();
+  await press("Check Library again");
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(picks()).toHaveLength(0);
+  expect(host.textContent).toContain("Checking suggestions");
+  expect(submissions()).toHaveLength(1);
 });
 
 it("still lets an ordinary Library schedule repeat and asks separately to override a new lock", async () => {

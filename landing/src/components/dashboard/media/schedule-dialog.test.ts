@@ -193,6 +193,13 @@ describe("scheduleStep — where one answer from the port leaves the dialog", ()
     expect(scheduleStep(overridable, "confirm").kind).toBe("refused");
   });
 
+  it("keeps ordinary refusals and uncertain replies distinct from a missing shortlist pick", () => {
+    const missing = { ok: false as const, error: "not_found", status: 404 };
+    expect(scheduleStep(missing, "form").kind).toBe("refused");
+    expect(scheduleStep({ ...missing, error: "http_404" }, "shortlist").kind).toBe("refused");
+    expect(scheduleStep({ ...missing, status: 503 }, "shortlist").kind).toBe("unanswered");
+  });
+
   it("withdraws an unsuitable pick but treats a lost answer as retryable", () => {
     const unsuitable = {
       ok: false as const, error: "media_unsuitable", status: 409, facts: { source_reason: "source_off" },
