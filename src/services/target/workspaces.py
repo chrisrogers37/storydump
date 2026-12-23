@@ -776,6 +776,7 @@ LOCAL_DAY_SQL = "to_char({slot} AT TIME ZONE {tz}, 'YYYY-MM-DD') AS day"
 _INTENT_COLUMNS = (
     "i.id, i.state, i.ig_account_id, i.media_item_id, i.schedule_slot_at,"
     " i.approval_mode, i.published_via, i.publish_step, i.cancel_requested,"
+    f" {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
     " i.ig_permalink, i.entered_state_at, i.created_at,"
     " i.origin, i.scheduled_by_user_id,"
     # what approved the story, NULL for a person: the Queue's by-line

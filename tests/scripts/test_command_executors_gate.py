@@ -238,6 +238,34 @@ class TestSkip:
         ) == ("review_required",)
 
 
+@pytest.mark.parametrize("resolution", ["retry", "cancel"])
+def test_web_resolution_checks_the_review_episode_under_lock(world, resolution):
+    from datetime import timedelta
+
+    i = _intent(world, world["a"], "stale-" + resolution, state="review_required")
+    (entered,) = _one(
+        world, "SELECT entered_state_at FROM post_intents WHERE id = %s", (i["id"],)
+    )
+    args = dict(intent_id=i["id"], resolution=resolution)
+    stale = (entered - timedelta(microseconds=1)).isoformat()
+    assert (
+        refused(world, "resolve_review", episode=stale, **args) == "illegal_transition"
+    )
+    assert _one(world, "SELECT state FROM post_intents WHERE id = %s", (i["id"],)) == (
+        "review_required",
+    )
+    # With a current decision the normal gates still apply. This workspace
+    # has direct publishing off, so only a cancellation can proceed.
+    if resolution == "retry":
+        assert (
+            refused(world, "resolve_review", episode=entered.isoformat(), **args)
+            == "manual_mode"
+        )
+    else:
+        out = run(world, "resolve_review", episode=entered.isoformat(), **args)
+        assert out.data["state"] == "cancelled"
+
+
 class TestReject:
     def test_rejects_and_holds_a_permanent_workspace_wide_lock(self, world):
         i = _intent(world, world["a"], "reject-1")

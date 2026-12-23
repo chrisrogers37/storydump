@@ -1361,6 +1361,71 @@ class TestTheReviewCardIsTheTenantsToResolve:
     tapper, the resolution reaches the superseded cards by ref in BOTH groups,
     and each transition-matrix edge keeps its cap rule."""
 
+    @pytest.mark.parametrize("action", ["giveup", "notposted"])
+    def test_stale_stopped_card_cannot_resolve_a_later_uncertain_review(
+        self, world, action
+    ):
+        from datetime import timedelta
+
+        from src.services.target import prompts
+
+        i = _parked(world, "stale-switch-" + action)
+        (entered,) = _one(
+            world, "SELECT entered_state_at FROM post_intents WHERE id = %s", (i["id"],)
+        )
+
+        def press(stamp):
+            keyboard = prompts.card_keyboard(
+                i["id"],
+                state="review_required",
+                stopped_by_switch=True,
+                entered_state_at=stamp,
+                api_publishing_enabled=True,
+            )
+            payload = _tap_payload(action, i["id"])
+            payload["callback_query"]["data"] = next(
+                b["callback_data"]
+                for row in keyboard["inline_keyboard"]
+                for b in row
+                if b["callback_data"].startswith(f"v1:{action}:")
+            )
+            return asyncio.run(_tap(world, payload))
+
+        assert (
+            press(entered - timedelta(microseconds=1)).outcome == "illegal_transition"
+        )
+        assert _state(world, i["id"]) == "review_required"
+        assert _op_state(world, i["id"])[0] == "ambiguous"
+        assert _day_count(world) == 1 and _audit(world, i["id"]) == []
+
+    @pytest.mark.parametrize("action", ["giveup", "notposted"])
+    def test_only_the_current_stopped_card_can_resolve_the_switch_stop(
+        self, world, action
+    ):
+        from src.services.target import callback_tokens
+
+        i = _parked(world, "current-switch-" + action, op=None, publish_step="none")
+        _write(
+            world,
+            "UPDATE post_intents SET last_error=%s WHERE id=%s",
+            (
+                json.dumps({"error": {"refusal": {"kind": "publishing_disabled"}}}),
+                i["id"],
+            ),
+        )
+        (entered,) = _one(
+            world, "SELECT entered_state_at FROM post_intents WHERE id = %s", (i["id"],)
+        )
+        assert tap(world, action, i["id"]).outcome == "illegal_transition"
+        payload = _tap_payload(action, i["id"])
+        payload["callback_query"]["data"] = callback_tokens.token(
+            action, i["id"], episode=entered
+        )
+        assert asyncio.run(_tap(world, payload)).outcome == "executed"
+        assert _state(world, i["id"]) == (
+            "cancelled" if action == "giveup" else "approved"
+        )
+
     def test_retry_reapproves_debit_neutral_mints_the_publish_and_restates_both_cards(
         self, world
     ):

@@ -164,7 +164,7 @@ export const TOGGLES: ToggleRow[] = [
     // Approvals act only while this is on (`ApprovalsCard`), and the
     // positions and flags people set are kept while it is off.
     description:
-      "Let Storydump request publishing for eligible approvals. Rules can approve Stories without a tap. With direct publishing off, review waiting Stories and post them yourself in Instagram.",
+      "Let Storydump request publishing for eligible approvals. Rules can approve Stories without a tap. When this is off, waiting approvals return to Queue for review at their next attempt. A post already in progress can finish.",
     // Renamed once at the read seam (`dashboard-payloads.ts`); the port's name
     // is what goes on the wire.
     settingsKey: "api_publishing_enabled",

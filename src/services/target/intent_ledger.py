@@ -104,6 +104,13 @@ LIVE_ACCOUNT = (
     "a.state IN (" + ", ".join(f"'{s}'" for s in vocabulary.LIVE_ACCOUNT_STATES) + ")"
 )
 
+# A definitively refused publish can still be at publish_called. Both review
+# surfaces need the reason the retry stopped, without exposing provider errors.
+STOPPED_BY_SWITCH_SQL = (
+    "i.state = 'review_required' AND COALESCE("
+    "i.last_error #>> '{error,refusal,kind}' = 'publishing_disabled', false)"
+)
+
 
 def repeat_sql(prefix: str = "") -> str:
     """A story's repeat rule as one value, NULL for none (repeat rules): the one

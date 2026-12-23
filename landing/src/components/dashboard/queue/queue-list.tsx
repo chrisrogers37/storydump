@@ -57,6 +57,23 @@ export function sendQueueAction(
 
 type Notice = RowNote & { intentId: string; subject?: string };
 
+/** A stale Give up tap can succeed over HTTP after another member retried. */
+function cancellationNote(result: Record<string, unknown> | undefined, intentId: string): RowNote {
+  if (result?.intent_id === intentId) {
+    const { outcome, state } = result;
+    if (outcome === "executed" && state === "cancelled") {
+      return { tone: "status", text: "Storydump cancelled this Story. Check Instagram and ask your team before posting it yourself." };
+    }
+    if (outcome === "answered" && state === "posted") {
+      if (result.published_via === "dry_run") {
+        return { tone: "alert", text: "This Story already finished as a simulation. Check Instagram and ask your team before posting it yourself." };
+      }
+      return { tone: "alert", text: "This Story is already marked as posted. Don’t post it again. Check Instagram." };
+    }
+  }
+  return { tone: "alert", text: "Cancellation wasn’t confirmed. Don’t post this Story yourself. Check Queue and Instagram first." };
+}
+
 const UNCERTAIN_APPROVAL = "We couldn’t confirm this approval. Check the Queue and Instagram before posting yourself.";
 
 /** Only a matching enqueued job establishes the mode used at approval. */
@@ -106,7 +123,7 @@ export function QueueList({
   dryRun?: boolean | null;
   /** The page limit when the list hit it, so the reader knows it is a page. */
   truncatedAt: number | null;
-  /** Keep the last approval visible when a fresh read removes the final row. */
+  /** Keep the decision visible when a fresh read removes the final row. */
   emptyState?: ReactElement;
 }) {
   const router = useRouter();
@@ -126,20 +143,26 @@ export function QueueList({
           ? await submitRescheduleItem(workspaceId, intent.id, { repeat: null })
           : await sendQueueAction(workspaceId, intent, action);
 
-      const subject = action === "approve" ? `${intent.file_name} · ${accountLabel(intent)}` : undefined;
+      const subject = `${intent.file_name} · ${accountLabel(intent)}`;
+      const approving = action === "approve" || (action === "retry" && intent.stopped_by_switch);
+      if (action === "resolve_cancel" && intent.stopped_by_switch) {
+        setNotice({ intentId: intent.id, subject, ...cancellationNote(result.ok ? result.data : undefined, intent.id) });
+        router.refresh();
+        return;
+      }
       if (!result.ok) {
-        const uncertain = action === "approve" &&
+        const uncertain = approving &&
           (result.status === 0 || result.status === 408 || result.status >= 500);
         setNotice(uncertain
           ? { intentId: intent.id, subject, text: UNCERTAIN_APPROVAL, tone: "alert" }
-          : { intentId: intent.id, text: refusalCopy(result.error), tone: "alert" });
+          : { intentId: intent.id, text: refusalCopy(result.error, action), tone: "alert" });
         // A refusal about the ROW (already moved on, no longer here) means the
         // list is stale; a refusal about the request or the session does not.
-        if (result.status === 409 || result.status === 404) router.refresh();
+        if ((uncertain && action === "retry") || result.status === 409 || result.status === 404) router.refresh();
         return;
       }
 
-      if (action === "approve") {
+      if (approving) {
         setNotice({
           intentId: intent.id,
           subject,

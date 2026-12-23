@@ -79,6 +79,10 @@ async def ready(engine, chain):
         engine=engine, workspace_id=str(chain["ws"]), intent_id=intent
     )
     async with observations.uow(engine, chain) as conn:
+        await conn.execute(
+            text("UPDATE workspaces SET api_publishing_enabled=true WHERE id=:ws"),
+            dict(ws=str(chain["ws"])),
+        )
         for state in ("prompt_pending", "awaiting_approval"):
             await conn.execute(
                 text("UPDATE post_intents SET state=:state WHERE id=:id"),

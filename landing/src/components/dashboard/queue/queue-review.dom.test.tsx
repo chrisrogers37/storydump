@@ -203,6 +203,84 @@ it.each([
   if (patch.state === "review_required") expect(host.textContent).toContain("needs attention");
 });
 
+it("distinguishes a stopped retry from a publish with an uncertain receipt", () => {
+  const row = { ...story, state: "review_required", publish_step: "publish_called" } as const;
+  render(row, false);
+  expect(buttonNames()).toContain("It posted");
+  render({ ...row, stopped_by_switch: true }, false);
+  expect(host.textContent).toContain("choose Give up, wait for confirmation and check Instagram first");
+  expect(buttonNames()).toContain("Give up");
+  expect(buttonNames()).not.toContain("It posted");
+  expect(buttonNames()).not.toContain("Post again");
+  render({ ...row, stopped_by_switch: true }, true);
+  expect(buttonNames()).toContain("Post again");
+  expect(buttonNames()).not.toContain("It posted");
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each([
+  { reply: { outcome: "executed", state: "cancelled", intent_id: story.id }, tone: "status", copy: "Storydump cancelled this Story. Check Instagram" },
+  { reply: { outcome: "answered", state: "posted", intent_id: story.id }, tone: "alert", copy: "already marked as posted. Don’t post it again" },
+  { reply: { outcome: "answered", state: "posted", published_via: "dry_run", intent_id: story.id }, tone: "alert", copy: "finished as a simulation. Check Instagram" },
+  { reply: { outcome: "answered", state: "publishing", intent_id: story.id }, tone: "alert", copy: "Cancellation wasn’t confirmed" },
+  { reply: { outcome: "executed", state: "cancelled", intent_id: "other" }, tone: "alert", copy: "Cancellation wasn’t confirmed" },
+  { reply: { outcome: "replayed" }, tone: "alert", copy: "Cancellation wasn’t confirmed" },
+  { reply: null, tone: "alert", copy: "Cancellation wasn’t confirmed" },
+])("keeps the stopped Story’s Give up result visible even after the last row leaves Queue ($reply)",
+  async ({ reply, tone, copy }) => {
+    await drawQueue([{ ...pendingStory, state: "review_required", stopped_by_switch: true }], false);
+    const command = vi.fn(async () => {
+      if (!reply) throw new Error("offline");
+      return Response.json(reply);
+    });
+    vi.stubGlobal("fetch", command);
+    const giveUp = (scope: ParentNode) => [...scope.querySelectorAll("button")]
+      .find((button) => button.textContent === "Give up")!;
+    await act(async () => giveUp(host).click());
+    const dialog = document.querySelector("[role=dialog]")!;
+    expect(dialog.textContent).toContain("Give up cancels only this attempt. Storydump may pick Instagram post again in a later slot.");
+    expect(dialog.textContent).toContain("Wait for confirmation and check Instagram");
+    await act(async () => giveUp(dialog).click());
+    expect(refresh).toHaveBeenCalledOnce();
+    await drawQueue([], false);
+    const notice = host.querySelector(`[role=${tone}]`);
+    expect(notice?.textContent).toContain("Instagram post");
+    expect(notice?.textContent).toContain(copy);
+    expect(command).toHaveBeenCalledOnce();
+  });
+
+it("closes the old decision dialog if the same Story reaches review again", async () => {
+  const row = { ...pendingStory, state: "review_required", stopped_by_switch: true } as const;
+  await drawQueue([row], false);
+  const cancel = [...host.querySelectorAll("button")].find((button) => button.textContent === "Give up")!;
+  await act(async () => cancel.click());
+  expect(document.querySelector("[role=dialog]")).toBeTruthy();
+  await drawQueue([{ ...row, entered_state_at: "2027-11-07T07:00:00Z", stopped_by_switch: false }], false);
+  expect(document.querySelector("[role=dialog]")).toBeNull();
+});
+
+it.each(["manual_mode", "not_connected", "unreachable"])("guides a stopped Story after a retry error (%s)", async (error) => {
+  await drawQueue([{ ...pendingStory, state: "review_required", stopped_by_switch: true }], false);
+  vi.stubGlobal("fetch", vi.fn(async () => {
+    if (error === "unreachable") throw new Error("lost response");
+    return Response.json({ error }, { status: 409 });
+  }));
+  const retry = [...host.querySelectorAll("button")].find((button) => button.textContent === "Post again")!;
+  await act(async () => retry.click());
+  const confirm = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")]
+    .find((button) => button.textContent === "Not there — post again")!;
+  await act(async () => confirm.click());
+  expect(refresh).toHaveBeenCalledOnce();
+  if (error === "unreachable") {
+    await drawQueue([], false);
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("Check the Queue and Instagram before posting yourself");
+    expect(host.textContent).not.toContain("Nothing changed");
+    return;
+  }
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("The retry was refused. Check Instagram");
+  expect(host.textContent).not.toContain("Posted myself");
+});
+
 it("renders both known clocks and offsets across the repeated hour", () => {
   render(story, false, false, "America/Los_Angeles");
   expect(host.textContent).toContain("Sat, Nov 6, 2027 at 11:30 PM PDT (UTC-07:00) · workspace time");

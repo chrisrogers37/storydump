@@ -1439,12 +1439,14 @@ class TestTheReviewTaps:
         text, alert = telegram_dispatch.answer_for("may_have_posted")
         assert alert is True and "It posted" in text
 
-    def test_manual_mode_on_the_review_card_names_the_review_cards_lever(self):
+    @pytest.mark.parametrize("reason", ["manual_mode", "not_connected"])
+    def test_refused_retry_names_the_review_cards_lever(self, reason):
         """The approval card's manual-mode answer says "tap ✅ Posted myself";
         the review card has no such button."""
-        text, _ = telegram_dispatch.answer_for("manual_mode", action="notposted")
+        text, _ = telegram_dispatch.answer_for(reason, action="notposted")
         assert "Give up" in text and "Posted myself" not in text
-        text, _ = telegram_dispatch.answer_for("manual_mode", action="post")
+        assert "Wait for cancellation confirmation" in text and len(text) <= 200
+        text, _ = telegram_dispatch.answer_for(reason, action="post")
         assert "Posted myself" in text
 
 
