@@ -32,7 +32,11 @@ const SENTENCE = "This workspace is being deleted. Nothing new is posted, except
 const DEADLINE = "until January 22 at 9:00 PM EST (UTC-05:00).";
 const WAY_BACK = 'href="/dashboard/settings?tab=workspace"';
 
+const RECEIPT = "77777777-7777-4777-8777-777777777777";
 const ANSWERS: Record<string, unknown> = {
+  [`connection-results/${RECEIPT}`]: {
+    account_id: "account", outcome: "connected_history_off", history_enabled: false, mix_revision: 8, current_mix_revision: 8,
+  },
   "": {
     id: "ws", tz: "America/New_York", restorable_until: "2027-01-23T02:00:00.123456+00:00",
     posts_per_day: 3, posting_hours_start: 9, posting_hours_end: 18, repost_ttl_days: 30, skip_ttl_days: 7,
@@ -59,7 +63,7 @@ const ANSWERS: Record<string, unknown> = {
   invitations: { invitations: [] },
 };
 
-type View = "overview" | "queue" | "planned" | "connections" | "workspace";
+type View = "overview" | "queue" | "planned" | "connections" | "receipt" | "workspace";
 
 async function draw(view: View, role: WorkspaceContext["role"], {
   state = "offboarding" as WorkspaceContext["state"], configRead = true,
@@ -75,13 +79,18 @@ async function draw(view: View, role: WorkspaceContext["role"], {
   workspaceFetch.mockReset().mockImplementation(async (path: string) => {
     const read = path.split("?")[0];
     if (!(read in ANSWERS)) throw new Error(`unexpected read: ${path}`);
+    if (view === "receipt" && read === "category-mix") return { ok: true, data: {
+      protocol_version: 2, revision: 8, mode: "equal", past_posts_available: true,
+      rows: [{ source_id: "past", provider: "instagram_past_posts", enabled: false, ratio: "0", target_share: "0" }],
+    } };
     if (read !== "") return { ok: true, data: ANSWERS[read] };
     return configRead ? { ok: true, data: { ...(ANSWERS[""] as object), state } } : { ok: false, status: 503 };
   });
-  const tab = view === "connections" || view === "workspace" ? view : undefined;
-  address.search = tab ? `tab=${tab}` : "";
+  const settings: Record<string, string> | null = view === "receipt" ? { tab: "accounts", connection: RECEIPT }
+    : view === "connections" || view === "workspace" ? { tab: view } : null;
+  address.search = new URLSearchParams(settings ?? {}).toString();
   const children = view === "overview" ? await DashboardPage()
-    : tab ? await SettingsPage({ searchParams: Promise.resolve({ tab }) })
+    : settings ? await SettingsPage({ searchParams: Promise.resolve(settings) })
     : await QueuePage({ searchParams: Promise.resolve(view === "planned" ? { origin: view } : {}) });
   const html = renderToStaticMarkup(await DashboardLayout({ children }));
   return { html, text: html.split(/<[^>]+>/).join(" ").replace(/\s+/g, " ") };
@@ -102,6 +111,17 @@ describe.each(["owner", "admin", "member"] as const)("a workspace being deleted,
     const { text } = await draw("overview", role);
     expect(text).toContain("Recent activity");
     expect(text).not.toMatch(/reconnect|attention|setup|content left/i);
+  });
+
+  it("keeps the callback receipt as history without setup advice during deletion", async () => {
+    const { text } = await draw("receipt", role);
+    expect(text).toContain(SENTENCE);
+    expect(text).toContain("Instagram connected. Past posts were left Off.");
+    expect(text).not.toMatch(/can turn|Google Drive folder|scheduled check|Check schedule|Open Queue|Open Posting mix|Check sources on Overview/i);
+    const active = await draw("receipt", role, { state: "active" });
+    expect(active.text).toContain("Google Drive folder");
+    expect(active.text).toContain("Open Queue");
+    expect(active.text).toContain("Check sources on Overview");
   });
 
   it("names what is connected on Connections, with nothing to connect, sync or remove", async () => {

@@ -47,6 +47,7 @@ type ReadProps = {
   scope: WorkspaceContext;
   editable: boolean;
   source: SourceMix | null;
+  receiptRevision?: number | null;
   legacy: CategoryMixResponse | null;
   children: ReactNode;
 };
@@ -55,10 +56,11 @@ export function MixDrafts({ scope, ...props }: ReadProps) {
   return <ScopedMixDrafts key={workspaceEditorKey(scope)} scope={scope} {...props} />;
 }
 
-function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<ReadProps, "children">) {
+function useMixDraftState({ readId, scope, editable, source, receiptRevision, legacy }: Omit<ReadProps, "children">) {
   const router = useRouter();
   const portal = useContext(PortalScope);
   const [unverifiedRead, setUnverifiedRead] = useState<string | null>(null);
+  const [inactiveRead, setInactiveRead] = useState<string | null>(null);
   const held = portal?.held === true || unverifiedRead === readId;
   const protocol = source ? 2 : legacy ? 1 : null;
   // A return to the same page pauses writes without invalidating the displayed rows.
@@ -68,8 +70,12 @@ function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<Read
   const [weights, setWeights] = useState(EMPTY_LEGACY);
   const [activeOperation, setActiveOperation] = useState<MixOperation | null>(null);
   const busy = activeOperation !== null;
+  // A receipt can prove a newer revision even if the mix GET failed.
+  // It can retire advice, but cannot authorize or rebase an edit.
+  const receiptRead = held ? 0 : receiptRevision ?? 0;
   const [observed, setObserved] = useState({
-    readId, protocol, lastProtocol: protocol, editable, held, readAvailable, revision: source?.revision ?? 0,
+    readId, protocol, lastProtocol: protocol, editable, held, readAvailable, revision: !held && source ? source.revision : 0,
+    receiptRevision: receiptRead,
   });
   const operation = useRef<MixOperation | null>(null);
   const current = useRef<{ readId: string; usable: boolean } | null>(null);
@@ -81,8 +87,8 @@ function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<Read
     return () => { current.current = null; };
   }, [readId, usable]);
 
-  const behind = !!source && (source.revision < Math.max(observed.revision, flow.local?.revision ?? 0) ||
-    awaitingReload(flow, source));
+  const latestRevision = Math.max(observed.revision, flow.local?.revision ?? 0, flow.conflictRevision ?? 0);
+  const behind = !!source && source.revision < latestRevision;
   // Record each committed server snapshot or workspace hold once. Render
   // reconciliation keeps an outdated draft out of the interactive frame.
   if (observed.readId !== readId || observed.held !== held || observed.readAvailable !== readAvailable ||
@@ -90,7 +96,9 @@ function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<Read
     setObserved({
       readId, protocol, editable, held, readAvailable,
       lastProtocol: usable ? protocol : observed.lastProtocol,
-      revision: usable ? Math.max(observed.revision, source?.revision ?? 0) : observed.revision,
+      // A verified read also advances the revision for a read-only member.
+      revision: !held && source ? Math.max(observed.revision, source.revision) : observed.revision,
+      receiptRevision: Math.max(observed.receiptRevision, receiptRead),
     });
     if (!editable) {
       setWeights(EMPTY_LEGACY);
@@ -124,7 +132,7 @@ function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<Read
     if (!current.current) return;
     setWeights(EMPTY_LEGACY);
     dispatch({ type: "scope_lost" });
-    setObserved((previous) => ({ ...previous, lastProtocol: null, revision: 0 }));
+    setObserved((previous) => ({ ...previous, lastProtocol: null, revision: 0, receiptRevision: 0 }));
     setPolicyScope((previous) => previous + 1);
     setUnverifiedRead(current.current.readId);
   }
@@ -186,15 +194,15 @@ function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<Read
     await run(async () => {
       dispatch(start);
       started = true;
-      if (intent === "preview" && action.action !== "save_custom") {
-        const result = await previewSourceMix(workspaceId, action);
-        if (!current.current || (!result.ok && retireOnScopeRefusal(result))) return;
+      const preview = intent === "preview" && action.action !== "save_custom";
+      const result = preview ? await previewSourceMix(workspaceId, action) : await putSourceMix(workspaceId, action);
+      if (!current.current || (!result.ok && retireOnScopeRefusal(result))) return;
+      if (!result.ok && result.error === "past_posts_not_activated") setInactiveRead(current.current.readId);
+      if (preview) {
         dispatch({ type: "preview_answered", action, result });
         if (!result.ok && (isMixConflict(result) || mixWriteUnconfirmed(result.status, result.error))) void reload();
         return;
       }
-      const result = await putSourceMix(workspaceId, action);
-      if (!current.current || (!result.ok && retireOnScopeRefusal(result))) return;
       dispatch({ type: "save_answered", action, result, readId: current.current.readId });
       if (result.ok || isMixConflict(result) || mixWriteUnconfirmed(result.status, result.error)) void reload();
     }, { kind });
@@ -273,6 +281,7 @@ function useMixDraftState({ readId, scope, editable, source, legacy }: Omit<Read
 
   return {
     flow, editDraft, weights, updateLegacy, reviewLegacy, saveLegacy, runV2, reload, discard, cancelChange,
+    readId, adviceRevision: Math.max(latestRevision, observed.receiptRevision), activationUnavailable: inactiveRead === readId,
     confirmingChange: activeOperation?.kind === "confirm_change",
     savingDraft: activeOperation?.kind === "save_draft",
     foreignDraft, behind, held, usable, busy, policyScope, v1Review, v1Waiting, readAvailable,
@@ -300,6 +309,21 @@ function ScopedMixDrafts({ children, ...props }: ReadProps) {
       </MixDepartureGuard>
     </MixDraftContext.Provider>
   );
+}
+
+/** A receipt can outlive the mix read it arrived with. A preview alone changes nothing. */
+export function useMixReadEvidence() {
+  const owner = useContext(MixDraftContext);
+  // Discarding a draft cannot verify a lost save. Keep advice paused for
+  // this Settings read, even when the user discards and switches tabs.
+  const [uncertainRead, setUncertainRead] = useState<string | null>(null);
+  if (!owner) return null;
+  if (owner.flow.unconfirmed && uncertainRead !== owner.readId) setUncertainRead(owner.readId);
+  return {
+    latestRevision: owner.adviceRevision,
+    activationUnavailable: owner.activationUnavailable,
+    uncertain: owner.held || owner.confirmingChange || owner.savingDraft || uncertainRead === owner.readId,
+  };
 }
 
 export function useMixDrafts() {

@@ -105,12 +105,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function draw(mix: unknown, { scope = A, failed, plain = false, fromAddress = false, resultStatus = 200 }: {
+async function draw(mix: unknown, { scope = A, failed, plain = false, fromAddress = false, resultStatus = 200, currentRevision = 8 }: {
   scope?: WorkspaceContext;
   failed?: string;
   plain?: boolean;
   fromAddress?: boolean;
   resultStatus?: 200 | 404 | 503;
+  currentRevision?: number;
 } = {}) {
   guard.mockResolvedValue({
     context: scope, workspaceId: scope.workspaceId,
@@ -124,7 +125,7 @@ async function draw(mix: unknown, { scope = A, failed, plain = false, fromAddres
       id: ACCOUNT, state: "active", credential_status: "active", handle: "fixture_creator", display_name: "Fixture creator",
     }] : [] },
     [RESULT_PATH]: {
-      account_id: ACCOUNT, outcome: "connected_history_off", history_enabled: false, mix_revision: 8, current_mix_revision: 8,
+      account_id: ACCOUNT, outcome: "connected_history_off", history_enabled: false, mix_revision: 8, current_mix_revision: currentRevision,
     },
     sources: { sources: [] }, bindings: { bindings: [] }, members: { members: [] },
     drive: { drive: null }, "category-mix": mix, tokens: { tokens: [] }, invitations: { invitations: [] },
@@ -247,6 +248,98 @@ describe("provider receipt recovery with mounted drafts", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
   }
+
+  const receipt = () => container.querySelector('[aria-labelledby="instagram-connection-result"]')!.textContent!;
+  const off = withPolicy(v2(8, "0", "1"));
+  const on = withPolicy(v2(9));
+
+  async function previewPastPosts() {
+    openReceipt();
+    await draw(off, { fromAddress: true });
+    await click(button("Check schedule"));
+    request.mockResolvedValueOnce(Response.json({ ...on, revision: 8 }));
+    await click(button("Instagram past posts @synthetic"));
+    expect(receipt()).toContain("Google Drive folder");
+    expect(receipt()).toContain("You can turn them on");
+    expect(receipt()).toContain("Open Queue");
+  }
+
+  it.each(["preview", "save"])("stops offering past posts when activation is withdrawn during %s", async (step) => {
+    if (step === "save") await previewPastPosts();
+    else {
+      openReceipt();
+      await draw(off, { fromAddress: true });
+      await click(button("Check schedule"));
+    }
+    request.mockResolvedValueOnce(Response.json({ error: "past_posts_not_activated" }, { status: 503 }));
+    await click(button(step === "save" ? "Confirm" : "Instagram past posts @synthetic"));
+    expect(receipt()).toContain("Past posts were left Off.");
+    expect(receipt()).toContain("Google Drive folder");
+    expect(receipt()).not.toContain("You can turn them on");
+    expect(writes()).toHaveLength(step === "save" ? 1 : 0);
+    await draw(off, { fromAddress: true });
+    expect(receipt()).toContain("You can turn them on");
+  });
+
+  it.each(["mix", "receipt"])("remembers a member’s newer %s through a delayed read only in that workspace", async (read) => {
+    openReceipt();
+    session = { ...A, role: "member" };
+    const options = { scope: session, fromAddress: true };
+    await draw(off, options);
+    expect(receipt()).toContain("Google Drive folder");
+    if (read === "mix") await draw(on, options);
+    else await draw(off, { ...options, currentRevision: 9, failed: "category-mix" });
+    expect(receipt()).toContain("The posting mix has changed");
+    await draw(off, options);
+    expect(receipt()).toContain("The posting mix has changed");
+    expect(receipt()).not.toMatch(/Google Drive|turn past posts on/);
+
+    session = { ...B, role: "member" };
+    document.cookie = `${WORKSPACE_COOKIE}=${B.workspaceId}; path=/`;
+    await draw(off, { scope: session, fromAddress: true });
+    expect(receipt()).toContain("Google Drive folder");
+    expect(receipt()).toContain("A workspace owner or admin can turn past posts on");
+    expect(writes()).toHaveLength(0);
+  });
+
+  it("retires Off guidance as soon as the editor saves, even if the mix read fails or lags", async () => {
+    await previewPastPosts();
+    request.mockResolvedValueOnce(Response.json(on));
+    await click(button("Confirm"));
+    expect(writes()).toHaveLength(1);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(receipt()).toContain("Past posts were left Off.");
+    expect(receipt()).toContain("The posting mix has changed");
+    expect(receipt()).not.toMatch(/Google Drive|turn them on/);
+    await draw(off, { fromAddress: true, failed: "category-mix" });
+    expect(receipt()).not.toMatch(/Google Drive|turn them on/);
+    await draw(off, { fromAddress: true });
+    expect(receipt()).not.toMatch(/Google Drive|turn them on/);
+    expect(receipt()).toContain("Check schedule");
+  });
+
+  it.each([false, true])("waits for a saved read after a lost mix reply, even after discard=%s", async (discard) => {
+    await previewPastPosts();
+    const saved = Promise.withResolvers<Response>();
+    request.mockReturnValueOnce(saved.promise);
+    await click(button("Confirm"));
+    expect(writes()).toHaveLength(1);
+    expect(receipt()).not.toMatch(/Google Drive|turn them on|mix has changed/);
+    await act(async () => saved.reject(new Error("lost reply")));
+    expect(visibleStatus()).toContain("couldn’t confirm");
+    expect(receipt()).toContain("Past posts were left Off.");
+    expect(receipt()).not.toMatch(/Google Drive|turn them on|mix has changed/);
+    if (discard) {
+      const connections = await chooseTab("Connections");
+      await click(button("Discard and continue"));
+      expect(connections.getAttribute("aria-selected")).toBe("true");
+      expect(receipt()).toContain("Past posts were left Off.");
+      expect(receipt()).not.toMatch(/Google Drive|turn them on|mix has changed/);
+    }
+    await draw(off, { fromAddress: true });
+    expect(receipt()).toContain("Google Drive folder");
+    expect(receipt()).toContain("You can turn them on");
+  });
 
   it("keeps exact percentages and schedule through 503, permanent 404 and a deliberate return without the receipt", async () => {
     openReceipt();
