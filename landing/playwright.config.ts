@@ -6,6 +6,7 @@ import { defineConfig } from "@playwright/test";
  */
 export default defineConfig({
   testDir: "pictures",
+  globalSetup: "./pictures/api.ts",
   reporter: "list",
   expect: { timeout: 15_000 },
   use: {

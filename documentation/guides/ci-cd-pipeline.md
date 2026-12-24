@@ -104,12 +104,13 @@ list in `ci.yml` together: each leg refuses to run if they disagree.
 ## Phone Pictures (Automated)
 
 `.github/workflows/phone-pictures.yml` runs on a pull request that changes
-`landing/` or the workflow itself. It builds the site, opens the homepage and
-the sample workspace in Chrome and photographs them in three windows:
+`landing/` or the workflow itself. It builds the site and photographs the
+homepage, the sample workspace and three pages behind the sign-in, in Chrome
+and in three windows:
 
 - **A phone**, 375 x 812 with a touch screen and two pixels to each CSS pixel.
 - **A wide window**, 1440 x 900.
-- **A laptop zoomed in to 400%**, 320 x 180, for the sample's dialog alone.
+- **A laptop zoomed in to 400%**, 320 x 180, for the dialogs alone.
 
 The pictures stay with the run for 14 days, as its artifact `phone-pictures`,
 and are named after the page and the window's width (`homepage-375.png`):
@@ -123,9 +124,15 @@ is red only when the site doesn't build, a page doesn't open or what it should
 show isn't there. Anyone can open the pictures, so they show public pages and
 invented data, never a workspace's own.
 
+Behind the sign-in, the pages read from an invented API, `landing/pictures/api.ts`,
+which runs only while the pictures are taken. It answers from the sample's
+workspace and checks no sign-in, since nothing real is behind it. An address it
+has no answer for turns the run red, and the log names it.
+
 The pages are listed in `landing/pictures/phone-pictures.spec.ts`, the windows
-in `landing/playwright.config.ts`. With Google Chrome installed, the same
-pictures can be taken locally, into `landing/test-results/`:
+in `landing/playwright.config.ts`. The same pictures can be taken locally, into
+`landing/test-results/`. That needs Google Chrome and ports 3000 and 8000 free, so
+a local API has to be stopped first:
 
 ```bash
 cd landing && npm run build && npx playwright test

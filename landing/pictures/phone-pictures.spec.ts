@@ -1,10 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
+import { SESSION_COOKIE } from "@/lib/browser-auth";
+import { WORKSPACE_COOKIE } from "@/lib/workspace-selection";
+import { LONG_FOLDER, POST_NAME, WORKSPACE } from "./api";
 
 /**
- * Pictures of the homepage and the sample workspace, for a person to look at.
- * Nothing compares them. A picture fails only when its page doesn't open or
- * what it should show isn't there. Anyone can open them, so they show public
- * pages and invented data, never a workspace's own.
+ * Pictures of the homepage, the sample workspace and pages behind the sign-in,
+ * for a person to look at. Nothing compares them. A picture fails only when its
+ * page doesn't open or what it should show isn't there. Anyone can open them,
+ * so they show public pages and invented data (`api.ts`), never a workspace's
+ * own.
  */
 
 /** Opens a page and waits for its heading, its fonts and every photo, also those
@@ -22,6 +26,8 @@ async function open(page: Page, path: string) {
 /** Named after the page and the window's width: `homepage-375.png`. */
 async function take(page: Page, name: string, fullPage = false) {
   const { width } = page.viewportSize()!;
+  // Off the button it clicked, which would show as hovered.
+  await page.mouse.move(0, 0);
   await page.screenshot({ path: `test-results/${name}-${width}.png`, fullPage, animations: "disabled" });
 }
 
@@ -47,4 +53,47 @@ test("sample dialog", async ({ page }) => {
   await page.getByRole("button", { name: "Reject" }).first().click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await take(page, "sample-dialog");
+});
+
+test.describe("signed in", () => {
+  // The invented API checks no sign-in, so any value opens the pages.
+  test.use({
+    storageState: {
+      cookies: [[SESSION_COOKIE, "invented"], [WORKSPACE_COOKIE, WORKSPACE]].map(([name, value]) => ({
+        name, value, domain: "localhost", path: "/", expires: -1, httpOnly: false, secure: true, sameSite: "Lax" as const,
+      })),
+      origins: [],
+    },
+  });
+
+  test("overview with a next step", async ({ page }) => {
+    await open(page, "/dashboard");
+    await expect(page.getByRole("heading", { name: /^Next step/ })).toBeVisible();
+    // The page asks for this photo only once it runs.
+    await page.getByRole("img", { name: POST_NAME }).evaluate((photo: HTMLImageElement) => photo.decode());
+    await take(page, "overview");
+  });
+
+  test("schedule dialog", async ({ page }) => {
+    await open(page, "/dashboard/media");
+    await page.getByRole("button", { name: /^Schedule / }).first().click();
+    const dialog = page.getByRole("dialog");
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    await dialog.getByLabel("When", { exact: true }).fill(`${tomorrow}T16:00`);
+    // By keyboard, since the lowest window has room for one line of the list.
+    await dialog.getByLabel("Repeat", { exact: true }).press("Enter");
+    await page.getByRole("option", { name: "Every week" }).press("Enter");
+    await expect(dialog.getByRole("region", { name: /^Already coming up/ }).getByRole("list")).toBeVisible();
+    await dialog.evaluate((element) => element.scrollTo(0, 0));
+    await take(page, "schedule-dialog");
+  });
+
+  test("folder dialog", async ({ page }) => {
+    await open(page, "/dashboard/settings?tab=integrations");
+    await page.getByRole("button", { name: "Add folder" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: `Open ${LONG_FOLDER}` }).click();
+    await expect(dialog.getByRole("button", { name: `Use "${LONG_FOLDER}"` })).toBeVisible();
+    await take(page, "folder-dialog");
+  });
 });
