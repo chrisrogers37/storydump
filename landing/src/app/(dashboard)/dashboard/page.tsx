@@ -124,7 +124,7 @@ export default async function DashboardPage() {
   const mixProtocol = mixResult.data.protocol_version;
   const legacyMix = mixProtocol === undefined || mixProtocol === 1;
   const sourceMix = legacyMix ? null : parseSourceMix(mixResult.data);
-  const role = session.workspaces?.find((w) => w.id === workspaceId)?.role;
+  const role = session.workspaces.find((w) => w.id === workspaceId)?.role;
   const isAdmin = role === "owner" || role === "admin";
   const conditions = [
     ...stoppedConditions({

@@ -146,7 +146,7 @@ async function draw(mix: unknown, { scope = A, failed, plain = false, fromAddres
       <NavDrawer />
       <ScopedDashboardHeader user={{
         displayName: "Example", isOps: false, userId: scope.userId, activeWorkspaceId: scope.workspaceId,
-        workspaces: [{ ...scope, id: scope.workspaceId }], degraded: [], telegramLinked: false, telegramDisplayName: null,
+        workspaces: [{ ...scope, id: scope.workspaceId }], telegramLinked: false, telegramDisplayName: null,
       }} />
       <MobileNavigation />
       {page}

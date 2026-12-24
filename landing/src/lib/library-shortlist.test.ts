@@ -5,7 +5,7 @@ import { pickDetail, shortlist, shortlistGroup } from "./library-shortlist";
 const photo = (id: string, changes: Partial<LibraryItem> = {}): LibraryItem => ({
   id, source_id: "folder", file_name: id, media_kind: "image", mime_type: "image/jpeg",
   file_size: 2000, category: "Travel", has_thumbnail: true, thumbnail_version: "v1",
-  link_url: null, state: "available", times_posted: 0, created_at: "2027-01-05T00:00:00Z",
+  link_url: null, auto_approve: false, state: "available", times_posted: 0, created_at: "2027-01-05T00:00:00Z",
   ...changes,
 });
 const yes = { eligible: true, reason: null, in_the_way: [], overridable: false };

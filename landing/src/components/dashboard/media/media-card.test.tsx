@@ -228,11 +228,6 @@ describe("Auto-approve: the toggle sends the flag", () => {
     expect(toggle(card(item({ auto_approve: true }))).props["aria-pressed"]).toBe(true);
   });
 
-  it("reads off, and stays a toggle, for an API that omits the flag", () => {
-    const older = item({ auto_approve: undefined });
-    expect(toggle(card(older)).props["aria-pressed"]).toBe(false);
-  });
-
   it("turns a flag that is on off", async () => {
     toggle(card(item({ auto_approve: true }))).props.onClick();
 

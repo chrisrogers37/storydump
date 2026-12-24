@@ -86,7 +86,8 @@ export type Intent = {
    * and never changed, so a story keeps it through publishing and review.
    */
   approval_rule: ApprovalRule | null;
-  published_via: string | null;
+  /** `api` from birth, `manual` once a person posted it by hand, `dry_run` for a simulation. */
+  published_via: "api" | "manual" | "dry_run";
   publish_step: string | null;
   /** The worker saw direct publishing off before starting or retrying. */
   stopped_by_switch?: boolean;

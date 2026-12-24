@@ -95,7 +95,6 @@ describe("resolveSessionToken separates 'nobody' from 'could not ask'", () => {
         ],
       },
       workspaces: [],
-      degraded: [],
     });
     const session = await resolveSessionToken("good");
     expect(session?.userId).toBe("11111111-2222-3333-4444-555555555555");
@@ -115,20 +114,6 @@ describe("resolveSessionToken separates 'nobody' from 'could not ask'", () => {
   ])("leaves a person without a name when %s, never Telegram's name or the address", async (_, identities) => {
     respond(200, { user: { id: "person", primary_email: "sam@example.com", identities }, workspaces: [] });
     expect((await resolveSessionToken("good"))?.displayName).toBe("");
-  });
-
-  it("keeps `workspaces: null` distinct from an empty list", async () => {
-    // The invariant: `null` means the membership list could not be READ —
-    // flattening it to [] would render "create your first workspace" to
-    // someone who owns six, which is the failure this design exists to stop.
-    respond(200, {
-      user: { id: "11111111-2222-3333-4444-555555555555" },
-      workspaces: null,
-      degraded: ["membership_list_unreadable"],
-    });
-    const session = await resolveSessionToken("good");
-    expect(session?.workspaces).toBeNull();
-    expect(session?.degraded).toContain("membership_list_unreadable");
   });
 
   it.each([
@@ -176,7 +161,7 @@ describe("resolveSessionToken separates 'nobody' from 'could not ask'", () => {
   });
 
   it("treats a body with no user as not signed in", async () => {
-    respond(200, { user: null, workspaces: null, degraded: [] });
+    respond(200, { user: null, workspaces: [] });
     await expect(resolveSessionToken("good")).resolves.toBeNull();
   });
 });

@@ -104,10 +104,9 @@ export type MediaRow = {
   /**
    * Its Auto-approve flag: each of its stories is approved
    * automatically when served, whatever its folder's position. False until a
-   * member turns it on. An API that does not send it yet leaves it out, and
-   * `MediaCard` reads that as off.
+   * member turns it on.
    */
-  auto_approve?: boolean;
+  auto_approve: boolean;
   state: string;
   times_posted: number;
   last_posted_at: string | null;
@@ -191,15 +190,15 @@ export type SourceRow = {
   /** The name the picker gave it (`config.folder_name`); null for a folder added by link. */
   folder_name: string | null;
   /** Removed under Integrations (a pause with a flag); false = connected. */
-  removed?: boolean;
+  removed: boolean;
   /**
    * The folder's own approval position (`ck_source_approval_mode`), or
    * null for Workspace default: its stories follow the workspace's.
-   * Typed as the wire carries it, as `WorkspaceConfig.approval_mode` is: an API
-   * that does not send it yet leaves it out, and it may be a position this tier
-   * does not know. `folderPositionOf` narrows it and shows either as unavailable.
+   * Typed as the wire carries it, as `WorkspaceConfig.approval_mode` is: it may
+   * be a position this tier does not know. `folderPositionOf` narrows it and
+   * shows that one as unavailable.
    */
-  approval_mode?: string | null;
+  approval_mode: string | null;
 };
 
 export type SourcesResponse = { sources: SourceRow[] };

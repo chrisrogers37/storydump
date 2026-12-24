@@ -61,7 +61,7 @@ export default async function SettingsPage({
   const { session, workspaceId, context } = await requireWorkspacePage();
 
   // Use the selected workspace from the same session read as the dashboard.
-  const membership = session.workspaces?.find((w) => w.id === workspaceId);
+  const membership = session.workspaces.find((w) => w.id === workspaceId);
   if (destination.kind === "passive") {
     return (
       <WorkspacePageScope scope={context}>
@@ -154,7 +154,7 @@ export default async function SettingsPage({
       <ScheduleDraftProvider
         actorId={session.userId}
         workspaceId={workspaceId}
-        editable={session.workspaces == null ? null : isAdmin}
+        editable={isAdmin}
         read={config?.id === workspaceId ? {
           posts_per_day: config.posts_per_day,
           posting_hours_start: config.posting_hours_start,

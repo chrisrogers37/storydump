@@ -70,7 +70,7 @@ export type ConditionInputs = {
     Destination,
     "id" | "handle" | "display_name" | "state" | "credential_status"
   >[];
-  sources: Pick<SourceRow, "id" | "provider" | "state" | "folder_name">[];
+  sources: Pick<SourceRow, "id" | "provider" | "state" | "folder_name" | "removed">[];
   /** `stats.intents_by_state` — counted where the rows are, never a bounded list re-summed. */
   intentsByState: Record<string, number>;
 };

@@ -107,8 +107,7 @@ export function MediaCard({
 }) {
   const router = useRouter();
   // The flag as shown: the server's, or the value a toggle is sending.
-  // `=== true`: an API that omits the flag reads off, and the toggle keeps aria-pressed.
-  const [autoApprove, setAutoApprove] = useOptimistic(item.auto_approve === true);
+  const [autoApprove, setAutoApprove] = useOptimistic(item.auto_approve);
   // A toggle's command and the re-read after it, as one transition.
   const [pending, startTransition] = useTransition();
   const [notice, setNotice] = useState<string | null>(null);

@@ -134,7 +134,7 @@ export function folderLine(name: string, state: string): string {
  * Approvals cards. Disconnect pauses folders but keeps their positions and
  * synced media, so they remain listed until explicitly removed.
  */
-export function listedDriveSources<T extends { provider: string; removed?: boolean }>(
+export function listedDriveSources<T extends { provider: string; removed: boolean }>(
   sources: T[],
 ): T[] {
   return sources.filter((s) => s.provider === "gdrive" && !s.removed);
@@ -319,16 +319,10 @@ export async function addDriveFolder(
 
 /** The Drive folder ids that are CONNECTED here — sources not removed — for the picker to grey out. */
 export function connectedFolderRefs(
-  sources: { folder_ref: string | null; removed?: boolean; state?: string }[],
+  sources: { folder_ref: string | null; removed: boolean }[],
 ): Set<string> {
   return new Set(
-    sources
-      .filter(
-        (s) =>
-          s.folder_ref &&
-          (s.removed === undefined ? s.state !== "paused" : !s.removed),
-      )
-      .map((s) => s.folder_ref as string),
+    sources.filter((s) => s.folder_ref && !s.removed).map((s) => s.folder_ref as string),
   );
 }
 
