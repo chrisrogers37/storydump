@@ -1106,7 +1106,7 @@ class TestPauseAndDryRun:
         meta, transit = StubMetaAdapter(), FakeTransit()
         deps = _deps(pipe_db, meta, transit, precheck=UsagePrecheck(ttl_seconds=300))
         assert _run(run_publish_pipeline(job, **deps)) == PARKED_MANUAL
-        _says_why(pipe_db, intent, binding, "publishing_disabled")
+        _says_why(pipe_db, intent, binding, "publishing_disabled", label="Why")
         notice = _notices(pipe_db, intent, binding)[0]
         assert "Give up in Queue, wait for confirmation" in notice
         assert "may pick the same file again in a later slot" in notice
@@ -1810,7 +1810,7 @@ class TestDefinitiveFailureClassification:
         assert reason in sentence
         edit = _review_edit(pipe_db, intent, binding)
         assert edit["outcome_text"].startswith("👀 Needs review")
-        assert edit["outcome_text"].endswith(f"\nRefused: {sentence}.")
+        assert edit["outcome_text"].endswith(f"\nNot posted: {sentence}.")
 
 
 class TestAnUnclearPublishAnswer:
@@ -2094,7 +2094,7 @@ class TestATerminalStoryLosesItsTransitCopy:
         )
         assert outcome == FAILED and transit.destroy_calls == []
 
-    def _give_up(self, pipe_db, intent):
+    def _resolve(self, pipe_db, intent, resolution="cancel"):
         from src.services.target import commands
         from src.services.target.commands import Command
         from src.services.target.unit_of_work import unit_of_work
@@ -2115,7 +2115,7 @@ class TestATerminalStoryLosesItsTransitCopy:
                         workspace_id=str(pipe_db["ws"]),
                         actor_user_id=str(pipe_db["user"]),
                         channel="web",
-                        args={"intent_id": intent, "resolution": "cancel"},
+                        args={"intent_id": intent, "resolution": resolution},
                     ),
                 )
 
@@ -2130,15 +2130,22 @@ class TestATerminalStoryLosesItsTransitCopy:
             fetch=True,
         )
 
-    def test_a_give_up_mints_the_job_that_destroys_the_copy(self, pipe_db):
+    @pytest.mark.parametrize(
+        "resolution, state",
+        [("cancel", "cancelled"), ("posted", "posted")],
+        ids=["given-up", "by-hand"],
+    )
+    def test_a_review_ended_with_a_copy_mints_the_job_that_destroys_it(
+        self, pipe_db, resolution, state
+    ):
         intent, ref = _new_intent(
             pipe_db,
             state="review_required",
             publish_step="publish_called",
             transit_ref="ws/x/given-up",
         )
-        out = self._give_up(pipe_db, intent)
-        assert out.outcome == "executed" and out.data["state"] == "cancelled"
+        out = self._resolve(pipe_db, intent, resolution)
+        assert out.outcome == "executed" and out.data["state"] == state
         minted = self._minted(pipe_db, intent)
         assert [(m[1], m[2]) for m in minted] == [(f"ig:{ref}", "ready")]
 
@@ -2154,8 +2161,8 @@ class TestATerminalStoryLosesItsTransitCopy:
         assert meta.publish_calls == []
         assert _job_row(pipe_db, job["id"])["state"] == "cancelled"
         row = _intent_row(pipe_db, intent)
-        assert row["state"] == "cancelled"
-        assert row["cap_refunded_at"] is None, "a give-up retains its debit"
+        assert row["state"] == state
+        assert row["cap_refunded_at"] is None, "neither leaves a refund"
 
         # A second claim (a crash between the destroy and the finalize, a
         # reaper re-ready) is the same idempotent route, never an error loop.
@@ -2170,7 +2177,7 @@ class TestATerminalStoryLosesItsTransitCopy:
         intent, _ = _new_intent(
             pipe_db, state="review_required", publish_step="container_ready"
         )
-        assert self._give_up(pipe_db, intent).data["state"] == "cancelled"
+        assert self._resolve(pipe_db, intent).data["state"] == "cancelled"
         assert self._minted(pipe_db, intent) == []
 
 
@@ -2410,9 +2417,9 @@ def _after_a_dead_container(pipe_db, intent):
     )
 
 
-def _says_why(pipe_db, intent, binding, kind, **facts):
+def _says_why(pipe_db, intent, binding, kind, label="Not posted", **facts):
     """The parked story records its own reason in place of the earlier
-    attempt's, and its card's review line says it, opened by "Why"."""
+    attempt's, and its card's review line says it, opened by *label*."""
     from src.services.target import refusal_evidence
 
     row = _intent_row(pipe_db, intent)
@@ -2421,7 +2428,7 @@ def _says_why(pipe_db, intent, binding, kind, **facts):
     assert refusal == refusal_evidence.evidence(kind, **facts)
     line = _review_edit(pipe_db, intent, binding)["outcome_text"]
     assert line.startswith("👀 Needs review")
-    assert line.endswith(f"\nWhy: {refusal_evidence.plain(refusal)}.")
+    assert line.endswith(f"\n{label}: {refusal_evidence.plain(refusal)}.")
     assert EARLIER_DEAD_STATUS not in line and "Refused" not in line
 
 
@@ -3381,7 +3388,7 @@ class TestTheFirstFetch:
 class TestTheFloatsSafetyNets:
     """An approval is never silently undone. The only
     exits from Approved are Posted and Needs review — a dead job and the
-    reaper's safety net end on the review card with its three buttons and
+    reaper's safety net end on the review card with its buttons and
     one honest line, never a story that reads Approved forever."""
 
     @staticmethod
@@ -4695,6 +4702,7 @@ class TestARefusalOfACheckedFileIsRecordedAndTold:
                 raise TransitError("transit upload failed: Error: over the plan")
 
         intent, ref = _new_intent(pipe_db)
+        binding = _seed_card(pipe_db, intent)
         job = _leased_job(pipe_db, intent, ref=ref, attempts=attempts, max_attempts=5)
         told = _Told()
         assert (
@@ -4707,6 +4715,11 @@ class TestARefusalOfACheckedFileIsRecordedAndTold:
             == outcome
         )
         assert [key for key, _ in told.told] == keys
+        if keys:
+            line = _review_edit(pipe_db, intent, binding)["outcome_text"]
+            assert line.endswith(
+                "\nNot posted: its file could not be handed to Instagram."
+            )
 
     def test_the_latch_claims_a_key_once_a_window_and_counts_on(self, pipe_db):
         """The ops notice's latch (`worker._claim_ops_notice`) under the

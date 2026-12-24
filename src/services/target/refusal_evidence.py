@@ -16,7 +16,8 @@ the item's state, so its card and its notice say the same.
 A route into review that refuses nothing records its own reason in the same
 place (`review_error`, one of `REVIEW_KINDS`), so a story's review card says
 why it went into review and never an earlier attempt's refusal. The card says
-such a reason as "Why", a refusal as "Refused" (`label`).
+such a reason as "Why", a refusal as "Refused" (`label`), and either as "Not
+posted" while nothing can have posted the story (`not_posted`).
 
 Redacted where it is captured, never later:
 
@@ -376,9 +377,9 @@ REVIEW_KINDS = frozenset(_REVIEW)
 def plain(refusal) -> Optional[str]:
     """One sentence saying why a story was refused, from its evidence.
 
-    For the story's review card and its notice, which are private chat text:
-    Instagram's code and message, its status for a container it would not
-    process, or the check that failed and its value.
+    For the story's review card, its row in the Queue and its notice, which the
+    workspace's own people read: Instagram's code and message, its status for a
+    container it would not process, or the check that failed and its value.
     None when the refusal is not a record. The sentence carries no closing
     period; the caller ends it.
     """
@@ -396,6 +397,44 @@ def plain(refusal) -> Optional[str]:
         # worth failing the park or the card it would sit in.
         return None
     return sentence.rstrip(" .")[:TEXT_LIMIT] if sentence else None
+
+
+_NOT_HANDED = "its file could not be handed to Instagram"
+_NOT_READ = "its file could not be read from Google Drive"
+#: What went wrong where the failure kept no refusal, by the reason or, without
+#: one, the type `last_error` names.
+_FAILURES = {
+    "past_posts_upload_uncertain": _NOT_HANDED,
+    "TransitError": _NOT_HANDED,
+    "TransitNotReady": _NOT_HANDED,
+    "MediaRetryableError": _NOT_READ,
+    "MediaLostResponse": _NOT_READ,
+    "MediaCredentialDead": _NOT_READ,
+    "MediaSourceGone": _NOT_READ,
+}
+_META_ERRORS = ("MetaRetryableError", "MetaTerminalError", "MetaCapDeferral")
+#: Instagram's codes that say more than that it refused: a dead connection, a
+#: file it could not fetch, and 0, a call that was never made.
+_META_CODES = {
+    190: "Instagram no longer accepts this account's connection",
+    9004: _NOT_HANDED,
+    0: None,
+}
+
+
+def not_posted(error) -> str:
+    """The line of a story in review that was never posted: why, from its
+    `last_error -> 'error'`, in the words of the refusal it holds, else of the
+    failure it names. A failure with no words here says only that much."""
+    error = error if isinstance(error, dict) else {}
+    why = plain(error.get("refusal"))
+    if not why:
+        name = str(error.get("reason") or error.get("type"))
+        if name in _META_ERRORS:
+            why = _META_CODES.get(error.get("code"), "Instagram did not accept it")
+        else:
+            why = _FAILURES.get(name)
+    return f"Not posted: {why}." if why else "Not posted."
 
 
 def _plain(refusal) -> Optional[str]:

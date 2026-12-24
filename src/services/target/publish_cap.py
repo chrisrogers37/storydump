@@ -1,5 +1,5 @@
 """The cap ledger: the atomic flip, the manual post, the refund, and
-the two resolve edges.
+the resolve edges.
 
 The cap-ledger core, separate from the pipeline body because it is what the
 product depends on: **zero over-cap** — posting more than Meta allows gets the
@@ -47,7 +47,7 @@ never Meta's", `intent_ledger.py`). A story a person planned for a time of their
 neither spends the day nor waits on a spent one, so the day's cadence is what
 it would have been without it. One predicate says which stories spend the cap,
 :data:`_SPENDS_CAP_SQL`, and every write to a bucket asks it: the flip's debit,
-the manual post's (:func:`flip_to_posted_by_hand`) and the one decrement both
+the manual post's (:func:`flip_to_posted_by_hand`) and the one decrement the
 refund legs share (:data:`_RETURN_DEBIT`). Those writes live in this module,
 because a debit and a refund keyed on different answers would drift the day's
 count. `tests/src/services/target/test_publish_cap.py` fails on a new SQL string
@@ -80,7 +80,7 @@ _PUBLISH_EXCLUSIVE = "uq_publish_exclusive"
 #: splice it only where `post_intents` is the one table in scope.
 _SPENDS_CAP_SQL = "origin = 'cadence'"
 
-#: The one decrement both refund legs share (module docstring): the recorded
+#: The one decrement the refund legs share (module docstring): the recorded
 #: day's bucket, and none for a story that never took one.
 _RETURN_DEBIT = (
     "UPDATE daily_post_counts SET count = count - 1"
@@ -238,8 +238,9 @@ async def flip_to_posted_by_hand(
     ig_account_id: str,
     tz: str,
     effective_cap: int,
+    from_state: str = "awaiting_approval",
 ) -> bool:
-    """`awaiting_approval → posted` by hand (the manual path's Posted
+    """*from_state* `→ posted` by hand (the manual path's Posted
     tap) and the day's debit, in ONE statement. The debit reads the flip's
     row, so it lands only on a flipped story and in the bucket of the day the
     story is stamped with. For a story that spends the cap it is
@@ -247,7 +248,7 @@ async def flip_to_posted_by_hand(
     would misstate the day in the over-posting direction, and
     `cap_at_write` freezes at the day's first debit as the flip's does. Either
     way the row carries its account-local day (`ck_posted_complete`). Returns
-    False when the row was not awaiting approval."""
+    False when the row was not in *from_state*."""
     row = (
         await session.execute(
             text(
@@ -255,7 +256,7 @@ async def flip_to_posted_by_hand(
                 "  UPDATE post_intents"
                 "     SET state = 'posted', published_via = 'manual',"
                 "         cap_consumed_on = (now() AT TIME ZONE fn_safe_tz(:tz))::date"
-                "   WHERE id = :intent AND state = 'awaiting_approval'"
+                "   WHERE id = :intent AND state = :from_state"
                 "  RETURNING cap_consumed_on, " + _SPENDS_CAP_SQL + " AS spends_cap"
                 "), debit AS ("
                 "  INSERT INTO daily_post_counts AS d"
@@ -272,6 +273,7 @@ async def flip_to_posted_by_hand(
                 "tz": tz,
                 "cap": effective_cap,
                 "intent": intent_id,
+                "from_state": from_state,
             },
         )
     ).one()
@@ -365,6 +367,35 @@ async def resolve_posted(session, *, intent_id: str) -> bool:
         )
     ).fetchone()
     return flipped is not None
+
+
+async def resolve_posted_by_hand(
+    session,
+    *,
+    intent_id: str,
+    workspace_id: str,
+    ig_account_id: str,
+    tz: str,
+    effective_cap: int,
+) -> bool:
+    """`review_required → posted` for a story no call of ours can have posted: a
+    person did, by hand. It may carry the debit of the day it was admitted, which
+    goes back first, as a retry's does; the flip then takes the day's, so the post
+    counts once, on the day it is stamped with. Returns False on a lost race, and
+    the caller's rollback takes the refund with it."""
+    await session.execute(
+        text(_RETURN_DEBIT),
+        {"ws": workspace_id, "acct": ig_account_id, "intent": intent_id},
+    )
+    return await flip_to_posted_by_hand(
+        session,
+        intent_id=intent_id,
+        workspace_id=workspace_id,
+        ig_account_id=ig_account_id,
+        tz=tz,
+        effective_cap=effective_cap,
+        from_state="review_required",
+    )
 
 
 async def resolve_cancel(session, *, intent_id: str) -> bool:

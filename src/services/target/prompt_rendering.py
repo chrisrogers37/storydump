@@ -24,8 +24,10 @@ APPROVAL_ACTIONS = ("post", "posted", "skip", "reject")
 #: The review card's buttons: a `review_required` card is the
 #: workspace's to resolve — it posted, not there (post again), give up. The
 #: retry button's label is the answer to the review's own question ("is it
-#: on your story?"), so a tap on it carries the member's verdict.
-REVIEW_ACTIONS = ("itposted", "notposted", "giveup")
+#: on your story?"), so a tap on it carries the member's verdict. A story that
+#: was never posted raises no question: its card offers `again` in that place,
+#: which carries none, and `itposted` under a truer name (`_BY_HAND`).
+REVIEW_ACTIONS = ("itposted", "notposted", "again", "giveup")
 #: ⚙️ Configure and its menu: on every card for the card's whole life,
 #: one button opening a menu one level down — the item's Auto-approve
 #: flag, the web's approval settings, Back. Navigation runs no card command.
@@ -160,6 +162,7 @@ def outcome_line(
     rule: Optional[str] = None,
     series: Optional[str] = None,
     refusal: Optional[Mapping] = None,
+    not_posted_line: Optional[str] = None,
 ) -> str:
     """What a settled card says under its header: the state's word, who, when.
     *rule* is the story's `approval_rule` (`_line_actor`). *series* is what
@@ -168,13 +171,16 @@ def outcome_line(
     why a story is in review (`last_error -> 'error' -> 'refusal'`): a second
     line in its words (`refusal_evidence.plain`), opened by "Refused" or, for a
     route that refused nothing, "Why" (`refusal_evidence.label`), when they
-    say anything."""
+    say anything. *not_posted_line* stands in its place on a story that was
+    never posted (`intent_ledger.not_posted_line`)."""
     word = outcome_word(state, published_via)
     by = _line_actor(state, by=by, rule=rule)
     who = f" by {by}" if by else ""
     line = f"{word}{who} · {stamp(at, tz)}"
     if series:
         line = f"{line} · {series}"
+    if not_posted_line:
+        return f"{line}\n{not_posted_line}"
     reason = refusal_evidence.plain(refusal)
     if not reason:
         return line
@@ -235,15 +241,26 @@ _LABELS = {
     "reject": "🚫 Reject",
     "itposted": "✅ It posted",
     "notposted": "🔁 Not there — post again",
+    "again": "🔁 Post again",
     "giveup": "🚫 Give up",
     "cfg": "⚙️ Configure",
     "back": "‹ Back",
 }
 
 
-def _button(action: str, intent_id: str, episode: Optional[datetime] = None) -> dict:
+#: `itposted` on a story no call of ours can have posted: a person did, by hand.
+_BY_HAND = "✅ I posted it myself"
+
+
+def _button(
+    action: str,
+    intent_id: str,
+    episode: Optional[datetime] = None,
+    *,
+    text: Optional[str] = None,
+) -> dict:
     return {
-        "text": _LABELS[action],
+        "text": text or _LABELS[action],
         "callback_data": _token(action, intent_id, episode=episode),
     }
 
@@ -257,6 +274,7 @@ def card_keyboard(
     cancelling: bool = False,
     publish_step: Optional[str] = None,
     stopped_by_switch: bool = False,
+    not_posted: bool = False,
     entered_state_at: Optional[datetime] = None,
 ) -> Optional[dict]:
     """The keyboard of an approval card for its story as it is now — the one
@@ -273,12 +291,14 @@ def card_keyboard(
       alone, and the cancel's edit never brings the decision buttons back;
     - `review_required`: a retry stopped by the publishing switch offers
       Give up, plus a retry when publishing is enabled again. Other reviews
-      offer the member's three resolutions, then Configure; with
-      its item removed, 🚫 Give up, since the item cannot post again and has
-      no Auto-approve to set, and giving the story up resolves it — under ✅ It
-      posted once a publish call was made (*publish_step* is `publish_called`)
-      and no cancel is pending, as the web's Queue offers it: the story may
-      have posted before its item was removed;
+      offer the member's three resolutions, then Configure. Every button has a
+      row of its own: in half a row a phone cuts its label. Where no call of ours
+      can have posted the story (*not_posted*), ✅ It posted reads ✅ I posted it
+      myself and the retry asks nothing. A removed item cannot post again and has
+      no Auto-approve to set, so its card has no retry and no Configure: ✅ I
+      posted it myself, or ✅ It posted once a publish call was made
+      (*publish_step* is `publish_called`), over 🚫 Give up, which stands alone
+      while a cancel is pending, as in the web's Queue;
     - any other state: Configure alone, for the card's whole life.
     """
     if state == "review_required" and stopped_by_switch:
@@ -292,10 +312,12 @@ def card_keyboard(
                 rows.insert(0, [_button("notposted", intent_id, entered_state_at)])
             rows.append([_button("cfg", intent_id)])
         return {"inline_keyboard": rows}
+    posted = _button("itposted", intent_id, text=_BY_HAND if not_posted else None)
     if state == "review_required" and item_state == "removed":
-        posted = publish_step == "publish_called" and not cancelling
-        actions = ("itposted", "giveup") if posted else ("giveup",)
-        return {"inline_keyboard": [[_button(a, intent_id)] for a in actions]}
+        rows = [[_button("giveup", intent_id)]]
+        if not cancelling and (not_posted or publish_step == "publish_called"):
+            rows.insert(0, [posted])
+        return {"inline_keyboard": rows}
     if state == "rejected" or item_state == "removed":
         return None
     configure = _button("cfg", intent_id)
@@ -308,9 +330,11 @@ def card_keyboard(
             [{"text": "📱 Open Instagram", "url": INSTAGRAM_DEEPLINK_URL}, configure],
         ]
     elif state == "review_required":
+        # The same order, whichever review it is.
         rows = [
-            [_button(a, intent_id) for a in REVIEW_ACTIONS[:2]],
-            [_button(a, intent_id) for a in REVIEW_ACTIONS[2:]],
+            [posted],
+            [_button("again" if not_posted else "notposted", intent_id)],
+            [_button("giveup", intent_id)],
             [configure],
         ]
     else:
@@ -500,6 +524,7 @@ def keyboard_of(intent_id: str, facts: Mapping) -> Optional[dict]:
         cancelling=bool(facts["cancel_requested"]),
         publish_step=facts["publish_step"],
         stopped_by_switch=bool(facts.get("stopped_by_switch")),
+        not_posted=bool(facts.get("not_posted")),
         entered_state_at=facts.get("entered_state_at"),
     )
 

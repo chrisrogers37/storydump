@@ -6,6 +6,7 @@ import {
   QUEUE_ACTIONS,
   QUEUE_COMMANDS,
   accountLabel,
+  actionLabel,
   actionsFor,
   approvedBy,
   formatSlot,
@@ -90,6 +91,25 @@ describe("which actions an intent offers", () => {
     ).toEqual([
       "resolve_cancel",
     ]);
+  });
+
+  it("offers I posted it myself, and a Post again without a verdict, for a story that was never posted", () => {
+    const not_posted_line = "Not posted: Instagram did not accept it.";
+    for (const publish_step of ["container_ready", "publish_called"]) {
+      const row = { state: "review_required", publish_step, not_posted_line } as const;
+      expect(actionsFor(row, true), publish_step).toEqual(["resolve_posted", "retry", "resolve_cancel"]);
+      expect(actionsFor(row, false), publish_step).toEqual(["resolve_posted", "resolve_cancel"]);
+    }
+    expect(actionLabel("resolve_posted", { not_posted_line })).toBe("I posted it myself");
+    expect(actionLabel("resolve_posted", { not_posted_line: null })).toBe("It posted");
+    expect(actionLabel("retry", { not_posted_line })).toBe("Post again");
+    const intent = { id: "0b6e5f1a-2f4d-4c1e-9a3b-7d8e9f0a1b2c", entered_state_at: "2026-09-12T10:00:00+00:00", not_posted_line };
+    // Nobody was asked, so the port gets no answer to trust: once an answer was
+    // lost, it refuses this retry.
+    expect(requestFor("retry", intent)).toEqual({
+      command: "resolve_review",
+      body: { intent_id: intent.id, resolution: "retry", episode: intent.entered_state_at },
+    });
   });
 
   it("offers nothing on every other state — those rows are the ledger's read-only view", () => {
@@ -242,8 +262,7 @@ describe("the idempotency key", () => {
 });
 
 describe("refusal copy", () => {
-  it("names the review card's two refusals", () => {
-    expect(refusalCopy("nothing_to_confirm")).toMatch(/nothing to confirm/i);
+  it("names the review card's refusal", () => {
     expect(refusalCopy("may_have_posted")).toMatch(/It posted/);
   });
 

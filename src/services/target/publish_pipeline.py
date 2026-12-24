@@ -36,11 +36,11 @@ so a fenced worker can neither advance the ladder nor record outcomes.
 
 **The transit copy goes when the story ends**, not when the sweep comes by,
 on the worker's paths: posted, failed, cancelled, or met terminal by a job —
-the job a review give-up mints exists for exactly this, since the API holds no
-transit credentials. Each is a best-effort destroy after the terminal commit
-(`_destroy_transit_best_effort`); the sweep is the guarantee, and the
-only path for a retried story's old copy and for one resolved as posted from
-review.
+the job an ended review mints (`command_executors._destroy_copy`) exists for
+exactly this, since the API holds no transit credentials. Each is a best-effort
+destroy after the terminal commit (`_destroy_transit_best_effort`); the sweep is
+the guarantee, and the only path for a retried story's old copy and for the app's
+own post confirmed from review.
 
 ## Ordering decisions that are derivations, not choices
 
@@ -377,7 +377,7 @@ async def run_publish_pipeline(
         # Terminal, or operator-owned (review_required): this job has nothing
         # to execute. finalize_job's own token CAS is the fence here.
         if state in intent_ledger.TERMINAL_STATES:
-            # The whole of the job a give-up mints (`_give_up`): destroyed
+            # The whole of the job an ended review mints (`_destroy_copy`): destroyed
             # before the finalize, so a crash between the two re-runs an
             # idempotent destroy rather than losing it. Never for
             # `review_required`, whose copy is the operator's call; a retry
@@ -2302,17 +2302,16 @@ async def _restate_and_notify(
 
     The card's keyboard is the sender's to render, from the story as it is
     when the edit goes: a parked story's card keeps its review
-    buttons because it is `review_required`. Its line says why the story was
-    refused when its refusal says anything, as the card rendered again does
-    (`prompts.settled_line`)."""
+    buttons because it is `review_required`. Its line says why, as the card
+    rendered again does (`prompts.settled_line`)."""
     bindings = await prompts.push_bindings(session, workspace_id)
-    refusal = None
+    why = {}
     if bindings and state == "review_required":
         settled = await intent_ledger.settlement(
             session, workspace_id=workspace_id, intent_id=intent_id
         )
-        refusal = settled.get("refusal")
-    line = prompts.outcome_line(state, by=None, at=at, tz=tz, refusal=refusal)
+        why = {k: settled.get(k) for k in ("refusal", "not_posted_line")}
+    line = prompts.outcome_line(state, by=None, at=at, tz=tz, **why)
     for binding_id in bindings:
         await outbox.restate_cards(
             session,
@@ -2334,7 +2333,7 @@ async def _restate_and_notify(
 # -- the float's safety nets ------------------------------------------------
 # An approval is never silently undone: the only exits from Approved are
 # Posted and Needs review. A dead job and the reaper's safety net end on the
-# review card with its three buttons and one honest line.
+# review card with its buttons and one honest line.
 
 _INTENT_FOR_PARK = (
     "SELECT i.state, i.workspace_id, COALESCE(a.tz, w.tz) AS tz"

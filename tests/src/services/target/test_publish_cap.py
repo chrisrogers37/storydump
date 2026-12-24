@@ -163,8 +163,9 @@ class TestOnlyTheCadenceSpendsTheCap:
     (`TestAPlannedStorySitsOutsideTheCap`); these two hold the structure that
     keeps the answers from drifting apart."""
 
-    async def test_both_refund_legs_run_the_one_decrement(self):
+    async def test_every_refund_leg_runs_the_one_decrement(self):
         refund, retry = _Session(row=("id",)), _Session(row=("id",))
+        by_hand = _Session(row=SimpleNamespace(flipped=1))
         await publish_cap.refund_cap(
             refund, intent_id="i", workspace_id="ws", ig_account_id="acct"
         )
@@ -175,12 +176,24 @@ class TestOnlyTheCadenceSpendsTheCap:
             ig_account_id="acct",
             attempts_by_step={"v": 1},
         )
+        assert await publish_cap.resolve_posted_by_hand(
+            by_hand,
+            intent_id="i",
+            workspace_id="ws",
+            ig_account_id="acct",
+            tz="UTC",
+            effective_cap=3,
+        )
         decrement = (
             publish_cap._RETURN_DEBIT,
             {"ws": "ws", "acct": "acct", "intent": "i"},
         )
         assert refund.statements[0] == decrement
         assert retry.statements[0] == decrement
+        assert by_hand.statements[0] == decrement
+        (_, (flip, params)) = by_hand.statements
+        assert "published_via = 'manual'" in flip
+        assert params["from_state"] == "review_required"
 
     def test_only_the_cap_ledger_writes_a_bucket(self):
         """Every write to `daily_post_counts` asks one predicate, and it can

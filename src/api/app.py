@@ -370,7 +370,6 @@ _COMMAND_STATUS = {
     "manual_mode": 409,
     "not_connected": 409,
     "cancelling": 409,
-    "nothing_to_confirm": 409,
     "may_have_posted": 409,
     "locked": 409,
     "media_unsuitable": 409,

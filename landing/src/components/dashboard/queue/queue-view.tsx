@@ -24,6 +24,7 @@ import type { RescheduleChange } from "@/lib/command-client";
 import {
   ACTION_LABELS,
   accountLabel,
+  actionLabel,
   approvedBy,
   formatSlot,
   storyAnchor,
@@ -52,7 +53,9 @@ import { cn } from "@/lib/utils";
  * lock expires. Give up asks too: it ends a review for good, and the person
  * who can see the story on Instagram should choose It posted instead. Post
  * again asks the review's own question — is it on your story? — because the
- * answer travels with the command as the member's verdict.
+ * answer travels with the command as the member's verdict. A story that was
+ * never posted says so and why: its Post again asks nothing, and its It posted
+ * reads I posted it myself.
  *
  * A planned story (#1413) says who planned it, and while it waits in
  * `scheduled` it can be rescheduled or cancelled. Cancel asks first; it is not
@@ -95,9 +98,10 @@ type Question = { title: string; body: string; answers: Answer[] };
 
 /**
  * The buttons that ask first: each one's question, from its row and the row's
- * rule in words (`repeats`, null for none), and the answers that act.
+ * rule in words (`repeats`, null for none), and the answers that act. None when
+ * that row has nothing to ask.
  */
-const ASK: Partial<Record<RowAction, (intent: Intent, repeats: string | null) => Question>> = {
+const ASK: Partial<Record<RowAction, (intent: Intent, repeats: string | null) => Question | undefined>> = {
   reject: (intent) => ({
     title: "Reject this post?",
     body: `${intent.file_name} will never be offered again for ${accountLabel(intent)}. Skip instead if it should come back later.`,
@@ -107,12 +111,14 @@ const ASK: Partial<Record<RowAction, (intent: Intent, repeats: string | null) =>
     title: "Give up on this post?",
     body: intent.stopped_by_switch
       ? `Give up cancels only this attempt. Storydump may pick ${intent.file_name} again in a later slot. Wait for confirmation and check Instagram before posting it yourself.`
-      : `Storydump will stop trying to post ${intent.file_name}. If you can already see it on Instagram, choose It posted instead.`,
+      : intent.not_posted_line
+        ? `Storydump will stop trying to post ${intent.file_name}. It was not posted. If you posted it yourself, choose I posted it myself instead.`
+        : `Storydump will stop trying to post ${intent.file_name}. If you can already see it on Instagram, choose It posted instead.`,
     answers: [{ text: "Give up", variant: "destructive", action: "resolve_cancel" }],
   }),
   // The answer to the review's own question. The port needs it when the
   // publish answer was lost: a plain retry could show the story twice.
-  retry: (intent) => ({
+  retry: (intent) => intent.not_posted_line ? undefined : ({
     title: "Is it on your story?",
     body: intent.stopped_by_switch
       ? `Check Instagram first. If you already posted ${intent.file_name} yourself, choose Give up to stop this attempt.`
@@ -453,7 +459,7 @@ export function QueueView({
                           disabled={disabled}
                           onClick={() => onAction(intent, action)}
                         >
-                          {ACTION_LABELS[action]}
+                          {actionLabel(action, intent)}
                         </Button>
                       );
                     })}
@@ -466,6 +472,10 @@ export function QueueView({
                   <p className="font-medium text-foreground">Review this Story</p>
                   {review.map((line) => <p key={line}>{line}</p>)}
                 </div>
+              )}
+
+              {intent.not_posted_line && (
+                <p className="mt-2 text-sm text-muted-foreground">{intent.not_posted_line}</p>
               )}
 
               {note && (

@@ -484,9 +484,9 @@ class TestARepeatOrLateTapAnswers:
 
     def test_a_twin_adopted_during_review_keeps_the_review_buttons(self, world):
         """A twin of a parked story's card is edited to "👀 Needs review" WITH
-        the three resolutions, as the known card was — a twin with dead
-        approval buttons and no review buttons would be a story nobody can
-        resolve from that message."""
+        its review buttons, as the known card was: a twin with dead approval
+        buttons and no review buttons would be a story nobody can resolve from
+        that message."""
         i = _intent(world, "twin-3", state="review_required")
         _lost_answer(world, i["id"])
         r = tap(world, "post", i["id"], message_id=4444)
@@ -1355,6 +1355,32 @@ def _intent_cols(world, intent_id):
     )
 
 
+async def _review_as_read(world, intent_id):
+    """A review as the API's role reads it: its card's line, its card's buttons
+    and its row in the Queue."""
+    from datetime import datetime, timezone
+
+    from src.services.target import intent_ledger, prompts, workspaces
+    from src.services.target.unit_of_work import unit_of_work
+
+    subject = {"workspace_id": world["ws"], "intent_id": intent_id}
+    engine = create_async_engine(asyncpg_url(world["ingress"]), poolclass=NullPool)
+    try:
+        async with unit_of_work(
+            engine, world["ws"], actor_kind="system"
+        ).begin() as conn:
+            settled = await intent_ledger.settlement(conn, **subject)
+            line = await prompts.settled_line(
+                conn, settled, tz="UTC", at=datetime.now(timezone.utc)
+            )
+            keyboard = await prompts.card_keyboard_for(conn, **subject)
+            row = await workspaces.get_intent(conn, **subject)
+    finally:
+        await engine.dispose()
+    buttons = [b["callback_data"] for r in keyboard["inline_keyboard"] for b in r]
+    return line, [data.split(":")[1] for data in buttons], row
+
+
 class TestTheReviewCardIsTheTenantsToResolve:
     """`review_required` is the workspace's to resolve: real rows, real
     triggers, the tap's own connection and GUCs — the audit row names the
@@ -1494,24 +1520,107 @@ class TestTheReviewCardIsTheTenantsToResolve:
             "Posted by Ada" in p["outcome_text"] for _, p in _supersedes(world, i["id"])
         )
 
-    def test_itposted_without_a_publish_call_is_told_why_and_writes_nothing(
-        self, world
+    @pytest.mark.parametrize(
+        "publish_step, op",
+        [("container_ready", None), ("publish_called", "failed")],
+        ids=["never-asked", "answered-no"],
+    )
+    def test_itposted_on_a_story_never_posted_is_recorded_as_by_hand(
+        self, world, publish_step, op
     ):
-        i = _parked(world, "review-noposted", publish_step="container_ready", op=None)
+        """No call of ours can have posted it, so a person did. `publish_step`
+        stays `publish_called` when the permit resolved `failed`: the op's state
+        is the discriminator, not the step. The post counts on the day of the
+        tap, once: the debit of the day it was admitted goes back."""
+        i = _parked(world, f"review-by-hand-{op}", publish_step=publish_step, op=op)
+        account = (world["ws"], world["iga"])
+        _write(
+            world,
+            "DELETE FROM daily_post_counts WHERE workspace_id = %s"
+            f" AND ig_account_id = %s AND local_date <> {ACCOUNT_DAY}",
+            account,
+        )
+        _write(
+            world,
+            "UPDATE daily_post_counts SET local_date = local_date - 1"
+            " WHERE workspace_id = %s AND ig_account_id = %s",
+            account,
+        )
+        _write(
+            world,
+            "UPDATE post_intents SET cap_consumed_on = cap_consumed_on - 1,"
+            " transit_asset_ref = 'ws/x/by-hand' WHERE id = %s",
+            (i["id"],),
+        )
         r = tap(world, "itposted", i["id"])
-        assert r.outcome == "nothing_to_confirm" and r.show_alert is True
-        assert "post again" in r.answer_text.lower()
-        assert _intent_cols(world, i["id"])[0] == "review_required"
-        assert _audit(world, i["id"]) == [] and _supersedes(world, i["id"]) == []
+        assert r.outcome == "executed", r.answer_text
+        state, _, via, refunded, _ = _intent_cols(world, i["id"])
+        assert (state, via, refunded) == ("posted", "manual", None)
+        assert _one(
+            world,
+            f"SELECT cap_consumed_on = {ACCOUNT_DAY} FROM post_intents WHERE id = %s",
+            (i["id"],),
+        ) == (True,)
+        assert _write(
+            world,
+            f"SELECT local_date - {ACCOUNT_DAY}, count FROM daily_post_counts"
+            " WHERE workspace_id = %s AND ig_account_id = %s ORDER BY 1",
+            account,
+            fetch=True,
+        ) == [(-1, 0), (0, 1)]
+        assert _op_state(world, i["id"]) == (op and (op, None)), (
+            "no verdict is recorded"
+        )
+        assert _audit(world, i["id"]) == [("posted", "user", world["user"], "telegram")]
+        assert _one(
+            world, "SELECT times_posted FROM media_items WHERE id = %s", (i["media"],)
+        ) == (1,)
+        assert _one(
+            world,
+            "SELECT count(*) FROM jobs WHERE payload->>'intent_id' = %s"
+            " AND kind = 'publish_pipeline'",
+            (i["id"],),
+        ) == (1,), "the worker destroys the copy it had uploaded"
+        edits = _supersedes(world, i["id"])
+        assert len(edits) == 2
+        assert all("Posted by Ada" in p["outcome_text"] for _, p in edits)
 
-    def test_itposted_after_instagram_answered_no_is_refused_the_same_way(self, world):
-        """`publish_step` stays `publish_called` when the permit resolved
-        `failed`; the op's state is the discriminator, not the step."""
-        i = _parked(world, "review-refused", op="failed")
-        r = tap(world, "itposted", i["id"])
-        assert r.outcome == "nothing_to_confirm"
+    @pytest.mark.parametrize("op", [None, "failed"], ids=["never-asked", "answered-no"])
+    def test_a_story_never_posted_says_why_and_is_posted_again_unasked(self, world, op):
+        """Its card, its buttons and its row in the Queue read one fact: no
+        call to publish can have posted it."""
+        i = _parked(world, f"review-again-{op}", op=op)
+        _write(
+            world,
+            "UPDATE post_intents SET last_error = %s WHERE id = %s",
+            (json.dumps({"v": 1, "error": {"type": "TransitError"}}), i["id"]),
+        )
+        line, buttons, row = asyncio.run(_review_as_read(world, i["id"]))
+        why = "Not posted: its file could not be handed to Instagram."
+        assert line.splitlines()[1:] == [why] and row["not_posted_line"] == why
+        assert "not_posted_error" not in row, "the error itself stays here"
+        assert buttons == ["itposted", "again", "giveup", "cfg"]
+
+        r = tap(world, "again", i["id"])
+        assert r.outcome == "executed" and "again" in r.answer_text.lower()
+        assert _intent_cols(world, i["id"])[0] == "approved"
+        assert _op_state(world, i["id"]) == (op and (op, None)), (
+            "no verdict is recorded"
+        )
+
+    @pytest.mark.parametrize("op", ["permitted", "ambiguous"])
+    def test_a_story_instagram_may_have_posted_still_asks(self, world, op):
+        """A Post again without a verdict, from a card of before the answer was
+        lost, is refused: the port decides, not the card."""
+        i = _parked(world, f"review-asks-{op}", op=op)
+        line, buttons, row = asyncio.run(_review_as_read(world, i["id"]))
+        assert len(line.splitlines()) == 1 and row["not_posted_line"] is None
+        assert buttons == ["itposted", "notposted", "giveup", "cfg"]
+        r = tap(world, "again", i["id"])
+        assert r.outcome == "may_have_posted" and r.show_alert is True
         assert _intent_cols(world, i["id"])[0] == "review_required"
-        assert _op_state(world, i["id"])[0] == "failed"
+        assert _op_state(world, i["id"]) == (op, None)
+        assert _audit(world, i["id"]) == [] and _supersedes(world, i["id"]) == []
 
     def test_giveup_cancels_and_keeps_the_debit(self, world):
         i = _parked(world, "review-giveup")

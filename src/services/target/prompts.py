@@ -106,9 +106,9 @@ async def settled_line(
 
         by = await identity.display_name_for(session, user_id=settled["by_user_id"])
     state = state or settled["state"]
-    # A story in review says why, in the words of its refusal's evidence. A
-    # row keeps its reason past review (a retry's, after "It posted"), so no
-    # other line reads it.
+    # A story in review says why. A row keeps its reason past review (a
+    # retry's, after "It posted"), so no other line reads it.
+    in_review = state == "review_required"
     return outcome_line(
         state,
         by=by,
@@ -116,7 +116,8 @@ async def settled_line(
         tz=tz,
         published_via=settled.get("published_via"),
         rule=settled.get("approval_rule"),
-        refusal=settled.get("refusal") if state == "review_required" else None,
+        refusal=settled.get("refusal") if in_review else None,
+        not_posted_line=settled.get("not_posted_line") if in_review else None,
     )
 
 
@@ -295,6 +296,7 @@ def _settled_card(row, *, intent_id: str, line: str) -> dict:
 _CARD_FACTS = (
     "SELECT i.state, i.cancel_requested, i.publish_step, i.media_item_id, i.entered_state_at,"
     f" {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
+    f" ({intent_ledger.NOT_POSTED_SQL}) IS NOT NULL AS not_posted,"
     "       m.state AS item_state, m.auto_approve, m.media_kind, w.api_publishing_enabled"
     "  FROM post_intents i"
     "  JOIN media_items m ON m.workspace_id = :ws AND m.id = i.media_item_id"
