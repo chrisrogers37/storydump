@@ -28,6 +28,7 @@ from src.services.target.unit_of_work import (
     transaction_discipline,
     unit_of_work,
 )
+from src.utils.logger import logger
 
 TENANT_A = "aaaaaaaa-0000-0000-0000-00000000000a"
 TENANT_B = "bbbbbbbb-0000-0000-0000-00000000000b"
@@ -523,6 +524,19 @@ class TestConnectionRole:
             "current_user" in CONNECTION_ROLE_SQL
             and "rolbypassrls" in CONNECTION_ROLE_SQL
         )
+
+    async def test_only_a_login_the_policies_do_not_bind_is_a_warning(
+        self, monkeypatch
+    ):
+        """The API and the worker both sample through here at start, so each
+        says it in its own log, and the answer comes back all the same."""
+        said = []
+        monkeypatch.setattr(logger, "warning", lambda msg, *a: said.append(msg % a))
+        await connection_role(_Conn(row=("svc_ingress", False)))
+        assert said == []
+        role = await connection_role(_Conn(row=("the_owner", True)))
+        assert role == {"user": "the_owner", "bypassrls": True}
+        assert len(said) == 1 and "the_owner" in said[0]
 
     async def test_a_failing_sample_is_none_never_an_exception(self):
         """A diagnostic must not take its caller down: the API samples this at

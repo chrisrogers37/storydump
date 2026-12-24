@@ -47,6 +47,7 @@ import psycopg2
 import pytest
 
 from scripts.tenancy_gate import tenancy_signature, tenancy_violations
+from src.services.target.unit_of_work import CONNECTION_ROLE_SQL
 from tests.scripts.conftest import (
     TEST_ACTOR_PASSWORD,
     _dsn,
@@ -206,6 +207,18 @@ class TestOwnerBypassIsRealNotAssumed:
         execute(confined["owner"], "ALTER TABLE rls_probe NO FORCE ROW LEVEL SECURITY")
         rows = _as(confined["owner"], ["SELECT secret FROM rls_probe ORDER BY secret"])
         assert [r[0] for r in rows] == ["A-secret", "B-secret"]
+
+    def test_the_login_check_tells_the_owner_from_the_runtime_login(self, confined):
+        """What the worker's log, the API's `db_role` and `storydump posture`
+        answer. Neither login has a role attribute (the two controls below), so
+        for the owner only its table can tell, and FORCE takes it back."""
+        owner = (confined["owner_role"], True)
+        assert fetch_one(confined["owner"], CONNECTION_ROLE_SQL) == owner
+        login = (confined["login"], False)
+        assert fetch_one(confined["login_dsn"], CONNECTION_ROLE_SQL) == login
+        execute(confined["owner"], "ALTER TABLE rls_probe FORCE ROW LEVEL SECURITY")
+        bound = (confined["owner_role"], False)
+        assert fetch_one(confined["owner"], CONNECTION_ROLE_SQL) == bound
 
 
 class TestTheRuntimeLoginIsConfined:

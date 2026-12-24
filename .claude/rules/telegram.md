@@ -62,14 +62,15 @@ Telegram redeliver it forever.
 
 The tap (`_tap`, `:595`): parse the token (`callback_tokens.parse`,
 `v1:<action>:<intent-uuid>`; actions `post`, `posted`, `skip`, `reject`, the
-review card's `itposted`, `notposted`, `giveup`, and Configure's `cfg`, `back`,
-`aa1`, `aa0`, served by `_menu` below) → resolve the chat
+review card's `itposted`, `notposted`, `again`, `giveup`, and Configure's `cfg`,
+`back`, `aa1`, `aa0`, served by `_menu` below) → resolve the chat
 (`tenant_resolution.resolve_chat`, the `fn_resolve_binding` door) → resolve the
 tapper (`user_identities`; none is `unlinked`) → `apply_gucs` with the tenant,
 the actor and a 2 s `lock_timeout` → `commands.execute` as that member, inside a
 savepoint. Action → command is `ACTION_TO_COMMAND` (`:89`); the review buttons
 all run `resolve_review` with the resolution in `args`, and `notposted` carries
-the member's `not_posted` verdict.
+the member's `not_posted` verdict. `again` carries none: it is on the card of a
+story that was never posted, and once an answer was lost the port refuses it.
 
 Every delivery is dispatched with the API's past-posts capability on its
 connection, read from `app.state` as the delivery runs, as the web's unit of
@@ -153,11 +154,15 @@ takes a keyboard, so no caller picks one, and a rejected card loses its
 buttons because it is rejected. ⚙️ **Configure** is on every card for the
 card's whole life, except a rejected story's or a removed item's:
 - a waiting card shows the decision buttons, with Configure beside 📱 Open Instagram;
-- a `review_required` card shows the three resolutions, then Configure, and
-  one whose item is removed shows 🚫 Give up: the item cannot post again, and
-  giving the story up resolves it. Once a publish call was made
-  (`publish_step`) and no cancel is pending, ✅ It posted stays above it, as on
-  the web, since the story may have posted before its item was removed;
+- a `review_required` card shows the three resolutions, then Configure, every
+  button in a row of its own, since in half a row a phone cuts its label. When
+  no call to publish can have posted the story (`intent_ledger.NOT_POSTED_SQL`),
+  its line says "Not posted" and why, 🔁 Post again asks nothing first, and ✅ It
+  posted reads ✅ I posted it myself: the same button, and `resolve_review` then
+  records a post by hand (`published_via = 'manual'`). One whose item is
+  removed has no retry, since the item cannot post again: ✅ I posted it myself,
+  or ✅ It posted once a publish call was made (`publish_step`), over 🚫 Give up,
+  and 🚫 Give up alone while a cancel is pending, as on the web;
 - any other card shows Configure alone.
 
 Configure opens a menu one level down (`menu_keyboard`): 🔁 Auto-approve this

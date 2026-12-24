@@ -1400,6 +1400,7 @@ class TestTheUsagePrecheckIsWiredBehindItsFlag:
             media_fetch=lambda row: None,
             precheck=sentinel,
             engine=object(),
+            config=work_loop.WorkerConfig(approved_ttl_seconds=17),
         )
         registry = work_loop.build_registry(deps)
         assert not isinstance(registry["publish_pipeline"], Parked)
@@ -1407,6 +1408,8 @@ class TestTheUsagePrecheckIsWiredBehindItsFlag:
             None, {"id": "j", "kind": "publish_pipeline"}
         )
         assert seen["precheck"] is sentinel
+        # An approval older than the reaper's own limit is not carried out.
+        assert seen["approved_ttl_seconds"] == 17
 
 
 _OPERATOR = "00000000-0000-4000-8000-000000000001"

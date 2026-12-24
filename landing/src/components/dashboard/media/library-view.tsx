@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type SyntheticEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type SyntheticEvent } from "react";
 import Link from "next/link";
+import { ChevronDown, X } from "lucide-react";
 import { LIBRARY_ENTRY_KEY } from "./library-history";
 import { LibrarySelection } from "./library-selection";
 import { emptyLibrary } from "@/lib/past-posts-media";
@@ -12,30 +13,88 @@ import { destinationName } from "@/lib/destination";
 import { libraryCoverage } from "@/lib/library-coverage";
 import { pageCheckCopy, type AccountCheck, type ItemEligibility } from "@/lib/library-eligibility";
 import type { ScheduleAccount } from "@/lib/library-schedule";
-import type { LibraryOptions, LibraryPage } from "@/lib/dashboard-payloads";
+import type { LibraryOptions, LibraryPage, LibrarySource } from "@/lib/dashboard-payloads";
 import {
-  filtersFromForm, isPreviousLibraryVisit, libraryHref,
+  civilDate, filtersFromForm, isPreviousLibraryVisit, libraryHref,
   LIBRARY_CURSOR_REFUSED, LIBRARY_LENGTH_COPY, LIBRARY_PATH, LIBRARY_READ_TIMEOUT, LIBRARY_URL_MAX,
   type LibraryFilters, type LibraryQuery,
 } from "@/lib/library-query";
+import { cn } from "@/lib/utils";
 import { isSelectedWorkspace } from "@/lib/workspace-selection";
+import { formatCalendarDate } from "@/lib/zoned-dates";
 import type { TargetResult } from "@/lib/target-api";
 
 const PENDING_HISTORY_KEY = "storydump.library.next";
-const fieldClass = "min-w-0 w-full rounded-md border border-input bg-background px-2 py-2 text-sm";
+// On a phone 44px to tap, and 16px text, below which an iPhone zooms in on a field.
+const fieldClass = "min-h-11 min-w-0 w-full rounded-md border border-input bg-background px-2 py-2 text-base sm:min-h-0 sm:text-sm";
 type Entry = { workspaceId: string; canGoBack: boolean };
 
-function LibraryFiltersForm({ filters, options, accounts, accountId, onAccount }: {
-  filters: LibraryFilters; options: LibraryOptions | null; accounts: ScheduleAccount[] | null;
+/** The words of the form's choices. A filter in use goes by the same ones. */
+const CHOICES = {
+  provider: { instagram_past_posts: "Instagram past posts", gdrive: "Google Drive" },
+  kind: { image: "Photo", video: "Video" },
+  date: { original: "Original post", added: "Added to Library", unknown: "Original date unavailable (Instagram)" },
+  use: { workspace_unused: "None recorded", workspace_used: "Used in rotation" },
+};
+const UNKNOWN_SOURCE = "Selected source (details unavailable)";
+const UNKNOWN_ACCOUNT = "Selected account (details unavailable)";
+const USABLE_ONLY = "Show only what this account can use now";
+
+function choices(words: Record<string, string>) {
+  return Object.entries(words).map(([value, word]) => <option key={value} value={value}>{word}</option>);
+}
+
+function sourceLabel({ label, provider, status, coverage }: LibrarySource) {
+  const trouble = status === "off" ? " · Off" : status === "unavailable" ? " · Unavailable"
+    : coverage === "paused" ? " · Paused" : status === "unknown" ? " · Status unknown" : "";
+  return `${label} · ${provider === "gdrive" ? "Drive" : "Instagram"}${trouble}`;
+}
+
+/** Every filter in use by name, with the address that is left once it is taken away. */
+function appliedFilters(filters: LibraryFilters, options: LibraryOptions | null, accounts: ScheduleAccount[]) {
+  const { provider, source, kind, category, date, from, to, use, account, show } = filters;
+  // An address can carry anything. What isn't one of the choices goes by its value.
+  const word = (words: Record<string, string>, value: string) => Object.hasOwn(words, value) ? words[value] : value;
+  const day = (value: string) => civilDate(value)
+    ? formatCalendarDate(value, { month: "short", day: "numeric", year: "numeric" }) : value;
+  const listed = options?.sources.find(({ id }) => id === source);
+  const chosen = accounts.find(({ id }) => id === account);
+  const named: [name: string | undefined, without: LibraryFilters][] = [
+    [provider && word(CHOICES.provider, provider), { provider: undefined }],
+    [source && (listed ? sourceLabel(listed) : UNKNOWN_SOURCE), { source: undefined }],
+    [kind && word(CHOICES.kind, kind), { kind: undefined }],
+    [category && `Category · ${category}`, { category: undefined }],
+    [[date && word(CHOICES.date, date), from && `From ${day(from)}`, to && `Before ${day(to)}`].filter(Boolean).join(" · "),
+      { date: undefined, from: undefined, to: undefined }],
+    [use && `Workspace rotation · ${word(CHOICES.use, use)}`, { use: undefined }],
+    // Only an account can use something, so `show` goes with it.
+    [account && (chosen ? accountChoiceLabel(chosen) : UNKNOWN_ACCOUNT), { account: undefined, show: undefined }],
+    [show && USABLE_ONLY, { show: undefined }],
+  ];
+  return named.filter(([name]) => name).map(([name, without]) => ({ name, href: libraryHref({ ...filters, ...without }) }));
+}
+
+function LibraryFiltersForm({ filters, invalid, options, accounts, accountId, onAccount }: {
+  filters: LibraryFilters; invalid: boolean; options: LibraryOptions | null; accounts: ScheduleAccount[] | null;
   accountId: string; onAccount: (id: string) => void;
 }) {
   const [mode, setMode] = useState(filters.date ?? "");
   const [error, setError] = useState<string | null>(null);
+  // Folded on a phone only: a wide screen shows the form whatever this says.
+  // A form in use counts as open, so turning a phone upright does not hide it.
+  const [open, setOpen] = useState(false);
+  const formId = useId();
   const dates = mode === "original" || mode === "added";
   const currentSource = filters.source;
   const sourceListed = options?.sources.some(({ id }) => id === currentSource);
   const plannable = plannableAccounts(accounts ?? []);
   const accountListed = plannable.some(({ id }) => id === filters.account);
+  const applied = appliedFilters(filters, options, accounts ?? []);
+  function toggle() {
+    // The shortlist goes by the account picked in the form. Folded, that is the one in the address again.
+    if (open) onAccount(filters.account ?? "");
+    setOpen(!open);
+  }
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const next = filtersFromForm(new FormData(event.currentTarget));
@@ -45,25 +104,40 @@ function LibraryFiltersForm({ filters, options, accounts, accountId, onAccount }
     }
     window.location.assign(libraryHref(next.filters));
   }
-  return <form action={LIBRARY_PATH} method="get" onSubmit={apply} className="space-y-3">
+  return <>
+  {/* What is set can be seen and taken away without opening the form. */}
+  <div className="flex flex-wrap gap-2 sm:hidden">
+    <Button type="button" variant="outline" className="h-11" aria-expanded={open} aria-controls={formId} onClick={toggle}>
+      {applied.length ? `Filters: ${applied.length} set` : "Filters"}
+      <ChevronDown aria-hidden className={open ? "rotate-180" : undefined} />
+    </Button>
+    {!open && applied.map(({ name, href }) => <Button key={href} asChild variant="secondary" className="h-auto min-h-11 max-w-full text-left whitespace-normal">
+      <a href={href}>
+        <span className="sr-only">Clear filter: </span>
+        <span className="line-clamp-2 [overflow-wrap:anywhere]">{name}</span>
+        <X aria-hidden />
+      </a>
+    </Button>)}
+    {!open && (invalid || applied.length > 1) && <Button asChild variant="link" className="h-11"><a href={LIBRARY_PATH}>Clear filters</a></Button>}
+  </div>
+  <form id={formId} action={LIBRARY_PATH} method="get" onSubmit={apply} onFocusCapture={() => setOpen(true)} onChangeCapture={() => setOpen(true)}
+    className={cn("space-y-3 sm:block", !open && "hidden")}>
     <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
       <label className="space-y-1 text-sm">Provider
         <select className={fieldClass} name="provider" defaultValue={filters.provider ?? ""}>
-          <option value="">All providers</option><option value="instagram_past_posts">Instagram past posts</option><option value="gdrive">Google Drive</option>
+          <option value="">All providers</option>{choices(CHOICES.provider)}
         </select>
       </label>
       <label className="space-y-1 text-sm">Source
         <select className={fieldClass} name="source" defaultValue={currentSource ?? ""}>
           <option value="">All sources</option>
-          {currentSource && !sourceListed && <option value={currentSource}>Selected source (details unavailable)</option>}
-          {options?.sources.map((source) => <option key={source.id} value={source.id}>
-            {source.label} · {source.provider === "gdrive" ? "Drive" : "Instagram"}{source.status === "off" ? " · Off" : source.status === "unavailable" ? " · Unavailable" : source.coverage === "paused" ? " · Paused" : source.status === "unknown" ? " · Status unknown" : ""}
-          </option>)}
+          {currentSource && !sourceListed && <option value={currentSource}>{UNKNOWN_SOURCE}</option>}
+          {options?.sources.map((source) => <option key={source.id} value={source.id}>{sourceLabel(source)}</option>)}
         </select>
       </label>
       <label className="space-y-1 text-sm">Media kind
         <select className={fieldClass} name="kind" defaultValue={filters.kind ?? ""}>
-          <option value="">All kinds</option><option value="image">Photo</option><option value="video">Video</option>
+          <option value="">All kinds</option>{choices(CHOICES.kind)}
         </select>
       </label>
       <label className="space-y-1 text-sm">Exact category
@@ -74,8 +148,7 @@ function LibraryFiltersForm({ filters, options, accounts, accountId, onAccount }
       </label>
       <label className="space-y-1 text-sm">Date
         <select className={fieldClass} name="date" value={mode} onChange={(event) => setMode(event.target.value)}>
-          <option value="">Any date</option><option value="original">Original post</option><option value="added">Added to Library</option>
-          <option value="unknown">Original date unavailable (Instagram)</option>
+          <option value="">Any date</option>{choices(CHOICES.date)}
         </select>
       </label>
       <label className="space-y-1 text-sm">From (inclusive)
@@ -86,20 +159,20 @@ function LibraryFiltersForm({ filters, options, accounts, accountId, onAccount }
       </label>
       <label className="space-y-1 text-sm">Workspace rotation
         <select className={fieldClass} name="use" defaultValue={filters.use ?? ""}>
-          <option value="">Any rotation use</option><option value="workspace_unused">None recorded</option><option value="workspace_used">Used in rotation</option>
+          <option value="">Any rotation use</option>{choices(CHOICES.use)}
         </select>
       </label>
     </div>
     <label className="block space-y-1 text-sm sm:max-w-sm">Account
       <select className={fieldClass} name="account" value={accountId} onChange={(event) => onAccount(event.target.value)}>
         <option value="">No account</option>
-        {filters.account && !accountListed && <option value={filters.account}>Selected account (details unavailable)</option>}
+        {filters.account && !accountListed && <option value={filters.account}>{UNKNOWN_ACCOUNT}</option>}
         {plannable.map((account) => <option key={account.id} value={account.id}>{accountChoiceLabel(account)}</option>)}
       </select>
     </label>
-    <label className="flex items-center gap-2 text-sm has-disabled:text-muted-foreground">
+    <label className="flex min-h-11 items-center gap-2 text-sm has-disabled:text-muted-foreground sm:min-h-0">
       <input type="checkbox" name="show" value="usable" disabled={!accountId} defaultChecked={!!filters.show} />
-      Show only what this account can use now
+      {USABLE_ONLY}
     </label>
     <p className="text-xs text-muted-foreground">Choose an account and apply filters to check items and see suggestions. Tick the box to hide what it can’t use.</p>
     {!accounts && <p role="status" className="text-sm text-muted-foreground">Account choices could not be loaded.</p>}
@@ -112,10 +185,11 @@ function LibraryFiltersForm({ filters, options, accounts, accountId, onAccount }
     </p>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <div className="flex flex-wrap gap-2">
-      <Button type="submit">Apply filters</Button>
-      <Button asChild variant="outline"><a href={LIBRARY_PATH}>Clear filters</a></Button>
+      <Button type="submit" className="h-11 sm:h-9">Apply filters</Button>
+      <Button asChild variant="outline" className="h-11 sm:h-9"><a href={LIBRARY_PATH}>Clear filters</a></Button>
     </div>
-  </form>;
+  </form>
+  </>;
 }
 
 function EmptyLibrary({ options }: { options: LibraryOptions | null }) {
@@ -272,10 +346,14 @@ export function LibraryView({ query, page, options, accounts, check, usable, wor
   const checked = accounts?.find(({ id }) => id === filters.account);
   const accountName = checked ? destinationName(checked) : "the selected account";
   const changed = result && cursor && cursor !== first && result.items.length === 0;
+  const empty = result && !result.items.length && !changed && !filtered && <EmptyLibrary options={options} />;
   return <LibrarySelection.Provider value={verifySelection}>
     <div ref={attach} className="space-y-5" onClickCapture={checkAction} onSubmitCapture={checkAction}
       onFocusCapture={(event) => { focused.current = event.target; }}>
-      <LibraryFiltersForm filters={filters} options={options} accounts={accounts}
+      {/* On a phone the way on from an empty Library comes first, for the eye and for the keyboard.
+          A wide screen keeps it under the results. */}
+      {empty && <div className="sm:hidden [&_a]:inline-flex [&_a]:min-h-11 [&_a]:items-center">{empty}</div>}
+      <LibraryFiltersForm filters={filters} invalid={invalidFilters} options={options} accounts={accounts}
         accountId={draftAccount} onAccount={setDraftAccount} />
       <div className="space-y-1">
         <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold">Library results</h2>
@@ -293,7 +371,7 @@ export function LibraryView({ query, page, options, accounts, check, usable, wor
           : changed ? <p>Results changed. Restart with these filters.</p>
           : filters.show ? <p>Nothing that matches can be scheduled on {accountName} now.</p>
           : filtered ? <p>No indexed items match these filters.</p>
-          : <EmptyLibrary options={options} />
+          : <div className="hidden sm:block">{empty}</div>
       ) : <p role="alert">{resetCursor ? "This Library page has expired or the search changed. Restart with the current filters."
         : invalidFilters ? query.error === "filters" ? "Check the filter values and date range." : LIBRARY_LENGTH_COPY
         : failure?.status === 404 && filters.show ? filters.source

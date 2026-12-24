@@ -651,11 +651,13 @@ async def resolve_review(session, command: Command) -> CommandResult:
       forbidden thing — so it is refused (`may_have_posted`) unless the
       member's verdict `not_posted` rides the command (the card's "🔁 Not
       there — post again"; the web's confirm), which first ends the op.
-    - `posted`: Instagram did post it — legal only when a publish call was
-      made AND Instagram did not answer no (the
-      latest publish op exists and is not `failed`; `publish_step` alone
-      stays `publish_called` after a definitive refusal). The debit stands,
-      the post's effects are written, the op ends `succeeded` by verdict.
+    - `posted`: it is on Instagram, and the ledger knows whose post it is. When
+      a publish call may have made it (the latest publish op exists and is not
+      `failed`; `publish_step` alone stays `publish_called` after a definitive
+      refusal), it is the app's: the debit stands and the op ends `succeeded` by
+      verdict. Otherwise a person posted it by hand, and it is recorded as the
+      manual path records it (`publish_cap.resolve_posted_by_hand`). Either way
+      the post's effects are written.
     - `cancel`: give up; the debit is RETAINED (the story may have
       published). Honoured even when a cancel was already requested; the op
       ends `failed` by verdict so it can retire.
@@ -687,27 +689,36 @@ async def resolve_review(session, command: Command) -> CommandResult:
         return await _give_up(session, intent, command, op)
     _refuse_if_cancelling(intent)
     if resolution == "posted":
-        if (
-            intent.get("publish_step") != "publish_called"
-            or not intent.get("ig_container_id")
-            or op is None
-            or op["state"] == "failed"
-        ):
-            raise CommandRefused(
-                "nothing_to_confirm",
-                "Instagram did not post this one (never asked, or it answered no)"
-                " — post again, or give up",
+        by_hand = op is None or op["state"] == "failed"
+        if by_hand:
+            flipped = await publish_cap.resolve_posted_by_hand(
+                session,
+                intent_id=intent_id,
+                workspace_id=command.workspace_id,
+                ig_account_id=str(intent["ig_account_id"]),
+                tz=_tz(intent),
+                effective_cap=int(intent["eff_ppd"]),
             )
-        if not await publish_cap.resolve_posted(session, intent_id=intent_id):
+        else:
+            flipped = await publish_cap.resolve_posted(session, intent_id=intent_id)
+        if not flipped:
             raise CommandRefused("illegal_transition", _RESOLVED_BY_SOMEONE_ELSE)
         await _end_op_by_verdict(
             session, op, outcome="succeeded", verdict="posted", command=command
         )
         await _posted_effects(session, intent, command)
+        if by_hand:
+            await _destroy_copy(session, intent, command)
         await _restate_outcome(session, intent, command, "posted")
-        return _result(intent, "posted", published_via="api")
-    # retry — approve's gates, re-checked: the flag or the token may have
-    # gone since the card was approved.
+        return _result(intent, "posted", published_via="manual" if by_hand else "api")
+    # retry: first whether it may have posted, then approve's gates again (the
+    # flag or the token may have gone since the card was approved).
+    lost = op is not None and op["state"] in ("ambiguous", "permitted")
+    if lost and command.args.get("verdict") != NOT_POSTED:
+        raise CommandRefused(
+            "may_have_posted",
+            "Instagram may have posted this one — check the story first",
+        )
     if not intent["api_publishing_enabled"]:
         raise CommandRefused(
             "manual_mode",
@@ -719,15 +730,9 @@ async def resolve_review(session, command: Command) -> CommandResult:
             "Instagram is not connected for this account — connect it in"
             " Settings › Connections, or post by hand",
         )
-    if op is not None and op["state"] in ("ambiguous", "permitted"):
-        if command.args.get("verdict") != NOT_POSTED:
-            raise CommandRefused(
-                "may_have_posted",
-                "Instagram may have posted this one — check the story first",
-            )
-        await _end_op_by_verdict(
-            session, op, outcome="failed", verdict=NOT_POSTED, command=command
-        )
+    await _end_op_by_verdict(
+        session, op, outcome="failed", verdict=NOT_POSTED, command=command
+    )
     # A fresh float: the class counters and the float's start are
     # zeroed — a story parked after six fetch waits must not re-park on its
     # first refusal — and only the retry count is kept.
@@ -763,6 +768,24 @@ async def resolve_review(session, command: Command) -> CommandResult:
     )
 
 
+async def _destroy_copy(session, intent: dict[str, Any], command: Command) -> None:
+    """A story that reached the transit upload carries a copy on Cloudinary, and
+    the API holds no transit credentials to destroy it. A give-up, or a post by
+    hand, mints a `publish_pipeline` job in the same transaction instead: the
+    worker meets the intent already settled, destroys the copy and finalizes:
+    the pipeline's terminal route, which never posts (the row is frozen before
+    the job is visible). Without the job, the backstop sweep would hold the copy
+    for up to two days."""
+    if intent.get("transit_asset_ref"):
+        await jobs.mint_publish_job(
+            session,
+            workspace_id=command.workspace_id,
+            intent_id=str(intent["id"]),
+            provider_account_ref=intent["provider_account_ref"],
+            dry_run=bool(intent.get("dry_run_mode")),
+        )
+
+
 async def _give_up(
     session,
     intent: dict[str, Any],
@@ -772,28 +795,13 @@ async def _give_up(
     series: Optional[str] = None,
 ) -> CommandResult:
     """`review_required → cancelled`, the debit retained; the unresolved op
-    ends by verdict; the line reaches every card by ref, without buttons.
-
-    A story that reached the transit upload carries a copy on Cloudinary,
-    and the API holds no transit credentials to destroy it. The give-up
-    mints a `publish_pipeline` job in the same transaction instead: the
-    worker meets the intent already `cancelled`, destroys the copy and
-    finalizes — the pipeline's terminal route, which never posts (the row
-    is frozen before the job is visible). Without the job, the backstop sweep
-    would hold the copy for up to two days."""
+    ends by verdict; the line reaches every card by ref, without buttons."""
     if not await publish_cap.resolve_cancel(session, intent_id=str(intent["id"])):
         raise CommandRefused("illegal_transition", _RESOLVED_BY_SOMEONE_ELSE)
     await _end_op_by_verdict(
         session, op, outcome="failed", verdict="given_up", command=command
     )
-    if intent.get("transit_asset_ref"):
-        await jobs.mint_publish_job(
-            session,
-            workspace_id=command.workspace_id,
-            intent_id=str(intent["id"]),
-            provider_account_ref=intent["provider_account_ref"],
-            dry_run=bool(intent.get("dry_run_mode")),
-        )
+    await _destroy_copy(session, intent, command)
     await _restate_outcome(session, intent, command, "cancelled", series=series)
     return _result(intent, "cancelled")
 

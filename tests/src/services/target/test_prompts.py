@@ -371,8 +371,8 @@ class TestTheCardKeyboard:
     """`card_keyboard`: the one spelling of an approval card's
     keyboard for its story as it is now. Configure is on every card but a
     rejected story's or a removed item's, which carry none — except a removed
-    item's story in review, which carries Give up, and It posted above it once
-    a publish call was made."""
+    item's story in review, which carries Give up, and above it It posted, or I
+    posted it myself where no call of ours can have posted it."""
 
     @staticmethod
     def _datas(kb):
@@ -401,56 +401,122 @@ class TestTheCardKeyboard:
             INTENT, state="review_required", api_publishing_enabled=False
         )
         assert self._datas(kb) == [
-            [f"v1:itposted:{INTENT}", f"v1:notposted:{INTENT}"],
+            [f"v1:itposted:{INTENT}"],
+            [f"v1:notposted:{INTENT}"],
             [f"v1:giveup:{INTENT}"],
             [f"v1:cfg:{INTENT}"],
         ]
         # The retry button's label carries the member's verdict: it is the
         # answer to "is it on your story?", which is the review's question.
         rows = kb["inline_keyboard"]
-        assert [b["text"] for b in rows[0]] == [
+        assert [b["text"] for (b,) in rows] == [
             "✅ It posted",
             "🔁 Not there — post again",
+            "🚫 Give up",
+            "⚙️ Configure",
         ]
-        assert rows[1][0]["text"] == "🚫 Give up"
+
+    @pytest.mark.parametrize(
+        "facts",
+        [
+            pytest.param({}, id="may-have-posted"),
+            pytest.param({"not_posted": True}, id="never-posted"),
+            pytest.param(
+                {"item_state": "removed", "not_posted": True}, id="removed-item"
+            ),
+            pytest.param(
+                {
+                    "stopped_by_switch": True,
+                    "entered_state_at": datetime(2026, 9, 12, tzinfo=timezone.utc),
+                },
+                id="stopped-by-the-switch",
+            ),
+        ],
+    )
+    def test_every_button_in_review_has_a_row_of_its_own(self, facts):
+        """In half a row a phone cuts these labels."""
+        kb = prompts.card_keyboard(
+            INTENT, state="review_required", api_publishing_enabled=True, **facts
+        )
+        rows = kb["inline_keyboard"]
+        assert len(rows) > 1 and all(len(row) == 1 for row in rows)
+
+    @pytest.mark.parametrize("publish_step", ["none", "publish_called"])
+    def test_a_story_never_posted_asks_nothing_and_keeps_its_buttons_places(
+        self, publish_step
+    ):
+        """No question, so no answer to one: a plain retry, and above it the
+        post a person made by hand. The order is the other review card's, and
+        the first one is the same button under a truer name, so a card already
+        in a chat records it too."""
+        kb = prompts.card_keyboard(
+            INTENT,
+            state="review_required",
+            api_publishing_enabled=True,
+            publish_step=publish_step,
+            not_posted=True,
+        )
+        assert [[b["text"] for b in row] for row in kb["inline_keyboard"]] == [
+            ["✅ I posted it myself"],
+            ["🔁 Post again"],
+            ["🚫 Give up"],
+            ["⚙️ Configure"],
+        ]
+        assert self._datas(kb) == [
+            [f"v1:itposted:{INTENT}"],
+            [f"v1:again:{INTENT}"],
+            [f"v1:giveup:{INTENT}"],
+            [f"v1:cfg:{INTENT}"],
+        ]
 
     @pytest.mark.parametrize("api_publishing_enabled", [True, False])
-    def test_a_removed_items_card_in_review_carries_give_up_alone(
+    def test_a_removed_items_story_never_posted_offers_no_retry(
         self, api_publishing_enabled
     ):
-        """A removed item cannot post again, so its story in review, never
-        asked of Instagram, offers the one resolution that ends it: no retry,
-        no Configure, whichever way the workspace posts."""
+        """A removed item cannot post again, so its story in review offers what
+        can still end it: a post by hand, or Give up. No retry and no Configure,
+        whichever way the workspace posts."""
         kb = prompts.card_keyboard(
             INTENT,
             state="review_required",
             api_publishing_enabled=api_publishing_enabled,
             item_state="removed",
+            not_posted=True,
         )
         assert kb == {
             "inline_keyboard": [
-                [{"text": "🚫 Give up", "callback_data": f"v1:giveup:{INTENT}"}]
+                [
+                    {
+                        "text": "✅ I posted it myself",
+                        "callback_data": f"v1:itposted:{INTENT}",
+                    }
+                ],
+                [{"text": "🚫 Give up", "callback_data": f"v1:giveup:{INTENT}"}],
             ]
         }
 
     @pytest.mark.parametrize("api_publishing_enabled", [True, False])
     @pytest.mark.parametrize(
-        "publish_step, cancelling, actions",
+        "publish_step, cancelling, not_posted, actions",
         [
             # The story may have posted before its item was removed.
-            ("publish_called", False, ("itposted", "giveup")),
-            # Before the call it cannot have, and the port refuses It posted.
-            ("container_ready", False, ("giveup",)),
-            # On its way to `cancelled`, where It posted is refused too.
-            ("publish_called", True, ("giveup",)),
+            ("publish_called", False, False, ("itposted", "giveup")),
+            # Instagram answered no, or was never asked: only a person can have.
+            ("publish_called", False, True, ("itposted", "giveup")),
+            ("container_ready", False, True, ("itposted", "giveup")),
+            # No answer was lost, and nothing says that it was never posted.
+            ("container_ready", False, False, ("giveup",)),
+            # On its way to `cancelled`, where neither is taken.
+            ("publish_called", True, False, ("giveup",)),
+            ("container_ready", True, True, ("giveup",)),
         ],
     )
-    def test_a_removed_items_story_keeps_it_posted_once_a_publish_call_was_made(
-        self, api_publishing_enabled, publish_step, cancelling, actions
+    def test_a_removed_items_story_can_still_be_said_to_have_posted(
+        self, api_publishing_enabled, publish_step, cancelling, not_posted, actions
     ):
-        """It posted stays above Give up once a publish call was made and no
-        cancel is pending, as the web's Queue offers it; a retry still cannot
-        post the removed item again."""
+        """It posted, or I posted it myself, stays above Give up while no cancel
+        is pending, as the web's Queue offers it; a retry still cannot post the
+        removed item again."""
         kb = prompts.card_keyboard(
             INTENT,
             state="review_required",
@@ -458,6 +524,7 @@ class TestTheCardKeyboard:
             item_state="removed",
             cancelling=cancelling,
             publish_step=publish_step,
+            not_posted=not_posted,
         )
         assert self._datas(kb) == [[f"v1:{a}:{INTENT}"] for a in actions]
 
@@ -581,10 +648,12 @@ class TestARendersAgainForAResend:
     }
 
     @staticmethod
-    def _settled(state, rule, *, at=None, published_via=None, refusal=None):
+    def _settled(
+        state, rule, *, at=None, published_via=None, refusal=None, not_posted=None
+    ):
         """A settlement row (`intent_ledger.settlement`'s read). *refusal* is what
         the story's `last_error -> 'error' -> 'refusal'` holds, NULL when it has
-        none."""
+        none; *not_posted* its whole error, NULL unless it was never posted."""
         return {
             "state": state,
             "published_via": published_via,
@@ -593,6 +662,7 @@ class TestARendersAgainForAResend:
             "actor_user_id": None,
             "created_at": at,
             "refusal": refusal,
+            "not_posted_error": not_posted,
         }
 
     class _Session:
@@ -1034,9 +1104,10 @@ class _ReadSession:
         return _Answer(self.row)
 
 
-def _settlement_row(state, refusal):
+def _settlement_row(state, refusal, not_posted=None):
     """The settlement read's row, as the database hands it: the story's state, its
-    last move, and the refusal its `last_error` holds."""
+    last move, the refusal its `last_error` holds, and its whole error when it
+    was never posted."""
     return {
         "state": state,
         "published_via": None,
@@ -1045,6 +1116,7 @@ def _settlement_row(state, refusal):
         "actor_user_id": None,
         "created_at": None,
         "refusal": refusal,
+        "not_posted_error": not_posted,
     }
 
 
@@ -1070,6 +1142,23 @@ class TestTheSettlementCarriesTheRefusal:
         either way the settlement carries the object."""
         found, _ = await self._read(_settlement_row("review_required", stored))
         assert found["refusal"] == REFUSAL
+
+    @pytest.mark.parametrize(
+        "stored",
+        [{"type": "TransitError"}, '{"type": "TransitError"}'],
+        ids=["decoded", "json-text"],
+    )
+    async def test_a_story_never_posted_carries_the_line_that_says_so(self, stored):
+        found, _ = await self._read(
+            _settlement_row("review_required", None, not_posted=stored)
+        )
+        assert found["not_posted_line"] == (
+            "Not posted: its file could not be handed to Instagram."
+        )
+
+    async def test_a_story_that_may_be_on_instagram_carries_no_such_line(self):
+        found, _ = await self._read(_settlement_row("review_required", REFUSAL))
+        assert found["not_posted_line"] is None and found["refusal"] == REFUSAL
 
     async def test_a_story_in_review_with_no_refusal_carries_none(self):
         found, _ = await self._read(_settlement_row("review_required", None))
@@ -1107,7 +1196,7 @@ class TestTheSettledLineSaysWhyAStoryWasRefused:
     IN_REVIEW = "👀 Needs review · 2026-09-12 13:02 UTC"
 
     @staticmethod
-    def _settlement(state, *, rule=None, refusal=None):
+    def _settlement(state, *, rule=None, refusal=None, not_posted_line=None):
         """What `intent_ledger.settlement` answers when nobody moved the story
         and it has no time of its own: the line asks no one's name."""
         return {
@@ -1117,6 +1206,7 @@ class TestTheSettledLineSaysWhyAStoryWasRefused:
             "by_user_id": None,
             "at": None,
             "refusal": refusal,
+            "not_posted_line": not_posted_line,
         }
 
     async def _line(self, settled):
@@ -1125,6 +1215,16 @@ class TestTheSettledLineSaysWhyAStoryWasRefused:
     async def test_a_story_in_review_says_why_on_a_second_line(self):
         line = await self._line(self._settlement("review_required", refusal=REFUSAL))
         assert line == f"{self.IN_REVIEW}\nRefused: {REFUSED}."
+
+    async def test_a_story_never_posted_says_so_in_its_refusals_place(self):
+        settled = self._settlement(
+            "review_required", refusal=REFUSAL, not_posted_line="Not posted: why."
+        )
+        assert await self._line(settled) == f"{self.IN_REVIEW}\nNot posted: why."
+
+    async def test_a_story_that_left_review_no_longer_says_so(self):
+        settled = self._settlement("approved", not_posted_line="Not posted: why.")
+        assert await self._line(settled) == "✅ Approved · 2026-09-12 13:02 UTC"
 
     @pytest.mark.parametrize(
         "refusal, reason",

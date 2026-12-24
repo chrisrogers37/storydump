@@ -834,8 +834,8 @@ class TestTheCardOfAStoryARuleApproved:
 
 class TestTheSenderRendersEveryKeyboard:
     """Against the ledger: the sender claims a card's edit and sends
-    it with the keyboard of its story as it is then, whatever its caller stored
-    — a parked story's edit carries the three resolutions and Configure, a
+    it with the keyboard of its story as it is then, whatever its caller stored:
+    a parked story's edit carries its review buttons and Configure, a
     posted story's Configure alone."""
 
     def _restated(self, world, w, story, line):
@@ -859,7 +859,11 @@ class TestTheSenderRendersEveryKeyboard:
         (row,) = sent
         assert row["kind"] == "prompt_supersede"
         assert row["payload"]["reply_markup"] == prompts.card_keyboard(
-            story["intent"], state="review_required", api_publishing_enabled=True
+            story["intent"],
+            state="review_required",
+            api_publishing_enabled=True,
+            # No call to publish is on record.
+            not_posted=True,
         )
 
     def test_a_posted_storys_edit_goes_out_with_configure_alone(self, world):

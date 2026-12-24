@@ -728,8 +728,13 @@ def _past_posts_row(row: dict) -> dict:
     The row has no `provider_file_ref`, where the read selects one: stored,
     the reference is the Graph id itself, and a row whose stored name is
     `Instagram <Graph id>` must not show it either, the web labelling a post
-    by where it came from, never by Instagram's id. A projection only;
+    by where it came from, never by Instagram's id. An intent's row says why a
+    story in review was not posted in its card's words (`not_posted_line`), and
+    never carries the error behind them. A projection only;
     nothing stored is rewritten. Never a Graph id, a permalink or a caption."""
+    if "not_posted_error" in row:
+        error = row.pop("not_posted_error")
+        row["not_posted_line"] = intent_ledger.not_posted_line(error)
     provider = row.pop("source_provider")
     handle, original_at = row.pop("origin_handle"), row.pop("original_at")
     post_ref = row.pop("slide_post_ref")
@@ -788,6 +793,7 @@ _INTENT_COLUMNS = (
     "i.id, i.state, i.ig_account_id, i.media_item_id, i.schedule_slot_at,"
     " i.approval_mode, i.published_via, i.publish_step, i.cancel_requested,"
     f" {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
+    f" {intent_ledger.NOT_POSTED_SQL} AS not_posted_error,"
     " i.ig_permalink, i.entered_state_at, i.created_at,"
     " i.origin, i.scheduled_by_user_id,"
     # what approved the story, NULL for a person: the Queue's by-line
