@@ -26,9 +26,9 @@ import type { RepeatRequest } from "./repeat";
  * The third call reports success and writes nothing. Minting inside the
  * function makes that sequence unrepresentable rather than merely discouraged.
  *
- * A retry of the SAME attempt would want the same id, which this does not yet
- * express — no caller retries, and an unused parameter is the seam through
- * which a reused id arrives. Add it with the caller that needs it.
+ * A retry of the SAME attempt keeps the id. Planning a Story is the one command
+ * that has a retry (`submitScheduleItem`), and it arrives as a function that
+ * closes over the body already sent, so the id cannot meet other content.
  *
  * ## `replayed` is a failure here, not a success
  *
@@ -42,7 +42,7 @@ import type { RepeatRequest } from "./repeat";
  * With a fresh id per call it is unreachable. So it is reported as a failure
  * rather than smoothed over: if it ever arrives, the identity rule above has
  * broken, and the one thing the user must not be told is that their change
- * was saved.
+ * was saved. To a retry it says something else: the first try ran.
  */
 
 export type SubmitResult =
@@ -51,8 +51,8 @@ export type SubmitResult =
 
 /**
  * The reason string for a `replayed` answer. Its own code, not folded into a
- * generic failure: it means the write did not happen AND the key mechanism is
- * wrong, which is a different remedy from a refusal by the port.
+ * generic failure: on a first try it means the write did not happen AND the key
+ * mechanism is wrong, which is a different remedy from a refusal by the port.
  */
 export const REPLAYED_ERROR = "unexpected_replay";
 
@@ -69,18 +69,25 @@ export function commandPath(workspaceId: string, command: string): string {
  * this value" and "the browser could not reach the app" want different
  * sentences.
  */
-export async function submitCommand(
+export function submitCommand(
   workspaceId: string,
   command: string,
   body: Record<string, unknown> = {},
 ): Promise<SubmitResult> {
-  const result = await callBff(
-    commandPath(workspaceId, command),
-    // The id rides in the body because that is where the route's
-    // `submissionCommand` spec reads it; the route derives the header from it
-    // and the browser never sets `Idempotency-Key` itself.
-    postJson({ ...body, submission_id: crypto.randomUUID() }),
-  );
+  return send(commandPath(workspaceId, command), withSubmissionId(body));
+}
+
+/**
+ * The id rides in the body because that is where the route's
+ * `submissionCommand` spec reads it; the route derives the header from it
+ * and the browser never sets `Idempotency-Key` itself.
+ */
+function withSubmissionId(body: Record<string, unknown>) {
+  return { ...body, submission_id: crypto.randomUUID() };
+}
+
+async function send(path: string, submission: Record<string, unknown>): Promise<SubmitResult> {
+  const result = await callBff(path, postJson(submission));
 
   if (!result.ok) {
     // THE ONE CALLER THAT READS TWO KEYS, spelled out rather than pushed
@@ -192,19 +199,35 @@ export type SchedulePlan = {
   repeat?: RepeatRequest | null;
 };
 
+/** A plan's answer and, once a try got none, `retry`: the same submission again, which the port runs once. */
+export type ScheduleResult = SubmitResult & { retry?: () => Promise<ScheduleResult> };
+
+/** A status that is no answer from the port, so the command may have run: the network or a server failed. */
+export function unanswered(status: number | undefined): boolean {
+  return status === 0 || status === 408 || (status !== undefined && status >= 500);
+}
+
 /**
  * Plan one item onto one account at a wall time (#1413). The time
  * rides as typed, because the port reads it in the account's zone, never the
  * browser's.
  */
-export function submitScheduleItem(workspaceId: string, plan: SchedulePlan) {
-  return submitCommand(workspaceId, "schedule_item", {
+export function submitScheduleItem(workspaceId: string, plan: SchedulePlan): Promise<ScheduleResult> {
+  const submission = withSubmissionId({
     ig_account_id: plan.accountId,
     media_item_id: plan.itemId,
     local_at: plan.localAt,
     ...(plan.overrideLocks ? { override_locks: true } : {}),
     ...(plan.repeat ? { repeat: plan.repeat } : {}),
   });
+  async function attempt(again: boolean): Promise<ScheduleResult> {
+    const result = await send(commandPath(workspaceId, "schedule_item"), submission);
+    if (result.ok) return result;
+    if (again && result.error === REPLAYED_ERROR) return { ok: true, data: { outcome: "replayed" } };
+    // A try that got no answer may have planned the Story, whatever a later one is told.
+    return again || unanswered(result.status) ? { ...result, retry: () => attempt(true) } : result;
+  }
+  return attempt(false);
 }
 
 /**
@@ -229,6 +252,52 @@ const ITEM_GONE_CLAUSE = "it is no longer available";
 
 /** Except an item Instagram cannot post, which is still in the library: the remedy is another item. */
 const ITEM_UNSUPPORTED_CLAUSE = "Instagram can't post it";
+
+const RECONNECT = "its source's Instagram access needs reconnecting";
+const REINDEX = "it is waiting to be indexed again";
+const NO_SOURCE = "its source is not available";
+const UNCHECKED = "its media could not be checked";
+
+/**
+ * Each reason an item can't be chosen (`fn_source_asset_suitability`) as the
+ * clause that finishes a refusal, here and on the Library's cards.
+ */
+export const REASON_CLAUSES: Record<string, string> = {
+  live_intent: "it is already waiting to post on this account",
+  too_recent: "it is newer than its source's minimum age",
+  slide_not_first: "its source uses only the first slide of each carousel",
+  credited_excluded: "it credits another account, and its source leaves credited posts out",
+  attribution_unknown: "who made it is unknown, and its source leaves such posts out",
+  unsupported: "its format can't be posted as a Story",
+  unavailable: ITEM_GONE_CLAUSE,
+  identity_conflict_or_deleted: ITEM_GONE_CLAUSE,
+  not_found: "it is no longer in the library",
+  source_off: "its source is Off",
+  source_unavailable: NO_SOURCE,
+  past_posts_not_activated: NO_SOURCE,
+  unsupported_source_policy: NO_SOURCE,
+  destination_not_allowed: "its source isn't used for this account",
+  origin_unavailable: RECONNECT,
+  generation_unavailable: RECONNECT,
+  credential_unavailable: RECONNECT,
+  awaiting_reobservation: REINDEX,
+  validation_pending: REINDEX,
+  helper_unavailable: UNCHECKED,
+  asset_unavailable: UNCHECKED,
+};
+
+/** What to do about a reason, where another item is not the only way on. */
+const NEXT_STEPS: [step: string, reasons: string[]][] = [
+  ["An owner or admin can change that in Settings, under Posting mix.",
+    ["source_off", "slide_not_first", "credited_excluded", "attribution_unknown"]],
+  ["An owner or admin can reconnect it in Settings, under Connections.",
+    ["origin_unavailable", "generation_unavailable", "credential_unavailable"]],
+  ["An owner or admin can check it in Settings.", ["source_unavailable"]],
+  ["Try again later.",
+    ["awaiting_reobservation", "validation_pending", "helper_unavailable", "asset_unavailable"]],
+  ["Choose an older one.", ["too_recent"]],
+  ["Choose another account, or another item.", ["destination_not_allowed"]],
+];
 
 /**
  * A refused planned time, by the rule it broke (`facts.at_rule`), keyed by the
@@ -290,37 +359,49 @@ export function scheduleOverrideCopy(facts: RefusalFacts | undefined): string {
     : "This item has a lock on it. Schedule it anyway?";
 }
 
+const UNCONFIRMED = "We couldn't confirm whether this Story was planned. Try again: it won't be planned twice.";
+
 /**
  * A sentence for a `schedule_item` refusal. With the refusal's facts each one
  * names its remedy; without them each still says what kind of refusal it was.
+ * Once an earlier try got no answer (`maybePlanned`), none says that nothing
+ * happened.
  */
 export function scheduleRefusalCopy(
   reason: unknown,
   status?: number,
   facts?: RefusalFacts,
+  maybePlanned = false,
 ): string {
   if (status === 403 || reason === "insufficient_role") {
     return "You need to be a member of this workspace to schedule a story.";
   }
+  if (unanswered(status)) return UNCONFIRMED;
   switch (reason) {
     case "locked": {
       const clauses = lockClauses(facts?.in_the_way);
       return clauses.length > 0
-        ? `This item can't be scheduled: ${clauses.join(" and ")}.`
+        ? `This item can't be scheduled: ${clauses.join(" and ")}. Choose another item.`
         : "A lock, or the item itself, keeps it from being scheduled.";
+    }
+    case "media_unsuitable": {
+      const why = facts?.source_reason ?? "";
+      const clause = Object.hasOwn(REASON_CLAUSES, why) ? `: ${REASON_CLAUSES[why]}` : "";
+      const [step] = NEXT_STEPS.find(([, reasons]) => reasons.includes(why)) ?? ["Choose another item."];
+      return `This item can't be scheduled${clause}. ${step}`;
     }
     case "illegal_transition": {
       // A duplicate. Its `existing` may be absent when that story ended before
       // it could be read, and absent never means there was no conflict.
       const existing = facts?.existing;
       if (existing?.cancel_requested) {
-        return "This item's story on that account was cancelled a moment ago. Plan it again once it has cleared.";
+        return "This item's Story on that account is just being cancelled, so try again in a moment.";
       }
       if (existing?.origin === "planned") return "This item is already scheduled on that account.";
       if (existing?.origin === "cadence") {
         return "This item is already waiting in that account's regular slots.";
       }
-      return "This item is already waiting to post on that account.";
+      return "This item already had a Story on that account, and it has just ended, so try again.";
     }
     case "invalid_args":
       return invalidArgsCopy(facts);
@@ -328,15 +409,16 @@ export function scheduleRefusalCopy(
       if (facts?.missing === "account") return "That account is no longer here. Reload the page.";
       if (facts?.missing === "item") return "That item is no longer in the library. Reload the page.";
       return "That account or item is no longer here. Reload the page.";
+    case "http_404":
+      // The API gives someone who is no longer a member no reason, on purpose.
+      return "Storydump can't open this workspace for you right now. Reload the page.";
     case REPLAYED_ERROR:
       return "That did not go through — the app sent it under a key the server had already seen. Reload and try again; report this if it repeats.";
     case "unauthenticated":
     case "http_401":
-      return notAuthenticatedCopy("Nothing changed.");
-    case "unreachable":
-    case "target_router_unreachable":
-      return unreachableCopy("Nothing was scheduled");
+      return notAuthenticatedCopy(maybePlanned ? "This Story may already be planned." : "Nothing changed.");
   }
+  if (maybePlanned) return UNCONFIRMED;
   return "Could not schedule that. Nothing was scheduled — try again shortly.";
 }
 

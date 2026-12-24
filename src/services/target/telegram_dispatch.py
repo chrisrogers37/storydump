@@ -245,13 +245,16 @@ def answer_for(
         return _executed_text(action, result), False
     if key == "answered" and result is not None:
         return _answered_text(result), False
-    if key == "manual_mode" and action in RESOLUTION_OF:
-        # The approval card's answer names ✅ Posted myself; the review card
-        # has no such button — its lever for a workspace that posts by hand
-        # now is to give up here and post the story itself.
+    if key in ("manual_mode", "not_connected") and action in RESOLUTION_OF:
+        # Only an approval card can offer Posted myself.
+        cause = (
+            "Direct publishing is off."
+            if key == "manual_mode"
+            else "Reconnect Instagram in Settings › Connections."
+        )
         return (
-            "This workspace posts by hand now — tap 🚫 Give up here and post"
-            " the story on Instagram yourself.",
+            f"{cause} Check Instagram first. Open Queue to retry or choose Give up."
+            " Wait for cancellation confirmation before posting yourself.",
             True,
         )
     return ANSWERS.get(key, FALLBACK_ANSWER)
@@ -281,6 +284,8 @@ def _command_for(
     args: dict[str, Any] = {"intent_id": tap.intent_id}
     if tap.action in RESOLUTION_OF:
         args["resolution"] = RESOLUTION_OF[tap.action]
+        if tap.episode is not None:
+            args["episode"] = tap.episode
     if tap.action in VERDICT_OF:
         args["verdict"] = VERDICT_OF[tap.action]
     return Command(
@@ -384,7 +389,7 @@ NOT_OPERATOR = "not_operator"
 #: tap's own.
 ADMIT_ANSWERS: dict[str, tuple[str, bool]] = {
     "admitted": ("✅ Admitted — the email is queued", False),
-    "admitted_before": ("Already admitted", False),
+    "admitted_before": ("Already admitted. Send again is on the waitlist page.", False),
     "signed_up": ("Already signed up", False),
     "invalid_email": ("This address can't be admitted", True),
     "not_configured": ("Can't admit: WEB_APP_URL isn't set on the API", True),
@@ -404,10 +409,9 @@ ADMIT_ANSWERS: dict[str, tuple[str, bool]] = {
     "tap_failed": ("Something went wrong on our side — try again in a moment", True),
 }
 
-#: The line a settled ping gains under its own text, its button gone.
+#: The line a settled ping gains under its own text, its button gone. One whose
+#: address was admitted or had signed up before gains the tap's answer instead.
 ADMITTED_BY = "✅ Admitted by {}"
-ALREADY_ADMITTED = "Already admitted"
-ALREADY_SIGNED_UP = "Already signed up"
 
 
 async def _admit(conn, from_id, ref: str) -> tuple[str, Optional[str]]:
@@ -455,10 +459,8 @@ async def _admit(conn, from_id, ref: str) -> tuple[str, Optional[str]]:
         # A tapper's name, else the long way, as a card tap's outcome line.
         name = label or await identity.display_name_for(conn, user_id=user_id)
         return outcome, ADMITTED_BY.format(name)
-    if outcome == "admitted_before":
-        return outcome, ALREADY_ADMITTED
-    if outcome == "signed_up":
-        return outcome, ALREADY_SIGNED_UP
+    if outcome in ("admitted_before", "signed_up"):
+        return outcome, ADMIT_ANSWERS[outcome][0]
     return outcome, None
 
 

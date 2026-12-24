@@ -560,7 +560,7 @@ class TestTheRoutePairAsSvcIngress:
                     headers=owner,
                 )
                 assert early.status_code == 409, early.text
-                assert early.json()["detail"] == "drive_not_connected"
+                assert early.json()["reason"] == "drive_not_connected"
                 status = await client.get(
                     f"/api/v1/workspaces/{ws}/drive", headers=owner
                 )

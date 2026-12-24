@@ -115,6 +115,20 @@ export function sourceStateLabel(state: string | null | undefined): string {
   return SOURCE_STATE_LABEL[state as SourceState] ?? (state || "Unknown state");
 }
 
+/** What the Drive card says in the place of a folder's last sync. */
+export const NOT_SYNCED_COPY = "No sync has completed yet";
+
+/** Why a folder may not be all there, beside its stored states. */
+const FOLDER_COPY: Record<string, string> = {
+  not_synced: NOT_SYNCED_COPY,
+  partial: "The last sync skipped part of this folder",
+};
+
+/** Why a folder may not be all there, in one sentence: `state` is a stored one or one of those above. */
+export function folderLine(name: string, state: string): string {
+  return `${name}: ${FOLDER_COPY[state] ?? sourceStateLabel(state)}.`;
+}
+
 /**
  * The non-removed Drive folders, in their order, shared by the Drive and
  * Approvals cards. Disconnect pauses folders but keeps their positions and
@@ -223,16 +237,25 @@ export function parseDriveFolderPage(data: unknown, parent: string | null) {
   return { parent: expected, folders, truncated };
 }
 
+/**
+ * Why the folder browser has nothing to show. The page may have loaded before
+ * the access ended, by a disconnect here or at Google, and the code does not
+ * say which, so the sentence does not either. For the codes about the access
+ * and about Google's answer, a pick says the same sentence and adds that
+ * nothing was added (`addFolderRefusalCopy`).
+ */
 export function driveFoldersRefusalCopy(reason: unknown): string {
   switch (reason) {
     case "drive_not_connected":
-      return "Google Drive is not connected to this workspace yet. Connect it first.";
+      return "Google Drive is not connected to this workspace. Connect it first.";
     case "drive_reconnect_needed":
-      return "Google no longer accepts this workspace's Drive access. Reconnect Google Drive to browse.";
     case "drive_grant_refused":
-      return "Google refused the Drive access this workspace holds. Reconnect Google Drive to browse.";
+      return "This workspace's Google Drive access no longer works. Reconnect Google Drive first.";
     case "drive_unavailable":
-      return "Google did not answer just now. Try again in a moment.";
+      // Google may have answered, with a limit or an error of its own.
+      return "Google Drive is not available just now. Try again in a moment.";
+    case "drive_refused":
+      return "Google would not open that folder. It may be deleted, or no longer shared with the connected account. Choose another folder.";
     case "drive_not_yours":
       // The grant reads one person's whole Drive (`oauth_credentials.granted_by_user_id`): only they browse it.
       return "Only the person who connected Google Drive can browse it. Ask them to add the folder. Reconnecting Drive with your own account moves every connected folder onto your Drive, and folders you can't see there stop syncing.";
@@ -312,7 +335,11 @@ export function connectedFolderRefs(
 export function addFolderRefusalCopy(reason: unknown): string {
   switch (reason) {
     case "drive_not_connected":
-      return "Google Drive is not connected to this workspace yet. Connect it first. Nothing was added.";
+    case "drive_reconnect_needed":
+    case "drive_grant_refused":
+    case "drive_unavailable":
+    case "drive_refused":
+      return `${driveFoldersRefusalCopy(reason)} Nothing was added.`;
     case "sources_changed":
       return "The connected folders changed while checking this one. Try again. Nothing was added.";
     // The posting mix of a converted workspace (protocol 2) moves with its
@@ -323,10 +350,6 @@ export function addFolderRefusalCopy(reason: unknown): string {
       return "The posting mix changed while you were picking this folder, so nothing was added. The page is reloading the current mix; pick the folder again to add it.";
     case "mix_protocol_required":
       return "This page is older than the workspace's posting mix, so nothing was added. Reload the page, then pick the folder again.";
-    case "drive_grant_refused":
-    case "drive_reconnect_needed":
-    case "drive_unavailable":
-    case "drive_refused":
     case "drive_not_yours":
       return driveFoldersRefusalCopy(reason);
     case "source_nested":

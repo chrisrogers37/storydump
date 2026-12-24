@@ -16,7 +16,10 @@ import {
 import { parseConnectPreview, startBody } from "./connect-choice";
 import { CONNECTION_OUTCOMES } from "./connection-result";
 import { LIVE_ACCOUNT_STATES } from "./destination";
+import { addFolderRefusalCopy, driveFoldersRefusalCopy } from "./drive";
 import { DELIVERY_STATES, OVER_BUDGET_REASONS } from "./invitations";
+import { SOURCE_COVERAGE } from "./library-coverage";
+import { LIBRARY_CURSOR_REFUSED, LIBRARY_READ_TIMEOUT } from "./library-query";
 import { ADMIT_OUTCOMES, MAX_EMAIL_CHARS } from "./ops-waitlist";
 import { readinessStateLabel, readinessTone, sourceStatusBadges } from "./readiness";
 import { IN_THE_WAY_MAX } from "./refusal-facts";
@@ -28,6 +31,7 @@ import {
   saveCustomAction,
   setEnabledAction,
 } from "./source-mix";
+import { identityFrom, telegramGroupLinkRefusalCopy, telegramUnlinkRefusalCopy } from "./telegram-link";
 import { THUMBNAIL_TYPES } from "./thumbnails";
 import {
   EXPIRY_DAYS_DEFAULT,
@@ -88,6 +92,13 @@ function apiFile(relative: string): string {
 /** The quoted names in a piece of Python, in order. */
 function quoted(text: string, quote: "'" | '"'): string[] {
   return [...text.matchAll(new RegExp(`${quote}([a-z0-9_]+)${quote}`, "g"))].map((x) => x[1]);
+}
+
+/** The codes one function of the API's `api/routes/v1.py` names in its refusals, in order. */
+function refusedBy(name: string): string[] {
+  const text = apiFile("api/routes/v1.py").match(new RegExp(`^(?:async )?def ${name}\\([\\s\\S]*?^(?=[^\\s)])`, "m"))?.[0];
+  if (!text) throw new Error(`no ${name} in v1.py: the contract is unverified`);
+  return [...text.matchAll(/ProvisioningRefused\(\s*"([a-z_]+)"/g)].map((x) => x[1]);
 }
 
 /** A module-level `NAME = <int>` or `NAME = "<str>"`, anchored at column 0. */
@@ -348,5 +359,35 @@ describe("the wire spellings are the vocabulary's", () => {
     // once, so the cap must never cut a list the port can actually send.
     const longest = 1 + tuple("BLOCKING_LOCKS").length + tuple("WARNING_LOCKS").length;
     expect(IN_THE_WAY_MAX).toBeGreaterThanOrEqual(longest);
+  });
+  it("the field of /me that carries a person's name", () => {
+    // A rename on either side would leave everybody without a name, with no error.
+    const read = apiFile("services/target/identity.py").match(/user\["identities"\] =[\s\S]*?"SELECT (provider, [a-z_, ]+)"/);
+    if (!read) throw new Error("no identities in identity.get_user: the contract is unverified");
+    const identity = Object.fromEntries(read[1].split(", ").map((column) => [column, column]));
+    expect(identityFrom([{ ...identity, provider: "google" }], "google")).toEqual({ displayName: "display_name" });
+  });
+  it.each([
+    ["the folder browser", driveFoldersRefusalCopy, ["list_drive_folders", "_require_drive_grant", "_drive_read", "_drive_not_yours"]],
+    ["a folder pick", addFolderRefusalCopy, ["create_source", "_require_drive_grant", "_drive_read", "_drive_not_yours"]],
+    ["a Telegram unlink", telegramUnlinkRefusalCopy, ["telegram_unlink"]],
+    ["a Telegram group link", telegramGroupLinkRefusalCopy, ["telegram_group_bind_link"]],
+  ] as const)("a sentence of its own for each code v1.py names when it refuses %s", (_, copy, functions) => {
+    const codes = functions.flatMap(refusedBy);
+    expect(codes).not.toEqual([]);
+    // A code the two sides spell differently shows the general sentence, with no error.
+    for (const code of codes) {
+      expect(copy(code), code).not.toBe(copy("something_unforeseen"));
+    }
+  });
+  it("the codes the Library page has a sentence for", () => {
+    // The same: spelled differently, the page shows its general sentence.
+    expect([LIBRARY_CURSOR_REFUSED]).toEqual(refusedBy("_library_cursor_refused"));
+    const timedOut = apiFile("api/app.py").match(/exception_handler\(LibraryReadTimedOut\)[\s\S]*?_busy\("([a-z_]+)"\)/);
+    expect(LIBRARY_READ_TIMEOUT).toBe(timedOut?.[1]);
+  });
+  it("how far a source of the Library has been read", () => {
+    // A word this page does not know reads as "Coverage unknown".
+    expect([...SOURCE_COVERAGE].sort()).toEqual(tuple("SOURCE_COVERAGE").sort());
   });
 });

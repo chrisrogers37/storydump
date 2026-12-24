@@ -72,7 +72,7 @@ export async function listMyInvitations(): Promise<MyInvitations | null> {
 export async function workspaceFetch<T = unknown>(
   path: string,
   workspaceId: string,
-  options?: { signal?: AbortSignal; errorDetails?: readonly string[] },
+  options?: { signal?: AbortSignal },
 ): Promise<TargetResult<T>> {
   const token = await getSessionToken();
   if (!token) return { ok: false, status: 401, error: "unauthenticated" };

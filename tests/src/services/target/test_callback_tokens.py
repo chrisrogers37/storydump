@@ -7,6 +7,7 @@ consumes; here the round-trip is the test."""
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 
@@ -23,6 +24,13 @@ INTENT = str(uuid.uuid4())
 
 
 class TestRoundTrip:
+    @pytest.mark.parametrize("action", ["notposted", "giveup"])
+    def test_stopped_card_preserves_the_exact_episode(self, action):
+        stamp = datetime(2026, 11, 22, 23, 18, 19, 123457, tzinfo=UTC)
+        data = callback_tokens.token(action, INTENT, episode=stamp)
+        assert len(data.encode()) <= 64
+        assert callback_tokens.parse(data).episode == stamp.isoformat()
+
     @pytest.mark.parametrize("action", callback_tokens.ACTIONS)
     def test_what_the_card_mints_is_what_the_tap_parses(self, action):
         data = prompt_rendering._token(action, INTENT)
@@ -49,9 +57,12 @@ class TestRefusals:
             "v1:post:not-a-uuid",
             "v1:post",  # too few parts
             "v1:post:" + INTENT + ":extra",
+            "v1:post:" + INTENT + ":abc",
+            "v1:giveup:" + INTENT + ":xyz",
+            "v1:notposted:" + INTENT + ":000000000000000",
             "posted:" + INTENT,  # the legacy shape
         ],
-        # Named, because four of these values embed INTENT, a fresh uuid per
+        # Named, because some of these values embed INTENT, a fresh uuid per
         # process: CI's test shards must all collect the same test ids.
         ids=[
             "none",
@@ -61,6 +72,9 @@ class TestRefusals:
             "not-a-uuid",
             "too-few-parts",
             "extra-part",
+            "episode-on-approval",
+            "non-hex-episode",
+            "oversized-episode",
             "legacy-shape",
         ],
     )

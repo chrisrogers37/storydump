@@ -1,7 +1,7 @@
 import { isDestinationState } from "./destination";
 import type { Destination } from "./types";
 
-type ScheduleAccount = Pick<Destination, "id" | "state" | "display_name" | "handle" | "tz">;
+export type ScheduleAccount = Pick<Destination, "id" | "state" | "display_name" | "handle" | "tz">;
 export type ScheduleTargets = { accounts: ScheduleAccount[]; workspaceTz: string | null } | null;
 
 function zone(value: unknown): value is string | null {

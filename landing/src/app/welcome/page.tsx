@@ -60,7 +60,9 @@ export default async function WelcomePage() {
     <Screen width="md" className="space-y-8">
       <PageHeader
         size="lg"
-        title={name ? `Welcome, ${name}.` : "Welcome."}
+        title={name
+          ? <span className="wrap-anywhere">Welcome, {name}{name.endsWith(".") ? "" : "."}</span>
+          : "Welcome."}
         description={leadWithInvitation
           ? "Here to join a team? Use your invitation to open their workspace."
           : "Create a workspace to connect Instagram, choose sources, and review waiting Stories in Queue."}

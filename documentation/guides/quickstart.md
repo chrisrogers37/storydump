@@ -30,15 +30,19 @@ follow these steps.
    eligible media from your own past feed posts, then select **Continue to
    Instagram**. On Instagram's screen, review the account access and content
    publishing permissions. Reconnecting keeps your saved past-posts setting.
-2. Under **Settings › Publishing**, check **Posting mix** and the **Posting
-   Schedule**. A scheduled check may find no eligible media. To add other
-   media, optionally connect Google Drive read-only under **Connections**
-   and choose **Add folder**. You can also link a Telegram group there.
-3. Check **Queue** for Stories awaiting a decision. With **Post to Instagram
-   for me** off, post it in Instagram yourself and choose **Posted myself**
-   afterward. With direct publishing on, **Approve** requests publication
-   when offered. Approval rules can also decide without a tap. **Dry Run
-   Mode** simulates API publishing. **Pause Posting** holds new scheduled checks.
+2. If past posts are off or unavailable, connect Google Drive read-only
+   under **Settings › Connections** and choose **Add folder** for a folder
+   with eligible photos or videos. Check **Posting mix** and your schedule
+   and time zone under **Settings › Publishing**. On **Overview**, check your
+   sources and how much content is available. A scheduled check may find
+   no eligible media.
+3. Check **Queue** for Stories awaiting a decision. If the **All** view is
+   empty, it shows the next scheduled check when available.
+   With **Post to Instagram for me** off, post it in Instagram yourself
+   and choose **Posted myself** afterward. With direct publishing on,
+   **Approve** requests publication when offered. Approval rules can also
+   decide without a tap. **Dry Run Mode** simulates API publishing.
+   **Pause Posting** holds new scheduled checks.
 
 | To … | Where |
 |------|-------|
@@ -110,8 +114,10 @@ Connections. To add a group, your own Telegram must be linked first.
 
 **No review appears** — check **Overview** for the account and sources, and
 **Library** for imported media. An item there may still be ineligible
-for a particular check. If you use Telegram, confirm that the group is listed
-under Settings › Connections and check the web Queue for any waiting Story.
+for a particular check: choose an account in the Library to see what it can use
+now, and tick the box under it to list only that. If you use Telegram, confirm
+that the group is listed under Settings › Connections and check the web Queue
+for any waiting Story.
 
 **An Instagram account reads "Reconnect needed"** — Instagram stopped accepting
 the stored token. Press **Reconnect Instagram** on that row under Settings ›

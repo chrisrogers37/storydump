@@ -14,29 +14,41 @@ import { siteConfig } from "@/config/site";
 /** The home page's waitlist form. A plain link: /login sends no analytics event. */
 export const WAITLIST_HREF = "/#waitlist";
 
-/** A sentence with one link in it: `lead`, then `link` (to the waitlist), then `tail`. */
-export type Linked = { lead: string; link: string; tail: string };
+/** A text with one link in it: `lead`, then `link` (to `href`), then `tail`. `\n` starts a new line. */
+export type Linked = { lead: string; link: string; href: string; tail: string };
+
+/** For someone who has an account and chose another of their Google accounts. */
+export const SIGNED_UP = "Already signed up? Use the Google account you signed up with.";
+
+/** The last way on, where nothing before it helped. */
+export const STUCK: Linked = {
+  lead: "Still stuck? ",
+  link: "Contact us",
+  href: `mailto:${siteConfig.contact.email}`,
+  tail: ".",
+};
 
 /**
  * `auth.py` sends `error=not_admitted` when a NEW Google account's email was
  * neither admitted by the owner nor invited to a workspace (`fn_signup_admitted`),
  * and `error=claim_refused` when such an account came through a claim link
- * from an admission's email that cannot be used: used already, replaced by a
- * newer email, or its spot taken (signup admission functions). Nothing was created either way,
+ * from an admission's email that cannot be used: expired, used already, replaced by a
+ * newer email, or its spot taken (signup admission functions). The admitted address
+ * signs up without its link until someone uses that link. Nothing was created either way,
  * and an existing account sees neither.
  */
 export const LOGIN_ERRORS = {
   not_admitted: {
     lead: `${siteConfig.name} is invite-only while in beta. `,
     link: "Join the waitlist",
+    href: WAITLIST_HREF,
     tail:
-      " and we’ll email you when your spot is ready. Invited by a teammate? Sign in with the Google account your invite went to.",
+      ` and we’ll email you when your spot is ready.\n${SIGNED_UP}\nInvited by a teammate? Sign in with the Google account your invite went to.`,
   },
   claim_refused: {
+    ...STUCK,
     lead:
-      "That link expired after seven days, was used, or was replaced. Already signed up? Sign in with the Google account you chose. Otherwise, ask the owner to send a fresh link, or ",
-    link: "join the waitlist",
-    tail: ".",
+      `That link didn’t work. It may have expired, been used, or been replaced by a newer email.\n${SIGNED_UP}\nNot yet? Sign in with Google as the address we emailed. That works without the link, unless someone else has used it.\n${STUCK.lead}`,
   },
 } satisfies Record<string, Linked>;
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useOptimistic, useState, useTransition } from "react";
+import { useOptimistic, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -53,7 +53,8 @@ import { thumbnailFor } from "@/lib/thumbnails";
  * (`withPastPostsName`). Its picture uses the Library preview budget, and its card says what is known of it:
  * where it came from, and that its media is checked when it is used. It does
  * not say the item matches: the library lists items whatever a source's
- * settings leave out of the pool.
+ * settings leave out of the pool. Only `check` says whether one can be
+ * scheduled, for the account a person chose.
  */
 
 function formatBytes(bytes: number | null): string {
@@ -85,16 +86,24 @@ export function MediaCard({
   apiPublishing,
   onSchedule,
   previewBudget,
+  check,
+  hidden,
+  suggestionActions,
 }: {
   item: LibraryItem;
   workspaceId: string;
   /** The zone the day a past-posts item was posted is read on: the workspace's. */
   tz: string;
-  /** Whether the workspace posts through the Instagram API; null when it could not be read. */
+  /** Whether Post to Instagram for me is on; null when it could not be read. */
   apiPublishing: boolean | null;
   /** Opens the grid's one Schedule dialog for this item; focus goes back to `opener`. */
   onSchedule: (item: LibraryItem, opener: HTMLButtonElement) => void;
   previewBudget: LibraryPreviewBudget;
+  /** What the account the page is checked for can do with the item, as a sentence. */
+  check?: string | null;
+  hidden?: boolean;
+  /** On the shortlist, only local edits and opening Schedule are available. */
+  suggestionActions?: ReactNode;
 }) {
   const router = useRouter();
   // The flag as shown: the server's, or the value a toggle is sending.
@@ -147,10 +156,11 @@ export function MediaCard({
     },
     workspaceId,
   );
+  const pick = !!suggestionActions;
 
   return (
-    <Card className="overflow-hidden">
-      <div className="relative flex h-32 items-center justify-center overflow-hidden bg-muted text-muted-foreground">
+    <Card hidden={hidden} className={pick ? "min-w-0 gap-0 overflow-hidden py-0" : "overflow-hidden"}>
+      <div className={`relative flex items-center justify-center overflow-hidden bg-muted text-muted-foreground ${pick ? "h-64 shrink-0" : "h-32"}`}>
         {picture ? (
           <LibraryPreview
             key={picture}
@@ -158,17 +168,18 @@ export function MediaCard({
             alt={item.file_name}
             kind={origin ? "instagram" : "drive"}
             budget={previewBudget}
+            whole={pick}
           />
-        ) : null}
+        ) : pick ? <span className="text-sm">Preview unavailable</span> : null}
         <span className="pointer-events-none absolute bottom-2 right-2 rounded bg-background/90 px-1 text-xs uppercase tracking-wider">
           {item.mime_type?.split("/")[1] || item.media_kind || "file"}
         </span>
       </div>
-      <CardContent className="space-y-2 p-3">
+      <CardContent className={pick ? "flex flex-1 flex-col gap-2 p-4" : "space-y-2 p-3"}>
         <p className="truncate text-sm font-medium" title={item.file_name}>
           {item.file_name}
         </p>
-        {origin?.slide && <p className="text-xs font-medium">{slideLabel(origin.slide)}</p>}
+        {origin?.slide && !pick && <p className="text-xs font-medium">{slideLabel(origin.slide)}</p>}
         {origin && (
           <div className="space-y-0.5 text-xs text-muted-foreground">
             <p>{provenanceLabel({ ...origin, original_at: null }, tz)}</p>
@@ -176,6 +187,7 @@ export function MediaCard({
             <p>{PAST_POSTS_MEDIA_CHECKED_COPY}</p>
           </div>
         )}
+        {check && <p className="break-words text-xs font-medium">{check}</p>}
         {item.link_url && <ItemLink link={item.link_url} />}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Badge variant="outline" className="text-xs">
@@ -196,17 +208,18 @@ export function MediaCard({
           <span>Added · {formatDate(item.created_at, tz)}</span>
         </div>
         {/* Three actions wrap on a narrow card rather than overflow it. */}
-        <div className="flex flex-wrap justify-end gap-2">
-          <LinkDialog item={item} onSubmit={saveLink} />
+        <div className="mt-auto flex flex-wrap justify-end gap-2">
+          {suggestionActions || <LinkDialog item={item} onSubmit={saveLink} />}
           <Button
-            variant="outline"
+            variant={pick ? "default" : "outline"}
+            data-pick={pick ? "" : undefined}
             size="sm"
             aria-label={`Schedule ${item.file_name}`}
             onClick={(event) => onSchedule(item, event.currentTarget)}
           >
             Schedule…
           </Button>
-          <Button
+          {!pick && <Button
             variant={autoApprove ? "default" : "outline"}
             size="sm"
             aria-pressed={autoApprove}
@@ -218,7 +231,7 @@ export function MediaCard({
             onClick={toggleAutoApprove}
           >
             {RULE_LABELS.item}
-          </Button>
+          </Button>}
         </div>
         {notice && (
           <p role="alert" className="text-xs text-destructive">

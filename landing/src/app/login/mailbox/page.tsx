@@ -1,4 +1,5 @@
-import { WAITLIST_HREF } from "../content";
+import Link from "next/link";
+import { SIGNED_UP, STUCK, WAITLIST_HREF } from "../content";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -8,6 +9,9 @@ import { Screen } from "@/design/screen";
 import { noindexMetadata } from "@/lib/seo";
 
 export const metadata = { title: "Verify your email", ...noindexMetadata };
+
+/** A link that closes a line of its own: 44px to tap, in the text's own look. */
+const lineLink = "inline-flex min-h-11 items-center underline";
 
 export default async function MailboxPage({
   searchParams,
@@ -22,8 +26,14 @@ export default async function MailboxPage({
           title="Email verification is pending"
           description="We couldn’t send a verification code. You can continue using your account and verify your email later to accept an invitation."
         />
-        <a href="/welcome?continue=account" className="underline">Continue to Storydump</a>
-        <a href="/auth/google?verify=mailbox" className="underline">Try email verification again</a>
+        <div className="grid gap-2">
+          <Button asChild size="xl">
+            <a href="/welcome?continue=account">Continue to Storydump</a>
+          </Button>
+          <Button asChild variant="ghost" size="xl">
+            <a href="/auth/google?verify=mailbox">Try email verification again</a>
+          </Button>
+        </div>
       </Screen>
     );
   }
@@ -51,12 +61,21 @@ export default async function MailboxPage({
               That code could not be verified. Enter the latest code in the browser where you started signing in.
             </p>
           )}
-          <Button type="submit" className="w-full">Verify email</Button>
+          <Button type="submit" size="xl" className="w-full">Verify email</Button>
         </form>
       </Card>
+      <div className="space-y-2 text-sm text-muted-foreground">
+        <p>
+          No email after a few minutes, not even in spam? This address may not have a spot, or your link may no longer work.<br />
+          Did the link come to another address? <Link href="/login" className="underline">Sign in</Link> with that one.<br />
+          {SIGNED_UP}
+        </p>
+        <p>New here? <a href={WAITLIST_HREF} className={lineLink}>Join the waitlist</a>.</p>
+        <p>{STUCK.lead}<a href={STUCK.href} className={lineLink}>{STUCK.link}</a>{STUCK.tail}</p>
+      </div>
       <p className="text-sm text-muted-foreground">
         If your code has expired, reopen your invitation or sign-up link. For a regular sign-in,{" "}
-        <a href="/auth/google?verify=mailbox" className="underline">request a new code</a>. If you’re waiting for access, <a href={WAITLIST_HREF} className="underline">join the waitlist</a>.
+        <a href="/auth/google?verify=mailbox" className="underline">request a new code</a>.
       </p>
     </Screen>
   );

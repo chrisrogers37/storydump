@@ -14,10 +14,20 @@ import { formatInZone, instant } from "./zoned-dates";
 export const WAITLIST_STATES = ["waiting", "admitted", "emailed", "signed_up"] as const;
 export type WaitlistState = (typeof WAITLIST_STATES)[number];
 
+/** The most rows a read answers, the newest (`signup_admissions.LIST_LIMIT`, pinned). */
+export const WAITLIST_LIMIT = 200;
+
+/** The days an emailed link works, from when its email went out (`fn_signup_claim`, pinned). */
+export const LINK_DAYS = 7;
+
 export type WaitlistRow = {
   email: string;
   /** When it joined the waitlist; null for an admission made off it. */
   joinedAt: string | null;
+  /** When it was let in; null when it never was, signed up or not. */
+  admittedAt: string | null;
+  /** When its email last went out, with the link that works; null before the first. */
+  emailedAt: string | null;
   state: WaitlistState;
 };
 
@@ -25,8 +35,9 @@ function isState(value: unknown): value is WaitlistState {
   return (WAITLIST_STATES as readonly unknown[]).includes(value);
 }
 
-function isInstant(value: unknown): value is string {
-  return typeof value === "string" && !Number.isNaN(instant(value).getTime());
+/** One of a row's times: an instant, or null for what hasn't happened. */
+function isTime(value: unknown): value is string | null {
+  return value === null || (typeof value === "string" && !Number.isNaN(instant(value).getTime()));
 }
 
 /**
@@ -39,10 +50,16 @@ export function waitlistRows(body: unknown): WaitlistRow[] | null {
   if (!Array.isArray(rows)) return null;
   const out: WaitlistRow[] = [];
   for (const row of rows as unknown[]) {
-    const { email, joined_at: joinedAt, state } = (row ?? {}) as Record<string, unknown>;
+    const {
+      email,
+      joined_at: joinedAt,
+      admitted_at: admittedAt,
+      emailed_at: emailedAt,
+      state,
+    } = (row ?? {}) as Record<string, unknown>;
     if (typeof email !== "string" || !isState(state)) return null;
-    if (joinedAt !== null && !isInstant(joinedAt)) return null;
-    out.push({ email, joinedAt, state });
+    if (!isTime(joinedAt) || !isTime(admittedAt) || !isTime(emailedAt)) return null;
+    out.push({ email, joinedAt, admittedAt, emailedAt, state });
   }
   return out;
 }
@@ -69,9 +86,10 @@ export const STATE_LABELS: Record<WaitlistState, string> = {
 
 export const WAITLIST_COPY = {
   title: "Waitlist",
-  description: "Everyone on the waitlist, and anyone admitted off it, newest first.",
+  description: "The waitlist and anyone admitted off it, newest first.",
   unreadable: "We couldn't read the waitlist just now.",
   empty: "No one is on the waitlist yet.",
+  clock: "Dates are in UTC.",
   offList: "not on the waitlist",
   admitHeading: "Admit an address",
   admitHint:
@@ -83,17 +101,40 @@ export const WAITLIST_COPY = {
   resending: "Sending…",
 } as const;
 
-/** How many of the listed addresses are still waiting to be admitted. */
-export function waitingLine(rows: readonly WaitlistRow[]): string {
+/**
+ * The line over the table: how many of the listed addresses were let in, with
+ * how many of those signed up and how many haven't, and how many still wait.
+ * An address that signed up without being let in is in none of these. A read
+ * that answers its most rows may have left out some older ones, so
+ * the line then says what it counts.
+ */
+export function countLine(rows: readonly WaitlistRow[]): string {
+  const letIn = rows.filter((row) => row.admittedAt !== null);
+  const signedUp = letIn.filter((row) => row.state === "signed_up").length;
   const waiting = rows.filter((row) => row.state === "waiting").length;
-  return `${waiting} still waiting`;
+  const counted = rows.length < WAITLIST_LIMIT ? "" : `Of the newest ${WAITLIST_LIMIT}: `;
+  return `${counted}${letIn.length} let in (${signedUp} signed up, ${letIn.length - signedUp} not yet) · ${waiting} still waiting`;
 }
 
-const JOINED: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", year: "numeric" };
+const DAY: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", year: "numeric" };
 
 /** The day an address joined, in UTC, or that it never did. */
 export function joinedLabel(row: WaitlistRow): string {
-  return row.joinedAt === null ? WAITLIST_COPY.offList : formatInZone(row.joinedAt, "UTC", JOINED);
+  return row.joinedAt === null ? WAITLIST_COPY.offList : formatInZone(row.joinedAt, "UTC", DAY);
+}
+
+/**
+ * What stands beside a row's state: the day it was let in, in UTC, and until
+ * it signs up what became of its email, each a part of its own. Nothing for a
+ * row that was never let in.
+ */
+export function stateDetail({ state, admittedAt, emailedAt }: WaitlistRow, now: Date): string[] {
+  if (admittedAt === null) return [];
+  const letIn = `let in ${formatInZone(admittedAt, "UTC", DAY)}`;
+  if (state === "admitted") return [letIn, "not emailed yet"];
+  if (state !== "emailed" || emailedAt === null) return [letIn];
+  const end = new Date(instant(emailedAt).getTime() + LINK_DAYS * 24 * 60 * 60 * 1000);
+  return [letIn, `link ${end <= now ? "ended" : "ends"} ${formatInZone(end, "UTC", DAY)}`];
 }
 
 /** The longest address an admission can hold, in characters (`vocabulary.MAX_EMAIL_LENGTH`, pinned). */

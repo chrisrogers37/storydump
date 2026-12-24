@@ -21,6 +21,7 @@ import {
   submitOffboardWorkspace,
   submitRestoreWorkspace,
 } from "@/lib/command-client";
+import { restoreDeadlineCopy } from "@/lib/workspace-deletion";
 
 /**
  * Delete this workspace, and the way back (#1127).
@@ -52,12 +53,6 @@ export function deletionConfirmed(typed: string, workspaceName: string): boolean
   return typed.trim() === name;
 }
 
-/** "until 2026-10-02", from the server's deadline; never a date invented here. */
-export function restoreDeadlineCopy(restorableUntil: string | null): string {
-  if (!restorableUntil) return "until the grace period ends";
-  return `until ${restorableUntil.slice(0, 10)}`;
-}
-
 export function DangerZoneCard({
   workspaceId,
   workspaceName,
@@ -67,6 +62,7 @@ export function DangerZoneCard({
   workspaceId: string;
   workspaceName: string;
   state: string;
+  /** `restoreDeadline`'s words. */
   restorableUntil: string | null;
 }) {
   const router = useRouter();

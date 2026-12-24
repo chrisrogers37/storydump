@@ -224,11 +224,11 @@ describe("emptyLibrary", () => {
     });
   });
 
-  it("reports Off as a saved choice and keeps Drive optional", () => {
+  it("offers two ways to supply eligible media when past posts are Off", () => {
     expect(emptyLibrary("off")).toEqual({
       title: "No media items found",
       description:
-        "Your past posts are Off in Posting mix. Google Drive is optional.",
+        "Your past posts are Off in Posting mix. An owner or admin can turn them on if eligible posts are available. You can also use an enabled Google Drive folder with eligible media.",
       action: { href: "/dashboard/settings?tab=general#posting-mix", label: "Open Posting mix" },
     });
   });

@@ -2,8 +2,9 @@
 
 Storydump helps you reuse eligible media from your own Instagram feed posts
 as Stories. Connect a supported professional account, choose your posting
-schedule and sources, then review waiting Stories in the web Queue. Google
-Drive folders and Telegram review cards are optional.
+schedule and sources, then review waiting Stories in the web Queue. If past
+posts are off or unavailable, use a Google Drive folder with eligible media.
+Telegram review cards are optional.
 
 With direct publishing enabled, approval requests publishing through the
 Instagram API. For a manual Story, a teammate posts it in Instagram and then
@@ -33,7 +34,7 @@ to use Storydump.
 
 ## How it works
 
-1. A person signs in with Google on the web. Invited members can choose their workspace and review waiting Stories in Queue. An owner or admin setting up a workspace starts the Instagram connection from Settings. If Storydump offers the past-posts choice, it starts On for a new connection. They make that choice before selecting Continue to Instagram and reviewing account access and content publishing permissions. Google Drive and Telegram are optional.
+1. A person signs in with Google on the web. Invited members can choose their workspace and review waiting Stories in Queue. An owner or admin setting up a workspace starts the Instagram connection from Settings. If Storydump offers the past-posts choice, it starts On for a new connection. They make that choice before selecting Continue to Instagram and reviewing account access and content publishing permissions.
 2. The worker indexes past feed posts when enabled and syncs any connected Drive folders into `media_items`. The posting mix controls which sources are on and their shares of the account's rotation.
 3. The elected clock ticks in the database (`fn_clock_tick`): for each account whose next slot is due it mints a `plan_slot` job and advances the slot cursor. The job picks a media item and inserts a `post_intents` row in `scheduled`.
 4. The prompt sweep checks suitability and can advance the Story to `awaiting_approval`. A configured rule can approve it automatically. Review cards for bound chats go through `channel_outbox`.

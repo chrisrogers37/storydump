@@ -647,6 +647,10 @@ def test_two_real_builds_match_including_reference_rows(catalog_db, second_scrat
     [
         ("ALTER TABLE public.workspaces ADD COLUMN parity_probe text", "columns"),
         (
+            "ALTER TABLE public.workspaces ALTER COLUMN name SET (n_distinct = 5)",
+            "columns",
+        ),
+        (
             "CREATE FUNCTION public.parity_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
             "functions",
         ),

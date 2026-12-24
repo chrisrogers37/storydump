@@ -25,6 +25,16 @@ beforeEach(() => {
   stubs.navigate.mockImplementation((destination) => { throw Error(destination); });
 });
 
+it.each([
+  ["Example creator", "Welcome, Example creator."],
+  ["Example Studio Inc.", "Welcome, Example Studio Inc."],
+  ["", "Welcome."],
+])("greets %j with %j", async (displayName, greeting) => {
+  stubs.entry.mockResolvedValue({ kind: "session", session: { ...unverified, displayName, emailNeedsVerification: false } });
+  const heading = (await draw()).match(/<h1[^>]*>(?:<span[^>]*>)?([^<]*)(?:<\/span>)?<\/h1>/)?.[1];
+  expect(heading).toBe(greeting);
+});
+
 it("puts the existing invitation above a separate, collapsed creation choice", async () => {
   stubs.invitations.mockResolvedValue({
     invitations: [{
@@ -58,6 +68,13 @@ it("leaves creation unavailable when the membership read failed", async () => {
   stubs.entry.mockResolvedValue({ kind: "session", session: { emailNeedsVerification: false, workspaces: null } });
   await expect(draw()).rejects.toThrow("/workspaces?context=unavailable");
   expect(stubs.invitations).not.toHaveBeenCalled();
+});
+
+it("says the account can't be opened right now, with a way to try again", async () => {
+  stubs.entry.mockResolvedValue({ kind: "unavailable" });
+  const html = await draw();
+  expect(html).toContain("Your account can’t be opened right now.");
+  expect(html).toContain('href="/welcome"');
 });
 
 it("keeps the returning workspace route", async () => {

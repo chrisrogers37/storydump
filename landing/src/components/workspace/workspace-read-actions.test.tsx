@@ -48,12 +48,45 @@ it("navigates to the live status and mix destinations after connection", () => {
   act(() => root.render(
     <ConnectionResultBanner
       workspaceId="ws-1"
+      sourceMixRevision={3}
       result={{ outcome: "connected_history_on", accountId: null, historyEnabled: true, mixRevision: 3, currentMixRevision: 3 }}
     />,
   ));
   press("See current status");
+  expect(host.textContent).toMatch(/Overview.+Queue.+next scheduled check/);
+  expect(host.textContent).not.toContain("Google Drive");
+  press("Open Queue");
   press("Open Posting mix");
-  expect(assign.mock.calls).toEqual([["/dashboard"], ["/dashboard/settings?tab=general#posting-mix"]]);
+  expect(assign.mock.calls).toEqual([["/dashboard"], ["/dashboard/queue"], ["/dashboard/settings?tab=general#posting-mix"]]);
+});
+
+it.each(["connected_history_off", "reconnected_preserved", "connected_history_off_mix_conflict"] as const)(
+  "offers a workspace-checked way to see sources after %s without changing the mix",
+  (outcome) => {
+    act(() => root.render(
+      <ConnectionResultBanner workspaceId="ws-1" sourceMixRevision={3}
+        result={{ outcome, accountId: "account", historyEnabled: false, mixRevision: 3, currentMixRevision: 3 }} />,
+    ));
+    expect(host.textContent).toMatch(/Off.+Google Drive folder/);
+    if (outcome === "connected_history_off_mix_conflict") {
+      expect(host.querySelector("button")?.textContent).toBe("Review posting mix");
+    }
+    press("Check sources on Overview");
+    expect(assign).toHaveBeenCalledExactlyOnceWith("/dashboard");
+    select("ws-2");
+    press("Check sources on Overview");
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("a")?.getAttribute("href")).toBe("/workspaces");
+  },
+);
+
+it.each([null, 4])("keeps an old Off result historical on reload with revision %s", (currentMixRevision) => {
+  act(() => root.render(
+    <ConnectionResultBanner workspaceId="ws-1" sourceMixRevision={3}
+      result={{ outcome: "reconnected_preserved", accountId: "account", historyEnabled: false, mixRevision: 3, currentMixRevision }} />,
+  ));
+  expect(host.textContent).toContain("was kept: Off.");
+  expect(host.textContent).not.toMatch(/Google Drive|turn past posts on|Check sources on Overview/i);
 });
 
 function panel() {
@@ -72,6 +105,11 @@ it("keeps the Queue and schedule actions distinct", () => {
   press("Open Queue");
   press("Check schedule");
   expect(assign.mock.calls).toEqual([["/dashboard/queue"], ["/dashboard/settings?tab=general"]]);
+});
+
+it("draws the first action as the main one and the next with a border", () => {
+  panel();
+  expect(Array.from(host.querySelectorAll("button"), (b) => b.dataset.variant)).toEqual(["default", "outline"]);
 });
 
 it.each(["mount", "click", "focus", "pageshow", "visibilitychange"])(

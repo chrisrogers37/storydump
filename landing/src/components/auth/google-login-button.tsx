@@ -1,7 +1,7 @@
 import { buttonVariants } from "@/components/ui/button";
 
 /** The Google sign-in button's look, which the claim page's form button wears too. */
-export const googleButtonClass = buttonVariants({ variant: "outline", size: "lg", className: "w-full" });
+export const googleButtonClass = buttonVariants({ variant: "outline", size: "xl", className: "w-full" });
 
 /** The web relay carries the browser through the API-owned OAuth flow. */
 export function GoogleLoginButton() {

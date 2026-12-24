@@ -76,9 +76,25 @@ it.each([
   expect(assign).toHaveBeenCalledExactlyOnceWith(destination);
 });
 
+it("leads with Connect Instagram, with the way to put it off after it", async () => {
+  await create();
+  expect(Array.from(host.querySelectorAll("button"), (b) => [b.textContent, b.dataset.variant])).toEqual([
+    ["Connect Instagram", "default"],
+    ["Do this later", "ghost"],
+  ]);
+});
+
 it("moves focus to the new workspace's name when the form goes", async () => {
   await create();
   expect(document.activeElement?.textContent).toBe("Example studio is ready.");
+});
+
+it("explains both media paths and where to resume without Telegram", async () => {
+  await create();
+  expect(host.textContent).toContain("eligible past posts");
+  expect(host.textContent).toMatch(/past posts are off or unavailable.+Google Drive folder/);
+  expect(host.textContent).toMatch(/web Queue.+Telegram is optional.+Overview/);
+  expect(host.querySelectorAll("button")).toHaveLength(2);
 });
 
 it("names the workspace that was created, not what was typed while it was", async () => {

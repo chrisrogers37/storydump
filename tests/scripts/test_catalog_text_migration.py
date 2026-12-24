@@ -66,9 +66,10 @@ def test_replaced_functions_are_exact_schema_definitions():
     """Every function a migration defines is the schema's text, unless a later
     one redefined what that text names: 003 renamed the archive's to past
     posts', 009 rewrote the reaper and the preparation door and added the
-    reaper's late door and the rule it shares with the cadence leg, and 010
-    added the matrix version to both suitability overloads. Every one 009
-    defines is the schema's text."""
+    reaper's late door and the rule it shares with the cadence leg, 010 added
+    the matrix version to both suitability overloads, and 014 made the core read
+    its locks and unfinished stories once a call. Every one 009 defines is the
+    schema's text."""
     schema = _definitions(
         (REPO_ROOT / "src/models/target/ddl/04_functions.sql").read_text()
     )
@@ -562,6 +563,7 @@ def test_the_rename_carries_stored_jobs_to_the_new_kinds(base_world):
         11,
         12,
         13,
+        14,
     ]
     assert [m.version for m in applied] == [*earlier, _REVIEW_VERSION, _ERASURE_VERSION]
 
@@ -594,6 +596,7 @@ def test_base_with_catalog_refresh_equals_current_code(
         11,
         12,
         13,
+        14,
     ]
     assert [m.version for m in applied] == [*earlier, _REVIEW_VERSION, _ERASURE_VERSION]
     lifecycle = _scratch(admin_conn, owner=owner_actor)

@@ -118,9 +118,7 @@ async def test_one_latch_for_everyone_then_one_email_each_in_the_doors_order(
     assert params == {"ids": ["u-5", "u-3"]}
     assert enqueued == [
         _email("u-5", "approval", "/dashboard/queue", "five@example.com"),
-        _email(
-            "u-3", "instagram", "/dashboard/settings?tab=accounts", "three@example.com"
-        ),
+        _email("u-3", "instagram", "/dashboard", "three@example.com"),
     ]
 
 
@@ -133,11 +131,7 @@ async def test_a_person_the_latch_did_not_return_is_not_mailed(enqueued):
     )
 
     assert await _sweep(session) == 1
-    assert enqueued == [
-        _email(
-            "u-3", "instagram", "/dashboard/settings?tab=accounts", "three@example.com"
-        )
-    ]
+    assert enqueued == [_email("u-3", "instagram", "/dashboard", "three@example.com")]
 
 
 async def test_a_stage_with_no_step_is_named_and_never_latched(enqueued, caplog):
@@ -149,6 +143,14 @@ async def test_a_stage_with_no_step_is_named_and_never_latched(enqueued, caplog)
     assert len(session.statements) == 1, "no latch for a stage it cannot mail"
     assert enqueued == []
     assert "no step for stage 2" in caplog.text
+
+
+def test_new_setup_links_open_overview_and_reviews_stay_in_queue():
+    assert activation_nudge.STEPS == {
+        3: ("instagram", "/dashboard"),
+        4: ("folder", "/dashboard"),
+        5: ("approval", "/dashboard/queue"),
+    }
 
 
 def test_every_step_the_sweep_can_send_has_copy():

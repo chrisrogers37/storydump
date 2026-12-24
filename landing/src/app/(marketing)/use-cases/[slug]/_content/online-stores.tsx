@@ -55,16 +55,15 @@ export const onlineStores: UseCaseContent = {
           Check Queue for a Story awaiting a decision. Your team can also use{" "}
           <UseCaseLink slug="approve-instagram-stories-in-telegram">Telegram review cards</UseCaseLink>{" "}
           when a linked group receives them. If you post in Instagram by
-          hand, choose Posted myself afterward. See{" "}
-          <TextLink href="/">a sample card</TextLink> on the home page.
+          hand, choose Posted myself afterward. Try it in the{" "}
+          <TextLink href="/demo/queue">sample Queue</TextLink>. Nothing posts there.
         </p>
       </Section>
 
       <Section title="What Storydump doesn’t do">
         <p>
           Storydump uses eligible media from your own Instagram past posts or
-          connected Drive folders. It publishes Stories. Your store and
-          product catalog stay separate.
+          connected Drive folders. Your store and product catalog stay separate.
         </p>
       </Section>
     </>

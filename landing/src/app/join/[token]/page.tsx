@@ -1,4 +1,4 @@
-import { getSession } from "@/lib/session";
+import { getSession, type SessionUser } from "@/lib/session";
 import { AcceptInvitation } from "@/components/workspace/accept-invitation";
 import { SignOutButton } from "@/components/auth/sign-out-button";
 import { noindexMetadata } from "@/lib/seo";
@@ -11,6 +11,12 @@ export const metadata = {
   title: "Join a workspace",
   ...noindexMetadata,
 };
+
+/** Who would accept. A name never replaces the address: two accounts can carry one name. */
+function signedInAs({ displayName: name, email }: SessionUser) {
+  const person = name && email ? `${name} (${email})` : name || email || "you";
+  return `Signed in as ${person}${person.endsWith(".") ? "" : "."}`;
+}
 
 /**
  * Accept an invitation.
@@ -63,7 +69,7 @@ export default async function JoinPage({
           // prefetch would run on every view of this page.
           <a
             href={`/join/${encodeURIComponent(token)}/start`}
-            className={buttonVariants({ size: "lg", className: "w-full" })}
+            className={buttonVariants({ size: "xl", className: "w-full" })}
           >
             Sign in to continue
           </a>
@@ -71,15 +77,15 @@ export default async function JoinPage({
       </Card>
 
       {session && (
-        <p className="text-center text-xs text-muted-foreground">
-          Signed in as {session.displayName || session.email || "you"}.{" "}
+        <div className="text-center">
+          <p className="wrap-anywhere text-xs text-muted-foreground">{signedInAs(session)}</p>
           <SignOutButton
-            className="underline underline-offset-2"
+            className={buttonVariants({ variant: "ghost", size: "xl" })}
             redirectTo={`/join/${encodeURIComponent(token)}`}
           >
             Use a different account
           </SignOutButton>
-        </p>
+        </div>
       )}
     </Screen>
   );

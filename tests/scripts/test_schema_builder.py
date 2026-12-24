@@ -141,6 +141,7 @@ def test_build_targets_public_and_restores_the_callers_search_path(
             11,
             12,
             13,
+            14,
         ]
         assert [migration.version for migration in report.adopted] == [*earlier, 15, 16]
         assert apply_pending(owner, MIGRATIONS_DIR).applied == []

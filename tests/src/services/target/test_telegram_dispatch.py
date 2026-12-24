@@ -1439,12 +1439,14 @@ class TestTheReviewTaps:
         text, alert = telegram_dispatch.answer_for("may_have_posted")
         assert alert is True and "It posted" in text
 
-    def test_manual_mode_on_the_review_card_names_the_review_cards_lever(self):
+    @pytest.mark.parametrize("reason", ["manual_mode", "not_connected"])
+    def test_refused_retry_names_the_review_cards_lever(self, reason):
         """The approval card's manual-mode answer says "tap ✅ Posted myself";
         the review card has no such button."""
-        text, _ = telegram_dispatch.answer_for("manual_mode", action="notposted")
+        text, _ = telegram_dispatch.answer_for(reason, action="notposted")
         assert "Give up" in text and "Posted myself" not in text
-        text, _ = telegram_dispatch.answer_for("manual_mode", action="post")
+        assert "Wait for cancellation confirmation" in text and len(text) <= 200
+        text, _ = telegram_dispatch.answer_for(reason, action="post")
         assert "Posted myself" in text
 
 
@@ -1644,7 +1646,13 @@ class TestTheAdmitTap:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "outcome, answer",
-        [("admitted_before", "Already admitted"), ("signed_up", "Already signed up")],
+        [
+            (
+                "admitted_before",
+                "Already admitted. Send again is on the waitlist page.",
+            ),
+            ("signed_up", "Already signed up"),
+        ],
     )
     async def test_an_entry_admitted_before_says_so_on_the_ping(
         self, admit, outcome, answer

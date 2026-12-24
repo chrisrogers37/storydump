@@ -34,6 +34,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import uuid
 from datetime import UTC, date, datetime
 from typing import Any, Mapping, Optional, Sequence
@@ -50,15 +51,21 @@ from src.services.target import (
     identity,
     intent_ledger,
     invitations,
+    library_eligibility,
     oauth_states,
     offboarding,
     readers,
     service_tokens,
     source_policy,
+    source_state,
 )
 from src.services.target._dbapi import driver_error_is
+from src.services.target.drive_adapter import walk_saw_whole_tree
+from src.services.target.instagram_sources import is_activated
 from src.services.target.publish_cap import _SPENDS_CAP_SQL
 from src.services.target.unit_of_work import apply_gucs
+
+logger = logging.getLogger(__name__)
 
 #: `workspaces.name` is VARCHAR(100).
 NAME_MAX = 100
@@ -176,7 +183,7 @@ async def create_workspace(
     conversion_evidence=None,
 ) -> str:
     """Create legacy-compatible state until trusted conversion evidence is present."""
-    from src.services.target import versioned_mix, source_state
+    from src.services.target import versioned_mix
     from src.services.target.mix_conversion import MixConversionEvidence
 
     if protocol_version not in (None, 1, 2) or isinstance(protocol_version, bool):
@@ -760,12 +767,13 @@ def _past_posts_row(row: dict) -> dict:
 #: times read in.
 #:
 #: Midnight of a local date in the workspace's own zone, as the instant a slot
-#: is compared with. A scalar subquery rather than the joined `w.tz`, so the
-#: bound is one value the planner can scan an index range by
-#: (`ix_intents_workspace_slot`).
+#: is compared with. The whole calculation is one scalar subquery, so the bound
+#: is one value the planner can scan an index range by
+#: (`ix_intents_workspace_slot`). Under RLS it can't when a function is applied
+#: to a subquery's result, or to the joined `w.tz`, in the condition itself.
 LOCAL_MIDNIGHT_SQL = (
-    "(CAST(:{name} AS date)::timestamp AT TIME ZONE"
-    " (SELECT tz FROM workspaces WHERE id = :ws))"
+    "(SELECT CAST(:{name} AS date)::timestamp AT TIME ZONE tz"
+    " FROM workspaces WHERE id = :ws)"
 )
 
 #: The day a slot falls on: its date in the workspace's zone, *tz* being the
@@ -779,6 +787,7 @@ LOCAL_DAY_SQL = "to_char({slot} AT TIME ZONE {tz}, 'YYYY-MM-DD') AS day"
 _INTENT_COLUMNS = (
     "i.id, i.state, i.ig_account_id, i.media_item_id, i.schedule_slot_at,"
     " i.approval_mode, i.published_via, i.publish_step, i.cancel_requested,"
+    f" {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
     " i.ig_permalink, i.entered_state_at, i.created_at,"
     " i.origin, i.scheduled_by_user_id,"
     # what approved the story, NULL for a person: the Queue's by-line
@@ -1082,6 +1091,7 @@ async def library_page(
     from_date: Optional[date] = None,
     to_date: Optional[date] = None,
     use: Optional[str] = None,
+    usable_on: Optional[uuid.UUID] = None,
     limit: int = 24,
     cursor: Optional[str] = None,
 ) -> Optional[dict]:
@@ -1090,6 +1100,12 @@ async def library_page(
     This is a live view with a creation-time fence. The cursor survives a deleted
     boundary row, but current observations, item state and filters still decide
     membership. The adapter supplies validated filters and an authorized session.
+
+    With ``usable_on``, an account, the page lists only what the schedule command
+    would take on it now, items it asks about first included, and carries each
+    one's answer as ``eligibility`` (`library_eligibility`). The whole archive is
+    asked before the page is cut. An account no story can be planned onto is None,
+    as a source that is not the workspace's is.
     """
     context = await readers.row(
         executor, _LIBRARY_CONTEXT, ws=workspace_id, source=source
@@ -1110,6 +1126,8 @@ async def library_page(
         to_date=to_date,
         use=use,
         limit=limit,
+        # Named only when set, so every other link keeps the scope it was made with.
+        **({} if usable_on is None else {"usable_on": usable_on}),
     )
     as_of, boundary = (
         (now, None)
@@ -1157,20 +1175,45 @@ async def library_page(
     elif use == "workspace_used":
         filters.append("m.times_posted > 0")
     if boundary is not None:
-        filters.append("(m.created_at < :at OR (m.created_at = :at AND m.id > :item))")
-        params["at"], params["item"] = boundary
+        filters.append(
+            "(m.created_at < :before OR (m.created_at = :before AND m.id > :item))"
+        )
+        params["before"], params["item"] = boundary
+
+    usable, answers, answered = "", "", ""
+    if usable_on is not None:
+        # The account is the last thing that can refuse the page. Past it, binds takes
+        # the read's only locks, and the page is the one statement left under them.
+        bound = await library_eligibility.binds(
+            executor,
+            workspace_id=workspace_id,
+            ig_account_id=str(usable_on),
+            source_id=source,
+        )
+        if bound is None:
+            return None
+        params |= bound
+        filters.append("m.id IN (SELECT media_item_id FROM usable)")
+        usable = (
+            "usable AS MATERIALIZED ("
+            f" SELECT * FROM ({library_eligibility.ANSWERS_SQL}) a"
+            " WHERE a.eligible OR a.overridable), "
+        )
+        answers = "".join(f" u.{field}," for field in library_eligibility.ANSWER_FIELDS)
+        answered = " JOIN usable u ON u.media_item_id = k.id"
 
     # Take one extra key to tell whether a continuation exists. Hydrate only
     # the kept keys, within this same statement's snapshot.
     rows = await readers.rows(
         executor,
-        "WITH page_keys AS MATERIALIZED ("
+        f"WITH {usable}page_keys AS MATERIALIZED ("
         " SELECT m.workspace_id, m.id, m.created_at FROM media_items m"
         f"{joins} WHERE {' AND '.join(filters)}"
         " ORDER BY m.created_at DESC, m.id LIMIT :probe)"
-        f" SELECT {_LIBRARY_COLUMNS},"
+        f" SELECT {_LIBRARY_COLUMNS},{answers}"
         " EXISTS (SELECT 1 FROM page_keys OFFSET :limit) AS has_next"
         " FROM (SELECT * FROM page_keys ORDER BY created_at DESC, id LIMIT :limit) k"
+        f"{answered}"
         " JOIN media_items m ON m.workspace_id = k.workspace_id AND m.id = k.id"
         f"{picture_joins('m.')} ORDER BY k.created_at DESC, k.id",
         **params,
@@ -1186,13 +1229,22 @@ async def library_page(
         if row["source_provider"] == "instagram_past_posts":
             row["file_name"] = vocabulary.PAST_POSTS_ITEM_NAME
         _past_posts_row(row)
-    return {
+    page = {
         "items": rows,
         "next": next_cursor,
         "first": _library_cursor(scope, as_of),
         "as_of": as_of,
         "workspace_tz": zone,
     }
+    if usable_on is not None:
+        page["eligibility"] = [
+            {
+                "id": row["id"],
+                **{key: row.pop(key) for key in library_eligibility.ANSWER_FIELDS},
+            }
+            for row in rows
+        ]
+    return page
 
 
 LIBRARY_OPTION_LIMIT = 100
@@ -1222,29 +1274,105 @@ SELECT category FROM choices ORDER BY n
 """
 
 
+#: What a picker source is sent with, beside its `coverage`.
+_PICKER_FIELDS = (
+    "id",
+    "provider",
+    "label",
+    "status",
+    "handle",
+    "display_name",
+    "oldest_observed_at",
+)
+
+
+def _source_coverage(row) -> Optional[str]:
+    """How far one of the picker's sources has been read (`vocabulary.SOURCE_COVERAGE`).
+    The first that fits counts. None when it is not known.
+
+    A folder goes on syncing while it is Off, past posts do not. Past posts are
+    judged by the rules the posting mix shows them by, which reads a scan it
+    cannot read as stalled too.
+    """
+    # Late, because `instagram_sync` imports this module through `media_sync`.
+    from src.services.target import instagram_sync
+
+    if row["provider"] == GDRIVE_PROVIDER:
+        if row["state"] != "active":
+            return row["state"]
+        if not row["last_sync_success_at"]:
+            return "not_synced"
+        walk = row["sync_checkpoint"] or {}
+        if walk.get("truncated") or walk.get("partial"):
+            return "partial"
+        # A walk under way does not say how the last one ended.
+        return "complete" if walk_saw_whole_tree(walk) else None
+    if not row["enabled"]:
+        return "off"
+    generation = row["generation_id"]
+    try:
+        scan = instagram_sync.scan_progress(
+            row["sync_checkpoint"],
+            generation_id=generation,
+            admitted=row["admitted"],
+            since=row["since"],
+            now=row["now"],
+        )
+    except instagram_sync.PastPostsCheckpointRefused as exc:
+        logger.warning(
+            "past-posts source %s: checkpoint unreadable (%s); read as stalled",
+            row["id"],
+            exc.reason,
+        )
+        return "stalled"
+    flags = scan | instagram_sync.account_access(row, generation_id=generation)
+    states = ("needs_reconnect", "stalled", "indexing", "partial")
+    return next((state for state in states if flags[state]), "complete")
+
+
 async def library_options(executor, *, workspace_id: str) -> dict:
-    """Bounded source labels and indexed category values without coverage scans."""
+    """The Library's picker: the sources, each with how far it has been read, and
+    the indexed category values. Bounded, and nothing is counted."""
+    from src.services.target import instagram_sync
+
     sources = await readers.rows(
         executor,
-        "WITH picked AS MATERIALIZED ("
-        " SELECT s.id, s.workspace_id, s.provider, s.config->>'folder_name' AS folder_name,"
-        " s.origin_ig_account_id, s.state, s.created_at FROM media_sources s"
+        "WITH picked AS MATERIALIZED (SELECT s.* FROM media_sources s"
         f" WHERE s.workspace_id = :ws AND {CONNECTED_SQL}"
-        " ORDER BY s.created_at, s.id LIMIT :probe)"
+        " ORDER BY s.created_at, s.id LIMIT :probe),"
+        # Past posts alone: a folder is synced, which its own row says.
+        " scans AS MATERIALIZED ("
+        " SELECT s.id AS source_id, r.admitted, r.generation_id::text AS generation_id,"
+        f" {instagram_sync.ACCESS_FACTS_SQL},"
+        f" {source_state.IN_USE_SINCE_SQL} AS since, clock_timestamp() AS now,"
+        " (SELECT min(i.original_at) FROM instagram_media_index i"
+        "  WHERE i.workspace_id = s.workspace_id AND i.source_id = s.id"
+        "  AND i.data_generation_id = r.generation_id) AS oldest_observed_at"
+        f" FROM picked s{instagram_sync.ACCESS_JOINS_SQL} CROSS JOIN LATERAL"
+        " fn_source_read_authority(s.workspace_id, s.id, CAST(:activated AS boolean)) r"
+        " WHERE s.provider = 'instagram_past_posts')"
         " SELECT s.id, s.provider,"
-        " CASE WHEN s.provider = 'gdrive' THEN COALESCE(NULLIF(s.folder_name,''),'Drive folder')"
+        " CASE WHEN s.provider = 'gdrive'"
+        " THEN COALESCE(NULLIF(s.config->>'folder_name',''),'Drive folder')"
         " ELSE COALESCE(NULLIF(a.display_name,''),NULLIF(a.handle,''),'Instagram past posts')"
         " END AS label,"
         " CASE WHEN s.state = 'error' THEN 'unavailable'"
         " WHEN x.ratio = 0 THEN 'off'"
-        " WHEN s.state = 'active' THEN 'connected' ELSE 'unknown' END AS status"
+        " WHEN s.state = 'active' THEN 'connected' ELSE 'unknown' END AS status,"
+        " a.handle, a.display_name,"
+        # What `_source_coverage` reads. A folder's cursor lists its folders while it walks.
+        " s.state, s.last_sync_success_at, COALESCE(x.ratio > 0, false) AS enabled,"
+        " CASE WHEN s.provider = 'gdrive' THEN s.sync_checkpoint - 'queue' - 'visited'"
+        " ELSE s.sync_checkpoint END AS sync_checkpoint, r.*"
         " FROM picked s LEFT JOIN ig_accounts a"
         " ON a.workspace_id = s.workspace_id AND a.id = s.origin_ig_account_id"
         " LEFT JOIN category_post_case_mix x ON x.workspace_id = s.workspace_id"
         " AND x.source_id = s.id AND x.effective_to IS NULL"
+        " LEFT JOIN scans r ON r.source_id = s.id"
         " ORDER BY s.created_at, s.id",
         ws=workspace_id,
         probe=LIBRARY_OPTION_LIMIT + 1,
+        activated=is_activated(executor.info.get("past_posts_capability")),
     )
     categories = await readers.rows(
         executor,
@@ -1253,7 +1381,11 @@ async def library_options(executor, *, workspace_id: str) -> dict:
         probe=LIBRARY_OPTION_LIMIT + 1,
     )
     return {
-        "sources": sources[:LIBRARY_OPTION_LIMIT],
+        "sources": [
+            {field: row[field] for field in _PICKER_FIELDS}
+            | {"coverage": _source_coverage(row)}
+            for row in sources[:LIBRARY_OPTION_LIMIT]
+        ],
         "sources_truncated": len(sources) > LIBRARY_OPTION_LIMIT,
         "categories": [row["category"] for row in categories[:LIBRARY_OPTION_LIMIT]],
         "categories_truncated": len(categories) > LIBRARY_OPTION_LIMIT,

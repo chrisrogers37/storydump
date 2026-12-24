@@ -386,6 +386,37 @@ describe("Instagram past posts row says its own status, for the account being vi
     expect(badgesOf(draw(mix({ destinations: [] })))).toEqual([]);
   });
 
+  it("says on each source's own row why it has nothing for the viewed account", () => {
+    const none = { assignable: true, candidates: 0, effective_share: "0" };
+    const html = draw(
+      mix({
+        destinations: [
+          {
+            account_id: ACCOUNT_A,
+            handle: "example_handle",
+            sources: [
+              {
+                source_id: IG,
+                ...none,
+                leading_exclusion: { reason: "too_recent", count: 7 },
+                first_old_enough_on: "2027-03-04",
+              },
+              { source_id: DRIVE, ...none, leading_exclusion: { reason: "live_intent", count: 40 }, first_old_enough_on: null },
+            ],
+          },
+        ],
+      }),
+    );
+    const [ig, drive] = [html.slice(0, html.indexOf("Event photos")), html.slice(html.indexOf("Event photos"))].map(textOf);
+    expect(ig).toContain(
+      "Each carousel slide is its own item. 7 items are left out because they are newer than the minimum age." +
+        " The first one is old enough to match on March 4, 2027.",
+    );
+    expect(drive).toContain(
+      "0 matching posts · 40 files 40 items are left out because they are already planned or waiting for approval.",
+    );
+  });
+
   it("never states a coverage it was not given, and never a progress", () => {
     const text = textOf(draw(mix({ destinations: [entry(ACCOUNT_A, "example_handle", INDEXING)] })));
     expect(text).not.toMatch(/all (?:your )?(?:past )?posts|complete|fully|\d+\s*%\s*(?:indexed|done|complete)/i);
@@ -610,7 +641,9 @@ describe("every source Off is a state, never an error", () => {
     const html = draw(mix(ALL_OFF));
     expect(textOf(html)).toContain("No active sources.");
     expect(textOf(html)).toContain("Nothing is picked for posting while every source is off.");
-    expect(textOf(html)).toContain("whenever you are ready");
+    expect(textOf(html)).toContain("Turn one on below whenever you are ready.");
+    // A member has no switch to turn, so the notice names who has.
+    expect(textOf(draw(mix(ALL_OFF), { editable: false }))).toContain("every source is off. An admin can turn one on.");
     expect(html).not.toContain('role="alert"');
     for (const tag of switches(html)) expect(isDisabled(tag)).toBe(false);
     expect(button(html, "Reset to equal")).not.toBe("");

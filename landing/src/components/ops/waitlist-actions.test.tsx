@@ -73,6 +73,11 @@ const of = (tree: ReactNode, type: unknown) => [...walk(tree)].filter((el) => el
 /** The lines a tree shows, rendered: each is a status, so it is read out when it changes. */
 const said = (tree: ReactNode) =>
   [...renderToString(tree).matchAll(/<p role="status"[^>]*>([^<]*)<\/p>/g)].map((m) => m[1]);
+/** The heights each button and field renders with, its own size's and its caller's classes merged. */
+const heights = (tree: ReactNode) =>
+  [...renderToString(tree).matchAll(/<(?:button|input)[^>]* class="([^"]*)"/g)].map((m) =>
+    m[1].split(" ").filter((name) => /^(?:sm:)?h-\d+$/.test(name)),
+  );
 
 /** `fetch` answering *status* with *body*, recording each call. */
 function answer(status: number, body: unknown) {
@@ -199,6 +204,10 @@ describe("a row's action", () => {
     },
   );
 
+  it.each(["waiting", "emailed"] as const)("is 44 px high on a phone (%s)", (rowState) => {
+    expect(heights(WaitlistAction({ email: EMAIL, state: rowState }))).toEqual([["h-11", "sm:h-8"]]);
+  });
+
   it("offers nothing once the address has signed up", () => {
     expect(WaitlistAction({ email: EMAIL, state: "signed_up" })).toBeNull();
   });
@@ -306,6 +315,13 @@ describe("the admit field", () => {
     expect(of(tree, Input)).toHaveLength(1);
     expect(of(tree, Button).map(text)).toEqual(["Admit"]);
     expect(text(tree)).toContain("Admit an address");
+  });
+
+  it("is 44 px high on a phone, field and button", () => {
+    expect(heights(AdmitAddress())).toEqual([
+      ["h-11", "sm:h-9"],
+      ["h-11", "sm:h-9"],
+    ]);
   });
 
   it("posts the typed address, never as a resend, and clears once it is admitted", async () => {

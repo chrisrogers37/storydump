@@ -34,12 +34,13 @@ Three independent refusals, because each catches what the others cannot:
   internet, and provider egress is a closed set. **This is the load-bearing
   control**, for the reason in the next paragraph.
 * **Address class** — every resolved address is checked, and a hostname
-  resolving to several addresses is refused if ANY is private. Checking only
-  the first is the DNS-rebinding shape.
+  resolving to several addresses is refused if ANY is not globally reachable.
+  Checking only the first is the DNS-rebinding shape.
 * **Cross-origin redirects** — refused outright. Same-origin redirects are
   followed, and each hop is re-validated from scratch: a redirect is an
   attacker-controlled URL, so validating only the original target would make
-  the allowlist decorative.
+  the allowlist decorative. A refused redirect was an answer to a request that
+  was sent, so it has its own type, :class:`EgressRedirectRefused`.
 
 **The validated address is PINNED to the connection (#871).** If validation and
 connection resolved independently — :func:`validate_target` checking every
@@ -158,10 +159,13 @@ DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
 class EgressRefused(StorydumpError):
-    """An egress policy refused a dispatch or a returned redirect.
+    """The floor refused a call. Raised as itself, nothing was sent; as
+    `EgressRedirectRefused`, the request was sent and answered."""
 
-    The type alone does not prove that no transmission occurred.
-    """
+
+class EgressRedirectRefused(EgressRefused):
+    """The provider answered with a redirect the floor does not follow. The
+    request was sent, so whether it took effect is unknown."""
 
 
 class EgressBudgetExhausted(StorydumpError):
@@ -207,8 +211,9 @@ class EgressPolicy:
     retry_after_send: bool = True
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES
     allowed_hosts: frozenset = field(default_factory=lambda: DEFAULT_ALLOWED_HOSTS)
-    # An adapter may refuse every redirect when it consumes an ephemeral URL.
-    # Every other provider gets the floor's checked same-origin redirects.
+    # An adapter may refuse every redirect when it consumes an ephemeral URL or
+    # sends a one-time code. Every other provider gets the floor's checked
+    # same-origin redirects.
     allow_redirects: bool = True
 
     # Guard switches — see the module docstring. Production leaves all True.
@@ -240,14 +245,20 @@ def _resolve_addresses(host: str):
 
 
 def _is_forbidden(addr: str) -> bool:
+    """Whether *addr* is anything but a globally reachable address. Neither
+    test is enough alone: `is_private` leaves out the shared address space
+    (`100.64.0.0/10`), and `is_global` takes in multicast and the retired
+    site-local range (`fec0::/10`)."""
     ip = ipaddress.ip_address(addr)
     return (
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_reserved
         or ip.is_multicast
         or ip.is_unspecified
+        or (ip.version == 6 and ip.is_site_local)
     )
 
 
@@ -333,7 +344,7 @@ def validate_target(
         if not addrs:
             raise EgressRefused(f"{host!r} resolved to no addresses")
         # EVERY address, not the first: a host resolving to one public and one
-        # private address is the DNS-rebinding shape and must be refused.
+        # non-public address is the DNS-rebinding shape and must be refused.
         for addr in addrs:
             if _is_forbidden(addr):
                 raise EgressRefused(
@@ -454,15 +465,22 @@ async def request(
                     origin = httpx.URL(url)
                     next_url = origin.join(location)
                     if next_url.host != origin.host:
-                        raise EgressRefused("cross-host redirect refused")
+                        raise EgressRedirectRefused("cross-host redirect refused")
                     if (next_url.scheme, next_url.port) != (origin.scheme, origin.port):
-                        raise EgressRefused("cross-origin redirect refused")
+                        raise EgressRedirectRefused("cross-origin redirect refused")
                     if not policy.allow_redirects:
-                        raise EgressRefused("redirect refused by provider policy")
+                        raise EgressRedirectRefused(
+                            "redirect refused by provider policy"
+                        )
                     # Same-host hop: re-validate, never inherit approval —
                     # and re-pin from THAT validation, so the hop connects to
                     # an address the hop itself approved.
-                    target = validate_target(str(next_url), policy, resolver=resolver)
+                    try:
+                        target = validate_target(
+                            str(next_url), policy, resolver=resolver
+                        )
+                    except EgressRefused as exc:
+                        raise EgressRedirectRefused(str(exc)) from exc
                     url = str(next_url)
                     continue
 

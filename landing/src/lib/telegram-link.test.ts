@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   isTelegramLink,
   requestTelegramLink,
-  telegramIdentityFrom,
+  identityFrom,
   telegramLinkRefusalCopy,
   isTelegramGroupLink,
   requestTelegramGroupLink,
@@ -111,20 +111,20 @@ describe("telegramLinkRefusalCopy", () => {
   });
 });
 
-describe("telegramIdentityFrom", () => {
+describe("identityFrom", () => {
   it("names the attached Telegram identity", () => {
-    expect(telegramIdentityFrom([{ provider: "telegram", display_name: "Sam R" }])).toEqual({
+    expect(identityFrom([{ provider: "telegram", display_name: "Sam R" }], "telegram")).toEqual({
       displayName: "Sam R",
     });
   });
 
   it("is linked-without-a-name when the identity carries none", () => {
-    expect(telegramIdentityFrom([{ provider: "telegram" }])).toEqual({ displayName: null });
+    expect(identityFrom([{ provider: "telegram" }], "telegram")).toEqual({ displayName: null });
   });
 
   it("distinguishes an absent identity from an unreadable list", () => {
-    expect(telegramIdentityFrom([{ provider: "google" }])).toBeNull();
-    expect(telegramIdentityFrom(undefined)).toBeUndefined();
+    expect(identityFrom([{ provider: "google" }], "telegram")).toBeNull();
+    expect(identityFrom(undefined, "telegram")).toBeUndefined();
   });
 });
 
@@ -180,6 +180,14 @@ describe("telegramGroupLinkRefusalCopy", () => {
   });
   it("says the deployment is not set up on a 503", () => {
     expect(telegramGroupLinkRefusalCopy("http_503")).toMatch(/not set up/i);
+  });
+  it("sends a person whose Telegram was unlinked since the page loaded to a reload first", () => {
+    expect(telegramGroupLinkRefusalCopy("link_telegram_first")).toBe(
+      "Your Telegram account is no longer linked to your Storydump account. Reload this page, link it, then add the group.",
+    );
+  });
+  it("does not read a 409 without a name as that", () => {
+    expect(telegramGroupLinkRefusalCopy("http_409")).toBe(telegramGroupLinkRefusalCopy("something_unforeseen"));
   });
 });
 
@@ -252,5 +260,8 @@ describe("telegramUnlinkRefusalCopy", () => {
   });
   it("says it is still linked on anything else", () => {
     expect(telegramUnlinkRefusalCopy("http_500")).toMatch(/still linked/i);
+  });
+  it("does not read a 409 without a name as the only identity", () => {
+    expect(telegramUnlinkRefusalCopy("http_409")).toBe(telegramUnlinkRefusalCopy("something_unforeseen"));
   });
 });

@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, expect, it, vi } from "vitest";
+import { prerender } from "react-dom/static";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NON_TERMINAL_STATES, LIST_LIMIT_MAX } from "@/lib/intents";
 import { QueueList } from "@/components/dashboard/queue/queue-list";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
@@ -36,9 +37,13 @@ function reply(over: { config?: unknown; intents?: unknown } = {}) {
 
 beforeEach(() => { read.mockReset(); reply(); });
 
-it("uses both existing resources in the selected workspace and gives the empty All view a conditional next step", async () => {
+/** Every read so far, in order, with the workspace it named. */
+const readsMade = () => read.mock.calls.map(([path, workspace]) => [path, workspace]);
+const checkReads = ["accounts", "runway", "category-mix"].map((path) => [path, context.workspaceId]);
+
+it("asks for the next check in the selected workspace and gives the empty All view a conditional next step", async () => {
   const html = await render();
-  expect(read.mock.calls).toEqual([["", context.workspaceId], [queuePath, context.workspaceId]]);
+  expect(readsMade()).toEqual([["", context.workspaceId], [queuePath, context.workspaceId], ...checkReads]);
   expect(html).toContain("Nothing to review is visible here");
   expect(html).toContain("A scheduled check may find no match, and a review can close before you return.");
   expect(html).toContain('href="/dashboard"');
@@ -59,7 +64,7 @@ it("keeps a Planned view of no scheduled extras independent of regular Queue act
   const planned = await render("planned");
   expect(read.mock.calls).toEqual([["", context.workspaceId], [queuePath + "&origin=planned", context.workspaceId]]);
   expect(planned).toContain("Nothing is planned");
-  expect(planned).not.toMatch(/Nothing to review is visible here|Example photo/);
+  expect(planned).not.toMatch(/Nothing to review is visible here|Example photo|Open Overview|next scheduled check/i);
   const all = await render();
   expect(all).toContain("Example photo");
   expect(all).not.toMatch(/Nothing to review is visible here|Review this Story/);
@@ -93,9 +98,9 @@ it("shows a fresh empty Queue after a row disappears without guessing which outc
 
   reply();
   const refreshed = await render();
-  expect(read.mock.calls).toEqual([
+  expect(readsMade()).toEqual([
     ["", context.workspaceId], [queuePath, context.workspaceId],
-    ["", context.workspaceId], [queuePath, context.workspaceId],
+    ["", context.workspaceId], [queuePath, context.workspaceId], ...checkReads,
   ]);
   expect(refreshed).toContain("Nothing to review is visible here");
   expect(refreshed).toContain("a review can close before you return");
@@ -121,4 +126,125 @@ it("continues to draw nonempty rows through QueueList", async () => {
   reply({ intents: ok({ intents: [{ id: "intent" }], limit: LIST_LIMIT_MAX }) });
   const page = await QueuePage({ searchParams: Promise.resolve({}) });
   expect(page.props.children.props.children.at(-1).type).toBe(QueueList);
+});
+
+describe("an empty Queue's next check", () => {
+  // Overview's own sentence for the same reads (overview-conditions.test.tsx).
+  const CHECK = "Next scheduled check is Wednesday, Dec 16, 2026 at 9:00 AM EST (UTC-05:00). A check may find nothing to review.";
+  const POINTER = "Check Overview to see if your account or sources need attention.";
+  const config = { id: context.workspaceId, state: "active", tz: "America/New_York", is_paused: false };
+  const account = {
+    id: "account", state: "active", credential_status: "active", tz: null, next_slot_at: "2026-12-16T14:00:00Z",
+  };
+  const readiness = (state: string, details = {}) => ok({
+    protocol_version: 2, rows: [], destinations: [{ account_id: account.id, state, ...details }],
+    guidance: { active: 1, ready: 0, intentional: null, incomplete: [] },
+  });
+
+  function answer(over: Record<string, unknown> = {}) {
+    const answers: Record<string, unknown> = {
+      "": ok(config),
+      [queuePath]: ok({ intents: [], limit: LIST_LIMIT_MAX }),
+      accounts: ok({ accounts: [account] }),
+      runway: ok({ accounts: [{ id: account.id, state: "active", posting: true }] }),
+      "category-mix": readiness("zero_eligible"),
+      ...over,
+    };
+    read.mockImplementation(async (path) => answers[path]);
+  }
+
+  /** The page once every read has answered. `render` draws it before the check's reads do. */
+  async function settled() {
+    const page = await QueuePage({ searchParams: Promise.resolve({}) });
+    const onError = vi.fn();
+    const { prelude } = await prerender(page.props.children, { onError });
+    // The fallback hides an error here. In the app it would replace the Queue.
+    expect(onError).not.toHaveBeenCalled();
+    return (await new Response(prelude).text()).replaceAll("&#x27;", "'");
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T14:00:00Z"));
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  function expectSourceGuidance(html: string) {
+    expect(html).toContain(POINTER);
+    expect(html).toContain('href="/dashboard"');
+    expect(html).toContain("Open Overview");
+    expect(html).not.toMatch(/next scheduled check/i);
+  }
+
+  it("shows confirmed timing in place of the source guidance", async () => {
+    answer();
+    const html = await settled();
+    expect(html).toContain(CHECK);
+    expect(html).not.toContain(POINTER);
+    expect(html).toContain("Open Overview");
+  });
+
+  it("shows a confirmed zero and its reason beside the check, then clears them on a fresh read", async () => {
+    const empty = readiness("zero_eligible", { candidates: 0, leading_exclusion: { reason: "too_recent", count: 2 } });
+    answer({
+      runway: ok({ accounts: [{ id: account.id, state: "active", posting: true, candidates: 0 }] }),
+      "category-mix": empty,
+    });
+    const html = await settled();
+    expect(html).toContain("No posts match");
+    expect(html).toContain("2 items are left out because they are newer than the minimum age.");
+    expect(html).toContain(CHECK);
+    expect(html).toContain("Open Overview");
+    answer({
+      runway: ok({ accounts: [{ id: account.id, state: "active", posting: true, candidates: 1 }] }),
+      "category-mix": empty,
+    });
+    const refreshed = await settled();
+    expect(refreshed).not.toMatch(/No posts match|minimum age/);
+    expect(refreshed).toContain(CHECK);
+  });
+
+  it.each([
+    ["zero_eligible", "No posts match"],
+    ["indexing", "Matching posts appear as indexing continues"],
+    ["sources_off", "Every source is Off"],
+    ["no_assignable_source", "has nothing to post from yet"],
+  ])("can explain %s before the next slot is known", async (state, detail) => {
+    answer({
+      accounts: ok({ accounts: [{ ...account, next_slot_at: null }] }),
+      runway: ok({ accounts: [{ id: account.id, state: "active", posting: true, candidates: 0 }] }),
+      "category-mix": readiness(state, { candidates: 0 }),
+    });
+    const html = await settled();
+    expect(html).toContain(detail);
+    expectSourceGuidance(html);
+  });
+
+  it.each([
+    ["the accounts read fails", { accounts: unavailable }],
+    ["the runway read fails", { runway: unavailable }],
+    ["the readiness read fails", { "category-mix": unavailable }],
+    ["nothing says how ready the account is", { "category-mix": ok({ protocol_version: 1, rows: [] }) }],
+    ["an answer can't be read", { accounts: ok({}) }],
+    ["the workspace is paused", { "": ok({ ...config, is_paused: true }) }],
+    ["the account's Instagram access expired", { accounts: ok({ accounts: [{ ...account, credential_status: "expired" }] }) }],
+    ["Overview says the account needs reconnecting", { "category-mix": readiness("needs_reconnect") }],
+    ["two accounts each have their own", { accounts: ok({ accounts: [account, { ...account, id: "another" }] }) }],
+  ])("isn't promised when %s", async (_case, over) => {
+    answer(over);
+    const html = await settled();
+    expectSourceGuidance(html);
+  });
+
+  it("doesn't keep the Queue waiting while its reads are slow", async () => {
+    answer();
+    const quick = read.getMockImplementation()!;
+    read.mockImplementation((path) => path === "" || path === queuePath ? quick(path) : new Promise(() => {}));
+    const html = await render();
+    expect(html).toContain("Nothing to review is visible here");
+    expectSourceGuidance(html);
+    expect(html).toContain("Refresh Queue");
+    // A refresh stays pending until these answer, so each one has a limit.
+    for (const [, , options] of read.mock.calls.slice(2)) expect(options?.signal).toBeInstanceOf(AbortSignal);
+  });
 });

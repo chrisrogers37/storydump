@@ -24,6 +24,12 @@ describe("the sample's state, as the server renders it", () => {
     expect(html).toContain('aria-label="Loading the sample workspace"');
   });
 
+  it("keeps the loading bars still for reduced motion", () => {
+    const bars = html.match(/<div[^>]*data-slot="skeleton"[^>]*>/g) ?? [];
+    expect(bars.length).toBeGreaterThan(0);
+    for (const bar of bars) expect(bar).toContain("motion-reduce:animate-none");
+  });
+
   it("draws no page and no story: nothing in the prerendered page can go stale", () => {
     expect(html).not.toContain("the page beneath");
     expect(html).not.toMatch(/sample-(waiting|scheduled|finished)-/);

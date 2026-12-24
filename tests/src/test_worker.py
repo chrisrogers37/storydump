@@ -1466,6 +1466,11 @@ class TestTheOpsNoticeIsComposedFromTheBotAndTheOperators:
             for r in caplog.records
         )
 
+    def test_every_lanes_loop_tells_through_it(self, monkeypatch):
+        app = self._compose(monkeypatch, _OPERATOR, _Bot())
+        assert app.loops
+        assert {loop._ops_notice for loop in app.loops} == {app.deps.ops_notice}
+
     @pytest.mark.asyncio
     async def test_the_pipeline_receives_the_composed_ops_notice(self, monkeypatch):
         from src.services.target import publish_pipeline, work_loop

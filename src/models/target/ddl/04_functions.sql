@@ -2043,6 +2043,11 @@ BEGIN
  RETURN minted;
 END $$;
 
+-- The account's unfinished stories and the locks are each read once a call and
+-- grouped by item. A full join is hashed or merged, never looped, so the work
+-- follows the items plus the stories and locks. The WHERE drops what belongs to
+-- no item, and its COALESCE keeps the joins full: with a bare IS NOT NULL the
+-- planner makes them left joins, which it may loop.
 CREATE FUNCTION fn_source_asset_suitability(
   p_workspace_id uuid, p_destination_id uuid, p_resolved_repost_ttl_days integer,
   p_evaluated_at timestamptz, p_past_posts_enabled boolean,
@@ -2150,25 +2155,30 @@ WITH source_facts AS (
     AND a.parent_media_id=i.parent_media_id
   LEFT JOIN media_items m ON m.workspace_id=a.workspace_id AND m.source_id=a.source_id AND m.id=a.media_item_id
   WHERE s.provider='instagram_past_posts' AND (p_media_item_id IS NULL OR m.id=p_media_item_id)
+), intents AS (
+  SELECT p.media_item_id,
+    bool_or(p.id=p_existing_intent_id AND p.origin='planned' AND NOT p.cancel_requested) AS chosen,
+    bool_or(p_existing_intent_id IS NULL OR p.id<>p_existing_intent_id) AS live
+  FROM post_intents p WHERE p.workspace_id=p_workspace_id AND p.ig_account_id=p_destination_id
+    AND (p_media_item_id IS NULL OR p.media_item_id=p_media_item_id)
+    AND p.state NOT IN ('posted','skipped','rejected','expired','failed','cancelled')
+  GROUP BY p.media_item_id
+), locks AS (
+  SELECT l.media_item_id,
+    array_agg(DISTINCT l.kind ORDER BY l.kind) FILTER (WHERE l.kind IN ('reject','unsupported','hold','seasonal')) AS blocking,
+    array_agg(DISTINCT l.kind ORDER BY l.kind) FILTER (WHERE l.kind IN ('skip','recent')) AS warning
+  FROM post_locks l WHERE l.workspace_id=p_workspace_id
+    AND (p_media_item_id IS NULL OR l.media_item_id=p_media_item_id)
+    AND (l.ig_account_id IS NULL OR l.ig_account_id=p_destination_id)
+    AND (l.expires_at IS NULL OR l.expires_at>p_evaluated_at)
+  GROUP BY l.media_item_id
 ), context AS (
-  SELECT a.*,
-    EXISTS (SELECT 1 FROM post_intents p WHERE p.workspace_id=p_workspace_id
-      AND p.id=p_existing_intent_id AND p.media_item_id=a.media_item_id
-      AND p.ig_account_id=p_destination_id AND p.origin='planned' AND NOT p.cancel_requested
-      AND p.state NOT IN ('posted','skipped','rejected','expired','failed','cancelled')) AS planned_warning_override,
-    EXISTS (SELECT 1 FROM post_intents p WHERE p.workspace_id=p_workspace_id
-      AND p.media_item_id=a.media_item_id AND p.ig_account_id=p_destination_id
-      AND p.state NOT IN ('posted','skipped','rejected','expired','failed','cancelled')
-      AND (p_existing_intent_id IS NULL OR p.id<>p_existing_intent_id)) AS live_intent_conflict,
-    ARRAY(SELECT DISTINCT l.kind FROM post_locks l WHERE l.workspace_id=p_workspace_id
-      AND l.media_item_id=a.media_item_id AND (l.ig_account_id IS NULL OR l.ig_account_id=p_destination_id)
-      AND (l.expires_at IS NULL OR l.expires_at>p_evaluated_at)
-      AND l.kind IN ('reject','unsupported','hold','seasonal') ORDER BY l.kind) AS blocking_locks,
-    ARRAY(SELECT DISTINCT l.kind FROM post_locks l WHERE l.workspace_id=p_workspace_id
-      AND l.media_item_id=a.media_item_id AND (l.ig_account_id IS NULL OR l.ig_account_id=p_destination_id)
-      AND (l.expires_at IS NULL OR l.expires_at>p_evaluated_at)
-      AND l.kind IN ('skip','recent') ORDER BY l.kind) AS warning_locks
-  FROM assets a
+  SELECT a.*, COALESCE(i.chosen,false) AS planned_warning_override,
+    COALESCE(i.live,false) AS live_intent_conflict,
+    COALESCE(l.blocking,'{}') AS blocking_locks, COALESCE(l.warning,'{}') AS warning_locks
+  FROM assets a FULL JOIN intents i ON i.media_item_id=a.media_item_id
+    FULL JOIN locks l ON l.media_item_id=a.media_item_id
+  WHERE COALESCE(a.source_id IS NOT NULL,false)
 )
 SELECT c.source_id,c.media_item_id,c.provider,
   c.base_reason IS NULL AND NOT c.live_intent_conflict AND cardinality(c.blocking_locks)=0 AND (cardinality(c.warning_locks)=0 OR c.planned_warning_override),

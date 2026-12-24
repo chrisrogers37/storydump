@@ -48,6 +48,10 @@ from src.services.target.workspaces import (
     IG_LOGIN_PROVIDER,
     LISTED_ACCOUNT_ORDER_SQL,
     LISTED_ACCOUNT_SQL,
+    LOCAL_DAY_SQL,
+    _past_posts_row,
+    _picture_sql,
+    picture_joins,
 )
 
 logger = logging.getLogger(__name__)
@@ -201,6 +205,12 @@ class Pool:
     counts: dict[str, int]
     verified_counts: Optional[dict[str, int]] = None
     exclusions: Optional[dict[str, dict[str, int]]] = None
+    #: One of the past posts :attr:`counts` counts, by id, for a page to show
+    #: (:func:`destination_projection`). No draw reads it. From one source a
+    #: draw takes the never-posted files first, from the lowest id up. This is
+    #: the highest: while its source has another never-posted match, it is not
+    #: the next.
+    example: Optional[str] = None
 
     @property
     def drawable(self) -> list[tuple[str, float]]:
@@ -292,7 +302,9 @@ async def pool(
             + source_policy.SUITABILITY_SQL
             + ") v),"
             "counts AS (SELECT source_id,count(*) FILTER(WHERE suitable AND NOT strict) AS n,"
-            "count(*) FILTER(WHERE suitable AND strict) AS verified FROM verdicts GROUP BY source_id),"
+            "count(*) FILTER(WHERE suitable AND strict) AS verified,"
+            "max(media_item_id::text) FILTER(WHERE suitable AND NOT strict"
+            " AND provider='instagram_past_posts') AS example FROM verdicts GROUP BY source_id),"
             "reasons AS (SELECT source_id,jsonb_object_agg(reason,n) AS exclusions FROM "
             "(SELECT source_id,reason,count(*) AS n FROM verdicts WHERE NOT strict AND reason IS NOT NULL "
             "GROUP BY source_id,reason) r GROUP BY source_id) "
@@ -324,6 +336,7 @@ async def pool(
                 sid: verified.get(sid, 0) for sid in shares if targets[sid] > 0
             },
             exclusions=exclusions,
+            example=max((r["example"] for r in counts if r["example"]), default=None),
         )
     if folders is None:
         folders = await pool_folders(executor, workspace_id=workspace_id)
@@ -544,6 +557,66 @@ _DESTINATIONS_SQL = (
 )
 
 
+async def _first_old_enough_on(executor, *, context, account_id, source_id):
+    """The day the first post *source_id* leaves out only for its age is old
+    enough, on the account's own clock. None when there is no such post.
+
+    The relation names the first reason it meets, and it meets age before
+    credit, attribution, a live story and a lock. A post one of those leaves
+    out too does not match on that day either, so each is asked again here.
+    The caller passes a source the account draws on, so scope is not asked."""
+    from src.services.target import source_policy
+
+    row = await readers.row(
+        executor,
+        f"SELECT {LOCAL_DAY_SQL.format(slot='f.at', tz='COALESCE(d.tz, w.tz)')}"
+        "  FROM (SELECT min(i.original_at"
+        "                   + v.effective_minimum_age_days * interval '24 hours') AS at"
+        f"          FROM ({source_policy.CANDIDATE_SQL}) v"
+        "          JOIN instagram_media_assets a ON a.workspace_id = CAST(:ws AS uuid)"
+        "           AND a.source_id = v.source_id AND a.media_item_id = v.media_item_id"
+        "          JOIN instagram_media_index i ON i.workspace_id = a.workspace_id"
+        "           AND i.source_id = a.source_id AND i.parent_media_id = a.parent_media_id"
+        "          JOIN instagram_source_policies p ON p.workspace_id = a.workspace_id"
+        "           AND p.source_id = a.source_id"
+        "         WHERE v.reason = 'too_recent'"
+        "           AND (i.attribution <> 'credited' OR p.include_credited)"
+        "           AND (i.attribution <> 'unknown' OR p.include_unknown)"
+        "           AND NOT v.live_intent_conflict"
+        "           AND cardinality(v.blocking_locks || v.warning_locks) = 0) f"
+        "  JOIN ig_accounts d ON d.workspace_id = CAST(:ws AS uuid)"
+        "   AND d.id = CAST(:acct AS uuid)"
+        "  JOIN workspaces w ON w.id = d.workspace_id",
+        **context.binds(),
+        acct=str(account_id),
+        sid=str(source_id),
+        media=None,
+        intent=None,
+    )
+    return row["day"]
+
+
+async def _described(executor, *, workspace_id, items) -> dict[str, dict]:
+    """Each past post of *items*, by id, as the Queue's rows describe one: its
+    name and kind, its picture's version, and where it came from."""
+    if not items:
+        return {}
+    rows = await readers.rows(
+        executor,
+        "SELECT m.id::text AS media_item_id, m.file_name, m.media_kind,"
+        f" {_picture_sql('m.')} FROM media_items m{picture_joins('m.')}"
+        " WHERE m.workspace_id = :ws AND m.id = ANY(CAST(:items AS uuid[]))",
+        ws=workspace_id,
+        items=items,
+    )
+    posts = {}
+    for row in map(_past_posts_row, rows):
+        at = row["provenance"]["original_at"]
+        row["provenance"]["original_at"] = at.isoformat() if at else None
+        posts[row["media_item_id"]] = row
+    return posts
+
+
 async def destination_projection(executor, *, workspace_id, rows):
     """Every listed destination's readiness, supply and effective shares, for
     the mix resource.
@@ -555,6 +628,15 @@ async def destination_projection(executor, *, workspace_id, rows):
     `destination_readiness` turns those facts into the state, tone and remedy.
     A destination whose own grant is unusable shows no supply. Configured
     targets stay intact: the effective shares are each destination's own.
+
+    A source a destination draws on names its own leading reason. Where it has
+    nothing for the destination because its posts are too recent, one more read
+    names the day the first is old enough, but only once its whole history is
+    indexed: until then an older post may still turn up.
+
+    A destination that past posts match names one of them, `possible_match`, as
+    an example. It is one of those counted (:attr:`Pool.example`), and one read
+    describes them all. Naming it chooses and reserves nothing.
 
     A past-posts source whose saved checkpoint cannot be read (`status` refuses it) is
     read as stalled and partial, with no coverage, and logged by source id and
@@ -624,6 +706,19 @@ async def destination_projection(executor, *, workspace_id, rows):
         verified = (
             drawn.verified_counts if drawn.verified_counts is not None else drawn.counts
         )
+        old_enough = {
+            r["source_id"]: await _first_old_enough_on(
+                executor,
+                context=context,
+                account_id=account["account_id"],
+                source_id=r["source_id"],
+            )
+            for r, source in zip(rows, facts.sources)
+            if source.drawing
+            and source.exclusions.get("too_recent")
+            and not source.partial
+            and not drawn.counts.get(r["source_id"])
+        }
         output.append(
             {
                 "account_id": account["account_id"],
@@ -634,6 +729,7 @@ async def destination_projection(executor, *, workspace_id, rows):
                 "partial_coverage": destination_readiness.partial_coverage(facts),
                 "candidates": drawn.candidates if shown else 0,
                 "eligible": drawn.eligible if shown else 0,
+                "possible_match": drawn.example if shown else None,
                 "leading_exclusion": destination_readiness.leading_exclusion(facts),
                 "remedy": remedy,
                 "sources": [
@@ -650,6 +746,12 @@ async def destination_projection(executor, *, workspace_id, rows):
                             else Decimal(0)
                         ),
                         "exclusions": source.exclusions,
+                        "leading_exclusion": destination_readiness.leading(
+                            source.exclusions
+                        )
+                        if shown and source.drawing
+                        else None,
+                        "first_old_enough_on": old_enough.get(r["source_id"]),
                         "indexing": source.indexing,
                         "partial_coverage": source.partial,
                         "stalled": source.stalled,
@@ -662,4 +764,11 @@ async def destination_projection(executor, *, workspace_id, rows):
                 ],
             }
         )
+    named = await _described(
+        executor,
+        workspace_id=ws,
+        items=[d["possible_match"] for d in output if d["possible_match"]],
+    )
+    for d in output:
+        d["possible_match"] = named.get(d["possible_match"])
     return output

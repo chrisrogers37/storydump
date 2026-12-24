@@ -80,10 +80,10 @@ function DemoPlaceholder() {
   return (
     <div role="status" aria-label="Loading the sample workspace" className="space-y-6 p-4 sm:p-6">
       <div className="space-y-2">
-        <Skeleton className="h-8 w-40" />
-        <Skeleton className="h-4 w-72 max-w-full" />
+        <Skeleton className="motion-reduce:animate-none h-8 w-40" />
+        <Skeleton className="motion-reduce:animate-none h-4 w-72 max-w-full" />
       </div>
-      <Skeleton className="h-64 w-full rounded-lg" />
+      <Skeleton className="motion-reduce:animate-none h-64 w-full rounded-lg" />
     </div>
   );
 }

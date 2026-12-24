@@ -1,5 +1,5 @@
 /**
- * A declined Drive grant never renders "Sign-in was cancelled." (#1090).
+ * A declined Drive grant never renders "Google did not sign you in." (#1090).
  *
  * `auth.py` sends `flow=drive` on the Drive leg — its docstring says the page
  * "needs to know which leg it renders for" — and the page reads it. A page
@@ -90,9 +90,11 @@ describe("the error page knows which leg it is rendering for", () => {
     // `denied` is reached when the person declined AND when Google refused
     // (#1116). The page cannot distinguish them, so the copy must not assert
     // one. Checked as: it does not claim the reader performed the action.
-    const prose = `${DRIVE.denied.heading} ${DRIVE.denied.body}`.toLowerCase();
-    expect(prose).not.toMatch(/you closed/);
-    expect(prose).toContain("google");
+    for (const { heading, body } of [DRIVE.denied, SIGNIN.denied]) {
+      const prose = `${heading} ${body}`.toLowerCase();
+      expect(prose).not.toMatch(/you closed|was cancelled/);
+      expect(prose).toContain("google refuses");
+    }
   });
 });
 

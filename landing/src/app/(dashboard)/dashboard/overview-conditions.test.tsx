@@ -5,12 +5,13 @@
  * with its two doors mocked — the session guard and the target fetch — and the
  * returned element tree is read without rendering it (`environment: "node"`).
  *
- * Every test of the overview page uses this one harness: `answer()` is the
+ * Every test of the overview page alone uses this one harness: `answer()` is the
  * single table of the reads the page makes, so a read the page adds is answered
- * in one place rather than in copies that drift apart.
+ * in one place rather than in copies that drift apart. `being-deleted.test.tsx`
+ * draws the page in the real layout, beside Settings, from a table of its own.
  */
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -57,21 +58,29 @@ const ok = (data: unknown) => ({ ok: true, data });
 const DOWN = { ok: false, status: 503, error: "http_503" };
 
 /**
- * Every read the page makes, by the first segment of its path (the
- * workspace's own config is its empty path). `answer()`'s table must answer
- * each (a `Record` over them) and the failed-read cases run over all of them,
- * so a read listed here is both answered and failed.
+ * Every read the page makes, by its name (`readOf`). `answer()`'s table must
+ * answer each (a `Record` over them) and the failed-read cases run over all of
+ * them, so a read listed here is both answered and failed.
  */
 const READS = [
   "stats",
   "intents",
+  "expired",
   "accounts",
   "sources",
+  "bindings",
   "category-mix",
   "runway",
   "config",
 ] as const;
 type Read = (typeof READS)[number];
+
+/**
+ * A read's name: the first segment of its path, `config` for the workspace's
+ * own empty path, and `expired` for the newest Story that expired.
+ */
+const readOf = (path: string) =>
+  (path.startsWith("intents?state=expired&") ? "expired" : path.split(/[?/]/)[0] || "config") as Read;
 
 const STATS = {
   intents_by_state: { review_required: 2, scheduled: 3 },
@@ -103,12 +112,13 @@ const RUNWAY = {
   ],
 };
 
-/** Answer each read by the first segment of its path; `overrides` replaces one. */
+/** Answer each read by its name (`readOf`); `overrides` replaces one. */
 function answer(overrides: Partial<Record<Read, unknown>> = {}) {
   const table: Record<Read, unknown> = {
     stats: ok(STATS),
     "category-mix": ok({ rows: [] }),
     intents: ok({ intents: [], limit: 10 }),
+    expired: ok({ intents: [], limit: 1 }),
     accounts: ok({
       accounts: [
         {
@@ -125,16 +135,22 @@ function answer(overrides: Partial<Record<Read, unknown>> = {}) {
       ],
     }),
     sources: ok({ sources: [] }),
+    bindings: ok({ bindings: [] }),
     runway: ok({ below_days: 5, accounts: [] }),
     config: ok({ tz: "America/New_York" }),
     ...overrides,
   };
   workspaceFetch.mockImplementation(async (path: string) => {
-    // The workspace's own config is its empty path.
-    const read = (path.split(/[?/]/)[0] || "config") as Read;
+    const read = readOf(path);
     if (!(read in table)) throw new Error(`unexpected read: ${path}`);
     return table[read];
   });
+}
+
+/** What the page hands its condition panel. */
+async function panelOf() {
+  const panel = [...walk(await DashboardPage())].find((el) => el.type === ConditionsPanel);
+  return panel!.props as ComponentProps<typeof ConditionsPanel>;
 }
 
 beforeEach(() => {
@@ -219,6 +235,57 @@ describe("the overview's condition panel", () => {
   );
 });
 
+describe("a workspace whose Stories no longer go out", () => {
+  const FOLDER = { id: "s1", provider: "gdrive", state: "active", folder_name: "Event photos", removed: false };
+
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-23T14:00:00Z") }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** Posted on December 18, expired since, the group gone and the folder late. Nothing it holds is broken. */
+  function stopped(overrides: Parameters<typeof answer>[0] = {}) {
+    answer({
+      stats: ok({ ...STATS, intents_by_state: { posted: 9, expired: 4, awaiting_approval: 1 } }),
+      runway: ok(RUNWAY),
+      accounts: ok({ accounts: [{ id: "a1", handle: "storyco", display_name: null, state: "active", credential_status: "active" }] }),
+      intents: ok({ intents: [{ id: "i1", state: "posted", published_via: "api", file_name: "Example photo", entered_state_at: "2026-12-18T14:00:00Z" }] }),
+      expired: ok({ intents: [{ id: "i2", state: "expired", published_via: "api", entered_state_at: "2026-12-22T14:00:00Z" }] }),
+      bindings: ok({ bindings: [{ id: "b1", channel: "telegram_group", state: "revoked" }] }),
+      sources: ok({ sources: [{ ...FOLDER, last_sync_success_at: "2026-12-20T14:00:00Z", next_sync_at: "2026-12-24T02:00:00Z" }] }),
+      config: ok({ tz: "America/New_York", is_paused: false, dry_run_mode: false, api_publishing_enabled: true }),
+      ...overrides,
+    });
+  }
+  const drawn = async () => renderToStaticMarkup((await DashboardPage()).props.children).replaceAll("&#x27;", "'");
+
+  it.each<[string, boolean]>([["owner", true], ["admin", true], ["member", false]])(
+    "says so to its %s in the all-clear's place, and leads each to what they can do",
+    async (role, mayAddGroup) => {
+      viewer.role = role;
+      stopped();
+      const html = await drawn();
+      expect(html).not.toContain("Nothing needs your attention");
+      expect(html).toMatch(/Nothing has posted since Friday, Dec 18, 2026\..+href="\/dashboard\/queue"/);
+      expect(html).toMatch(/Event photos hasn't synced since Sunday, Dec 20, 2026\..+href="\/dashboard\/settings\?tab=integrations"/);
+      expect(html.includes("No Telegram group any more.")).toBe(mayAddGroup);
+      expect(html.includes('href="/dashboard/settings?tab=connections#telegram"')).toBe(mayAddGroup);
+    },
+  );
+
+  it("says it before what is broken", async () => {
+    stopped({ stats: ok(STATS) });
+    expect((await panelOf()).conditions.map(({ key }) => key))
+      .toEqual(["posting_stopped", "telegram_group", "source:s1", "review_required"]);
+  });
+
+  it("keeps the all-clear while no Story expires and the folder syncs", async () => {
+    stopped({
+      expired: ok({ intents: [] }),
+      sources: ok({ sources: [{ ...FOLDER, last_sync_success_at: "2026-12-23T10:00:00Z", next_sync_at: "2026-12-23T16:00:00Z" }] }),
+    });
+    expect(await drawn()).toContain("Nothing needs your attention");
+  });
+});
+
 describe("the overview's mix card", () => {
   it("plans from the category-mix read and shares from stats", async () => {
     answer({
@@ -262,16 +329,18 @@ describe("the overview's recent activity", () => {
     expect(await zoneOf()).toBe("UTC");
   });
 
-  it("asks for the newest outcomes first (#1633)", async () => {
-    // The API sorts soonest first unless asked, and the strip draws rows in
-    // the order they come: without this it would show the ten oldest.
+  it.each<[string, Read]>([
+    ["outcomes", "intents"],
+    ["expired Story", "expired"],
+  ])("asks for the newest %s first (#1633)", async (_, read) => {
+    // The API sorts soonest first unless asked. The strip draws rows in the
+    // order they come and would show the ten oldest, and one row asked for
+    // would be the first Story that ever expired.
     answer();
     await DashboardPage();
-    const reads = workspaceFetch.mock.calls
-      .map(([path]) => path as string)
-      .filter((path) => path.startsWith("intents?"));
-    expect(reads).toHaveLength(1);
-    expect(new URLSearchParams(reads[0].split("?")[1]).get("order")).toBe("desc");
+    const paths = workspaceFetch.mock.calls.map(([path]) => path as string).filter((path) => readOf(path) === read);
+    expect(paths).toHaveLength(1);
+    expect(new URLSearchParams(paths[0].split("?")[1]).get("order")).toBe("desc");
   });
 });
 
@@ -378,11 +447,6 @@ describe("a converted workspace's overview (protocol 2)", () => {
     reset_explanation: null,
   };
 
-  const panelOf = async () => {
-    const panel = [...walk(await DashboardPage())].find((el) => el.type === ConditionsPanel);
-    return panel!.props as ComponentProps<typeof ConditionsPanel>;
-  };
-
   it("guides setup by the server's readiness, with no Drive step", async () => {
     answer({ "category-mix": ok(CONVERTED), stats: ok({ ...STATS, intents_by_state: {} }) });
     const { setupStep, readiness } = await panelOf();
@@ -430,6 +494,21 @@ describe("a converted workspace's overview (protocol 2)", () => {
     );
   });
 
+  /** The post the server names among those that match, as the mix read sends it. */
+  const MATCH = {
+    media_item_id: "m1",
+    file_name: "Instagram post",
+    media_kind: "image",
+    has_thumbnail: true,
+    thumbnail_version: "g1.3",
+    provenance: {
+      provider: "instagram_past_posts",
+      origin_handle: "example_handle",
+      original_at: "2020-10-01T01:00:00+00:00",
+      slide: null,
+    },
+  };
+
   function scheduledOwner({
     config = {},
     destinations = {},
@@ -437,6 +516,8 @@ describe("a converted workspace's overview (protocol 2)", () => {
     runway = {},
     stats = {},
     mix = {},
+    sources = [],
+    reads = {},
   }: {
     config?: Record<string, unknown>;
     destinations?: Record<string, unknown>;
@@ -444,6 +525,8 @@ describe("a converted workspace's overview (protocol 2)", () => {
     runway?: Record<string, unknown>;
     stats?: Record<string, number>;
     mix?: Record<string, unknown>;
+    sources?: Record<string, unknown>[];
+    reads?: Parameters<typeof answer>[0];
   } = {}) {
     viewer.role = "owner";
     answer({
@@ -467,12 +550,15 @@ describe("a converted workspace's overview (protocol 2)", () => {
         destinations: [{
           ...CONVERTED.destinations[0], state: "ready", tone: "active", partial_coverage: true,
           candidates: 1,
+          possible_match: MATCH,
           sources: [{ source_id: IG, assignable: true, candidates: 1, oldest_observed_at: "2020-10-01T00:00:00Z" }],
           ...destinations,
         }],
         guidance: { active: 1, ready: 1, intentional: null, incomplete: [] },
         ...mix,
       }),
+      sources: ok({ sources }),
+      ...reads,
     });
   }
 
@@ -520,9 +606,49 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(html).toContain(">Open Queue</button>");
     expect(html).not.toMatch(/No content left|matching post|accounts? ready|Content left/);
     expect(workspaceFetch.mock.calls.map(([path, workspace]) =>
-      [path.split(/[?/]/)[0] || "config", workspace],
+      [readOf(path), workspace],
     ).sort()).toEqual(READS.map((path) => [path, "ws-1"]).sort());
   });
+
+  it("tells the owner in the next step that posting has stopped, with the ways on", async () => {
+    scheduledOwner({ reads: {
+      intents: ok({ intents: [{ id: "i1", state: "posted", published_via: "manual", file_name: "Example photo", entered_state_at: "2026-12-10T14:00:00Z" }] }),
+      expired: ok({ intents: [{ id: "i2", state: "expired", published_via: "api", entered_state_at: "2026-12-14T14:00:00Z" }] }),
+      bindings: ok({ bindings: [{ id: "b1", channel: "telegram_group", state: "revoked" }] }),
+    } });
+    const html = await rendered();
+    // Direct publishing is off here, so what is known is what was marked.
+    expect(html).toContain("Nothing has been marked as posted since Thursday, Dec 10, 2026. Stories wait in the Queue for an answer, then expire.");
+    expect(html).toContain("No Telegram group any more. Nobody is told when a Story waits.");
+    expect(html).toContain(">Open Queue</button>");
+    expect(html).toContain(">Open Telegram settings</button>");
+  });
+
+  it("shows one possible match, whose it is and its day, and says it is not chosen", async () => {
+    scheduledOwner({ destinations: { candidates: 42 }, runway: { candidates: 42 } });
+    const html = await rendered();
+    expect(html).toContain("42 possible matches.");
+    expect(html).toContain(">One possible match<");
+    // 1 AM UTC on October 1 is still September 30 on the workspace's clock.
+    expect(html).toContain(">From @example_handle · Instagram, posted Sep 30, 2020<");
+    expect(html).toContain("Not a chosen Story. The schedule picks a post when a check is due, and checks its media then.");
+    // Nothing is asked of Instagram until the picture is near the screen.
+    expect(html).toContain('data-preview-phase="idle"');
+    expect(html).not.toContain("<img");
+    // With no zone on file the day is UTC's.
+    scheduledOwner({ config: { tz: null } });
+    expect(await rendered()).toContain("posted Oct 1, 2020</p>");
+  });
+
+  it.each([undefined, null, { ...MATCH, thumbnail_version: null }])(
+    "shows the count alone when no post is named: %j",
+    async (possible_match) => {
+      scheduledOwner({ destinations: { possible_match } });
+      const html = await rendered();
+      expect(html).toContain("1 possible match from past posts.");
+      expect(html).not.toContain("One possible match");
+    },
+  );
 
   it("shows a verified file without promising selection or days", async () => {
     scheduledOwner({ destinations: { eligible: 1 }, runway: { eligible: 1, verified_ready: 1 } });
@@ -535,14 +661,56 @@ describe("a converted workspace's overview (protocol 2)", () => {
   it("shows timing and the remedy while zero candidates qualify", async () => {
     scheduledOwner({
       destinations: { state: "zero_eligible", candidates: 0, remedy: "review_policy",
-        leading_exclusion: { reason: "too_recent", count: 2 } },
+        leading_exclusion: { reason: "too_recent", count: 2 },
+        sources: [{ source_id: IG, assignable: true, candidates: 0, first_old_enough_on: "2027-03-04" }] },
       runway: { candidates: 0 },
     });
     const html = await rendered();
     expect(html).toContain("No matches found so far.");
-    expect(html).toContain("2 posts are left out because");
+    expect(html).toContain("2 items are left out because");
+    expect(html).toContain("The first one is old enough to match on March 4, 2027.");
+    expect(html).not.toContain("possible match");
     expect(html).toContain("Review @example_handle's past-posts settings");
     expect(html).toContain(CHECK);
+  });
+
+  it.each<[string, { folder?: object; row?: object; posts?: object }, string | null]>([
+    ["a folder is in its first sync", { folder: { last_sync_success_at: null } }, "Event photos: No sync has completed yet."],
+    ["a folder is paused", { folder: { state: "paused" } }, "Event photos: Paused."],
+    ["its sources are empty", {}, "Nothing from the sources that are on is in the Library yet."],
+    ["only a folder that is Off was never synced", { folder: { last_sync_success_at: null }, row: { enabled: false } }, "Nothing from the sources that are on is in the Library yet."],
+    ["only a source that is Off holds items", { row: { enabled: false, media_count: 40 } }, "Nothing from the sources that are on is in the Library yet."],
+    ["a source holds items", { row: { media_count: 40 } }, null],
+    ["the past posts were not all read", { posts: { partial_coverage: true } }, null],
+  ])("says why nothing matches when %s", async (_, { folder, row, posts }, reason) => {
+    scheduledOwner({
+      destinations: {
+        state: "zero_eligible", candidates: 0, partial_coverage: false,
+        sources: [{ source_id: IG, assignable: true, ...posts }, { source_id: DRIVE, assignable: true }],
+      },
+      runway: { candidates: 0 },
+      mix: { rows: CONVERTED.rows.map((r) => ({ ...r, enabled: true, media_count: 0, ...(r.source_id === DRIVE && row) })) },
+      sources: [
+        // A past-posts source has no last sync, whatever has been read of it.
+        { id: IG, provider: "instagram_past_posts", state: "active", folder_name: null, last_sync_success_at: null },
+        {
+          id: DRIVE, provider: "gdrive", state: "active", folder_name: "Event photos",
+          last_sync_success_at: "2026-12-01T00:00:00Z", ...folder,
+        },
+      ],
+    });
+    const { nextCheck } = await panelOf();
+    const said = nextCheck!.details.filter((line) => /^Event photos|in the Library yet/.test(line));
+    expect(said).toEqual(reason ? [reason] : []);
+    expect(nextCheck!.details[0]).toBe("No matches found so far.");
+  });
+
+  it("opens the Library while nothing qualifies because it is locked", async () => {
+    scheduledOwner({
+      destinations: { state: "zero_eligible", candidates: 0, leading_exclusion: { reason: "locked", count: 3 } },
+      runway: { candidates: 0 },
+    });
+    expect(await rendered()).toContain(">Open the Library</button>");
   });
 
   it.each([
@@ -642,19 +810,29 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(html).not.toMatch(/starts publishing|was posted|you post it yourself/);
   });
 
+  const everySourceOff = () => scheduledOwner({
+    destinations: { state: "sources_off", tone: "inert", candidates: 0, partial_coverage: false, sources: [] },
+    runway: { candidates: 0 },
+    mix: {
+      rows: CONVERTED.rows.map((row) => ({ ...row, enabled: false, target_share: "0", ratio: "0" })),
+      guidance: { active: 1, ready: 0, intentional: "all_sources_off", incomplete: [] },
+    },
+  });
+
   it("offers an optional route back to Posting mix when every source is Off", async () => {
-    scheduledOwner({
-      destinations: { state: "sources_off", tone: "inert", candidates: 0, partial_coverage: false, sources: [] },
-      runway: { candidates: 0 },
-      mix: {
-        rows: CONVERTED.rows.map((row) => ({ ...row, enabled: false, target_share: "0", ratio: "0" })),
-        guidance: { active: 1, ready: 0, intentional: "all_sources_off", incomplete: [] },
-      },
-    });
+    everySourceOff();
     const html = await rendered();
     expect(html).toContain("Every source is Off");
     expect(html.match(/>Open Posting mix<\/button>/g)).toHaveLength(1);
     expect(html).toContain(CHECK);
+  });
+
+  it("tells a member who can turn a source on, with no button", async () => {
+    everySourceOff();
+    viewer.role = "member";
+    const html = await rendered();
+    expect(html).toContain("Nothing is drawn while every source is Off. An admin can turn one on in Posting mix.");
+    expect(html).not.toContain(">Open Posting mix</button>");
   });
 
   it.each([
@@ -673,10 +851,18 @@ describe("a converted workspace's overview (protocol 2)", () => {
   });
 
   it("preserves a source remedy even if the next clock check can be confirmed", async () => {
+    scheduledOwner({ destinations: { state: "error", candidates: 0, remedy: "retry" }, runway: { candidates: 0 } });
+    const html = await rendered();
+    expect(html).toContain("A source @example_handle posts from has stopped working.");
+    expect(html).toContain(">Check @example_handle's past posts</button>");
+    expect(html).toContain(CHECK);
+  });
+
+  it("says when a stalled scan runs again, with no button for it", async () => {
     scheduledOwner({ destinations: { state: "stalled", candidates: 0, remedy: "retry" }, runway: { candidates: 0 } });
     const html = await rendered();
-    expect(html).toContain("past posts has stalled");
-    expect(html).toContain(">Check @example_handle's past posts</button>");
+    expect(html).toContain("Indexing @example_handle's past posts has stalled. Storydump tries again within a day.");
+    expect(html).not.toContain("past posts</button>");
     expect(html).toContain(CHECK);
   });
 

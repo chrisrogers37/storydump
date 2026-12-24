@@ -88,6 +88,8 @@ export type Intent = {
   approval_rule: ApprovalRule | null;
   published_via: string | null;
   publish_step: string | null;
+  /** The worker saw direct publishing off before starting or retrying. */
+  stopped_by_switch?: boolean;
   cancel_requested: boolean;
   ig_permalink: string | null;
   entered_state_at: string;
@@ -302,14 +304,14 @@ export function isQueueCommand(value: unknown): value is QueueCommand {
 
 /** What `actionsFor` reads of a row: its state, and whatever else the caller knows of it. */
 export type ActionsInput = Pick<Intent, "state"> &
-  Partial<Pick<Intent, "cancel_requested" | "publish_step" | "origin" | "link_url" | "repeat">>;
+  Partial<Pick<Intent, "cancel_requested" | "publish_step" | "stopped_by_switch" | "origin" | "link_url" | "repeat">>;
 
 /**
  * The buttons a row gets. `awaiting_approval` has the matrix's four user
  * edges; hybrid (`api_publishing_enabled`) keeps the manual buttons beside
  * Approve. `review_required` has the three resolutions: It posted
- * only once a publish call was made (`publish_step`, on the row — before that
- * rung the port can only refuse it); Post again needs the API to publish;
+ * only once a publish call was made, except when the switch stopped a retry
+ * after a definitive refusal. Post again needs the API to publish.
  * Give up is offered even while a cancel is pending, because it IS the
  * cancel. A planned story still in `scheduled` can be rescheduled or
  * cancelled — the port allows the move nowhere else. A story whose
@@ -337,7 +339,7 @@ function storyLevers(intent: ActionsInput, apiPublishingEnabled: boolean): RowAc
   if (intent.state === "review_required") {
     if (intent.cancel_requested) return ["resolve_cancel"];
     const actions: RowAction[] = [];
-    if (intent.publish_step === "publish_called") actions.push("resolve_posted");
+    if (intent.publish_step === "publish_called" && !intent.stopped_by_switch) actions.push("resolve_posted");
     if (apiPublishingEnabled) actions.push("retry");
     actions.push("resolve_cancel");
     return actions;
@@ -365,10 +367,16 @@ function storyLevers(intent: ActionsInput, apiPublishingEnabled: boolean): RowAc
  * A sentence per refusal, because the matrix's 409s are normal answers, not
  * errors: "this post already moved on" and "this workspace posts by hand" send
  * a person to different next moves, and neither is theirs to apologise for.
- * Keyed on the reason alone: every answer the queue sees comes through its
- * own route handler, which always names one.
+ * A retry comes from a review, where the approval card's Posted myself
+ * action is unavailable.
  */
-export function refusalCopy(reason: unknown): string {
+export function refusalCopy(reason: unknown, action?: TapAction): string {
+  if (action === "retry" && (reason === "manual_mode" || reason === "not_connected")) {
+    const cause = reason === "manual_mode"
+      ? "Direct publishing is off."
+      : "Reconnect Instagram in Settings › Connections.";
+    return `${cause} The retry was refused. Check Instagram before deciding whether to retry or give up.`;
+  }
   switch (reason) {
     case "illegal_transition":
       return "This post already moved on — the list has been refreshed.";

@@ -1633,6 +1633,7 @@ async def test_actual_grant_death_has_complete_safe_turn_counters(
     snapshot = getattr(caught.value, "counters", None)
     assert snapshot == media_adapters.MediaTurnCounters(graph_attempts=len(calls))
     assert len(calls) == 1
+    assert caught.value.token_refused is (code != 100)
     clean = redacted_error(caught.value)
     assert type(clean) is MediaCredentialDead and clean.counters == snapshot
     assert "private" not in str(clean) and "private" not in repr(clean.counters)

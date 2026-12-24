@@ -54,7 +54,7 @@ Every such row says ``kind: predicted`` or ``kind: repeat`` and carries no
 state. It is a place, not a promise: `plan_slot` mints nothing for a slot with
 no eligible media, and a series can be stopped or moved before its next
 occurrence comes. A time that has come is left out, because the clock is
-minting it, or has.
+minting it, or has, or it was missed.
 """
 
 from __future__ import annotations
@@ -77,13 +77,14 @@ from src.services.target.workspaces import (
     _picture_sql,
 )
 
-#: How long before the range a walk starts when it does not start at the
-#: cursor. It needs a lead at all because `fn_next_slot` answers with a slot
-#: after the instant it is given, never one at it, and may pass over the first
-#: one after: a walk begun at the range itself would lose the range's first
-#: slots. Two days, because the function answers within a local day of that
-#: instant, 25 hours when the clocks go back, and two walks a clock change set
-#: apart are one again within hours of it.
+#: How long before the range, or the instant :func:`first_slot_sql` is asked
+#: for, a walk starts when it does not start at the cursor. It needs a lead at
+#: all because `fn_next_slot` answers with a slot after the instant it is given,
+#: never one at it, and passes over the first one after when that is less than
+#: half a gap away and not the day's first: a walk begun at the range itself
+#: would lose the range's first slots. Two days, because the function answers
+#: within a local day of that instant, 25 hours when the clocks go back, and two
+#: walks a clock change set apart are one again within hours of it.
 WALK_LEAD_DAYS = 2
 
 #: The most planned stories one read returns.
@@ -118,19 +119,50 @@ _PLANNED_SQL = (
 #: (`fn_clock_tick`): its function, over its settings, in its order.
 _NEXT_SLOT = "fn_next_slot({after}, a.eff_tz, a.eff_start, a.eff_end, a.eff_ppd)"
 
-#: `acct` is the accounts the clock posts for, each with the settings that leg
-#: advances its cursor by, under the leg's own names: the account's, else the
-#: workspace's. Each step of `slots` is that advance. A step is taken from
-#: every slot before the range's end, so an account's last one lands past it,
-#: and the outer filter drops that. `test_upcoming.py` pins the accounts, the
-#: settings and the step to the migration.
+#: The settings that leg advances a cursor by, under the leg's own names: the
+#: account's, else the workspace's.
+_SLOT_SETTINGS = (
+    "COALESCE(a.tz, w.tz) AS eff_tz,"
+    f" {_POSTS_PER_DAY_SQL} AS eff_ppd,"
+    " COALESCE(a.posting_hours_start, w.posting_hours_start) AS eff_start,"
+    " COALESCE(a.posting_hours_end, w.posting_hours_end) AS eff_end"
+)
+
+
+def first_slot_sql(at: str) -> str:
+    """An account's first slot at or after *at*, an SQL instant, as a scalar
+    subquery: where a cursor goes that starts, or goes on after it stood still.
+    The clock's own steps lead there, from :data:`WALK_LEAD_DAYS` before, which
+    has why `fn_next_slot` is not asked for *at* itself.
+
+    The account is the statement's ``:acct`` in its workspace ``:ws``. One that
+    has no row yet is a NULL ``:acct``, and has its workspace's settings."""
+    lead = f"{at} - make_interval(days => {WALK_LEAD_DAYS})"
+    return (
+        "(WITH RECURSIVE acct AS ("
+        f"  SELECT {_SLOT_SETTINGS}"
+        "    FROM workspaces w LEFT JOIN ig_accounts a"
+        "      ON a.workspace_id = w.id AND a.id = CAST(:acct AS uuid)"
+        "   WHERE w.id = :ws"
+        "), walk (slot) AS ("
+        f"  SELECT {_NEXT_SLOT.format(after=lead)} FROM acct a"
+        # UNION, so a step that did not advance would end the walk.
+        "  UNION"
+        f"  SELECT {_NEXT_SLOT.format(after='s.slot')}"
+        f"    FROM walk s CROSS JOIN acct a WHERE s.slot < {at}"
+        ") SELECT max(slot) FROM walk)"
+    )
+
+
+#: `acct` is the accounts the clock posts for, each with its settings. Each
+#: step of `slots` is the clock's advance. A step is taken from every slot
+#: before the range's end, so an account's last one lands past it, and the
+#: outer filter drops that. `test_upcoming.py` pins the accounts, the settings
+#: and the step to the migration.
 _PREDICTED_SQL = (
     "WITH RECURSIVE acct AS ("
     "  SELECT a.id, a.handle, a.display_name, a.next_slot_at, w.tz AS ws_tz,"
-    "         COALESCE(a.tz, w.tz) AS eff_tz,"
-    f"         {_POSTS_PER_DAY_SQL} AS eff_ppd,"
-    "         COALESCE(a.posting_hours_start, w.posting_hours_start) AS eff_start,"
-    "         COALESCE(a.posting_hours_end, w.posting_hours_end) AS eff_end"
+    f"         {_SLOT_SETTINGS}"
     "    FROM ig_accounts a JOIN workspaces w ON w.id = a.workspace_id"
     f"   WHERE a.workspace_id = :ws AND w.id = :ws AND {_POSTING_SQL}"
     "), bounds AS ("

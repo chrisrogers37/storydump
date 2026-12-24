@@ -38,14 +38,15 @@ export const teamApprovals: UseCaseContent = {
         <p>
           Storydump can check eligible past posts or{" "}
           <UseCaseLink slug="google-drive-to-instagram-stories">media in Drive</UseCaseLink>.
-          This sample card shows the media, account, slot and review actions.
+          A waiting card can show the media, account, time and review actions.
           Publishing actions depend on your workspace settings. You can{" "}
-          <TextLink href="/">try the sample on the home page</TextLink>.
+          <TextLink href="/demo/queue">try a manual review in the sample Queue</TextLink>.
+          Nothing posts there.
         </p>
         <p>
-          <strong>Post now</strong> requests publishing when direct publishing
-          is on. When it’s off, the button explains how to turn it on.
-          <strong> Posted myself</strong> records that a person posted in
+          <strong>Post now</strong> asks Storydump to post when direct publishing
+          is available and on. When it’s off, the button explains how to turn it on.{" "}
+          <strong>Posted myself</strong> records that a person posted in
           Instagram. <strong>Skip</strong> sets the item aside for later, and{" "}
           <strong>Reject</strong> excludes it from that workspace&apos;s rotation.
         </p>
@@ -74,12 +75,11 @@ export const teamApprovals: UseCaseContent = {
         </p>
       </Section>
 
-      <Section title="Nothing to wire">
+      <Section title="Want cards in your group?">
         <p>
-          No spreadsheet, no automation flow and no bot to create. After your
-          invite, you link your group to Storydump’s bot during setup. For{" "}
-          <TextLink href="/blog/telegram-instagram-approval-workflow">why small teams approve in a chat</TextLink>
-          , read the guide.
+          A workspace owner or admin can link your group to Storydump’s bot.
+          See{" "}
+          <TextLink href="/blog/telegram-instagram-approval-workflow">how Telegram review works</TextLink>.
         </p>
       </Section>
     </>

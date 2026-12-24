@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
-import { act, Activity } from "react";
+import { act, Activity, startTransition, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LibraryHistory } from "./library-history";
 import { LibraryView } from "./library-view";
+import type { AccountCheck } from "@/lib/library-eligibility";
 import type { LibraryQuery } from "@/lib/library-query";
 import type { LibraryItem, LibraryOptions } from "@/lib/dashboard-payloads";
 import { dispatchLibraryPreview, loadLibraryPreview } from "@/lib/library-previews";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+const refresh = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
 vi.mock("@/lib/library-previews", async (load) => ({
   ...(await load<typeof import("@/lib/library-previews")>()),
   loadLibraryPreview: vi.fn(),
@@ -38,13 +40,16 @@ async function show(
   rows = items,
   options: LibraryOptions | null = choices,
   query: LibraryQuery = { filters: {} },
+  { accounts = [], check = null, usable = null }: Partial<Pick<ComponentProps<typeof LibraryView>, "accounts" | "check" | "usable">> = {},
+  failure?: { status: number; error: string },
 ) {
   await act(async () => {
     root.render(<>
       <LibraryHistory />
       <Activity mode={mode}><LibraryView
-        key={query.cursor} workspaceId="A" query={query} options={options}
-        page={{ ok: true, data: { items: rows, first: "cutoff", next: null, workspace_tz: "UTC", as_of: "2026-01-02" } }}
+        key={query.cursor} workspaceId="A" query={query} options={options} accounts={accounts} check={check} usable={usable}
+        page={failure ? { ok: false, ...failure }
+          : { ok: true, data: { items: rows, first: "cutoff", next: null, workspace_tz: "UTC", as_of: "2026-01-02" } }}
       /></Activity>
     </>);
   });
@@ -66,6 +71,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", contextRead.mockReset().mockRejectedValue(new Error("Unexpected request")));
   vi.mocked(loadLibraryPreview).mockReset();
+  refresh.mockReset();
   history.replaceState({ __NA: true, __PRIVATE_NEXTJS_INTERNALS_TREE: {} }, "", "/dashboard/media");
   select("A");
   host = document.createElement("div");
@@ -289,4 +295,515 @@ it.each([null, { ...choices, sources_truncated: true, sources: [off] },
   await show("visible", [], options);
   expect(host.querySelector('a[href="/dashboard"]')).toBeTruthy();
   expect(host.textContent).not.toMatch(/No sources connected|past posts are Off/);
+});
+
+it("names the sources that are still being read, as the picker does", async () => {
+  await show("visible", items, { ...choices, sources: [
+    { id: "posts", label: "Example", provider: "instagram_past_posts", status: "connected", handle: "example", coverage: "indexing" },
+    { id: "old", label: "Old", provider: "gdrive", status: "unknown", coverage: "paused" },
+  ] });
+  expect(host.textContent).toContain("Indexed items only · UTC");
+  expect([...host.querySelectorAll("p")].map((line) => line.textContent)).toEqual(expect.arrayContaining([
+    "Indexing @example's past posts. Matching posts appear as indexing continues.", "Old: Paused.",
+  ]));
+  const picker = host.querySelector<HTMLSelectElement>('select[name="source"]')!;
+  expect([...picker.options].map((option) => option.text)).toEqual(["All sources", "Example · Instagram", "Old · Drive · Paused"]);
+});
+
+it("shows the results without a claim about coverage when the sources could not be read in time", async () => {
+  await show("visible", items, null);
+  expect(host.textContent).toContain("Indexed items only · Coverage unknown · UTC");
+  expect(host.textContent).toContain("1 item on this page.");
+});
+
+const first = { id: "11111111-1111-4111-8111-111111111111", state: "active" as const, display_name: "First account", handle: null, tz: null };
+const second = { ...first, id: "22222222-2222-4222-8222-222222222222", display_name: "Second account" };
+const checking = { filters: { account: second.id } };
+const answer = { eligible: true, reason: null, in_the_way: [], overridable: false };
+
+it("offers the accounts a Story can be planned onto and keeps the one chosen", async () => {
+  await show("visible", items, choices, checking, { accounts: [first, second, { ...first, id: "moved", state: "moved" }] });
+  const picker = host.querySelector<HTMLSelectElement>('select[name="account"]')!;
+  expect([...picker.options].map((option) => option.text)).toEqual(["No account", "First account", "Second account"]);
+  expect(picker.value).toBe(second.id);
+});
+
+it("keeps a chosen account it could not read the details of", async () => {
+  await show("visible", items, choices, checking, { accounts: null });
+  const picker = host.querySelector<HTMLSelectElement>('select[name="account"]')!;
+  expect(picker.selectedOptions[0].text).toBe("Selected account (details unavailable)");
+  expect(host.textContent).toContain("Account choices could not be loaded.");
+});
+
+it("shows the results first, then what the chosen account can do with each", async () => {
+  const check = Promise.withResolvers<AccountCheck>();
+  const rows = [item, { ...item, id: "reused", file_name: "Reused photo" }];
+  await show("visible", rows, choices, checking, { accounts: [first, second], check: check.promise });
+  expect(host.textContent).toContain("2 items on this page.");
+  expect(host.textContent).toContain("Checking these items for Second account");
+  expect(host.textContent).not.toMatch(/an be scheduled/);
+  await act(async () => check.resolve({
+    item: answer,
+    reused: { eligible: false, reason: "locked", in_the_way: ["reject"], overridable: false },
+  }));
+  expect(host.textContent).toContain("1 of 2 can be scheduled on Second account now.");
+  const cards = [...host.querySelectorAll("button")].filter((button) => button.textContent === "Schedule…")
+    .map((button) => button.closest('[data-slot="card"]')!.textContent);
+  expect(cards[0]).toContain("Can be scheduled.");
+  expect(cards[1]).toContain("Can't be scheduled: it was rejected.");
+});
+
+const unfinished = "The check for Second account did not finish. Refresh this page to try again.";
+it.each([
+  ["does not finish", () => Promise.resolve<AccountCheck>("unread"), unfinished],
+  ["loses its connection", () => Promise.reject(new Error("closed")), unfinished],
+  ["finds an account that takes no Stories", () => Promise.resolve<AccountCheck>("account"),
+    "Stories can't be planned onto Second account. Choose another account."],
+])("keeps the results and claims nothing about them when the check %s", async (_, check, copy) => {
+  await show("visible", items, choices, checking, { accounts: [first, second], check: check() });
+  expect(host.textContent).toContain(copy);
+  expect(host.textContent).toContain("1 item on this page.");
+  expect(host.textContent).not.toMatch(/an be scheduled|Can't be scheduled|Checking/);
+});
+
+it("shows a page that is read again at once, with the last answers until the new ones come", async () => {
+  await show("visible", items, choices, checking, { accounts: [first, second], check: Promise.resolve({ item: answer }) });
+  const again = Promise.withResolvers<AccountCheck>();
+  let drawn: Promise<void> | undefined;
+  // As the router does: a refresh is a transition.
+  startTransition(() => {
+    drawn = show("visible", [{ ...item, category: "Moved" }], choices, checking,
+      { accounts: [first, second], check: again.promise });
+  });
+  await drawn;
+  expect(host.textContent).toContain("Moved");
+  expect(host.textContent).toContain("Can be scheduled.");
+  await act(async () => again.resolve({ item: { ...answer, eligible: false, reason: "live_intent" } }));
+  expect(host.textContent).toContain("Can't be scheduled: it is already waiting to post on this account.");
+});
+
+it("drops the answers of an earlier read that come after a later one's", async () => {
+  const late = Promise.withResolvers<AccountCheck>();
+  await show("visible", items, choices, checking, { accounts: [first, second], check: late.promise });
+  await show("visible", items, choices, checking, { accounts: [first, second],
+    check: Promise.resolve({ item: { ...answer, eligible: false, reason: "source_off" } }) });
+  await act(async () => late.resolve({ item: answer }));
+  expect(host.textContent).toContain("Can't be scheduled: its source is Off.");
+});
+
+it("does not count the checked account as a filter on an empty page", async () => {
+  await show("visible", [], choices, checking, { accounts: [first, second] });
+  expect(host.textContent).toContain("No sources connected");
+  expect(host.textContent).not.toContain("No indexed items match these filters.");
+});
+
+/** Set a field of the open Schedule dialog as a person's change does. */
+async function change(field: HTMLInputElement | HTMLSelectElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event(field instanceof HTMLInputElement ? "input" : "change", { bubbles: true }));
+  });
+}
+
+async function press(text: string) {
+  const button = [...document.querySelectorAll("button")].find(({ textContent }) => textContent === text)!;
+  await act(async () => button.click());
+}
+
+/** Plan the open dialog's item, and answer the account the command names. */
+async function plannedOnto() {
+  const when = document.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
+  await change(when, "2027-03-09T18:00");
+  await act(async () => when.form!.requestSubmit());
+  const [url, init] = contextRead.mock.calls.at(-1)!;
+  expect(url).toBe("/api/workspaces/A/commands/schedule_item");
+  return JSON.parse(String(init!.body)).ig_account_id;
+}
+
+function answerSchedule() {
+  contextRead.mockImplementation(async (url) => Response.json(
+    String(url).endsWith("/schedule-context") ? { accounts: [first, second], workspaceTz: "UTC" } : { outcome: "executed" },
+  ));
+}
+
+it.each([
+  ["the checked account, then reads the page again", checking, Promise.resolve({ item: answer }), second.id, 1],
+  ["the first account when none is checked, and leaves the page alone", { filters: {} }, null, first.id, 0],
+])("plans onto %s", async (_, query, check, account, reads) => {
+  answerSchedule();
+  await show("visible", items, choices, query, { accounts: [first, second], check });
+  await click("Schedule");
+  expect(await plannedOnto()).toBe(account);
+  expect(refresh).not.toHaveBeenCalled();
+  await press("Done");
+  expect(refresh).toHaveBeenCalledTimes(reads);
+});
+
+it("opens every dialog on the checked account, whatever the last one was changed to", async () => {
+  answerSchedule();
+  await show("visible", items, choices, checking, { accounts: [first, second], check: Promise.resolve({ item: answer }) });
+  await click("Schedule");
+  await change(document.querySelector<HTMLSelectElement>('[role="dialog"] form select')!, first.id);
+  await press("Cancel");
+  expect(refresh).not.toHaveBeenCalled();
+  await click("Schedule");
+  expect(await plannedOnto()).toBe(second.id);
+});
+
+const usableOnly = { filters: { kind: "image", account: second.id, show: "usable" } };
+const asks = { eligible: false, reason: "locked", in_the_way: ["recent"], overridable: true };
+const link = (text: string) => [...host.querySelectorAll("a")].find(({ textContent }) => textContent === text);
+
+it("offers the filter once an account is chosen", async () => {
+  await show("visible", items, choices, { filters: {} }, { accounts: [first, second] });
+  const box = host.querySelector<HTMLInputElement>('input[name="show"]')!;
+  expect(box.closest("label")!.textContent).toBe("Show only what this account can use now");
+  expect(box.disabled).toBe(true);
+  await change(host.querySelector<HTMLSelectElement>('select[name="account"]')!, second.id);
+  expect(box.disabled).toBe(false);
+  expect(box.checked).toBe(false);
+});
+
+it("lists what the account can use, each item with its answer from the start", async () => {
+  const rows = [item, { ...item, id: "reused", file_name: "Reused photo" }];
+  await show("visible", rows, choices, usableOnly, { accounts: [first, second], usable: { item: answer, reused: asks } });
+  expect(host.querySelector<HTMLInputElement>('input[name="show"]')!.checked).toBe(true);
+  expect(host.textContent).toContain("1 of 2 can be scheduled on Second account now, plus 1 after you confirm.");
+  expect(host.textContent).toContain("Schedule will ask first: it was posted on this account recently.");
+  expect(host.textContent).not.toContain("Checking");
+  expect(link("Show all items")).toBeUndefined();
+});
+
+it("says when nothing that matches can be scheduled, and offers every item with its reason", async () => {
+  await show("visible", [], choices, usableOnly, { accounts: [first, second], usable: {} });
+  expect(host.textContent).toContain("Nothing that matches can be scheduled on Second account now.");
+  expect(host.textContent).not.toMatch(/0 of 0|No sources connected|No indexed items match/);
+  expect(link("Show all items")!.getAttribute("href")).toBe(`/dashboard/media?kind=image&account=${second.id}`);
+});
+
+it.each([
+  ["ran out of time", { status: 503, error: "library_read_timeout" }, {},
+    "Checking what Second account can use took too long, so nothing is shown."],
+  ["failed another way", { status: 503, error: "target_router_unreachable" }, {}, "Your Library could not be loaded."],
+  ["found an account that takes no Stories", { status: 404, error: "http_404" }, {},
+    "Stories can't be planned onto Second account. Choose another account."],
+  ["found no such account or source", { status: 404, error: "http_404" }, { source: first.id },
+    "The selected source, account or workspace is unavailable."],
+])("lists no item when the filtered read %s", async (_, failure, more, copy) => {
+  const query = { filters: { ...usableOnly.filters, ...more }, cursor: "page" };
+  const accounts = [first, second];
+  await show("visible", items, choices, query, { accounts, usable: { item: answer } });
+  expect(host.querySelector('button[aria-label^="Schedule"]')).toBeTruthy();
+  // The same page, read again: what it listed before goes too.
+  await show("visible", items, choices, query, { accounts }, failure);
+  expect(host.querySelector('[role="alert"]')!.textContent).toContain(copy);
+  expect(host.querySelector('button[aria-label^="Schedule"]')).toBeNull();
+  expect(host.textContent).not.toMatch(/on this page|an be scheduled/);
+  expect(link("Retry")!.getAttribute("href")).toContain("show=usable&cursor=page");
+  expect(link("Show all items")!.getAttribute("href")).not.toMatch(/show=|cursor=/);
+});
+
+it("says when a page link is out of date, and offers a restart instead of a retry", async () => {
+  const query = { filters: { kind: "image" }, cursor: "page" };
+  await show("visible", items, choices, query, {}, { status: 422, error: "invalid_library_cursor" });
+  expect(host.querySelector('[role="alert"]')!.textContent)
+    .toBe("This Library page has expired or the search changed. Restart with the current filters.");
+  expect(link("Restart results")!.getAttribute("href")).toBe("/dashboard/media?kind=image");
+  expect(link("Retry")).toBeUndefined();
+});
+
+it("moves to the results when a planned Story takes the focused card off the page", async () => {
+  answerSchedule();
+  const rows = [item, { ...item, id: "next", file_name: "Next photo" }];
+  const accounts = [first, second];
+  await show("visible", rows, choices, usableOnly, { accounts, usable: { item: answer, next: answer } });
+  await click("Schedule Instagram post");
+  await plannedOnto();
+  await press("Done");
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector('button[aria-label^="Schedule"]')));
+  await show("visible", [rows[1]], choices, usableOnly, { accounts, usable: { next: answer } });
+  expect(document.activeElement?.textContent).toBe("Library results");
+});
+
+const drive = (id: string): LibraryItem => ({ ...item, id, file_name: id, provenance: null, has_thumbnail: false });
+const picks = () => [...host.querySelectorAll<HTMLButtonElement>("[data-pick]")];
+const names = () => picks().map((button) => button.getAttribute("aria-label"));
+const accounts = [first, second];
+
+it("previews once across views and swaps, dismisses and resets without any writes", async () => {
+  const rows = [item, drive("B"), drive("C"), drive("D"), drive("locked")];
+  const usable = { item: answer, B: answer, C: answer, D: answer, locked: asks };
+  await show("visible", rows, choices, usableOnly, { accounts, usable });
+  vi.mocked(loadLibraryPreview).mockResolvedValueOnce("data:image/jpeg;base64,YQ==");
+  await click("Show preview");
+  const picture = host.querySelector("img");
+  expect(picture).toBeTruthy();
+  await press("Show shortlist");
+  expect(names()).toEqual(["Schedule Instagram post", "Schedule B", "Schedule C"]);
+  expect(host.textContent).toContain("from this page only");
+  expect(host.querySelector("img")).toBe(picture);
+  expect(picks()[1].closest('[data-slot="card"]')!.textContent).toContain("Preview unavailable");
+  for (const button of picks()) {
+    const card = button.closest('[data-slot="card"]')!;
+    expect(card.textContent).toContain("Workspace rotation · None recorded");
+    expect(card.textContent).toContain("Can be scheduled on Second account.");
+    expect(card.textContent).not.toMatch(/Never|Auto-approve|Link…/);
+  }
+  await click("Swap B");
+  expect(names()).toEqual(["Schedule Instagram post", "Schedule D", "Schedule C"]);
+  expect(document.activeElement).toBe(picks()[1]);
+  expect(host.textContent).toContain("No more alternatives on this page");
+  await click("Dismiss D");
+  expect(names()).toEqual(["Schedule Instagram post", "Schedule C"]);
+  await press("Back to results");
+  await press("Show shortlist");
+  expect(names()).toEqual(["Schedule Instagram post", "Schedule C"]);
+  await click("Dismiss C");
+  await click("Dismiss Instagram post");
+  expect(picks()).toHaveLength(0);
+  expect(host.textContent).toContain("No picks left");
+  await press("Reset");
+  expect(names()).toEqual(["Schedule Instagram post", "Schedule B", "Schedule C"]);
+  await press("Back to results");
+  expect(host.querySelector("img")).toBe(picture);
+  expect(loadLibraryPreview).toHaveBeenCalledTimes(1);
+  expect(contextRead).not.toHaveBeenCalled();
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it("ranks swaps against the retained picks and leaves the whole outgoing carousel out", async () => {
+  const slide = (position: number): LibraryItem => ({
+    ...item, id: `slide${position}`, source_id: "posts", media_kind: "video", mime_type: "video/mp4",
+    provenance: { ...item.provenance!, slide: { post_ref: "post", position, count: 2 } },
+  });
+  const video = { ...drive("Video"), media_kind: "video", mime_type: "video/mp4" };
+  const rows = [drive("A"), slide(1), slide(2), drive("B"), drive("C"), video];
+  const usable = Object.fromEntries(rows.map(({ id }) => [id, answer]));
+  await show("visible", rows, choices, usableOnly, { accounts, usable });
+  await press("Show shortlist");
+  expect(names()).toEqual(["Schedule A", "Schedule Instagram post, slide 1 of 2", "Schedule B"]);
+  await click("Swap Instagram post");
+  expect(names()).toEqual(["Schedule A", "Schedule Video", "Schedule B"]);
+  // A refresh can remove the passed slide while its sibling stays eligible.
+  const refreshed = rows.filter(({ id }) => id !== "slide1");
+  await show("visible", refreshed, choices, usableOnly, {
+    accounts, usable: Object.fromEntries(refreshed.map(({ id }) => [id, answer])),
+  });
+  await click("Swap Video");
+  expect(names()).toEqual(["Schedule A", "Schedule C", "Schedule B"]);
+  expect(host.textContent).toContain("No more alternatives on this page");
+  expect(contextRead).not.toHaveBeenCalled();
+});
+
+it("keeps other picks usable after a failed preview and holds the view on a workspace change", async () => {
+  const rows = [item, drive("B")];
+  await show("visible", rows, choices, checking, { accounts, check: Promise.resolve({ item: answer, B: answer }) });
+  await press("Show shortlist");
+  vi.mocked(loadLibraryPreview).mockRejectedValueOnce(new Error("Missing"));
+  await click("Show preview");
+  expect(picks()[0].closest('[data-slot="card"]')!.textContent).toContain("Retry preview");
+  await click("Dismiss Instagram post");
+  expect(names()).toEqual(["Schedule B"]);
+  select("B");
+  await click("Dismiss B");
+  expectHeld();
+  expect(contextRead).not.toHaveBeenCalled();
+});
+
+it("withdraws picks while refreshing and never suggests an override, a missing item or another account's result", async () => {
+  await show("visible", items, choices, checking, { accounts, check: Promise.resolve({ item: answer }) });
+  await press("Show shortlist");
+  const next = Promise.withResolvers<AccountCheck>();
+  await show("visible", items, choices, checking, { accounts, check: next.promise });
+  expect(picks()).toHaveLength(0);
+  expect(host.textContent).toContain("Checking suggestions");
+  await act(async () => next.resolve({ item: asks }));
+  expect(picks()).toHaveLength(0);
+  await press("Back to results");
+  expect(host.textContent).toContain("Schedule will ask first");
+  await show("visible", items, choices, checking, { accounts, check: Promise.resolve({ item: answer }) });
+  await press("Show shortlist");
+  await show("visible", [drive("new")], choices, checking, { accounts, check: Promise.resolve({ new: answer }) });
+  expect(picks()).toHaveLength(0);
+  await change(host.querySelector<HTMLSelectElement>('select[name="account"]')!, first.id);
+  expect(host.textContent).not.toContain("Shortlist for Second account");
+  const other = { filters: { account: first.id }, cursor: "different" };
+  await show("visible", items, choices, other, { accounts, check: Promise.resolve({ item: { ...answer, eligible: false, reason: "destination_not_allowed" } }) });
+  expect(host.textContent).toContain("Shortlist for First account");
+  expect(picks()).toHaveLength(0);
+  expect(host.textContent).toContain("its source isn't used for this account");
+});
+
+it("never falls back to another account when the checked one goes away", async () => {
+  await show("visible", items, choices, usableOnly, { accounts, usable: { item: answer } });
+  await press("Show shortlist");
+  contextRead.mockResolvedValueOnce(Response.json({ accounts: [first], workspaceTz: "UTC" }));
+  await act(async () => picks()[0].click());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("This pick or its account");
+  expect(dialog.querySelector("form")).toBeNull();
+  expect(contextRead.mock.calls.map(([url]) => url)).toEqual(["/api/workspaces/A/library/schedule-context"]);
+});
+
+it("withdraws an open suggestion when a newer check says its source is off", async () => {
+  await show("visible", items, choices, checking, { accounts, check: Promise.resolve({ item: answer }) });
+  await press("Show shortlist");
+  contextRead.mockResolvedValueOnce(Response.json({ accounts, workspaceTz: "UTC" }));
+  await act(async () => picks()[0].click());
+  expect(document.querySelector('[role="dialog"] form')).toBeTruthy();
+  const off = { ...answer, eligible: false, reason: "source_off" };
+  await show("visible", items, choices, checking, { accounts, check: Promise.resolve({ item: off }) });
+  expect(document.querySelector('[role="dialog"] form')).toBeNull();
+  expect(document.querySelector('[role="dialog"] [role="alert"]')).toBeTruthy();
+  expect(contextRead).toHaveBeenCalledTimes(1);
+});
+
+async function openCheckedDialog(from: "shortlist" | "library") {
+  await show("visible", items, choices, usableOnly, { accounts, usable: { item: answer } });
+  if (from === "shortlist") await press("Show shortlist");
+  contextRead.mockResolvedValueOnce(Response.json({ accounts, workspaceTz: "UTC" }))
+    .mockResolvedValueOnce(Response.json({ days: [], current: false, partial: false }));
+  await click("Schedule Instagram post");
+  const dialog = document.querySelector('[role="dialog"]')!;
+  await change(dialog.querySelector('input[type="datetime-local"]')!, "2027-03-09T18:00");
+  return dialog;
+}
+
+const submissions = () => contextRead.mock.calls.filter(([, init]) => init?.method === "POST")
+  .map(([, init]) => JSON.parse(String(init!.body)));
+
+it("offers one Story only from a shortlist and retries an unanswered request with the same submission", async () => {
+  const dialog = await openCheckedDialog("shortlist");
+  expect(dialog.querySelector('label[for$="-repeat"]')).toBeNull();
+  expect(dialog.textContent).toContain("Adds one extra Story.");
+  contextRead.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ outcome: "replayed" }));
+  await press("Schedule");
+  expect(dialog.textContent).toContain("couldn't confirm whether this Story was planned");
+  expect(refresh).not.toHaveBeenCalled();
+  expect(submissions()).toEqual([{
+    ig_account_id: second.id, media_item_id: item.id, local_at: "2027-03-09T18:00", submission_id: expect.any(String),
+  }]);
+  await press("Schedule");
+  expect(submissions()).toHaveLength(2);
+  expect(submissions()[1]).toEqual(submissions()[0]);
+  expect(dialog.textContent).toContain("One extra Story planned for Second account.");
+  await press("Done");
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["recent", "it was posted on this account recently"],
+  ["skip", "it was skipped recently"],
+])("withdraws a shortlist pick after a new %s lock without offering a second write", async (lock, reason) => {
+  const dialog = await openCheckedDialog("shortlist");
+  const locked = { ...asks, in_the_way: [lock] };
+  contextRead.mockResolvedValueOnce(Response.json({
+    error: "locked", facts: { in_the_way: locked.in_the_way, overridable: true },
+  }, { status: 409 }));
+  await press("Schedule");
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(reason);
+  expect(dialog.textContent).not.toMatch(/anyway/i);
+  expect(dialog.querySelector("form")).toBeNull();
+  await press("Check Library again");
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(picks()).toHaveLength(0);
+  expect(host.textContent).toContain("Checking suggestions");
+  await show("visible", items, choices, usableOnly, { accounts, usable: { item: locked } });
+  expect(picks()).toHaveLength(0);
+  expect(submissions()).toHaveLength(1);
+  expect(submissions()[0]).not.toHaveProperty("override_locks");
+});
+
+it.each(["account", "item"])("withdraws a shortlist pick when the %s disappears after opening", async (missing) => {
+  const dialog = await openCheckedDialog("shortlist");
+  contextRead.mockResolvedValueOnce(Response.json({ error: "not_found", facts: { missing } }, { status: 404 }));
+  await press("Schedule");
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(`That ${missing} is no longer`);
+  expect(dialog.querySelector("form")).toBeNull();
+  await press("Check Library again");
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(picks()).toHaveLength(0);
+  expect(host.textContent).toContain("Checking suggestions");
+  expect(submissions()).toHaveLength(1);
+});
+
+it("still lets an ordinary Library schedule repeat and asks separately to override a new lock", async () => {
+  const dialog = await openCheckedDialog("library");
+  await change(dialog.querySelectorAll("select")[1], "week");
+  contextRead.mockResolvedValueOnce(Response.json({
+    error: "locked", facts: { in_the_way: ["recent"], overridable: true },
+  }, { status: 409 })).mockResolvedValueOnce(Response.json({ outcome: "executed" }));
+  await press("Schedule");
+  expect(submissions()).toHaveLength(1);
+  expect(submissions()[0].repeat).toEqual({ unit: "week", every: 1, days: [2] });
+  expect(submissions()[0]).not.toHaveProperty("override_locks");
+  await press("Schedule anyway");
+  expect(submissions()).toHaveLength(2);
+  expect(submissions()[1]).toMatchObject({ repeat: submissions()[0].repeat, override_locks: true });
+});
+
+it("opens the existing Calendar link only for a confirmed pick and waits for fresh answers on return", async () => {
+  const rows = [item, drive("B")];
+  await show("visible", rows, choices, usableOnly, { accounts, usable: { item: answer, B: answer } });
+  await press("Show shortlist");
+  contextRead.mockResolvedValueOnce(Response.json({ accounts, workspaceTz: "UTC" }))
+    .mockResolvedValueOnce(Response.json({ days: [], current: false, partial: false }))
+    .mockResolvedValueOnce(Response.json({ outcome: "executed", schedule_slot_at: "2027-03-09T18:00:00Z", tz: "UTC" }));
+  await act(async () => picks()[0].click());
+  expect(await plannedOnto()).toBe(second.id);
+  expect(document.querySelector('[role="dialog"] a')?.getAttribute("href")).toBe("/dashboard/media/calendar?day=2027-03-09");
+  await press("Done");
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(picks()).toHaveLength(0);
+  await show("visible", [rows[1]], choices, usableOnly, { accounts, usable: { B: answer } });
+  expect(names()).toEqual(["Schedule B"]);
+});
+
+it("shows the checked week across midnight and a clock change, then links a conflict only after one explicit confirmation", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2027-03-01T12:00:00Z") });
+  try {
+    const zone = "America/New_York";
+    const target = { ...second, tz: zone };
+    const taken = "2027-03-15T03:30:00+00:00";
+    const week = { current: false, partial: false, days: [
+      { date: "2027-03-13", planned: [], repeats: [], slots: [{ at: "2027-03-13T14:00:00Z" }] },
+      { date: "2027-03-14", planned: [{ at: taken, name: "existing.jpg" }],
+        repeats: [{ at: "2027-03-14T14:00:00Z", name: "series.jpg" }], slots: [{ at: "2027-03-14T13:00:00Z" }] },
+    ] };
+    contextRead.mockResolvedValueOnce(Response.json({ accounts: [first, target], workspaceTz: "UTC" }))
+      .mockResolvedValueOnce(Response.json(week))
+      .mockResolvedValueOnce(Response.json({ error: "illegal_transition", facts: {
+        existing: { state: "scheduled", origin: "planned", cancel_requested: false, schedule_slot_at: taken },
+      } }, { status: 409 }));
+    await show("visible", items, choices, usableOnly, { accounts: [first, target], usable: { item: answer } });
+    await press("Show shortlist");
+    await act(async () => picks()[0].click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    await change(dialog.querySelector('input[type="datetime-local"]')!, "2027-03-14T22:00");
+    expect(contextRead.mock.calls.map(([url, init]) => [url, init?.method ?? "GET"])).toEqual([
+      ["/api/workspaces/A/library/schedule-context", "GET"],
+      [`/api/workspaces/A/library/schedule-week?account=${second.id}&from=2027-03-08&tz=America%2FNew_York`, "GET"],
+    ]);
+    expect(dialog.textContent).not.toContain("First account");
+    expect(dialog.textContent).toContain("Adds one extra Story.");
+    expect(dialog.textContent).toContain("Planned11:30 PM existing.jpg");
+    expect(dialog.textContent).toContain("Repeats10:00 AM series.jpg");
+    expect(dialog.textContent?.match(/Regular slots9:00 AM/g)).toHaveLength(2);
+    await press("Schedule");
+    expect(contextRead).toHaveBeenCalledTimes(3);
+    const [url, init] = contextRead.mock.calls[2];
+    expect([url, init?.method]).toEqual(["/api/workspaces/A/commands/schedule_item", "POST"]);
+    expect(JSON.parse(String(init?.body))).toEqual({
+      ig_account_id: second.id, media_item_id: item.id, local_at: "2027-03-14T22:00", submission_id: expect.any(String),
+    });
+    expect(dialog.textContent).toContain("already scheduled on that account");
+    expect(dialog.querySelector("a")?.getAttribute("href")).toBe("/dashboard/media/calendar?day=2027-03-15");
+    await press("Cancel");
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(picks()).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

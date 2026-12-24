@@ -40,11 +40,12 @@ logger = logging.getLogger(__name__)
 
 #: A stage in `fn_activation_stages`' numbering → the step's key in the email
 #: template and the dashboard path stored in the payload. `folder` is the
-#: historical key for the source step.
+#: historical key for the source step. Overview checks the selected
+#: workspace’s current connections and sources when the reminder opens.
 #: Stage 2 (no workspace yet) is counted by the funnel and never emailed.
 STEPS = {
-    3: ("instagram", "/dashboard/settings?tab=accounts"),
-    4: ("folder", "/dashboard/settings?tab=integrations"),
+    3: ("instagram", "/dashboard"),
+    4: ("folder", "/dashboard"),
     5: ("approval", "/dashboard/queue"),
 }
 

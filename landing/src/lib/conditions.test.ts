@@ -15,6 +15,7 @@ import {
   RESOLVED_IN,
   deriveConditions,
   nextSetupStep,
+  stoppedConditions,
   type ConditionInputs,
 } from "./conditions";
 import {
@@ -38,7 +39,7 @@ function account(over: Partial<AccountInput> = {}): AccountInput {
 }
 
 function source(over: Partial<SourceInput> = {}): SourceInput {
-  return { id: "src-1", state: "active", folder_name: "Summer", ...over };
+  return { id: "src-1", provider: "gdrive", state: "active", folder_name: "Summer", ...over };
 }
 
 const NOTHING: ConditionInputs = { accounts: [], sources: [], intentsByState: {} };
@@ -141,6 +142,11 @@ describe("deriveConditions — folders (Integrations)", () => {
   it("a paused folder — removed, or its grant disconnected — is a decision, not a condition", () => {
     expect(deriveConditions({ ...NOTHING, sources: [source({ state: "paused" })] })).toEqual([]);
   });
+
+  it("past posts are not a folder: only Drive is named here", () => {
+    const pastPosts = source({ provider: "instagram_past_posts", state: "error" });
+    expect(deriveConditions({ ...NOTHING, sources: [pastPosts] })).toEqual([]);
+  });
 });
 
 describe("deriveConditions — posts (Queue)", () => {
@@ -202,6 +208,91 @@ describe("deriveConditions — the panel as a whole", () => {
     expect(review.text).toMatch(/needs attention$/);
     expect(ALL_CLEAR_DETAIL).toMatch(/no post needs attention\.$/);
     expect(ALL_CLEAR_DETAIL).not.toMatch(/waiting/);
+  });
+});
+
+describe("stoppedConditions: a workspace whose Stories no longer go out", () => {
+  const NOW = new Date("2026-12-22T03:00:00Z");
+  const daysAgo = (days: number) => new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
+
+  type Inputs = Parameters<typeof stoppedConditions>[0];
+  const ended = (state: Inputs["history"][number]["state"], days: number, published_via: string | null = "api") =>
+    ({ state, published_via, entered_state_at: daysAgo(days) });
+
+  /** Nothing has posted, the group is gone and the folder is late, each only just: every time is at its limit. */
+  const STOPPED: Inputs = {
+    runway: [{ posting: true }],
+    config: { dry_run_mode: false, api_publishing_enabled: true, tz: "America/New_York" },
+    // Friday evening on the workspace's clock, Saturday already in UTC: three days ago.
+    history: [{ state: "posted", published_via: "api", entered_state_at: "2026-12-19T02:59:59.123456+00:00" }],
+    expired: [ended("expired", 1.99)],
+    bindings: [{ channel: "telegram_group", state: "revoked" }],
+    sources: [{ ...source(), last_sync_success_at: daysAgo(2), next_sync_at: daysAgo(-0.5) }],
+    isAdmin: true,
+    now: NOW,
+  };
+  const keys = (over: Partial<Inputs>) => stoppedConditions({ ...STOPPED, ...over }).map(({ key }) => key);
+
+  it("says since when, that no group is left and which folder is late, each with its place", () => {
+    expect(stoppedConditions(STOPPED)).toEqual([
+      {
+        key: "posting_stopped",
+        text: "Nothing has posted since Friday, Dec 18, 2026. Stories wait in the Queue for an answer, then expire.",
+        ...RESOLVED_IN.queue,
+      },
+      {
+        key: "telegram_group",
+        text: "No Telegram group any more. Nobody is told when a Story waits.",
+        ...RESOLVED_IN.telegram,
+      },
+      { key: "source:src-1", text: "Summer hasn't synced since Saturday, Dec 19, 2026.", ...RESOLVED_IN.integrations },
+    ]);
+  });
+
+  it("speaks of what was marked as posted where people post by hand, and reads UTC without a zone", () => {
+    const [line] = stoppedConditions({
+      ...STOPPED, config: { dry_run_mode: false, api_publishing_enabled: false, tz: null },
+    });
+    expect(line.text).toMatch(/^Nothing has been marked as posted since Saturday, Dec 19, 2026\./);
+  });
+
+  it.each<[string, Partial<Inputs>]>([
+    ["no account is posted for, as in a paused workspace", { runway: [{ posting: false }] }],
+    ["approvals simulate", { config: { ...STOPPED.config, dry_run_mode: true } }],
+    ["nothing has ever posted", { history: [] }],
+    ["the only post was a simulation", { history: [ended("posted", 5, "dry_run")] }],
+  ])("says nothing while %s", (_, over) => {
+    expect(stoppedConditions({ ...STOPPED, ...over })).toEqual([]);
+  });
+
+  it.each<[string, Partial<Inputs>]>([
+    ["the last post is under three days old", { history: [ended("posted", 2.99)] }],
+    ["a Story has been skipped or rejected since", { history: [ended("rejected", 1), ended("posted", 5)] }],
+    ["no Story has expired", { expired: [] }],
+    ["nothing has expired in the last two days", { expired: [ended("expired", 2)] }],
+  ])("doesn't say that posting has stopped while %s", (_, over) => {
+    expect(keys(over)).toEqual(["source:src-1"]);
+  });
+
+  it.each<[string, Partial<Inputs>]>([
+    ["to a member, who can't add one", { isAdmin: false }],
+    ["where there never was one", { bindings: [{ channel: "telegram_dm", state: "revoked" }] }],
+    ["while another chat gets the Stories", { bindings: [...STOPPED.bindings, { channel: "telegram_dm", state: "active" }] }],
+  ])("doesn't miss a Telegram group %s", (_, over) => {
+    expect(keys(over)).toEqual(["posting_stopped", "source:src-1"]);
+  });
+
+  it.each<[string, Partial<Inputs["sources"][number]>]>([
+    ["synced in the last two days", { last_sync_success_at: daysAgo(1.99) }],
+    ["is in its first sync", { last_sync_success_at: null }],
+    ["is due, as right after a reconnect", { next_sync_at: daysAgo(0) }],
+    ["is being synced", { next_sync_at: null }],
+    ["is paused", { state: "paused" }],
+    ["stopped syncing, which has a line of its own", { state: "error" }],
+    ["was removed", { removed: true }],
+    ["holds past posts", { provider: "instagram_past_posts" }],
+  ])("doesn't call a source late that %s", (_, over) => {
+    expect(keys({ sources: [{ ...STOPPED.sources[0], ...over }] })).toEqual(["posting_stopped", "telegram_group"]);
   });
 });
 

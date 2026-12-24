@@ -1,12 +1,13 @@
 "use client"
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { linkClass } from "@/components/landing/text-link"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import { trackEvent } from "@/lib/analytics"
 import { joinPress } from "@/lib/email-typo"
-import { waitlistRefusal } from "@/lib/waitlist-refusal"
+import { UNCONFIRMED, waitlistRefusal } from "@/lib/waitlist-refusal"
 import { type UtmKey, utmFrom } from "@/lib/utm"
 
 interface WaitlistFormProps {
@@ -17,8 +18,9 @@ interface WaitlistFormProps {
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const STORAGE_KEY = "storydump-waitlist-registered"
 
-// "busy": the list is full for a minute. Shown like an error, but the
-// address is fine, so the field is not marked invalid.
+// "busy": a limit is reached, the list's or this visitor's own, and a minute
+// clears it. Shown like an error, but the address is fine, so the field is
+// not marked invalid.
 type FormStatus = "idle" | "submitting" | "success" | "error" | "busy" | "duplicate"
 
 function getUtmParams(): Partial<Record<UtmKey, string>> {
@@ -85,19 +87,25 @@ export function WaitlistForm({
   // stores no more than that it signed up.
   const [signedUpAs, setSignedUpAs] = useState<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
-  // Set by Wrong address?: the form comes back with the address selected.
+  // Set by bringFormBack: the form returns with its field focused and the
+  // address in it, if any, selected.
   const selectOnReturn = useRef(false)
+  // Once the visitor has asked for the form back, this page view keeps it. The
+  // browser still stores that it signed up, so a later visit says so again.
+  const [reopened, setReopened] = useState(false)
   const registered = useSyncExternalStore(
     subscribeToStorage,
     readRegistered,
     () => false
   )
-  // A browser that signed up before shows "already on the list" until this
-  // visit submits something of its own. After a signup on this page, Wrong
-  // address? brings the form back.
-  const seenBefore = status === "idle" && registered && signedUpAs === null
+  // A browser that signed up before shows "already on the list" until the
+  // visitor asks for the form back or this visit submits something of its own.
+  const seenBefore = status === "idle" && registered && !reopened
   const shownStatus: FormStatus = seenBefore ? "duplicate" : status
   const shownMessage = seenBefore ? "You're already on the list!" : message
+  // Only a refused address marks the field. A signup without a clear answer
+  // says nothing against the address.
+  const addressRefused = status === "error" && message !== UNCONFIRMED
   // Header links and the blog's call to action point at #waitlist: the hero's
   // form. The closing section's form takes its own id so the page has one.
   const anchorId = variant === "hero" ? "waitlist" : "waitlist-footer"
@@ -107,7 +115,13 @@ export function WaitlistForm({
     selectOnReturn.current = false
     input.current.focus()
     input.current.select()
-  }, [status])
+  }, [status, reopened])
+
+  function bringFormBack() {
+    selectOnReturn.current = true
+    setReopened(true)
+    setStatus("idle")
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -150,12 +164,12 @@ export function WaitlistForm({
       } else {
         const refusal = waitlistRefusal(res.status, data)
         setStatus(refusal.status)
-        setMessage(data.message || "Something went wrong. Please try again.")
+        setMessage(data.message || UNCONFIRMED)
         trackEvent("Waitlist Error", { reason: refusal.reason, variant })
       }
     } catch {
       setStatus("error")
-      setMessage("Something went wrong. Please try again.")
+      setMessage(UNCONFIRMED)
       trackEvent("Waitlist Error", { reason: "network_error", variant })
     }
   }
@@ -179,15 +193,27 @@ export function WaitlistForm({
           We’re inviting people in small batches as spots open, and we’ll
           email you when yours is ready.
         </p>
+        {seenBefore && (
+          <button
+            type="button"
+            onClick={bringFormBack}
+            className={cn(
+              linkClass,
+              "inline-flex min-h-11 items-center rounded-sm text-sm focus-visible:outline-2 focus-visible:outline-offset-2",
+              // The closing form sits on the orange band, where the link's
+              // hover and the focus ring read at 1.9:1: both stay ink there.
+              variant === "footer" && "outline-ink hover:text-ink hover:decoration-ink"
+            )}
+          >
+            Use another address
+          </button>
+        )}
         {shownStatus === "success" && signedUpAs && (
           <p className="mt-3 text-sm text-ink/80">
             Signed up as <span className="break-words font-medium text-ink">{signedUpAs}</span>.{" "}
             <button
               type="button"
-              onClick={() => {
-                selectOnReturn.current = true
-                setStatus("idle")
-              }}
+              onClick={bringFormBack}
               className="font-medium text-ink underline underline-offset-4"
             >
               Wrong address?
@@ -227,7 +253,7 @@ export function WaitlistForm({
           }}
           disabled={status === "submitting"}
           className="h-12 rounded-full sm:flex-1 border-ink bg-white px-5 text-base sm:h-10 sm:border-0 sm:px-0 sm:shadow-none sm:focus-visible:ring-0"
-          aria-invalid={status === "error" || undefined}
+          aria-invalid={addressRefused || undefined}
           aria-describedby={
             status === "error" || status === "busy"
               ? `waitlist-error-${variant}`

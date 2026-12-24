@@ -55,6 +55,7 @@ from src.api.principal import (
 from src.api import google_client, instagram_client
 from src.api import principal as principal_mod
 from src.config.settings import settings
+from src.exceptions.base import StorydumpError
 from src.services.target.drive_adapter import (
     DriveLostResponse,
     DriveRetryableError,
@@ -75,6 +76,7 @@ from src.services.target import (
     ig_login_oauth,
     instagram_past_posts_adapter,
     invitations,
+    library_eligibility,
     media_sync,
     provisioning,
     source_policy,
@@ -368,7 +370,9 @@ async def telegram_unlink(
     async with engine.begin() as conn:
         outcome = await identity.unlink_telegram(conn, user_id=principal.user_id)
     if outcome == "last_identity":
-        raise HTTPException(status_code=409, detail="last_identity")
+        raise provisioning.ProvisioningRefused(
+            "last_identity", "the account's only identity stays linked"
+        )
     return {"outcome": outcome}
 
 
@@ -432,7 +436,9 @@ async def telegram_group_bind_link(
             )
             is None
         ):
-            raise HTTPException(status_code=409, detail="link_telegram_first")
+            raise provisioning.ProvisioningRefused(
+                "link_telegram_first", "link your own Telegram account first"
+            )
         link = await channel_bind.issue_bind_state(
             session,
             user_id=principal.user_id,
@@ -724,11 +730,37 @@ async def list_media(
 
 
 LIBRARY_READ_SECONDS = 1.0
+LIBRARY_PAGE_MAX = 24
 # Clients should submit stored labels verbatim. Labels beyond this query budget
 # remain visible and browsable without an exact category filter.
 _LIBRARY_CATEGORY_MAX = 4096
-_LIBRARY_CURSOR_ERROR = "invalid_library_cursor"
 _LIBRARY_DATE_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+
+
+class LibraryReadTimedOut(StorydumpError):
+    """A Library read ran past LIBRARY_READ_SECONDS: load, as a pool wait is,
+    which the app answers with a 503 to retry."""
+
+
+@asynccontextmanager
+async def _library_session(request: Request, ws: uuid.UUID, principal: Principal):
+    """A member's session for one Library read, within LIBRARY_READ_SECONDS."""
+    try:
+        async with asyncio.timeout(LIBRARY_READ_SECONDS):
+            async with principal_mod.member_session(
+                request, str(ws), principal
+            ) as session:
+                yield session
+    except TimeoutError:
+        raise LibraryReadTimedOut from None
+
+
+def _library_cursor_refused() -> provisioning.ProvisioningRefused:
+    """The Library can't continue from the cursor it was sent, as one kept from
+    another search. The filters still stand. A function, like `not_found`."""
+    return provisioning.ProvisioningRefused(
+        "invalid_library_cursor", "start again without this cursor"
+    )
 
 
 @router.get("/workspaces/{ws}/library")
@@ -752,7 +784,12 @@ async def library_page(
     from_: Optional[str] = Query(None, alias="from", pattern=_LIBRARY_DATE_PATTERN),
     to: Optional[str] = Query(None, pattern=_LIBRARY_DATE_PATTERN),
     use: Optional[Literal["workspace_unused", "workspace_used"]] = Query(None),
-    limit: int = Query(24, ge=1, le=24),
+    usable_on: Optional[uuid.UUID] = Query(
+        None,
+        description="An account. Lists only what can be scheduled on it now, each item with its"
+        " answer in `eligibility`. One no story can be planned onto is not found.",
+    ),
+    limit: int = Query(LIBRARY_PAGE_MAX, ge=1, le=LIBRARY_PAGE_MAX),
     cursors: Optional[list[str]] = Query(
         None,
         alias="cursor",
@@ -767,7 +804,7 @@ async def library_page(
             len(cursors) != 1
             or not 1 <= len(cursors[0]) <= workspaces.LIBRARY_CURSOR_MAX
         ):
-            raise HTTPException(status_code=422, detail=_LIBRARY_CURSOR_ERROR)
+            raise _library_cursor_refused()
         cursor = cursors[0]
     # An empty category is invalid. Whitespace in a stored category remains
     # significant, so preserve the original string for matching and cursor scope.
@@ -789,30 +826,24 @@ async def library_page(
         raise HTTPException(status_code=422, detail="invalid library date range")
 
     try:
-        async with asyncio.timeout(LIBRARY_READ_SECONDS):
-            async with principal_mod.member_session(
-                request, str(ws), principal
-            ) as session:
-                page = await workspaces.library_page(
-                    session,
-                    workspace_id=str(ws),
-                    provider=provider,
-                    source=source,
-                    kind=kind,
-                    category=category,
-                    date_mode=date_mode,
-                    from_date=start,
-                    to_date=end,
-                    use=use,
-                    limit=limit,
-                    cursor=cursor,
-                )
+        async with _library_session(request, ws, principal) as session:
+            page = await workspaces.library_page(
+                session,
+                workspace_id=str(ws),
+                provider=provider,
+                source=source,
+                kind=kind,
+                category=category,
+                date_mode=date_mode,
+                from_date=start,
+                to_date=end,
+                use=use,
+                usable_on=usable_on,
+                limit=limit,
+                cursor=cursor,
+            )
     except workspaces.InvalidLibraryCursor:
-        raise HTTPException(status_code=422, detail=_LIBRARY_CURSOR_ERROR) from None
-    except TimeoutError:
-        raise HTTPException(
-            status_code=503, detail="library_read_timeout", headers={"Retry-After": "1"}
-        ) from None
+        raise _library_cursor_refused() from None
     if page is None:
         raise principal_mod.not_found()
     response.headers["Cache-Control"] = "private, no-store"
@@ -826,21 +857,38 @@ async def library_options(
     response: Response,
     principal: Principal = Depends(require_session),
 ):
-    """Library picker choices. Source status does not report indexing coverage."""
-    try:
-        async with asyncio.timeout(LIBRARY_READ_SECONDS):
-            async with principal_mod.member_session(
-                request, str(ws), principal
-            ) as session:
-                options = await workspaces.library_options(
-                    session, workspace_id=str(ws)
-                )
-    except TimeoutError:
-        raise HTTPException(
-            status_code=503, detail="library_read_timeout", headers={"Retry-After": "1"}
-        ) from None
+    """Library picker choices, each source with how far it has been read."""
+    async with _library_session(request, ws, principal) as session:
+        options = await workspaces.library_options(session, workspace_id=str(ws))
     response.headers["Cache-Control"] = "private, no-store"
     return options
+
+
+@router.get("/workspaces/{ws}/library/eligibility")
+async def get_library_eligibility(
+    ws: uuid.UUID,
+    request: Request,
+    response: Response,
+    principal: Principal = Depends(require_session),
+    account: uuid.UUID = Query(...),
+    items: list[uuid.UUID] = Query(
+        ..., alias="item", min_length=1, max_length=LIBRARY_PAGE_MAX
+    ),
+):
+    """Whether each of a page's items can be scheduled on the account now, as the
+    schedule command would answer (`library_eligibility.for_account`). An account
+    no story can be planned onto is the 404 an unknown one gets."""
+    async with _library_session(request, ws, principal) as session:
+        answers = await library_eligibility.for_account(
+            session,
+            workspace_id=str(ws),
+            ig_account_id=str(account),
+            media_item_ids=[str(item) for item in items],
+        )
+    if answers is None:
+        raise principal_mod.not_found()
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"items": answers}
 
 
 @router.get("/workspaces/{ws}/media/{media_id}")
@@ -1089,9 +1137,11 @@ async def create_source(
     is a resource, idempotent under an advisory lock — see
     `provisioning.get_or_create_media_source` — and, since the grant is the
     workspace's, refused by name when there is no usable grant to read it
-    with (`drive_not_connected`, 409): a folder nobody can list is not a
-    source, it is a promise. And only by the person who granted it
-    (`drive_not_yours`, 403; `oauth_credentials.granted_by_user_id`): a pick reads that person's Drive
+    with (`drive_not_connected` when the workspace never connected,
+    `drive_reconnect_needed` when its grant is expired or revoked, both 409):
+    a folder nobody can list is not a source, it is a promise. And only by the
+    person who granted it (`drive_not_yours`, 403;
+    `oauth_credentials.granted_by_user_id`): a pick reads that person's Drive
     and adds a folder from it, so it is the folder browser's rule, re-pick and
     revival included. With a grant the row is ARMED for its first sync in this
     transaction (`media_sync.rearm_after_connect`), which also revives a
@@ -1102,8 +1152,7 @@ async def create_source(
     folder_name = body.get("folder_name")
     async with principal_mod.admin_session(request, str(ws), principal) as session:
         grant = await workspaces.drive_status(session, workspace_id=str(ws))
-        if grant["status"] != "active":
-            raise HTTPException(status_code=409, detail="drive_not_connected")
+        _require_drive_grant(grant)
         if not await workspaces.may_browse_drive(
             session, workspace_id=str(ws), user_id=principal.user_id
         ):
@@ -1329,11 +1378,17 @@ async def _drive_read():
     try:
         yield
     except media_sync.DriveCredentialDead as exc:
-        raise HTTPException(status_code=409, detail="drive_grant_refused") from exc
+        raise provisioning.ProvisioningRefused(
+            "drive_grant_refused", "reconnect Google Drive first"
+        ) from exc
     except (DriveRetryableError, DriveLostResponse) as exc:
-        raise HTTPException(status_code=503, detail="drive_unavailable") from exc
+        raise provisioning.ProvisioningRefused(
+            "drive_unavailable", "Google gave no usable answer"
+        ) from exc
     except (DriveTerminalError, media_sync.DriveSourceGone) as exc:
-        raise HTTPException(status_code=502, detail="drive_refused") from exc
+        raise provisioning.ProvisioningRefused(
+            "drive_refused", "Google refused the read, or the folder is gone"
+        ) from exc
 
 
 def _drive_adapter(request: Request):
@@ -1343,6 +1398,19 @@ def _drive_adapter(request: Request):
     return google_drive_adapter.GoogleDriveAdapter(
         token_provider=drive_credentials.provider_from_engine(require_engine(request))
     )
+
+
+def _require_drive_grant(grant: dict) -> None:
+    """The folder browser's and the pick's check of the workspace's grant, by
+    its projected status (`workspaces.drive_status`)."""
+    if grant["status"] == "none":
+        raise provisioning.ProvisioningRefused(
+            "drive_not_connected", "connect Google Drive first"
+        )
+    if grant["status"] != "active":
+        raise provisioning.ProvisioningRefused(
+            "drive_reconnect_needed", "reconnect Google Drive first"
+        )
 
 
 def _drive_not_yours() -> provisioning.ProvisioningRefused:
@@ -1396,11 +1464,10 @@ async def list_drive_folders(
         parent == google_drive_adapter.SHARED_ROOT
         or google_drive_adapter.is_folder_id(parent)
     ):
-        raise HTTPException(status_code=400, detail="invalid_parent")
-    if grant["status"] == "none":
-        raise HTTPException(status_code=409, detail="drive_not_connected")
-    if grant["status"] != "active":
-        raise HTTPException(status_code=409, detail="drive_reconnect_needed")
+        raise provisioning.ProvisioningRefused(
+            "invalid_parent", "parent is not a Drive folder id"
+        )
+    _require_drive_grant(grant)
     if not mine:
         raise _drive_not_yours()
     async with _drive_read():

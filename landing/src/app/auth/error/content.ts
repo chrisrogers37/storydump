@@ -15,8 +15,8 @@
  *
  * A page that ignored it would make a false statement about the reader's
  * session at the moment they are trying to work out what went wrong: a
- * declined Drive grant would render "Sign-in was cancelled." — while they are
- * still signed in — and send them to /login to fix it. Nobody who follows
+ * declined Drive grant would render "Google did not sign you in." while they
+ * are still signed in, and send them to /login to fix it. Nobody who follows
  * that instruction gets their Drive folder connected, and some of them lose
  * the tab they were working in.
  *
@@ -36,7 +36,7 @@ export type SharedReason =
   | "exchange_failed";
 
 /** Sign-in only: no Drive grant can collide an identity. */
-export type SigninReason = SharedReason | "identity_collision" | "mailbox_unavailable";
+export type SigninReason = SharedReason | "identity_collision" | "mailbox_unavailable" | "unavailable";
 
 /** Drive only: `google_drive_oauth.REDIRECT_REASON` maps
  *  `no_refresh_token` and `scope_not_granted` onto it. */
@@ -56,12 +56,22 @@ export type InstagramReason =
 export type Content = {
   heading: string;
   body: string;
+  /** One more line, under `body`. */
+  note?: string;
   /** The sign-in entry or the provider’s read-only Settings view. */
   href: string;
   primary: string;
   /** Rendered only where a person genuinely cannot self-serve. */
   secondary?: string;
 };
+
+/**
+ * A sign-in started from `/login` goes without a claim link (`auth.py`,
+ * `google_signin`), so a reason that sends people there says to open it again.
+ * `rate_limited` and `mailbox_unavailable` say so in their own words, and
+ * `identity_collision` sends them to the account that has the address instead.
+ */
+const REOPEN = "Followed a link in an email? Open it again.";
 
 /**
  * Sign-in copy. Keyed on the union, so adding a reason to `SigninReason`
@@ -75,26 +85,32 @@ export const SIGNIN: Record<SigninReason | "generic", Content> = {
     primary: "Back to sign-in",
   },
   denied: {
-    heading: "Sign-in was cancelled.",
-    body: "You closed the Google window or declined the request. Nothing was created and nothing was shared.",
+    // Says what came back, not what someone did: Google also refuses by itself,
+    // and this page cannot tell which it was (`DRIVE.denied`).
+    heading: "Google did not sign you in.",
+    body: "That happens if you cancelled, and also when Google refuses the request. Nothing was created and nothing was shared.",
+    note: REOPEN,
     href: "/login",
     primary: "Try again",
   },
   missing_params: {
     heading: "That sign-in link was incomplete.",
     body: "It looks like the address was cut short somewhere. Start again from the sign-in page.",
+    note: REOPEN,
     href: "/login",
     primary: "Back to sign-in",
   },
   state_refused: {
     heading: "That sign-in attempt has expired.",
     body: "A sign-in has to finish in one go, from the browser that started it. Start again and it should work.",
+    note: REOPEN,
     href: "/login",
     primary: "Start again",
   },
   exchange_failed: {
     heading: "We could not finish signing you in.",
     body: "Google accepted you but the last step did not complete. This one is on us — try again in a moment.",
+    note: REOPEN,
     href: "/login",
     primary: "Try again",
   },
@@ -114,9 +130,20 @@ export const SIGNIN: Record<SigninReason | "generic", Content> = {
     primary: "Sign in with that account",
     secondary: "Contact us if you think this is wrong",
   },
+  unavailable: {
+    // The site got no usable answer from the API, before Google or after it. The
+    // account may exist by then, so this never says that nothing was created.
+    heading: "We could not sign you in.",
+    body: "Storydump isn’t available right now. Wait a moment, then start again.",
+    note: REOPEN,
+    href: "/login",
+    primary: "Start again",
+    secondary: "Contact us if this keeps happening",
+  },
   generic: {
     heading: "We could not sign you in.",
     body: "Something went wrong on the way back from Google. Start again from the sign-in page.",
+    note: REOPEN,
     href: "/login",
     primary: "Back to sign-in",
     secondary: "Contact us if this keeps happening",

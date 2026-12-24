@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filtersFromForm, isPreviousLibraryVisit, libraryHref, libraryParams, readLibraryQuery } from "./library-query";
+import { filtersFromForm, isPreviousLibraryVisit, libraryHref, libraryParams, libraryRead, readLibraryQuery } from "./library-query";
 
 describe("Library URL", () => {
   it("keeps exact labels, order and the scope-bearing cursor", () => {
@@ -38,4 +38,41 @@ it("recovers Previous from a native navigation only within the same filtered his
   expect(isPreviousLibraryVisit(origin + root + "new", root + "new", root + "first", origin)).toBe(false);
   expect(isPreviousLibraryVisit("https://other.example.test" + root + "old", root + "new", root + "first", origin)).toBe(false);
   expect(isPreviousLibraryVisit(origin + root + "old", root.replace("Trips", "Shores") + "new", root + "first", origin)).toBe(false);
+});
+
+it("carries the account to check through the Library's links and refuses one that is not an id", () => {
+  const account = "11111111-1111-4111-8111-111111111111";
+  const form = new FormData();
+  form.set("kind", "image");
+  form.set("account", account);
+  expect(libraryHref(filtersFromForm(form).filters, "c_1")).toBe(`/dashboard/media?kind=image&account=${account}&cursor=c_1`);
+  expect(readLibraryQuery({ account: "someone" }).error).toBe("filters");
+});
+
+describe("showing only what the chosen account can use", () => {
+  const account = "11111111-1111-4111-8111-111111111111";
+
+  it("is part of the link, and reaches the read as the account to filter by", () => {
+    const form = new FormData();
+    form.set("kind", "image");
+    form.set("account", account);
+    form.set("show", "usable");
+    const { filters } = filtersFromForm(form);
+    expect(libraryHref(filters, "c_1")).toBe(`/dashboard/media?kind=image&account=${account}&show=usable&cursor=c_1`);
+    expect(libraryRead({ filters, cursor: "c_1" })).toBe(`library?kind=image&cursor=c_1&usable_on=${account}`);
+    expect(libraryRead({ filters: { account, show: "usable" } })).toBe(`library?usable_on=${account}`);
+  });
+
+  it("leaves a chosen account out of the read when nothing is to be hidden", () => {
+    expect(libraryRead({ filters: { kind: "image", account } })).toBe("library?kind=image");
+  });
+
+  it("means nothing without an account", () => {
+    expect(readLibraryQuery({ show: "usable" }).error).toBe("filters");
+    expect(readLibraryQuery({ show: "all", account }).error).toBe("filters");
+    const form = new FormData();
+    form.set("show", "usable");
+    form.set("account", "");
+    expect(filtersFromForm(form)).toEqual({ filters: {}, cursor: undefined });
+  });
 });

@@ -8,6 +8,7 @@ paths:
   - "src/services/target/work_loop.py"
   - "src/services/target/jobs.py"
   - "src/services/target/publish_pipeline.py"
+  - "src/services/target/given_up.py"
   - "src/services/target/publish_cap.py"
   - "src/services/target/reconciler.py"
 ---
@@ -84,11 +85,20 @@ use the ledger verbs — `storydump jobs`, `storydump floating`,
 - Slots are the account's effective `posts_per_day` spread evenly across its
   posting hours in its `tz` — the account's override, else the workspace's
   (`fn_next_slot`, `src/models/target/ddl/04_functions.sql:155`). A paused or inactive workspace mints no `plan_slot`.
-  The calendar's predicted slots are that function walked forward
-  (`upcoming.py`), and its walk may start ahead of the cursor: it relies on
-  the function answering ANY instant with a slot of one daily grid, a grid the
+  Its cursors stand still meanwhile, as every cursor does while no clock ticks.
+  A `plan_slot` job that runs more than the late window
+  (`WorkerConfig.planned_late_seconds`) after its slot mints no story: it moves
+  the cursor on past every slot that old (`skip_missed_slots`). Each slot is
+  judged by its own age, so one from inside the window still brings its story.
+  A new account starts at its first slot from now on, and so does one that comes
+  back (`provisioning.py`). That slot, like the one a missed slot moves on to, is
+  walked to (`upcoming.first_slot_sql`): `fn_next_slot` rounds to the nearest
+  slot, so asked for an instant between two it can pass over the next.
+  The calendar's predicted slots are that function walked forward, too
+  (`upcoming.py`). Neither walk has to start at the cursor: both rely on the
+  function answering ANY instant with a slot of one daily grid, a grid the
   settings alone fix. A change that makes a slot depend on the slots before it
-  breaks that read.
+  breaks them.
 - Every scheduling decision reads the DATABASE clock (`now()` inside the door);
   the loop paces on `asyncio.sleep`. Do not pass a host timestamp into a door.
 - The recurring kinds this worker asks for are `compose`'s (`worker.py:415`):
@@ -236,17 +246,27 @@ be written. Only the empty library's notice, where nothing was minted, parks a
   refuse only with their `REFUSE_*` switches. Everything read rides the
   probe's observation onto the container permit, with the encoding the frame
   was derived with.
-- **A refusal of a checked file is a drift, recorded and told.** When Meta
+- **A refusal of a checked file is a drift, and recorded.** When Meta
   refuses a container or a publish and the refusal ends the story (a dead
   container with status `ERROR`, or any create or publish error that parks or
   fails it, except an answer that says nothing about the file: no call made,
   a dead token, a session, capability or permission answer, the posting cap,
   a limit or throttling, `NOT_ABOUT_THE_FILE`), its
   `spec_drift`, our facts beside Meta's answer, goes on the permit, or beside
-  a dead container's reason in `last_error`. After the run the operators get
-  one direct message per Meta answer per day (`WorkerDeps.ops_notice`,
-  `src/channels/telegram_ops_notice.py`, latched by the `rate_counters` scope
-  `ops_notice`); a worker without the bot or `OPS_USER_IDS` logs it instead.
+  a dead container's reason in `last_error`. After the run the worker logs what
+  our checks read of the file.
+- **What is given up is told to the operators, once a day per cause**
+  (`given_up.py`). Once a story has ended in the pipeline, or a job `failed` in
+  the loop, `given_up.tell` writes one log line and hands one notice to
+  `WorkerDeps.ops_notice` (`src/channels/telegram_ops_notice.py`): a sign-up
+  mail after its last try, a file the media storage did not carry, a refusal of
+  Instagram's by its code, nothing usable in time from Instagram or Google
+  Drive, an error nobody expected. What the workspace's own people mend is not
+  told: lost access, a folder no longer shared, a file no story can use. The
+  latch is a `rate_counters` row in the scope `ops_notice`, and it counts on for
+  the rest of the day, so the next notice says how many came since the last. The
+  notice runs after the end has committed, takes at most `NOTICE_SECONDS` and
+  never raises; a worker without the bot or `OPS_USER_IDS` only logs the line.
 - **Only the cadence spends the daily cap.** A planned story
   (`origin = 'planned'`) neither spends it nor waits on a spent day: the flip
   stamps its `cap_consumed_on` without a debit, and the refunds return nothing

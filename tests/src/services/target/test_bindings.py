@@ -88,7 +88,7 @@ class TestBindWritesOnlyAChatTypeItsCallerNames:
 
     #: `bind`'s two statements for a chat nobody holds: no revoked row to
     #: bring back, then the insert reporting a new row.
-    FRESH = ((0, None), (1, (True,)))
+    FRESH = ((0, None), (1, ("b-1",)))
 
     async def test_a_private_chat_is_refused_before_the_database_sees_it(self):
         session = _ScriptedExecutor()

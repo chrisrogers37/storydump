@@ -39,7 +39,7 @@ beforeEach(() => {
 });
 
 describe("Library server page", () => {
-  it("asks only for the selected page and the small options read", async () => {
+  it("asks only for the selected page and the small picker reads", async () => {
     const view = await renderLibrary({ searchParams: Promise.resolve({
       provider: "instagram_past_posts", category: "Beach & dunes", date: "original", from: "2026-04-18",
       to: "2026-04-19", cursor: "some-page",
@@ -47,16 +47,18 @@ describe("Library server page", () => {
     expect(workspaceFetch.mock.calls.map(([path, workspace]) => [path, workspace])).toEqual([
       ["library?provider=instagram_past_posts&category=Beach+%26+dunes&date=original&from=2026-04-18&to=2026-04-19&cursor=some-page", "fixture-workspace"],
       ["library/options", "fixture-workspace"],
+      ["accounts", "fixture-workspace"],
     ]);
     expect(view.props.query.cursor).toBe("some-page");
     expect(view.props.page.data).toBe(ready);
   });
 
-  it("keeps matches when options fail", async () => {
-    workspaceFetch.mockResolvedValueOnce({ ok: true, data: ready }).mockResolvedValueOnce({ ok: false, status: 503 });
+  it("keeps matches when the picker reads fail", async () => {
+    workspaceFetch.mockResolvedValue({ ok: false, status: 503 }).mockResolvedValueOnce({ ok: true, data: ready });
     const view = await renderLibrary({ searchParams: Promise.resolve({}) });
     expect(view.props.page.data).toBe(ready);
     expect(view.props.options).toBeNull();
+    expect(view.props.accounts).toBeNull();
   });
 
   it("keeps a failed library distinct from an empty page", async () => {
@@ -68,8 +70,7 @@ describe("Library server page", () => {
 
   it("retains filters on a malformed visit without making an unfiltered page read", async () => {
     const view = await renderLibrary({ searchParams: Promise.resolve({ cursor: ["a", "b"], category: "Sand" }) });
-    expect(workspaceFetch).toHaveBeenCalledTimes(1);
-    expect(workspaceFetch.mock.calls[0][0]).toBe("library/options");
+    expect(workspaceFetch.mock.calls.map(([path]) => path)).toEqual(["library/options", "accounts"]);
     expect(view.props.query).toEqual({ error: "cursor", filters: { category: "Sand" } });
   });
 });
@@ -86,7 +87,7 @@ it("keeps the same Library mount when a refreshed page now names its original cu
   expect(first.key).toBe(revisit.key);
 });
 
-it("limits the optional picker separately so it cannot stall usable matches", async () => {
+it("limits the optional pickers separately so they cannot stall usable matches", async () => {
   const timers = new Map<AbortSignal, number>();
   const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
     const { signal } = new AbortController();
@@ -95,9 +96,9 @@ it("limits the optional picker separately so it cannot stall usable matches", as
   });
   try {
     await renderLibrary({ searchParams: Promise.resolve({}) });
-    const [matches, options] = workspaceFetch.mock.calls.map(([, , { signal }]) => timers.get(signal));
+    const [matches, ...pickers] = workspaceFetch.mock.calls.map(([, , { signal }]) => timers.get(signal));
     expect(matches).toBe(1500);
-    expect(options).toBeLessThanOrEqual(400);
+    expect(pickers).toEqual([350, 350]);
   } finally {
     timeout.mockRestore();
   }
@@ -118,6 +119,98 @@ it.each([
   expect(view.props.query.filters.category).toBe("Spring");
   expect(view.props.page.data).toBe(ready);
   expect(view.props.options).toBeNull();
+});
+
+describe("the account check", () => {
+  const account = "11111111-1111-4111-8111-111111111111";
+  const matches = { ...ready, items: [{ id: "first" }, { id: "second" }] };
+  const listed = { id: account, state: "active", display_name: "Fixture", handle: null, tz: null };
+  const answer = { eligible: true, reason: null, in_the_way: [], overridable: false };
+
+  function reads(library: unknown, check: unknown = { ok: false, status: 503 }) {
+    workspaceFetch.mockImplementation(async (path: string) => path.startsWith("library/eligibility?") ? check
+      : path === "library/options" ? { ok: true, data: options }
+      : path === "accounts" ? { ok: true, data: { accounts: [{ ...listed, provider_account_ref: "private" }] } }
+      : library);
+  }
+
+  it("asks about the page's items, leaves the search as it was and does not wait for the answer", async () => {
+    const check = Promise.withResolvers<unknown>();
+    reads({ ok: true, data: matches }, check.promise);
+    const view = await renderLibrary({ searchParams: Promise.resolve({ kind: "image", account }) });
+    expect(workspaceFetch.mock.calls.map(([path]) => path)).toEqual([
+      "library?kind=image", "library/options", "accounts",
+      `library/eligibility?account=${account}&item=first&item=second`,
+    ]);
+    expect(view.props.page.data).toBe(matches);
+    expect(view.props.accounts).toEqual([listed]);
+    check.resolve({ ok: true, data: { items: [{ id: "first", ...answer }, { id: "second", ...answer }] } });
+    expect(await view.props.check).toEqual({ first: answer, second: answer });
+  });
+
+  it.each([
+    ["no account is chosen", {}, { ok: true, data: matches }],
+    ["the page is empty", { account }, { ok: true, data: ready }],
+    ["the page could not be read", { account }, { ok: false, status: 503, error: "http_503" }],
+  ])("is not asked when %s", async (_, params, library) => {
+    reads(library);
+    const view = await renderLibrary({ searchParams: Promise.resolve(params) });
+    expect(view.props.check).toBeNull();
+    expect(workspaceFetch).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("showing only what the chosen account can use", () => {
+  const account = "11111111-1111-4111-8111-111111111111";
+  const answer = { eligible: true, reason: null, in_the_way: [], overridable: false };
+  const asks = { eligible: false, reason: "locked", in_the_way: ["recent"], overridable: true };
+  const items = [{ id: "first" }, { id: "second" }];
+
+  function reads(library: unknown) {
+    workspaceFetch.mockImplementation(async (path: string) => path === "library/options" ? { ok: true, data: options }
+      : path === "accounts" ? { ok: true, data: { accounts: [] } } : library);
+    return renderLibrary({ searchParams: Promise.resolve({ kind: "image", account, show: "usable" }) });
+  }
+
+  it("takes the items and their answers from the one read", async () => {
+    const page = { ...ready, items, eligibility: [{ id: "first", ...answer }, { id: "second", ...asks }] };
+    const view = await reads({ ok: true, data: page });
+    expect(workspaceFetch.mock.calls.map(([path]) => path)).toEqual([
+      `library?kind=image&usable_on=${account}`, "library/options", "accounts",
+    ]);
+    expect(view.props.page.data).toBe(page);
+    expect(view.props.usable).toEqual({ first: answer, second: asks });
+    expect(view.props.check).toBeNull();
+  });
+
+  it.each([
+    ["the API answered every item, as one from before the filter does", undefined],
+    ["an item came without its answer", [{ id: "first", ...answer }]],
+    ["an item came that the account can't use", [{ id: "first", ...answer }, { ...asks, id: "second", overridable: false }]],
+    ["the answers can't be read", [{ id: "first", ...answer }, { id: "second", eligible: "yes" }]],
+  ])("lists nothing when %s", async (_, eligibility) => {
+    const view = await reads({ ok: true, data: { ...ready, items, eligibility } });
+    expect(view.props.page.ok).toBe(false);
+    expect(view.props.usable).toBeNull();
+  });
+
+  it("lists nothing when the read runs out of time, and does not ask again without the filter", async () => {
+    const late = { ok: false, status: 503, error: "library_read_timeout" };
+    const view = await reads(late);
+    expect(view.props.page).toBe(late);
+    expect(view.props.usable).toBeNull();
+    expect(workspaceFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("says the same when the page's own limit cuts the read off", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => ms === 1500 ? AbortSignal.abort() : new AbortController().signal);
+    try {
+      const view = await reads({ ok: false, status: 503, error: "target_router_unreachable" });
+      expect(view.props.page).toEqual({ ok: false, status: 503, error: "library_read_timeout" });
+    } finally {
+      timeout.mockRestore();
+    }
+  });
 });
 
 describe("Library page identity", () => {

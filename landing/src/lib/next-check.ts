@@ -1,13 +1,18 @@
 import { RESOLVED_IN, type Condition } from "./conditions";
-import type { WorkspaceConfig } from "./dashboard-payloads";
+import type { SourceRow, WorkspaceConfig } from "./dashboard-payloads";
+import { folderLine, sourceFolderName } from "./drive";
 import { NON_TERMINAL_STATES } from "./intents";
+import { PAST_POSTS_PROVIDER, provenanceLabel } from "./past-posts-media";
 import {
   count,
   coverageLine,
-  exclusionSentence,
+  exclusionLink,
   readinessDetail,
   readinessView,
   remedyLink,
+  sourceStatusBadges,
+  zeroReason,
+  type PossibleMatch,
   type Readiness,
   type ReadinessLink,
 } from "./readiness";
@@ -27,14 +32,21 @@ export type NextCheck = {
   details: string[];
   actions: ReadinessLink[];
   checkClock?: { instant: string; zone: string };
+  /** One of the posts counted, and where it came from. An example: nothing has chosen it. */
+  possibleMatch?: { post: PossibleMatch; from: string };
 };
 
-function nextCheckTime(
+/** One account's next regular check, in the words Overview and an empty Queue share. Null when the reads can't confirm it. */
+export function nextCheckTime(
   config: WorkspaceConfig,
   account: Destination,
   runway: RunwayAccount | undefined,
+  readinessState: string | undefined,
   now: Date,
 ) {
+  // Parallel reads can straddle an account change. Supply alone never decides timing.
+  if (readinessState === "inactive" || readinessState === "needs_connection" ||
+      readinessState === "needs_reconnect") return null;
   if (config.state !== "active" || config.is_paused !== false || account.state !== "active" ||
       account.credential_status !== "active" || runway?.posting !== true || runway.state !== "active") {
     return null;
@@ -42,7 +54,7 @@ function nextCheckTime(
   const at = scheduleInstant(account.next_slot_at);
   const zone = accountScheduleZone(account, config);
   if (!at || !zone || at <= now) return null;
-  const text = formatScheduleTime(at, zone, CHECK_DATE_OPTIONS);
+  const text = `Next scheduled check is ${formatScheduleTime(at, zone, CHECK_DATE_OPTIONS)}. A check may find nothing to review.`;
   return { text, zone, instant: at.toISOString() };
 }
 
@@ -58,9 +70,33 @@ function publishingCopy(config: WorkspaceConfig, hasOpenWork: boolean) {
   return null;
 }
 
+/**
+ * Why nothing matches when nothing is left out either: a folder is not syncing or has
+ * not finished its first sync, or the sources that are on hold no item. Empty otherwise.
+ *
+ * It speaks of the Library, not of the sources: one that is Off can hold items, and one
+ * that is on can have some that no sync has brought in.
+ */
+function emptyReason(mix: SourceMix, accountId: string, sourceRows: readonly SourceRow[]): string {
+  const views = mix.destinations.find((d) => d.accountId === accountId)?.sources ?? [];
+  const on = mix.rows.filter((row) => row.enabled).map((row) => ({
+    row,
+    source: sourceRows.find((source) => source.id === row.sourceId),
+    view: views.find((view) => view.sourceId === row.sourceId) ?? null,
+  }));
+  const unread = on.flatMap(({ row, source }) => {
+    if (row.provider !== "gdrive" || !source || (source.state === "active" && source.last_sync_success_at)) return [];
+    return folderLine(sourceFolderName(source), source.state === "active" ? "not_synced" : source.state);
+  });
+  if (unread.length > 0) return unread.join(" ");
+  const nothing = on.every(({ row, source, view }) =>
+    source && row.mediaCount === 0 && sourceStatusBadges(view).length === 0);
+  return nothing ? "Nothing from the sources that are on is in the Library yet." : "";
+}
+
 /** Facts for one already identified destination. Each read can be a different snapshot. */
 export function describeNextCheck({
-  workspaceId, config, account, runway, readiness, mix, conditions, intentsByState, now,
+  workspaceId, config, account, runway, readiness, mix, sourceRows, conditions, intentsByState, now,
 }: {
   workspaceId: string;
   config: WorkspaceConfig;
@@ -68,6 +104,7 @@ export function describeNextCheck({
   runway: RunwayAccount | undefined;
   readiness: Readiness | null;
   mix: SourceMix | null;
+  sourceRows: readonly SourceRow[];
   conditions: readonly Condition[];
   intentsByState: Record<string, number>;
   now: Date;
@@ -95,31 +132,43 @@ export function describeNextCheck({
   }
 
   const candidates = count(destination?.candidates);
+  let possibleMatch: NextCheck["possibleMatch"];
   const supplyKnown = mix !== null && destination !== null && candidates !== null &&
     candidates === count(runway?.candidates) && (destination.state === "ready" ? candidates > 0 : candidates === 0);
   if (!supplyKnown) {
     details.push("We can’t confirm your matches right now.");
     actions.push(REFRESH);
   } else if (candidates > 0) {
-    // Use the source label only when this destination attributes all matches to past posts.
-    const sources = mix.destinations.find((d) => d.accountId === account.id)?.sources.filter((s) => s.assignable === true);
-    const fromPastPosts = sources?.length === 1 && sources[0].candidates === candidates &&
-      mix.rows.some((row) => row.sourceId === sources[0].sourceId && row.provider === "instagram_past_posts");
-    details.push(`${candidates} possible ${candidates === 1 ? "match" : "matches"}${fromPastPosts ? " from past posts" : ""}.`);
+    // Name a source only when it accounts for every match. Off rows can still be assignable.
+    const sources = mix.destinations.find((d) => d.accountId === account.id)?.sources
+      .filter((s) => s.assignable === true && s.candidates !== 0);
+    const provider = sources?.length === 1 && sources[0].candidates === candidates
+      ? mix.rows.find((row) => row.enabled && row.sourceId === sources[0].sourceId)?.provider : null;
+    const from = provider === PAST_POSTS_PROVIDER ? " from past posts" : provider === "gdrive" ? " from Google Drive" : "";
+    details.push(`${candidates} possible ${candidates === 1 ? "match" : "matches"}${from}.`);
+    const post = destination.possibleMatch;
+    if (post) possibleMatch = { post, from: provenanceLabel(post.provenance, config.tz ?? "UTC") };
   } else if (destination.state === "zero_eligible") {
     details.push("No matches found so far.");
-    if (destination.leadingExclusion) details.push(exclusionSentence(destination.leadingExclusion));
+    const why = zeroReason(destination) || emptyReason(mix, account.id, sourceRows);
+    if (why) details.push(why);
   }
   if (destination && destination.state !== "ready" && destination.state !== "zero_eligible") {
     details.push(readinessDetail(destination));
   }
   if (destination) {
-    const remedy = remedyLink(destination);
-    if (remedy) actions.push(remedy);
+    const wayOn = remedyLink(destination) ?? exclusionLink(destination);
+    if (wayOn) actions.push(wayOn);
     if (readiness?.guidance.intentional) {
       // The owner can revisit a deliberate choice even when no remedy is required.
       const optional = readinessView(readiness, { isAdmin: true })?.action;
       if (optional) actions.push(optional);
+    }
+    // Keep Off a valid choice. An existing folder can be revisited in Posting mix.
+    if (supplyKnown && (destination.state === "sources_off" || destination.remedy === "enable_history") &&
+        !mix.rows.some((row) => row.provider === "gdrive")) {
+      details.push("To keep past posts Off, you can use a Google Drive folder with eligible photos or videos.");
+      actions.push({ href: RESOLVED_IN.integrations.href, label: "Add a Drive folder" });
     }
     if (destination.partialCoverage) details.push("Past-post coverage is partial.");
     const coverage = coverageLine(destination);
@@ -139,14 +188,11 @@ export function describeNextCheck({
     }
   }
 
-  // Parallel reads can straddle an account change. Supply alone never decides timing.
-  const inactive = destination?.state === "inactive" || destination?.state === "needs_connection" ||
-    destination?.state === "needs_reconnect";
   const configured = accountScheduleSummary(account, config);
   if (configured) details.push(`${configured.label}’s saved schedule · ${configured.details}.`);
-  const time = inactive ? null : nextCheckTime(config, account, runway, now);
+  const time = nextCheckTime(config, account, runway, destination?.state, now);
   if (time) {
-    details.push(`Next scheduled check is ${time.text}. A check may find nothing to review.`);
+    details.push(time.text);
   } else if (config.is_paused !== true) {
     details.push("We can’t confirm the next scheduled check.");
   }
@@ -160,6 +206,7 @@ export function describeNextCheck({
     title: config.name?.trim() ? `Next step for ${config.name}` : "Next step",
     details,
     ...(time && { checkClock: { instant: time.instant, zone: time.zone } }),
+    ...(possibleMatch && { possibleMatch }),
     actions: actions.filter((action, index) => actions.findIndex(({ href }) => href === action.href) === index),
   };
 }

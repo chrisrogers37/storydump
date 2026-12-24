@@ -144,9 +144,8 @@ export const NOT_POSTED = "not_posted";
 
 /**
  * The review card's one command: the intent and which of the
- * port's three resolutions. `episode` (the row's `entered_state_at`) is not
- * forwarded — the port has the row — but it is part of the identity, so a
- * double-click replays while a later review of the same post is a new key.
+ * port's three resolutions. The episode keys a double-click and lets the
+ * port refuse a stale decision if the same Story reaches review again.
  */
 function resolveReviewCommand(): CommandSpec {
   return {
@@ -168,7 +167,7 @@ function resolveReviewCommand(): CommandSpec {
       const verdict = raw.verdict === NOT_POSTED ? { verdict: NOT_POSTED } : {};
       return {
         ok: true,
-        body: { intent_id: intentId, resolution, ...verdict },
+        body: { intent_id: intentId, resolution, ...verdict, ...(episode ? { episode } : {}) },
         identity: episode
           ? `${intentId}:${resolution}:${episode}`
           : `${intentId}:${resolution}`,

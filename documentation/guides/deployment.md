@@ -484,6 +484,16 @@ it and the story stays open. You can post in Instagram yourself and then tap
 **Posted myself**. Once an owner or admin enables direct publishing, a new tap
 on **Post now** on the same waiting card requests publication.
 
+If a person or rule already approved a story, the worker checks the switch
+again before starting or retrying. When it finds publishing off, the story
+returns to Queue for review. To post by hand, choose **Give up** in Queue,
+wait for cancellation confirmation and check Instagram first. **Give up**
+ends this attempt only. It records no manual post or repost lock, so the
+same file can come up again as soon as the next slot. To retry,
+turn publishing back on and reopen Queue. Older Telegram cards may still
+hide the retry button. Turning the switch back on leaves the review open.
+An attempt already in progress can finish. Dry runs keep their original mode.
+
 A posted story locks its media for that account for the workspace's
 repost period (30 days by default; `posted_effects`,
 `src/services/target/intent_ledger.py:184`), **Skip** locks it for the skip
@@ -646,12 +656,14 @@ railway logs --service worker
 - Vercel: the web front end
 
 ### Per Workspace (on the web, no deploy)
-- A Telegram group bound to the workspace
-- A Google Drive folder of media
 - An Instagram Business or Creator account
+- Media to post: the account's own past posts (they need the deployment's
+  `PAST_POSTS_HMAC_KEYS`, see `AGENTS.md`), or a Google Drive folder
+- Optional: a Telegram group for review cards. The web Queue shows every
+  waiting story without one
 
 ### Ongoing
-- Add media to Google Drive
+- Add media to Google Drive, for a workspace that uses it
 - Act on the cards — or let **Post now** publish through the API
 - `storydump health`
 

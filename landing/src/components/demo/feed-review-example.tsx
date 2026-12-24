@@ -82,6 +82,11 @@ export function FeedReviewExample({ overview = false }: { overview?: boolean }) 
               <li>Create and share your Story in Instagram.</li>
               <li>Return to Queue and choose <strong>Posted myself</strong> to record it.</li>
             </ol>
+            <p className="text-sm text-ink-muted">
+              In a live workspace with direct publishing enabled, Approve asks
+              Storydump to post through Instagram’s API. A rule can approve
+              an eligible Story without a tap. This sample stays manual.
+            </p>
           </>
         )}
         {step === "skipped" && (

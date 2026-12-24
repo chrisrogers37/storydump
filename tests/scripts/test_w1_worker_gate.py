@@ -18,10 +18,18 @@ import psycopg2
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from src.services.target import jobs
+from src.services.target import commands, jobs, scheduler
+from src.services.target.commands import Command
 from src.services.target.work_loop import WorkerConfig
 from src.worker import compose
-from tests.scripts.conftest import async_url, seed_workspace_chain
+from tests.scripts.conftest import (
+    as_user,
+    async_url,
+    fetch_one,
+    in_tenant,
+    ingress_engine,
+    seed_workspace_chain,
+)
 
 pytestmark = [pytest.mark.integration]
 
@@ -446,6 +454,229 @@ class TestTheWorkerIdlesVisibly:
         _assert_no_stranded_lease(sync_conn)
 
 
+class TestAScheduleThatStoodStillDoesNotCatchUp:
+    """While a workspace is paused or being deleted, and while the worker is
+    down, the clock leaves its accounts' cursors where they stand. Started
+    again, the clock walks a cursor on from there, one slot a tick. A slot
+    more than the late window past brings no story, whatever had stopped the
+    clock. One from inside the window still brings its story, late.
+
+    The commands are a person's, as `svc_ingress`; the clock and the lane run
+    as `svc_worker`, as deployed. The days pass by putting the cursor back on
+    the slot where a clock that stood still would have left it."""
+
+    async def _send(self, world_db, chain, kind) -> None:
+        command = Command(
+            kind=kind,
+            workspace_id=chain["ws"],
+            actor_user_id=chain["user"],
+            channel="web",
+            args={"confirm": True} if kind == "offboard_workspace" else {},
+        )
+        await in_tenant(
+            as_user(world_db, "svc_ingress"),
+            chain["ws"],
+            chain["user"],
+            lambda session: commands.execute(session, command),
+        )
+
+    async def _tick(self, world_db) -> int:
+        """One tick of the clock. Returns the slots it planned."""
+        async with ingress_engine(as_user(world_db, "svc_worker")) as engine:
+            async with engine.begin() as conn:
+                made = await scheduler.tick(
+                    conn,
+                    max_inserts=WorkerConfig().clock_max_inserts,
+                    refresh_cadence_seconds=WorkerConfig().refresh_cadence_seconds,
+                    recurring={"v": 1},
+                )
+        return made["slot_jobs"]
+
+    async def _work(self, world_db) -> int:
+        """The clock and the bulk lane in turn, as they run beside each other,
+        until no slot is due. Returns the ticks that found one."""
+        for ticks in range(40):  # thirty slots, and some to spare
+            if not await self._tick(world_db):
+                return ticks
+            while (await _run_once(as_user(world_db, "svc_worker")))[1]:
+                pass
+        raise AssertionError("the cursor never came past now")
+
+    def _around_the_clock(self, conn, chain, start, *, posts_per_day=None) -> None:
+        """Slots spread over the whole day from *start*'s hour, the workspace's
+        three or the account's own number, and thirty files it can post."""
+        with conn.cursor() as cur:
+            cur.execute("SET app.actor_kind = 'migration'")
+            cur.execute(
+                "UPDATE ig_accounts SET posts_per_day = %s, posting_hours_start = %s,"
+                " posting_hours_end = %s WHERE id = %s",
+                (posts_per_day, start.hour, start.hour, chain["iga"]),
+            )
+            cur.execute(
+                "INSERT INTO media_items (workspace_id, source_id, content_hash,"
+                " file_name, media_kind, provider_file_ref)"
+                " SELECT %s, %s, 'hash-s' || n, 's.jpg', 'image', 'ref-s' || n"
+                "   FROM generate_series(1, 30) AS n",
+                (chain["ws"], chain["src"]),
+            )
+        conn.commit()
+
+    def _three_a_day(self, conn, chain) -> datetime:
+        """A slot every eight hours, the latest six hours before this one.
+        Returns it.
+
+        At any time of day the next slot is then two hours away at most, nearer
+        than the latest one: `fn_next_slot`, which rounds to the nearest slot,
+        passes it over when it is asked from now."""
+        hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        latest = hour - timedelta(hours=6)
+        self._around_the_clock(conn, chain, latest)
+        return latest
+
+    def _twenty_a_day(self, conn, chain) -> datetime:
+        """A slot every 72 minutes, the latest 20 to 32 minutes ago. Returns it.
+
+        The n-th slot comes n hours and n times twelve minutes after the start,
+        so a start n hours back puts one on that minute of the hour."""
+        latest = datetime.now(timezone.utc) - timedelta(minutes=20)
+        n = latest.minute // 12
+        latest = latest.replace(minute=12 * n, second=0, microsecond=0)
+        self._around_the_clock(
+            conn, chain, latest - timedelta(hours=n), posts_per_day=20
+        )
+        return latest
+
+    def _stand_at(self, conn, chain, slot: datetime) -> None:
+        with conn.cursor() as cur:
+            cur.execute("SET app.actor_kind = 'migration'")
+            cur.execute(
+                "UPDATE ig_accounts SET next_slot_at = %s WHERE id = %s",
+                (slot, chain["iga"]),
+            )
+        conn.commit()
+
+    def _cursor_and_stories(self, world_db, chain) -> tuple[datetime, list]:
+        """Where the account's cursor stands, and the slots that brought a story."""
+        return fetch_one(
+            world_db,
+            "SELECT a.next_slot_at, ARRAY(SELECT i.schedule_slot_at FROM post_intents i"
+            "   WHERE i.ig_account_id = a.id AND i.id <> %s ORDER BY 1)"
+            "  FROM ig_accounts a WHERE a.id = %s",
+            (chain["intent"], chain["iga"]),
+        )
+
+    @pytest.mark.parametrize(
+        "stop, start",
+        [
+            pytest.param("pause_workspace", "resume_workspace", id="paused"),
+            pytest.param("offboard_workspace", "restore_workspace", id="being-deleted"),
+            pytest.param(None, None, id="the-worker-down"),
+        ],
+    )
+    async def test_ten_days_of_missed_slots_bring_no_story(
+        self, world_db, sync_conn, stop, start
+    ):
+        chain = seed_workspace_chain(sync_conn, "w1stood")
+        latest = self._three_a_day(sync_conn, chain)
+        if stop:
+            await self._send(world_db, chain, stop)
+        # Ten days of three slots each, from the one it stands at to the latest.
+        self._stand_at(sync_conn, chain, latest - 29 * timedelta(hours=8))
+        if start:
+            assert await self._tick(world_db) == 0, "the clock leaves it alone"
+            await self._send(world_db, chain, start)
+
+        ticks = await self._work(world_db)
+
+        cursor, stories = self._cursor_and_stories(world_db, chain)
+        assert not stories, f"{len(stories)} missed slots made up in {ticks} ticks"
+        assert ticks == 1, "the first missed slot moves the cursor past them all"
+        assert cursor == latest + timedelta(hours=8), "the first slot after now"
+        _assert_no_stranded_lease(sync_conn)
+
+    @pytest.mark.parametrize(
+        "past_the_window, stories",
+        [
+            pytest.param(-90, 1, id="inside-the-late-window"),
+            pytest.param(1, 0, id="past-the-late-window"),
+        ],
+    )
+    async def test_the_late_window_is_how_late_a_slot_is_still_served(
+        self, world_db, sync_conn, past_the_window, stories
+    ):
+        """The window is the worker's, the one a planned story is judged by, so a
+        worker down for less than it loses no slot."""
+        chain = seed_workspace_chain(sync_conn, "w1late")
+        self._three_a_day(sync_conn, chain)
+        late = WorkerConfig().planned_late_seconds + past_the_window
+        self._stand_at(
+            sync_conn, chain, datetime.now(timezone.utc) - timedelta(seconds=late)
+        )
+
+        assert await self._work(world_db) == 1
+
+        cursor, made = self._cursor_and_stories(world_db, chain)
+        assert len(made) == stories
+        assert cursor > datetime.now(timezone.utc)
+        _assert_no_stranded_lease(sync_conn)
+
+    @pytest.mark.parametrize(
+        "missed",
+        [
+            pytest.param(2, id="the-clock-stands-at-it"),
+            pytest.param(4, id="the-job-comes-to-it"),
+        ],
+    )
+    async def test_a_slot_from_the_last_hour_still_brings_its_story(
+        self, world_db, sync_conn, missed
+    ):
+        """Several slots missed, and only the latest from the last hour. The job
+        for the first one leaves that one to the clock, so a slot is judged by
+        its own age and never by an older one's."""
+        chain = seed_workspace_chain(sync_conn, "w1hour")
+        latest = self._twenty_a_day(sync_conn, chain)
+        self._stand_at(sync_conn, chain, latest - (missed - 1) * timedelta(minutes=72))
+
+        ticks = await self._work(world_db)
+
+        cursor, stories = self._cursor_and_stories(world_db, chain)
+        assert stories == [latest], "the one from the last hour, and no other"
+        assert ticks == 2, "one job for the first missed slot, one for the latest"
+        assert cursor == latest + timedelta(minutes=72), "the first slot after now"
+        _assert_no_stranded_lease(sync_conn)
+
+    @pytest.mark.parametrize(
+        "ahead",
+        [
+            pytest.param(timedelta(hours=5), id="after-now"),
+            pytest.param(timedelta(minutes=-20), id="inside-the-late-window"),
+        ],
+    )
+    async def test_a_cursor_not_that_far_back_is_left_alone(
+        self, world_db, sync_conn, ahead
+    ):
+        """Before the missed slot's job ran, a reconnect gave the account a fresh
+        cursor, or the clock went on to a slot it can still plan. The job leaves
+        that cursor be."""
+        chain = seed_workspace_chain(sync_conn, "w1ahead")
+        missed = self._three_a_day(sync_conn, chain)
+        stands = datetime.now(timezone.utc) + ahead
+        self._stand_at(sync_conn, chain, stands)
+        _insert_job(
+            sync_conn,
+            kind="plan_slot",
+            workspace_id=chain["ws"],
+            payload='{"v": 1, "ig_account_id": "%s", "slot_at": "%s"}'
+            % (chain["iga"], missed.isoformat()),
+        )
+
+        wl, claimed = await _run_once(as_user(world_db, "svc_worker"))
+
+        assert claimed is True and wl.processed == 1
+        assert self._cursor_and_stories(world_db, chain) == (stands, [])
+        _assert_no_stranded_lease(sync_conn)
+
+
 class TestJsonbTimestampWidths:
     """— deterministic by construction: Postgres strips trailing zeros
     rendering timestamptz into jsonb, and CPython's fromisoformat is version-
@@ -454,23 +685,19 @@ class TestJsonbTimestampWidths:
     casts server-side; every width that Postgres can render must mint. A
     5-digit fraction is among the constructed cases."""
 
-    WIDTHS = [
-        "2026-08-21T16:44:41+00:00",  # no fraction
-        "2026-08-21T16:44:41.1+00:00",
-        "2026-08-21T16:44:41.05+00:00",
-        "2026-08-21T16:44:41.123+00:00",
-        "2026-08-21T16:44:41.1234+00:00",
-        "2026-08-21T16:44:41.05024+00:00",  # a 5-digit fraction
-        "2026-08-21T16:44:41.123456+00:00",
-    ]
+    #: A second's fraction, in every width.
+    FRACTIONS = ["", ".1", ".05", ".123", ".1234", ".05024", ".123456"]
 
     async def test_every_fraction_width_postgres_renders_mints_the_intent(
         self, world_db, sync_conn
     ):
         chain = seed_workspace_chain(sync_conn, "w1widths")
+        # Slots that have just come: one past the late window mints nothing.
+        second = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        widths = [f"{second}{fraction}+00:00" for fraction in self.FRACTIONS]
         with sync_conn.cursor() as cur:
             cur.execute("SET app.actor_kind = 'migration'")
-            for i in range(len(self.WIDTHS)):
+            for i in range(len(widths)):
                 cur.execute(
                     "INSERT INTO media_items (workspace_id, source_id, content_hash,"
                     " file_name, media_kind, provider_file_ref)"
@@ -479,7 +706,7 @@ class TestJsonbTimestampWidths:
                 )
         sync_conn.commit()
 
-        for width in self.WIDTHS:
+        for width in widths:
             _insert_job(
                 sync_conn,
                 kind="plan_slot",
@@ -489,7 +716,7 @@ class TestJsonbTimestampWidths:
                 % (chain["iga"], width),
             )
 
-        for _ in self.WIDTHS:
+        for _ in widths:
             wl, claimed = await _run_once(world_db)
             assert claimed is True
             assert wl.failures == 0, (
@@ -502,7 +729,7 @@ class TestJsonbTimestampWidths:
             # No state predicate: every slot here is in the past, so the
             # fast path prompts and advances each intent in the
             # minting pass; the question this test asks is whether it MINTED.
-            for width in self.WIDTHS:
+            for width in widths:
                 cur.execute(
                     "SELECT count(*) FROM post_intents WHERE ig_account_id = %s"
                     " AND schedule_slot_at = CAST(%s AS timestamptz)",

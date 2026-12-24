@@ -29,6 +29,8 @@ from src.services.target import (
     unit_of_work,
     work_loop,
 )
+from src.services.target.given_up import SoFar
+from src.services.target.media_adapters import MediaCredentialDead
 from src.services.target.past_posts_activation import PastPostsActivationEvidence
 from src.services.target.instagram_sources import PastPostsCapability
 from src.services.target.jobs import SELF_FINALIZED, JobFenced
@@ -922,6 +924,7 @@ class TestAJobThatReachedNobodyIsNotASuccess:
         loop._registry = {"deliver_outbox": executor}
         loop._config = WorkerConfig()
         loop._past_posts_capability = None
+        loop._ops_notice = None
         loop.processed = loop.parked = loop.failures = 0
         loop.fenced = loop.undeliverable = loop.consecutive_errors = 0
         loop.exhausted = 0
@@ -1050,6 +1053,7 @@ class TestPlanSlotAdapterMapsThePayload:
                     "provider_account_ref": "ig-acct-9",
                     "state": "active",
                     "slot_at": resolved_slot,
+                    "missed": False,
                 }
             ]
         )
@@ -1122,6 +1126,55 @@ class TestPlanSlotAdapterMapsThePayload:
         registry = build_registry(full_deps())
         assert await registry["plan_slot"](session, job) == "account_inactive"
         assert called == []
+
+    async def test_a_slot_past_the_late_window_brings_no_story(self, monkeypatch):
+        """The clock planned it for a cursor that had stood still. The job
+        makes no story of it and moves the cursor on, for the account it names
+        and under its own workspace."""
+        called = []
+
+        async def fake_execute_plan_slot(session, **kwargs):
+            called.append(kwargs)
+
+        monkeypatch.setattr(
+            work_loop.scheduler, "execute_plan_slot", fake_execute_plan_slot
+        )
+        from datetime import datetime, timezone
+
+        slot = datetime(2026, 8, 21, 10, 0, tzinfo=timezone.utc)
+        session = _FakeSession(
+            rows=[
+                {
+                    "provider_account_ref": "ig-acct-9",
+                    "state": "active",
+                    "slot_at": slot,
+                    "missed": True,
+                }
+            ]
+        )
+        job = {
+            "id": "j3",
+            "kind": "plan_slot",
+            "workspace_id": "ws-1",
+            "payload": {
+                "v": 1,
+                "ig_account_id": "acct-1",
+                "slot_at": "2026-08-21T10:00:00+00:00",
+            },
+        }
+        registry = build_registry(full_deps())
+        assert await registry["plan_slot"](session, job) == "slot_missed"
+        assert called == []
+        (_, read), (moved, bound) = session.statements
+        assert read["late"] == WorkerConfig().planned_late_seconds, (
+            "the worker's own late window decides, on the database's clock"
+        )
+        assert "UPDATE ig_accounts SET next_slot_at" in moved
+        assert bound == {
+            "acct": "acct-1",
+            "ws": "ws-1",
+            "late": read["late"],
+        }, "the line the job judged by is the line the cursor is moved to"
 
 
 class _Recorder:
@@ -1790,6 +1843,7 @@ class TestTheBudgetCeiling:
         loop._registry = {"sync_media_source": executor, "deliver_outbox": executor}
         loop._config = WorkerConfig()
         loop._past_posts_capability = None
+        loop._ops_notice = None
         loop.processed = loop.parked = loop.failures = 0
         loop.fenced = loop.undeliverable = loop.consecutive_errors = loop.exhausted = 0
 
@@ -2123,6 +2177,25 @@ class TestTheBudgetCeiling:
             ("ws-1", (), work_loop.FAILURE_NOTICES["sync_media_source"])
         ]
 
+    @pytest.mark.parametrize("kind", ["sync_media_source", "first_ingest_chunk"])
+    async def test_a_past_posts_scan_never_speaks_of_the_drive_folder(
+        self, monkeypatch, kind
+    ):
+        async def executor(session, job):
+            raise RuntimeError("boom")
+
+        loop, calls = self._loop(monkeypatch, executor=executor)
+        loop._registry[kind] = executor
+        scan = {
+            "v": 1,
+            "source_id": self.SRC,
+            "source_read_capture": {"provider": "instagram_past_posts"},
+        }
+        await loop._run_job(self._job(kind=kind, attempts=5, payload=scan))
+        assert calls["notices"][0][2] == (
+            "Reading your past Instagram posts failed and will try again tomorrow."
+        )
+
     async def test_a_kind_without_its_own_sentence_gets_the_default(self, monkeypatch):
         async def executor(session, job):
             raise RuntimeError("boom")
@@ -2248,6 +2321,77 @@ class _ProviderTakesIt(RecordingSender):
             (self.storage.open, self.storage.loop_open, unit_of_work.in_transaction())
         )
         return await super().send(to=to, subject=subject, body=body)
+
+
+class _OpsNotice:
+    """The operators' notice, recording each it is handed as its key and its
+    words, and what the loop had finalized by then."""
+
+    def __init__(self, calls, fails=None):
+        self.told, self.finalized_before = [], []
+        self._calls, self._fails = calls, fails
+
+    async def __call__(self, notice):
+        self.told.append((notice.key, notice.text(SoFar(1, None))))
+        self.finalized_before.append(list(self._calls["finalized"]))
+        if self._fails is not None:
+            raise self._fails
+
+
+class TestWhatASpentJobTellsTheOperators:
+    """A job whose budget is spent on an error nobody expected goes to the
+    operators' notice (`given_up`) once it has ended, and nothing the notice
+    does changes how it ended."""
+
+    _loop = TestTheBudgetCeiling._loop
+    _job = staticmethod(TestTheBudgetCeiling._job)
+
+    def _spent_on(self, monkeypatch, exc, *, fails=None):
+        async def executor(session, job):
+            raise exc
+
+        loop, calls = self._loop(monkeypatch, executor=executor)
+        loop._ops_notice = _OpsNotice(calls, fails)
+        return loop, calls, loop._ops_notice
+
+    async def test_it_is_told_after_the_job_has_ended(self, monkeypatch):
+        loop, _, notice = self._spent_on(monkeypatch, RuntimeError("boom"))
+        await loop._run_job(self._job(attempts=5, max_attempts=5))
+        ((key, text),) = notice.told
+        assert key == "error:RuntimeError"
+        assert "boom" not in text, "the machine detail stays in the log"
+        assert notice.finalized_before == [["failed"]]
+
+    async def test_a_job_still_retried_tells_nothing(self, monkeypatch):
+        loop, calls, notice = self._spent_on(monkeypatch, RuntimeError("boom"))
+        await loop._run_job(self._job(attempts=2))
+        assert notice.told == [] and len(calls["rescheduled"]) == 1
+
+    async def test_lost_access_is_the_workspaces_to_read(self, monkeypatch):
+        loop, calls, notice = self._spent_on(
+            monkeypatch, MediaCredentialDead("reconnect")
+        )
+        await loop._run_job(self._job(attempts=5, max_attempts=5))
+        assert notice.told == [] and len(calls["notices"]) == 1
+
+    async def test_a_notice_that_fails_changes_nothing_about_the_job(self, monkeypatch):
+        loop, calls, notice = self._spent_on(
+            monkeypatch, RuntimeError("boom"), fails=RuntimeError("telegram is down")
+        )
+        await loop._run_job(self._job(attempts=5, max_attempts=5))
+        assert len(notice.told) == 1
+        assert calls["finalized"] == ["failed"] and calls["rescheduled"] == []
+        assert (loop.failures, loop.exhausted, loop.fenced) == (1, 1, 0)
+
+    async def test_a_job_another_owner_took_is_theirs_to_tell(self, monkeypatch):
+        loop, _, notice = self._spent_on(monkeypatch, RuntimeError("boom"))
+
+        async def fenced(*args):
+            raise JobFenced("another owner won")
+
+        monkeypatch.setattr(work_loop.jobs, "finalize_job", fenced)
+        await loop._run_job(self._job(attempts=5, max_attempts=5))
+        assert notice.told == [] and (loop.fenced, loop.exhausted) == (1, 0)
 
 
 class TestAnAdmissionEmailWhoseLinkFailsToStore:
@@ -2406,6 +2550,19 @@ class TestAnAdmissionEmailWhoseLinkFailsToStore:
         for secret in storage.secrets:
             assert secret not in caplog.text
 
+    async def test_on_the_last_attempt_the_operators_hear_of_the_mail_and_of_nobody(
+        self, monkeypatch
+    ):
+        storage, _, loop, calls = self._composed(monkeypatch, fault="store")
+        loop._ops_notice = notice = _OpsNotice(calls)
+
+        await loop._run_job(self._claimed(attempts=5, lease_token="lease-5"))
+
+        ((key, text),) = notice.told
+        assert key == "signup_mail"
+        for secret in storage.secrets:
+            assert secret not in text
+
 
 class TestAFailureToRecordAFailureDoesNotTakeTheLane:
     """The failure path opens its own checkout; a pool wait or a database
@@ -2443,6 +2600,7 @@ class TestAFailureToRecordAFailureDoesNotTakeTheLane:
         loop._registry = {"k": executor}
         loop._config = WorkerConfig()
         loop._past_posts_capability = None
+        loop._ops_notice = None
         loop.processed = loop.parked = loop.failures = 0
         loop.fenced = loop.undeliverable = loop.consecutive_errors = loop.exhausted = 0
         loop.claim_waits = 0
@@ -2528,6 +2686,7 @@ class TestAnExecutorThatFinalizesItself:
         loop._registry = {"publish_pipeline": executor}
         loop._config = WorkerConfig()
         loop._past_posts_capability = None
+        loop._ops_notice = None
         loop.processed = loop.parked = loop.failures = 0
         loop.fenced = loop.undeliverable = loop.consecutive_errors = loop.exhausted = 0
 
@@ -2719,6 +2878,7 @@ class TestAnExecutorThatOwnsItsTransactions:
         loop._registry = {"k": executor}
         loop._config = WorkerConfig()
         loop._past_posts_capability = None
+        loop._ops_notice = None
         loop.processed = loop.parked = loop.failures = 0
         loop.fenced = loop.undeliverable = loop.consecutive_errors = loop.exhausted = 0
 

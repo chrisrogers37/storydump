@@ -110,7 +110,6 @@ export async function unlinkTelegram(): Promise<TelegramUnlinkResult> {
 export function telegramUnlinkRefusalCopy(reason: unknown): string {
   switch (reason) {
     case "last_identity":
-    case "http_409":
       return "This Telegram account is the only way into your Storydump account, so it stays linked.";
     case "unauthenticated":
     case "http_401":
@@ -123,24 +122,26 @@ export function telegramUnlinkRefusalCopy(reason: unknown): string {
 }
 
 /**
- * Only a complete list can establish absence (null). An unreadable list
- * (undefined) cannot confirm an unlink. A linked identity can be nameless.
+ * One provider's identity in `/me`'s list. Only a complete list can establish
+ * absence (null). An unreadable list (undefined) cannot confirm an unlink. A
+ * linked identity can be nameless.
  */
-export function telegramIdentityFrom(
+export function identityFrom(
   identities: unknown,
+  wanted: "google" | "telegram",
 ): { displayName: string | null } | null | undefined {
   if (!Array.isArray(identities)) return undefined;
   const providers = new Set<string>();
-  let telegram = null;
+  let found = null;
   for (const row of identities) {
     const provider = row?.provider;
     if ((provider !== "google" && provider !== "telegram") || providers.has(provider)) return undefined;
     providers.add(provider);
     const name = row.display_name;
     if (name != null && typeof name !== "string") return undefined;
-    if (provider === "telegram") telegram = { displayName: name?.trim() || null };
+    if (provider === wanted) found = { displayName: name?.trim() || null };
   }
-  return telegram;
+  return found;
 }
 
 // --- Telegram groups: the workspace-level bind link --------------------------
@@ -192,8 +193,8 @@ export function startCommandFor(groupLink: string, bot: string | undefined = bot
 export function telegramGroupLinkRefusalCopy(reason: unknown): string {
   switch (reason) {
     case "link_telegram_first":
-    case "http_409":
-      return "Link your own Telegram account first (above), then add a group — only you will be able to use the link.";
+      // The button shows only while the page has the person as linked, so the page is out of date.
+      return "Your Telegram account is no longer linked to your Storydump account. Reload this page, link it, then add the group.";
     case "insufficient_role":
     case "http_403":
       return "You need to be an admin of this workspace to add a Telegram group.";

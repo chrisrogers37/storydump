@@ -5,9 +5,12 @@ Sum-to-one is service-enforced here."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from src.services.target import category_mix
+from tests.src.services.target.schema_code import function_body
 
 WS = "11111111-1111-1111-1111-111111111111"
 USER = "22222222-2222-2222-2222-222222222222"
@@ -366,3 +369,19 @@ def test_decimal_custom_target_conserves_sum_and_off():
     assert ratios["off"] == 0 and all(ratios[sid] > 0 for sid in (S1, S2, S3))
     assert ratios[S1] >= ratios[S2] == ratios[S3]
     assert mode == "custom" and changed
+
+
+def test_these_reasons_alone_are_judged_after_a_posts_age():
+    # The relation names the first reason it meets, so a post it calls too
+    # recent may fail one of these too. `_first_old_enough_on` asks each again:
+    # one added after age here is one it must ask as well, or it names a day the
+    # post still does not match.
+    body = function_body("fn_source_asset_suitability", arity=10)
+    after_age = body.split("THEN 'too_recent'")[1]
+    assert re.findall(r"THEN '(\w+)'", after_age) == [
+        "credited_excluded",
+        "attribution_unknown",
+        "destination_not_allowed",
+        "live_intent",
+        "locked",
+    ]

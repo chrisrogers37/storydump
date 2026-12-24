@@ -63,7 +63,8 @@ creation evidence, or None) and :meth:`TransitStore.destroy_past_posts` keeps
 ``destroyed`` and ``not_found`` apart, which :meth:`TransitStore.destroy`
 deliberately does not. Neither answer settles an admitted upload: a ``not
 found`` is absence at that instant only. The order (settle, destroy, verify)
-is the caller's.
+is the caller's. The pipeline asks :meth:`TransitStore.past_posts_lookup` too,
+before it sends an unfinished upload again under its reference.
 """
 
 from __future__ import annotations

@@ -238,6 +238,34 @@ class TestSkip:
         ) == ("review_required",)
 
 
+@pytest.mark.parametrize("resolution", ["retry", "cancel"])
+def test_web_resolution_checks_the_review_episode_under_lock(world, resolution):
+    from datetime import timedelta
+
+    i = _intent(world, world["a"], "stale-" + resolution, state="review_required")
+    (entered,) = _one(
+        world, "SELECT entered_state_at FROM post_intents WHERE id = %s", (i["id"],)
+    )
+    args = dict(intent_id=i["id"], resolution=resolution)
+    stale = (entered - timedelta(microseconds=1)).isoformat()
+    assert (
+        refused(world, "resolve_review", episode=stale, **args) == "illegal_transition"
+    )
+    assert _one(world, "SELECT state FROM post_intents WHERE id = %s", (i["id"],)) == (
+        "review_required",
+    )
+    # With a current decision the normal gates still apply. This workspace
+    # has direct publishing off, so only a cancellation can proceed.
+    if resolution == "retry":
+        assert (
+            refused(world, "resolve_review", episode=entered.isoformat(), **args)
+            == "manual_mode"
+        )
+    else:
+        out = run(world, "resolve_review", episode=entered.isoformat(), **args)
+        assert out.data["state"] == "cancelled"
+
+
 class TestReject:
     def test_rejects_and_holds_a_permanent_workspace_wide_lock(self, world):
         i = _intent(world, world["a"], "reject-1")
@@ -472,16 +500,40 @@ class TestSyncNow:
         assert out.outcome == "executed" and out.data["sync"] == "already_pending"
         assert self._jobs(world, src) == before
 
-    def test_once_the_pending_job_is_done_a_new_one_is_minted(self, world):
-        src = str(world["a"]["src"])
+    def _finish(self, world, src: str) -> None:
+        """End the source's pending sync, so the next request mints one."""
         _migrate(
             world["stream"],
             "UPDATE jobs SET state = 'succeeded' WHERE serialization_key = %s AND state = 'ready'",
             (f"src:{src}",),
         )
+
+    def test_once_the_pending_job_is_done_a_new_one_is_minted(self, world):
+        src = str(world["a"]["src"])
+        self._finish(world, src)
         before = self._jobs(world, src)
         assert run(world, "sync_now", source_id=src).outcome == "enqueued"
         assert self._jobs(world, src) == before + 1
+
+    @pytest.mark.parametrize(
+        "spelling",
+        [str.upper, lambda src: src.replace("-", ""), "{{{}}}".format],
+        ids=["upper-case", "no-hyphens", "braces"],
+    )
+    def test_any_spelling_of_the_id_is_that_source(self, world, spelling):
+        """The job carries the id as the database writes it, so the next request
+        finds it."""
+        src = str(world["a"]["src"])
+        self._finish(world, src)
+        out = run(world, "sync_now", source_id=spelling(src))
+        assert out.outcome == "enqueued" and out.data["source_id"] == src
+        assert _one(
+            world,
+            "SELECT serialization_key, payload FROM jobs WHERE id = %s",
+            (out.data["job_id"],),
+        ) == (f"src:{src}", {"v": 1, "source_id": src, "reason": "demand"})
+        again = run(world, "sync_now", source_id=spelling(src))
+        assert again.outcome == "executed" and again.data["sync"] == "already_pending"
 
     def test_an_unknown_or_foreign_source_is_not_found(self, world):
         assert refused(world, "sync_now", source_id=str(uuid.uuid4())) == "not_found"

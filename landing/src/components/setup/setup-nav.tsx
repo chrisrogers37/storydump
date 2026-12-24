@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils"
 export const setupSections = [
   { title: "Overview", href: "/setup" },
   { title: "Instagram Account", href: "/setup/instagram" },
-  { title: "Google Drive (optional)", href: "/setup/media-organize" },
+  { title: "Google Drive folders", href: "/setup/media-organize" },
   { title: "Telegram (optional)", href: "/setup/connect" },
 ]
 

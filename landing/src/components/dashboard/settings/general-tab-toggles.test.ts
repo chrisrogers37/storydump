@@ -27,9 +27,9 @@ import { isLiveToggle, scheduleSavedNotice, TOGGLES } from "./general-tab";
 
 /**
  * Toggles that draw a working switch: pausing through its two commands, dry
- * run and the Instagram API through `settings_change`, each with a consumer on
- * the other side (the clock/prompt sweep/publish leg, the pipeline's dry-run
- * branch, the publish leg).
+ * run and Post to Instagram for me through `settings_change`, each with a
+ * consumer on the other side (the clock/prompt sweep/publish leg, the
+ * pipeline's dry-run branch, the publish leg).
  */
 const LIVE_TOGGLES: readonly string[] = [
   "is_paused",

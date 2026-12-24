@@ -260,6 +260,10 @@ async def approved_job(engine, chain, intent):
     """The intent approved by its owner, and the leased publish job that
     carries it: what `approve` and the claim leave for the executor."""
     async with obs.uow(engine, chain) as conn:
+        await conn.execute(
+            text("UPDATE workspaces SET api_publishing_enabled=true WHERE id=:ws"),
+            dict(ws=str(chain["ws"])),
+        )
         for state in ("prompt_pending", "awaiting_approval"):
             await conn.execute(
                 text("UPDATE post_intents SET state=:state WHERE id=:id"),
@@ -302,9 +306,18 @@ async def approved_job(engine, chain, intent):
         )
 
 
-async def test_an_inactive_worker_refuses_a_past_posts_intent_by_name(worker, origin):
+@pytest.mark.parametrize("publishing", [True, False])
+async def test_an_inactive_worker_refuses_a_past_posts_intent_by_name(
+    worker, origin, publishing
+):
     _, _, intent = await preparation.selected(worker, origin)
     job = await approved_job(worker, origin, intent)
+    if not publishing:
+        async with obs.uow(worker, origin) as conn:
+            await conn.execute(
+                text("UPDATE workspaces SET api_publishing_enabled=false WHERE id=:ws"),
+                dict(ws=str(origin["ws"])),
+            )
     # Nothing arms it: an empty env, so no coordinator reaches the pipeline. The
     # other seams are the ones the kind needs to be live, none of them called.
     inactive = compose(
@@ -321,10 +334,11 @@ async def test_an_inactive_worker_refuses_a_past_posts_intent_by_name(worker, or
 
     assert done is jobs.SELF_FINALIZED
     async with obs.uow(worker, origin) as conn:
-        reason, step = (
+        reason, review_kind, step = (
             await conn.execute(
                 text(
-                    "SELECT last_error->'error'->>'reason', publish_step"
+                    "SELECT last_error->'error'->>'reason',"
+                    " last_error->'error'->'refusal'->>'kind', publish_step"
                     " FROM post_intents WHERE id = :id"
                 ),
                 dict(id=intent),
@@ -335,6 +349,10 @@ async def test_an_inactive_worker_refuses_a_past_posts_intent_by_name(worker, or
                 text("SELECT state FROM jobs WHERE id = :id"), dict(id=job["id"])
             )
         ).scalar_one()
-    assert reason == "past_posts_pipeline_not_configured"
+    if publishing:
+        assert reason == "past_posts_pipeline_not_configured"
+    else:
+        # The switch takes precedence even over attempting to prepare the capture.
+        assert review_kind == "publishing_disabled"
     assert step == "none", "nothing was staged, uploaded or published"
     assert job_state == "review_required", "parked for the owner's review, not retried"

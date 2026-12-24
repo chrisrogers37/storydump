@@ -48,6 +48,7 @@ from src.services.target import (
     past_posts_reconciliation,
     bindings,
     content_runway,
+    given_up,
     jobs,
     offboarding,
     outbox,
@@ -117,7 +118,8 @@ class WorkerConfig:
     # an hour after its time — the worker down, or a pause that ended inside
     # the hour; past it, it is missed and its bound chats are told. A cadence
     # story has the same hour before the reaper expires it, or parks it when its
-    # file is a past post's. Passed to each door that judges lateness
+    # file is a past post's. A slot whose job runs later than that brings none
+    # (`scheduler.skip_missed_slots`). Passed to each door that judges lateness
     # (`fn_prompts_due`, `fn_planned_misses`, `fn_reaper_sweep`,
     # `fn_reaper_late_past_posts`), so a new value needs no migration.
     planned_late_seconds: int = 3600
@@ -166,9 +168,9 @@ class WorkerConfig:
     stranded_alert_limit: int = 200  # rows re-alerted per beat
     # The "no media available" notice for a missed slot: once per account per 24 h.
     no_media_notice_after_seconds: int = 24 * 3600
-    # An operator notice goes out once per key per window
-    # (`telegram_ops_notice`): an Instagram refusal of a checked file, once a
-    # day per Meta answer.
+    # The operators' notice (`telegram_ops_notice`) goes out once per cause and
+    # window: a sign-up mail, a Story or a job given up (`given_up`). Its number
+    # comes from an earlier window's row, kept `rate_counters_keep_seconds`.
     ops_notice_window_seconds: int = 24 * 3600
     # The runway notice's level, in days of eligible content: told once
     # below it, re-armed a margin above it (`content_runway.REARM_MARGIN_DAYS`).
@@ -314,8 +316,8 @@ class WorkerDeps:
     #: `TARGET_USAGE_PRECHECK_ENABLED` composes it.
     precheck: Any = None
     #: The operators' notice (`telegram_ops_notice.OpsNotice`), handed to the
-    #: publish pipeline; None without a bot or `OPS_USER_IDS`, and then what it
-    #: would say is logged instead.
+    #: publish pipeline and to every lane's loop; None without a bot or
+    #: `OPS_USER_IDS`, and then what was given up is logged only.
     ops_notice: Any = None
     engine: Any = None
     config: WorkerConfig = field(default_factory=WorkerConfig)
@@ -365,13 +367,16 @@ def build_registry(deps: WorkerDeps) -> dict:
                         # The inner CAST AS text pins $1's inferred type: a
                         # bare CAST(:slot AS timestamptz) makes asyncpg refuse
                         # the string.
-                        "       CAST(CAST(:slot AS text) AS timestamptz) AS slot_at"
+                        "       CAST(CAST(:slot AS text) AS timestamptz) AS slot_at,"
+                        "       CAST(CAST(:slot AS text) AS timestamptz)"
+                        "         < now() - make_interval(secs => :late) AS missed"
                         " FROM ig_accounts a"
                         " WHERE a.id = :acct"
                     ),
                     {
                         "acct": str(payload["ig_account_id"]),
                         "slot": str(payload["slot_at"]),
+                        "late": float(cfg.planned_late_seconds),
                     },
                 )
             )
@@ -389,6 +394,17 @@ def build_registry(deps: WorkerDeps) -> dict:
             # does this — a stale mint is a no-op, not a post.
             return "account_inactive"
         slot_at = row["slot_at"]
+        if row["missed"]:
+            # More than the late window past its slot, for whatever reason: no
+            # story, and the cursor moves on past every slot that old.
+            await scheduler.skip_missed_slots(
+                session,
+                workspace_id=str(job["workspace_id"]),
+                ig_account_id=str(payload["ig_account_id"]),
+                slot_at=slot_at,
+                late_seconds=cfg.planned_late_seconds,
+            )
+            return "slot_missed"
         outcome = await scheduler.execute_plan_slot(
             session,
             workspace_id=str(job["workspace_id"]),
@@ -1071,6 +1087,12 @@ FAILURE_NOTICES: dict[str, str] = {
     ),
 }
 
+#: A scan of past posts is a sync job too: its payload carries the capture it
+#: reads under, which a Drive folder's never does.
+PAST_POSTS_NOTICE = (
+    "Reading your past Instagram posts failed and will try again tomorrow."
+)
+
 #: Kinds whose exhausted job leaves a Drive source with `next_sync_at` NULL
 #: (leg 4 nulls it at mint; only a completed sync re-arms it). Without the
 #: re-arm below the source would never be selected again — "will try again
@@ -1183,12 +1205,15 @@ async def _notify_exhausted(session, job, parked: Optional[dict]) -> None:
         if parked:
             await publish_pipeline.tell_review(session, **parked)
         return
+    past_posts = "source_read_capture" in (job.get("payload") or {})
     bindings = await prompts.push_bindings(session, str(workspace_id))
     await outbox.fanout_notification(
         session,
         workspace_id=str(workspace_id),
         bindings=bindings,
-        text=FAILURE_NOTICES.get(kind, _DEFAULT_NOTICE),
+        text=PAST_POSTS_NOTICE
+        if past_posts
+        else FAILURE_NOTICES.get(kind, _DEFAULT_NOTICE),
     )
 
 
@@ -1228,6 +1253,7 @@ class WorkLoop:
         config: WorkerConfig,
         worker_name: str,
         past_posts_capability=None,
+        ops_notice=None,
     ):
         self._claim_conn = claim_conn
         #: A claim checks out a pooled connection, claims (the door
@@ -1244,6 +1270,9 @@ class WorkLoop:
         #: The past-posts source's activation: the claim door and a spent sync's re-arm
         #: judge a past-posts source by it, and None is an inactive past-posts source.
         self._past_posts_capability = past_posts_capability
+        #: The operators' notice, told what a spent job gave up (`given_up`), or
+        #: None.
+        self._ops_notice = ops_notice
         self.processed = 0
         self.parked = 0
         self.failures = 0
@@ -1391,7 +1420,7 @@ class WorkLoop:
                 "job %s fenced during finalize; another owner won", job["id"]
             )
             self.fenced += 1
-        except Exception:
+        except Exception as exc:
             self.failures += 1
             self.consecutive_errors += 1
             now = utcnow()
@@ -1447,6 +1476,16 @@ class WorkLoop:
                         " will lapse",
                         job["id"],
                         kind,
+                    )
+                else:
+                    # The job has ended and its session is closed: nothing a
+                    # notice does can hold it up or run it again.
+                    await given_up.tell(
+                        self._ops_notice,
+                        f"job {job['id']} ({kind})",
+                        given_up.of_job,
+                        job,
+                        exc,
                     )
                 return
             backoff = jobs.backoff_seconds(

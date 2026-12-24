@@ -19,12 +19,12 @@ from src.services.target import vocabulary, workspaces
 WS = "8d1d3a3e-0000-4000-8000-000000000001"
 
 FROM_CLAUSE = (
-    "i.schedule_slot_at >= (CAST(:from_date AS date)::timestamp AT TIME ZONE"
-    " (SELECT tz FROM workspaces WHERE id = :ws))"
+    "i.schedule_slot_at >= (SELECT CAST(:from_date AS date)::timestamp AT TIME ZONE tz"
+    " FROM workspaces WHERE id = :ws)"
 )
 TO_CLAUSE = (
-    "i.schedule_slot_at < (CAST(:to_date AS date)::timestamp AT TIME ZONE"
-    " (SELECT tz FROM workspaces WHERE id = :ws))"
+    "i.schedule_slot_at < (SELECT CAST(:to_date AS date)::timestamp AT TIME ZONE tz"
+    " FROM workspaces WHERE id = :ws)"
 )
 
 

@@ -197,7 +197,7 @@ describe("a reconnect", () => {
   it("says Off when Off is what it keeps, and where to turn past posts on", () => {
     const off = preview({ ...RECONNECT, history: { editable: false, default: null, saved_enabled: false } });
     const words = text(draw({ preview: off }));
-    expect(words).toContain(`Past posts: Off ${RECONNECT_KEEPS_COPY} Turn past posts on in Posting mix.`);
+    expect(words).toContain(`Past posts: Off ${RECONNECT_KEEPS_COPY} You can turn past posts on later in Posting mix.`);
     // Reconnecting is never enablement, and there is still no switch to press here.
     expect(draw({ preview: off })).not.toContain('role="switch"');
   });

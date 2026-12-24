@@ -1,8 +1,8 @@
 /**
  * The owner's waitlist page (#1723): each state's row and its one action, an
- * admission made off the waitlist, the field above the table, the read that
- * failed, and the 404 on the API's 401, 403 and 404, which is what holds:
- * Next renders the layout and this page in parallel.
+ * admission made off the waitlist, the counts and the field above the table,
+ * the read that failed, and the 404 on the API's 401, 403 and 404, which is
+ * what holds: Next renders the layout and this page in parallel.
  *
  * The page, an async server component, is called directly with the session
  * token and the API stubbed, and rendered to a string (`environment:
@@ -11,7 +11,7 @@
  */
 
 import { renderToString } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const world = vi.hoisted(() => ({
   token: "tok-ops" as string | null,
@@ -41,15 +41,17 @@ vi.mock("next/navigation", async (original) => ({
 const { default: OpsWaitlistPage } = await import("./page");
 
 const JOINED = "2026-10-12T09:30:00.123456+00:00";
+const LET_IN = "2026-10-14T09:30:00.123456+00:00";
 
-function row(email: string, state: string, joinedAt: string | null = JOINED) {
+/** A row as the API sends it, let in and emailed at *letIn* where its state says it was. */
+function row(email: string, state: string, joinedAt: string | null = JOINED, letIn = LET_IN) {
   return {
     email,
     on_waitlist: joinedAt !== null,
     joined_at: joinedAt,
     state,
-    admitted_at: state === "waiting" ? null : JOINED,
-    emailed_at: state === "emailed" ? JOINED : null,
+    admitted_at: state === "waiting" ? null : letIn,
+    emailed_at: state === "emailed" || state === "signed_up" ? letIn : null,
   };
 }
 
@@ -64,6 +66,7 @@ const ROWS = [
   row("emailed@example.com", "emailed"),
   row("signed.up@example.com", "signed_up"),
   row("second@example.com", "waiting"),
+  row("ended@example.com", "emailed", "2026-09-28T09:30:00+00:00", "2026-10-01T09:30:00+00:00"),
 ];
 
 const render = async () => renderToString(await OpsWaitlistPage());
@@ -75,10 +78,31 @@ function rowFor(html: string, email: string): string {
   return found;
 }
 
+/** A part of a line that stays in one piece. */
+const PART = /<span class="whitespace-nowrap">([^<]*)<\/span>/g;
+
+/** The text of each of a row's cells, a bar where one element ends and the next begins; a line's parts are one text. */
+const cells = (tr: string) =>
+  tr
+    .split("<td")
+    .slice(1)
+    .map((td) =>
+      td
+        .slice(td.indexOf(">") + 1)
+        .replace(/<!-- -->/g, "")
+        .replace(PART, "$1")
+        .split(/<[^>]*>/)
+        .filter(Boolean)
+        .join(" | "),
+    );
+
 /** The labels of the buttons in a piece of HTML. */
 const buttons = (html: string) => [...html.matchAll(/<button[^>]*>(?:<svg[\s\S]*?<\/svg>)?([^<]*)<\/button>/g)].map((m) => m[1]);
 
+afterEach(() => vi.useRealTimers());
+
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-10-15T12:00:00Z") });
   world.token = "tok-ops";
   world.upstream = listed(ROWS);
   world.policy = {
@@ -96,17 +120,48 @@ describe("the waitlist, read", () => {
   });
 
   it.each([
-    ["waiting@example.com", "Waiting", "Oct 12, 2026", ["Admit"]],
-    ["off.list@example.com", "Admitted", "not on the waitlist", ["Send again"]],
-    ["emailed@example.com", "Emailed", "Oct 12, 2026", ["Send again"]],
-    ["signed.up@example.com", "Signed up", "Oct 12, 2026", []],
-  ])("lists %s as %s, joined %s, with its one action", async (email, label, joined, actions) => {
-    const tr = rowFor(await render(), email);
-    expect(tr).toContain(`>${label}</td>`);
-    expect(tr).toContain(`>${joined}</td>`);
-    // A phone folds the two columns into one line under the address.
-    expect(tr.replace(/<!-- -->/g, "")).toContain(`>${label} · ${joined}<`);
-    expect(buttons(tr)).toEqual(actions);
+    [
+      "waiting@example.com",
+      "Waiting · joined Oct 12, 2026",
+      ["Oct 12, 2026", "Waiting", "Admit"],
+    ],
+    [
+      "off.list@example.com",
+      "Admitted · let in Oct 14, 2026 · not emailed yet · not on the waitlist",
+      ["not on the waitlist", "Admitted | let in Oct 14, 2026 · not emailed yet", "Send again"],
+    ],
+    [
+      "emailed@example.com",
+      "Emailed · let in Oct 14, 2026 · link ends Oct 21, 2026 · joined Oct 12, 2026",
+      ["Oct 12, 2026", "Emailed | let in Oct 14, 2026 · link ends Oct 21, 2026", "Send again"],
+    ],
+    [
+      "ended@example.com",
+      "Emailed · let in Oct 1, 2026 · link ended Oct 8, 2026 · joined Sep 28, 2026",
+      ["Sep 28, 2026", "Emailed | let in Oct 1, 2026 · link ended Oct 8, 2026", "Send again"],
+    ],
+    [
+      "signed.up@example.com",
+      "Signed up · let in Oct 14, 2026 · joined Oct 12, 2026",
+      ["Oct 12, 2026", "Signed up | let in Oct 14, 2026", ""],
+    ],
+  ])("lists %s: when it joined, where it stands and its one action", async (email, folded, columns) => {
+    // A phone folds the two columns beside the address into one line under it.
+    expect(cells(rowFor(await render(), email))).toEqual([`${email} | ${folded}`, ...columns]);
+  });
+
+  it("breaks a row's line between its parts, never inside one", async () => {
+    const parts = [...rowFor(await render(), "emailed@example.com").matchAll(PART)].map((m) => m[1]);
+    expect(parts).toEqual([
+      // under the address, on a phone
+      "Emailed ·",
+      "let in Oct 14, 2026 ·",
+      "link ends Oct 21, 2026 ·",
+      "joined Oct 12, 2026",
+      // under the state, beside it
+      "let in Oct 14, 2026 ·",
+      "link ends Oct 21, 2026",
+    ]);
   });
 
   it("shows managed capacity, reason, and a responder's pause confirmation", async () => {
@@ -138,8 +193,20 @@ describe("the waitlist, read", () => {
     expect(rowFor(html, "waiting@example.com")).toMatch(/<button[^>]* disabled=""/);
   });
 
-  it("counts the addresses still waiting", async () => {
-    expect(await render()).toContain(">2 still waiting<");
+  it("counts over the table who was let in, who signed up, who hasn't and who still waits", async () => {
+    expect(await render()).toContain(">4 let in (1 signed up, 3 not yet) · 2 still waiting<");
+  });
+
+  it("says that it counts the newest when the list may be longer", async () => {
+    world.upstream = listed(Array.from({ length: 200 }, (_, i) => row(`${i}@example.com`, "waiting")));
+    expect(await render()).toContain(">Of the newest 200: 0 let in (0 signed up, 0 not yet) · 200 still waiting<");
+  });
+
+  it("says over the table which clock its dates are on", async () => {
+    const html = await render();
+    const said = html.indexOf(">Dates are in UTC.<");
+    expect(said).toBeGreaterThan(-1);
+    expect(said).toBeLessThan(html.indexOf("<table"));
   });
 
   it("puts the field that admits any address above the table, with one field and one button", async () => {

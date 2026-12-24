@@ -271,7 +271,7 @@ paused. If the pause cannot be confirmed, stop issuing and escalate.
 | `TARGET_ACTIVATION_NUDGE_LIMIT` | Optional, default 3: the nudge's emails per daily run. Each person is marked nudged as their email is queued, so a provider mistake uses up that run. Arm the nudge at the default once email is on and a send has been confirmed, then raise it | `20` |
 | `TARGET_WORKER_INTERACTIVE_CONCURRENCY`, `TARGET_WORKER_BULK_CONCURRENCY`, `TARGET_WORKER_MEDIA_CONCURRENCY` | Optional, defaults 2, 2 and 1: claim-and-run tasks per lane; the worker refuses a sum the pool cannot fit (`src/worker.py`) | `2`, `2`, `1` |
 | `META_GRAPH_VERSION` | Optional; overrides the Graph API version the publish adapter and the Instagram past-posts adapter call (`instagram_graph.graph_version`) | `v21.0` |
-| `OPS_USER_IDS` | The worker's ops notice: each person it names who has linked Telegram, while their account is active, gets a direct message from the bot when Instagram refuses a story file that passed storydump's checks, at most once a day per Instagram answer, with Instagram's words and what storydump read of the file. Set it to the API's value. Unset, the worker logs `ops notice: off` at startup and each refusal on a `publish_pipeline` line instead | a user id (a UUID) |
+| `OPS_USER_IDS` | The worker's ops notice: each person it names who has linked Telegram, while their account is active, gets a direct message from the bot when storydump gives something up, at most once a day per cause: a sign-up email after its last try, a story that the media storage or Instagram did not take, or that got nothing usable from Instagram or Google Drive in time (not a reused post still waiting for its file, nor a lost publish answer), and a job that ended on an error nobody expected. The message says how many there were since the last one and what can be done about it. What a workspace mends itself (lost access, a folder no longer shared, a file no story can use) is not in it. Set it to the API's value. Unset, the worker logs `ops notice: off` at startup, and what it gives up on lines with `given up` only | a user id (a UUID) |
 | `RESEND_API_KEY`, `EMAIL_FROM` | The worker's `send_email` jobs, which serve the activation nudge and admissions from the waitlist. An admission's link lasts seven days from successful delivery to the mail provider. Existing links use their recorded send time. An owner can use **Send again** for an unused admission. Set them on the worker, the same values the API has, once the claim link works at sign-in; the nudge keeps its own switch, `TARGET_ACTIVATION_NUDGE_ENABLED`. Invitations need them on the API | |
 | `WORKER_LOG_LEVEL` | Optional; the API's is `LOG_LEVEL` | `INFO` |
 
@@ -329,10 +329,10 @@ establish proof on their own account.
 
 ### Not variables
 
-The media source (a connected Google Drive folder), the schedule, **Pause
-Posting**, **Dry Run Mode** and **Instagram API** publishing are per-workspace
-settings in the ledger, set on the web (Settings › Connections and
-Settings › Publishing).
+The media sources (an account's past Instagram posts, Google Drive folders), the
+schedule, **Pause Posting**, **Dry Run Mode** and **Post to Instagram for me**
+are per-workspace settings in the ledger, set on the web
+(Settings › Connections and Settings › Publishing).
 
 ### Reading a service's variables
 
@@ -423,7 +423,7 @@ connect; every other tenant's account is refused at Meta's eligibility gate.
 
 One Google OAuth client serves two legs (`src/api/google_client.py`): **sign-in**
 (scope `openid email profile`) and the workspace's **Drive grant** (scope
-`drive.readonly`). Google Drive is the media source.
+`drive.readonly`), for a workspace that takes media from Google Drive.
 
 ### Google Cloud Setup
 
@@ -455,8 +455,9 @@ One Google OAuth client serves two legs (`src/api/google_client.py`): **sign-in*
 
 ### User Experience
 
-End users need a Google account with a Drive folder of media. They do not touch
-GCP; the project is a one-time task for the operator.
+End users need a Google account to sign in, and a Drive folder only if their
+workspace takes media from Drive. They do not touch GCP; the project is a
+one-time task for the operator.
 
 ---
 

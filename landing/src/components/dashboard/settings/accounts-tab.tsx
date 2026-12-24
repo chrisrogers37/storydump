@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { TONE_CLASS } from "@/components/dashboard/tone";
+import { BeingDeleted } from "@/components/dashboard/being-deleted";
 import { Notice } from "@/components/ui/notice";
 import {
   Dialog,
@@ -30,6 +31,7 @@ import { RESOLVED_IN } from "@/lib/conditions";
 import { PROVIDER_SETTINGS } from "@/lib/provider-settings";
 import type { Destination } from "@/lib/types";
 import { SettingWriteStatus, useSettingsWrite } from "./editor-read-state";
+import { EndingConnection } from "./ending-connection";
 import { useCheckSchedule } from "./settings-tabs";
 import { ConnectChoiceDialog } from "./connect-choice-dialog";
 import { CHECK_CONNECTION_ACCOUNTS_COPY, useAccountConnection } from "./use-account-connection";
@@ -59,7 +61,9 @@ export function AccountsTab({ accounts, workspaceId, isAdmin }: AccountsTabProps
   const [removingDialogOpen, setRemovingDialogOpen] = useState<string | null>(null);
   const connection = useContext(AccountConnectionContext);
   const openSchedule = useCheckSchedule();
+  const beingDeleted = useContext(BeingDeleted);
   if (!connection) throw new Error("Missing Settings account connection scope");
+  if (beingDeleted) return <EndingConnection provider="instagram" names={accounts.map(destinationName)} />;
   const { choice, issue } = connection;
   const canConnect = (accountId: string | null) =>
     isAdmin && !removal.blocked && (accountId === null || accountIds.includes(accountId));
@@ -114,9 +118,11 @@ export function AccountsTab({ accounts, workspaceId, isAdmin }: AccountsTabProps
               </>
             ) : (
               <>
-                <p>{issue.kind === "returned" && issue.changed
-                  ? "Instagram access is now active in this workspace. Open Connections to see the current account."
-                  : CHECK_CONNECTION_ACCOUNTS_COPY}</p>
+                <p>{issue.kind === "return_retry"
+                  ? "We don’t know yet whether Instagram connected. Choose Retry status to check again."
+                  : issue.changed
+                    ? "Instagram access is now active in this workspace. Open Connections to see the current account."
+                    : "No new Instagram connection was found. Open Connections to see your accounts or try again."}</p>
                 <div className="flex flex-wrap gap-3">
                   {issue.kind === "return_retry" ? (
                     <Button type="button" size="sm" onClick={connection.retry}>Retry status</Button>

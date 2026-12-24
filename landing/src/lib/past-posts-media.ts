@@ -161,7 +161,7 @@ export function emptyLibrary(source: EmptyLibrarySource): {
       title,
       description: source === "on"
         ? "Your past posts are on. Check Posting mix for their current status. Google Drive is optional."
-        : "Your past posts are Off in Posting mix. Google Drive is optional.",
+        : "Your past posts are Off in Posting mix. An owner or admin can turn them on if eligible posts are available. You can also use an enabled Google Drive folder with eligible media.",
       action: { href: POSTING_MIX_HREF, label: "Open Posting mix" },
     };
   }

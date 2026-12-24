@@ -171,6 +171,7 @@ class TestScheduleItem:
                     "state": "approved",
                     "origin": "cadence",
                     "cancel_requested": True,
+                    "schedule_slot_at": AT,
                 },
             ),
         )
@@ -183,6 +184,7 @@ class TestScheduleItem:
                 "state": "approved",
                 "origin": "cadence",
                 "cancel_requested": True,
+                "schedule_slot_at": AT.isoformat(),
             }
         }
         assert len(ex.statements) == 5, "no audit row, nothing else"

@@ -2,9 +2,10 @@
 table, the one read it decides from, and the approval it takes.
 
 `decide` is pure, so the order is pinned here: the first match wins, and
-step 1 (a cancel, API posting off, no login without a dry run, a link) stops
-every rule. The database gate (`tests/scripts/test_auto_approval_gate.py`)
-proves the same against the ledger's trigger.
+step 1 (a cancel, Post to Instagram for me off, no login without a dry run, a
+link) stops every rule. The database gate
+(`tests/scripts/test_auto_approval_gate.py`) proves the same against the
+ledger's trigger.
 """
 
 from __future__ import annotations

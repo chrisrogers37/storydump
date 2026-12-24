@@ -105,14 +105,18 @@ const ASK: Partial<Record<RowAction, (intent: Intent, repeats: string | null) =>
   }),
   resolve_cancel: (intent) => ({
     title: "Give up on this post?",
-    body: `Storydump will stop trying to post ${intent.file_name}. If you can already see it on Instagram, choose It posted instead.`,
+    body: intent.stopped_by_switch
+      ? `Give up cancels only this attempt. Storydump may pick ${intent.file_name} again in a later slot. Wait for confirmation and check Instagram before posting it yourself.`
+      : `Storydump will stop trying to post ${intent.file_name}. If you can already see it on Instagram, choose It posted instead.`,
     answers: [{ text: "Give up", variant: "destructive", action: "resolve_cancel" }],
   }),
   // The answer to the review's own question. The port needs it when the
   // publish answer was lost: a plain retry could show the story twice.
   retry: (intent) => ({
     title: "Is it on your story?",
-    body: `Check Instagram first. If ${intent.file_name} is already there, choose It posted — posting again would show it twice. If it is not there, post it again.`,
+    body: intent.stopped_by_switch
+      ? `Check Instagram first. If you already posted ${intent.file_name} yourself, choose Give up to stop this attempt.`
+      : `Check Instagram first. If ${intent.file_name} is already there, choose It posted — posting again would show it twice. If it is not there, post it again.`,
     answers: [{ text: "Not there — post again", variant: "destructive", action: "retry" }],
   }),
   // A repeating story's Cancel asks which it means (#485).
@@ -195,6 +199,9 @@ const SERIES_SKIP = "Skip allows the series to continue and holds the item tempo
 const SERIES_REJECT = "Reject ends this series and excludes the item from rotation across this workspace.";
 
 function reviewGuidance(intent: Intent, actions: RowAction[], settings?: ReviewSettings): string[] | null {
+  if (intent.stopped_by_switch && actions.includes("resolve_cancel")) {
+    return ["Direct publishing was off when this Story was ready. To post it yourself, choose Give up, wait for confirmation and check Instagram first."];
+  }
   if (!settings || intent.state !== "awaiting_approval" || intent.approval_rule ||
       intent.cancel_requested || !actions.some((action) =>
         action === "approve" || action === "mark_posted" || action === "skip" || action === "reject")) return null;
@@ -405,7 +412,7 @@ export function QueueView({
                 </div>
 
                 {actions.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div key={intent.entered_state_at} className="flex flex-wrap items-center gap-2">
                     {pending === intent.id && (
                       <Loader2
                         className="h-4 w-4 animate-spin text-muted-foreground"

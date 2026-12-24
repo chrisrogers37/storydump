@@ -12,12 +12,13 @@ import {
   type WorkspaceConfig,
 } from "@/lib/dashboard-payloads";
 import type { CategoryMixResponse } from "@/lib/category-mix";
-import { deriveConditions } from "@/lib/conditions";
+import { deriveConditions, stoppedConditions } from "@/lib/conditions";
 import type { IntentsResponse } from "@/lib/intents";
 import { overviewSetup, parseReadiness, runwayNotes } from "@/lib/readiness";
 import { deriveRunway, type RunwayResponse } from "@/lib/runway";
 import { parseSourceMix } from "@/lib/source-mix";
 import { describeNextCheck } from "@/lib/next-check";
+import type { BindingsResponse } from "@/lib/types";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
 import { ConditionsPanel } from "@/components/dashboard/conditions-panel";
 import { AnalyticsCards } from "@/components/dashboard/analytics-cards";
@@ -32,7 +33,8 @@ import { PageHeader } from "@/design/page-header";
  * slot, soonest first, unless asked, and `RecentActivity` draws rows in the
  * order they come, so the read asks for newest first. Ten is a glance, not a
  * log — the full list is the Queue's history and the counts come from
- * `stats`, never from this bounded read.
+ * `stats`, never from this bounded read. `stoppedConditions` looks for the last
+ * real post in it too, and says nothing without one.
  */
 const HISTORY_LIMIT = 10;
 
@@ -52,6 +54,8 @@ export default async function DashboardPage() {
     historyResult,
     accountsResult,
     sourcesResult,
+    expiredResult,
+    bindingsResult,
     mixResult,
     configResult,
   ] =
@@ -69,6 +73,10 @@ export default async function DashboardPage() {
       // size. Its review count comes from `stats`.
       workspaceFetch<AccountsResponse>("accounts", workspaceId),
       workspaceFetch<SourcesResponse>("sources", workspaceId),
+      // Whether Stories still go out (`stoppedConditions`): the newest one that
+      // expired, and the chats they are sent to.
+      workspaceFetch<IntentsResponse>("intents?state=expired&order=desc&limit=1", workspaceId),
+      workspaceFetch<BindingsResponse>("bindings", workspaceId),
       // The mix card's plan per connected folder; what each posted is `stats`.
       // A converted workspace's answer (protocol 2) also carries each
       // account's readiness, which guides setup instead of row existence.
@@ -90,6 +98,8 @@ export default async function DashboardPage() {
     !historyResult.ok ||
     !accountsResult.ok ||
     !sourcesResult.ok ||
+    !expiredResult.ok ||
+    !bindingsResult.ok ||
     !mixResult.ok ||
     !configResult.ok
   ) {
@@ -114,13 +124,26 @@ export default async function DashboardPage() {
   const mixProtocol = mixResult.data.protocol_version;
   const legacyMix = mixProtocol === undefined || mixProtocol === 1;
   const sourceMix = legacyMix ? null : parseSourceMix(mixResult.data);
-  const conditions = deriveConditions({
-    accounts: accountsResult.data.accounts,
-    sources: sourcesResult.data.sources,
-    intentsByState: stats.intents_by_state,
-  });
-  const readinessRead = parseReadiness(mixResult.data);
   const role = session.workspaces?.find((w) => w.id === workspaceId)?.role;
+  const isAdmin = role === "owner" || role === "admin";
+  const conditions = [
+    ...stoppedConditions({
+      runway: runwayResult.data.accounts,
+      config: configResult.data,
+      history: historyResult.data.intents ?? [],
+      expired: expiredResult.data.intents,
+      bindings: bindingsResult.data.bindings,
+      sources: sourcesResult.data.sources,
+      isAdmin,
+      now: new Date(),
+    }),
+    ...deriveConditions({
+      accounts: accountsResult.data.accounts,
+      sources: sourcesResult.data.sources,
+      intentsByState: stats.intents_by_state,
+    }),
+  ];
+  const readinessRead = parseReadiness(mixResult.data);
   const accounts = accountsResult.data.accounts;
   const [account] = accounts;
   const matchingRunway = runwayResult.data.accounts.filter((row) => row.id === account?.id);
@@ -134,6 +157,7 @@ export default async function DashboardPage() {
         readiness: Array.isArray(mixResult.data.destinations) && mixResult.data.destinations.length === 1
           ? readinessRead : null,
         mix: sourceMix,
+        sourceRows: sourcesResult.data.sources,
         conditions,
         intentsByState: stats.intents_by_state,
         now: new Date(),
@@ -144,7 +168,7 @@ export default async function DashboardPage() {
     : overviewSetup(
         readinessRead,
         { accounts, sources: sourcesResult.data.sources },
-        { isAdmin: role === "owner" || role === "admin" },
+        { isAdmin },
       );
   // The panel already explains supply for this account. Avoid a duplicate
   // Ready badge or mixing candidate-based days with verified-file counts.
@@ -153,6 +177,10 @@ export default async function DashboardPage() {
     .filter((row) => !nextCheck || row.key !== account.id)
     .map((row) => notes[row.key] ? { ...row, note: notes[row.key] } : row);
 
+  // Nothing is left to fix, set up or fill in a workspace being deleted. The
+  // notice above the page says so, and the history below it stays.
+  const beingDeleted = context.state === "offboarding";
+
   const content = (
     <div className="space-y-6">
       <PageHeader
@@ -160,16 +188,18 @@ export default async function DashboardPage() {
         description="Last 30 days of posting activity."
       />
 
-      <ConditionsPanel
-        conditions={conditions}
-        setupStep={setupStep}
-        readiness={readiness}
-        nextCheck={nextCheck ? { workspaceId, ...nextCheck } : null}
-      />
+      {!beingDeleted && (
+        <ConditionsPanel
+          conditions={conditions}
+          setupStep={setupStep}
+          readiness={readiness}
+          nextCheck={nextCheck ? { workspaceId, ...nextCheck } : null}
+        />
+      )}
 
       <AnalyticsCards summary={summary} />
 
-      {(!nextCheck || runway.length > 0) && (
+      {!beingDeleted && (!nextCheck || runway.length > 0) && (
         <RunwayCard rows={runway} belowDays={runwayResult.data.below_days} />
       )}
 

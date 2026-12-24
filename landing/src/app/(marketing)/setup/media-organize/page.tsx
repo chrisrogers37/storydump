@@ -23,7 +23,9 @@ export default function MediaOrganize() {
         Organizing Your Media
       </h1>
       <p className="mt-4 text-lg text-muted-foreground">
-        Google Drive is an optional source. In <UiTerm>Settings &rarr; Connections</UiTerm>,
+        You can skip Google Drive if you use eligible past posts from Instagram.
+        If past posts are off or unavailable, use a Drive folder with eligible
+        photos or videos. In <UiTerm>Settings &rarr; Connections</UiTerm>,
         choose <UiTerm>Connect Google Drive</UiTerm> for read-only access,
         then <UiTerm>Add folder</UiTerm> for each folder you want to use.
       </p>

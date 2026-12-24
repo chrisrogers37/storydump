@@ -526,6 +526,18 @@ describe("connected folders and nested picks", () => {
     expect(driveFoldersRefusalCopy("drive_not_yours")).toBe(copy);
     expect(addFolderRefusalCopy("drive_not_yours")).toBe(copy);
   });
+  const ENDED = "This workspace's Google Drive access no longer works. Reconnect Google Drive first.";
+  it.each([
+    ["drive_not_connected", "Google Drive is not connected to this workspace. Connect it first."],
+    ["drive_reconnect_needed", ENDED],
+    ["drive_grant_refused", ENDED],
+    ["drive_unavailable", "Google Drive is not available just now. Try again in a moment."],
+    ["drive_refused", "Google would not open that folder. It may be deleted, or no longer shared with the connected account. Choose another folder."],
+  ])("says what to do about %s, and at the pick that nothing was added", (reason, copy) => {
+    expect(driveFoldersRefusalCopy(reason)).toBe(copy);
+    expect(addFolderRefusalCopy(reason)).toBe(`${copy} Nothing was added.`);
+  });
+
   it("says why a nested folder pick was refused", () => {
     expect(addFolderRefusalCopy("source_nested")).toMatch(/already connected/);
     expect(addFolderRefusalCopy("sources_changed")).toMatch(/Try again/);

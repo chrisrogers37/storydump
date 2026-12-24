@@ -297,7 +297,9 @@ async def mark_dead(
         return False
     await conn.execute(
         text(
-            "UPDATE ig_accounts SET state = 'reauth_required'"
+            # No prompt on record: the clock tells this ending at its next tick.
+            "UPDATE ig_accounts SET state = 'reauth_required',"
+            " last_reauth_prompt_at = NULL"
             " WHERE workspace_id = :ws AND id = :acct AND state = 'active'"
         ),
         {"ws": workspace_id, "acct": str(row[0])},

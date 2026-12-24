@@ -67,7 +67,12 @@ export function DashboardHeader({ user, workspace }: {
           <ChevronDown className="size-3.5" aria-hidden />
         </summary>
         <div className="absolute right-0 z-20 mt-2 flex max-h-[75dvh] w-72 max-w-[90vw] flex-col gap-4 overflow-y-auto rounded-xl border bg-card p-4 text-sm shadow-md">
-          {user && <span className="wrap-anywhere text-muted-foreground">{user.displayName || user.email}</span>}
+          {user && (
+            <p className="wrap-anywhere text-muted-foreground">
+              {user.displayName && <span className="block text-foreground">{user.displayName}</span>}
+              {user.email}
+            </p>
+          )}
           {user?.isOps && <Link href="/ops" className="font-medium hover:underline">Operator area</Link>}
           {user && <SignInSessions />}
           <SignOutButton className="text-left text-muted-foreground hover:text-foreground" />

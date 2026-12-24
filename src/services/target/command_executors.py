@@ -128,7 +128,8 @@ async def _intent_row(session, command: Command) -> dict[str, Any]:
     row = await readers.row(
         session,
         "SELECT i.id, i.workspace_id, i.state, i.media_item_id, i.ig_account_id,"
-        "       i.provider_account_ref, i.cancel_requested, i.published_via,"
+        "       i.provider_account_ref, i.cancel_requested, i.published_via, i.entered_state_at,"
+        f"      {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
         "       i.publish_step, i.ig_container_id, i.attempts_by_step,"
         "       i.origin, i.schedule_slot_at, i.transit_asset_ref, i.repeat_unit,"
         "       i.repeat_days,"
@@ -669,6 +670,17 @@ async def resolve_review(session, command: Command) -> CommandResult:
     settled = await _settle(session, intent, command, expected="review_required")
     if settled is not None:
         return settled
+    # A retry can return this same intent to review with a new, uncertain
+    # receipt. Under the intent lock, accept only the decision the user saw.
+    if "episode" in command.args:
+        try:
+            episode = datetime.fromisoformat(_arg(command, "episode"))
+        except ValueError as exc:
+            raise CommandRefused("invalid_args", "invalid review episode") from exc
+        if episode != intent["entered_state_at"]:
+            raise CommandRefused("illegal_transition", "this review has changed")
+    elif intent.get("stopped_by_switch") and command.channel in ("web", "telegram"):
+        raise CommandRefused("illegal_transition", "refresh this review")
     intent_id = str(intent["id"])
     op = await _latest_publish_op(session, intent_id)
     if resolution == "cancel":
@@ -879,8 +891,10 @@ _INSTANT = (
 
 
 def _id_arg(command: Command, name: str) -> str:
-    """`_arg` for an id: a string that is not one is refused by name, not
-    left to a failed cast the database answers with a 500."""
+    """`_arg` for an id. Any spelling of one (upper case, no hyphens, braces)
+    comes back as the database writes it, so a job key built from it matches
+    one built from the row's own id. A string that is not an id is refused by
+    name, not left to a failed cast the database answers with a 500."""
     value = _arg(command, name)
     try:
         return str(uuid.UUID(value))
@@ -1264,11 +1278,13 @@ async def schedule_item(session, command: Command) -> CommandResult:
     )
     if born is None:
         # The same item already waits on this account; the database said so,
-        # and the story in the way is named so a person can find it — with its
-        # cancel flag, since a story cancelled a moment ago still waits.
+        # and the story in the way is named, with its time, so a person can find
+        # it, and with its cancel flag, since a story cancelled a moment ago still
+        # waits.
         existing = await readers.row(
             session,
-            "SELECT id, state, origin, cancel_requested FROM post_intents"
+            "SELECT id, state, origin, cancel_requested, schedule_slot_at"
+            " FROM post_intents"
             f" WHERE {intent_ledger.LIVE_SUBJECT}",
             ws=command.workspace_id,
             media=media_id,
@@ -1283,6 +1299,7 @@ async def schedule_item(session, command: Command) -> CommandResult:
                     "state": existing["state"],
                     "origin": existing["origin"],
                     "cancel_requested": existing["cancel_requested"],
+                    "schedule_slot_at": existing["schedule_slot_at"].isoformat(),
                 }
             }
             if existing
@@ -1634,7 +1651,7 @@ async def sync_now(session, command: Command, *, capability=None) -> CommandResu
     # composition root injected (`principal`, `work_loop`), None by default.
     if capability is None:
         capability = session.info.get("past_posts_capability")
-    source_id = _arg(command, "source_id")
+    source_id = _id_arg(command, "source_id")
     source = (
         await session.execute(
             text(
@@ -1745,7 +1762,7 @@ async def remove_member(session, command: Command) -> CommandResult:
     join edge — invitations and the Telegram group path alike. The owner is
     never removable here (`transfer_ownership` is that edge) and nobody
     removes themselves through this command; both are `illegal_transition`."""
-    user_id = _arg(command, "user_id")
+    user_id = _id_arg(command, "user_id")
     try:
         role = await workspaces.remove_member(
             session,
@@ -1786,7 +1803,7 @@ async def disable_account(session, command: Command) -> CommandResult:
     credential and intent rows below. Every other source is untouched, and the
     source stays the account's to restore on reconnect.
     """
-    account_id = _arg(command, "ig_account_id")
+    account_id = _id_arg(command, "ig_account_id")
     await past_posts_lifecycle.remove_account_past_posts(
         session, workspace_id=command.workspace_id, ig_account_id=account_id
     )
@@ -1954,7 +1971,7 @@ async def account_settings_change(session, command: Command) -> CommandResult:
     one after. Recomputing here would be a second scheduling authority beside
     the clock, and scheduling is the clock's alone.
     """
-    account_id = _arg(command, "ig_account_id")
+    account_id = _id_arg(command, "ig_account_id")
     changes = command.args.get("settings")
     if not isinstance(changes, dict):
         raise CommandRefused("invalid_args", "settings must be an object")

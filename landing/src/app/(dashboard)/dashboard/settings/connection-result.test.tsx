@@ -80,6 +80,7 @@ function* walk(node: ReactNode): Generator<ReactElement> {
 
 const ok = (data: unknown) => ({ ok: true, data });
 let resultRead: unknown = ok(applied());
+let mixRead: unknown;
 let missingStats = false;
 let matchingAccount = true;
 
@@ -100,7 +101,7 @@ function answer(path: string) {
     case "drive":
       return ok({ drive: { status: "active", connected_at: null } });
     case "category-mix":
-      return ok({ rows: [] });
+      return mixRead;
   }
   return ok({});
 }
@@ -121,7 +122,9 @@ async function page(params: SettingsSearch) {
 }
 
 function bannerText(result: ConnectionResult): string {
-  return renderToStaticMarkup(createElement(ConnectionResultBanner, { workspaceId: "ws-1", result }))
+  return renderToStaticMarkup(createElement(ConnectionResultBanner, {
+    workspaceId: "ws-1", result, sourceMixRevision: 10, editable: true, pastPostsAvailable: true,
+  }))
     .replace(/<[^>]+>/g, " ")
     .replace(/&#x27;/g, "'")
     .replace(/\s+/g, " ")
@@ -134,8 +137,14 @@ function parsed(over: Record<string, unknown> = {}): ConnectionResult {
   return result;
 }
 
+const offMix = {
+  protocol_version: 2, revision: 10, mode: "equal", supported_actions: ["set_enabled"],
+  rows: [{ source_id: applied().source_id, provider: "instagram_past_posts", enabled: false, ratio: "0", target_share: "0" }],
+};
+
 beforeEach(() => {
   resultRead = ok(applied());
+  mixRead = ok({ ...offMix, past_posts_available: true });
   viewer.role = "admin";
   viewer.hasMembership = true;
   viewer.workspaceId = "ws-1";
@@ -161,6 +170,78 @@ describe("the final Settings result", () => {
       currentMixRevision: 10,
     }});
     expect(markup()).toContain('id="instagram-connection-result" tabindex="-1"');
+  });
+
+  it("keeps an Off receipt historical when the later mix read shows past posts enabled", async () => {
+    viewer.role = "owner";
+    resultRead = ok(applied({ outcome: "reconnected_preserved", history_enabled: false }));
+    mixRead = ok({
+      protocol_version: 2, revision: 11, mode: "equal",
+      rows: [{ source_id: applied().source_id, provider: "instagram_past_posts", enabled: true, ratio: "1", target_share: "1" }],
+    });
+    const { banners } = await page(params);
+    expect(workspaceFetch.mock.calls[0]).toEqual([`connection-results/${RESULT_ID}`, "ws-1"]);
+    expect(workspaceFetch).toHaveBeenCalledWith("category-mix", "ws-1");
+    const banner = renderToStaticMarkup(banners[0]);
+    expect(banner).toContain("was kept: Off.");
+    expect(banner).toContain(SUPERSEDED_COPY);
+    expect(banner).not.toMatch(/Google Drive|turn past posts on|Check sources on Overview/i);
+  });
+
+  it.each([
+    ["missing mix", 10, { ok: false, status: 503 }],
+    ["unreadable mix", 10, ok({ protocol_version: 2, revision: 11, rows: [] })],
+    ["older mix", 10, ok({ protocol_version: 2, revision: 9, mode: "equal", rows: [] })],
+    ["missing receipt revision", null, ok({ protocol_version: 2, revision: 10, mode: "equal", rows: [] })],
+    ["older receipt revision", 9, ok({ protocol_version: 2, revision: 10, mode: "equal", rows: [] })],
+  ] as const)("does not infer current or superseded status from incomplete reads (%s)", async (_, revision, read) => {
+    resultRead = ok(applied({ outcome: "connected_history_off", history_enabled: false, current_mix_revision: revision }));
+    mixRead = read;
+    const { banners } = await page(params);
+    const banner = renderToStaticMarkup(banners[0]);
+    expect(banner).toContain("Past posts were left Off.");
+    expect(banner).not.toContain(SUPERSEDED_COPY);
+    expect(banner).not.toMatch(/Google Drive|turn them on|Check sources on Overview/i);
+  });
+
+  it.each(["admin", "owner", "member"])("points the %s to Overview for sources and Queue for the next check", async (role) => {
+    viewer.role = role;
+    resultRead = ok(applied({ outcome: "reconnected_preserved", history_enabled: false }));
+    const { banners } = await page(params);
+    const banner = renderToStaticMarkup(banners[0]);
+    expect(banner).toContain("Google Drive folder");
+    if (role !== "member") expect(banner).toContain("You can turn past posts on later in Posting mix.");
+    expect(banner).toContain("Check sources on Overview");
+    expect(banner).toContain("An empty Queue shows the next scheduled check when available.");
+    expect(banner).not.toMatch(/Overview[^.]*next scheduled check/);
+  });
+
+  it.each(["connected_history_off", "reconnected_preserved", "connected_history_off_mix_conflict"])(
+    "keeps %s readable after demotion without offering a member the edit", async (outcome) => {
+      viewer.role = "member";
+      resultRead = ok(applied({ outcome, history_enabled: false }));
+      const { banners } = await page(params);
+      const banner = renderToStaticMarkup(banners[0]);
+      expect(banner).toContain("Off");
+      expect(banner).toContain("A workspace owner or admin can turn past posts on in Posting mix.");
+      expect(banner).not.toContain("You can turn");
+      expect(banner).toContain("Open Queue");
+    },
+  );
+
+  it.each(["owner", "member"])("omits the enablement suggestion for %s without confirmed activation", async (role) => {
+    viewer.role = role;
+    resultRead = ok(applied({ outcome: "connected_history_off", history_enabled: false }));
+    for (const mix of [{ ...offMix, past_posts_available: false }, offMix]) {
+      mixRead = ok(mix);
+      const { banners } = await page(params);
+      const banner = renderToStaticMarkup(banners[0]);
+      expect(banner).toContain("Past posts were left Off.");
+      expect(banner).not.toMatch(/can turn|turn them on/i);
+      expect(banner).toContain("Google Drive folder");
+      expect(banner).toContain("Open Posting mix");
+      expect(banner).toContain("Open Queue");
+    }
   });
 
   it.each([404, 503])("keeps a neutral named view when the result read fails with %s", async (status) => {
@@ -192,7 +273,7 @@ describe("the final Settings result", () => {
     expect(historic).toContain("Earlier result.");
     expect(historic).toContain("The posting mix has changed since this result.");
     expect(historic).toContain("Current Instagram status could not be confirmed.");
-    expect(historic).not.toMatch(/Example creator|Check schedule|Turn past posts on|Connect Instagram|role="tab"/);
+    expect(historic).not.toMatch(/Example creator|Check schedule|turn past posts on|Connect Instagram|role="tab"/i);
 
     missingStats = false;
     const current = (await page(params)).markup();
@@ -326,27 +407,28 @@ describe("the banner says the outcome", () => {
   it("says where to turn past posts on when a reconnect keeps them Off, and only then", () => {
     const off = bannerText(parsed({ outcome: "reconnected_preserved", history_enabled: false }));
     expect(off).toContain(
-      "Instagram reconnected. Your past-posts setting was kept: Off. Turn past posts on in Posting mix.",
+      "Instagram reconnected. Your past-posts setting was kept: Off. You can turn past posts on later in Posting mix.",
     );
     const on = bannerText(parsed({ outcome: "reconnected_preserved", history_enabled: true }));
     expect(on).toContain("Your past-posts setting was kept: On.");
-    expect(on).not.toContain("Turn past posts on");
+    expect(on).not.toMatch(/turn past posts on/i);
   });
 
-  it("keeps the mix remedy and offers current status only for a current On result", () => {
+  it("keeps the mix remedy and distinguishes current On and Off results", () => {
     const conflict = renderToStaticMarkup(
       createElement(ConnectionResultBanner, {
         workspaceId: "ws-1",
+        sourceMixRevision: 10,
         result: parsed({ outcome: "connected_history_off_mix_conflict", history_enabled: false }),
       }),
     );
     expect(conflict).toContain(">Review posting mix</button>");
-    expect(conflict).not.toContain("See current status");
+    expect(conflict).toContain("Check sources on Overview");
     expect(bannerText(parsed())).toContain("See current status");
     expect(bannerText(parsed())).toContain("Open Posting mix");
     expect(bannerText(parsed())).toContain("Check schedule");
     expect(bannerText(parsed({ outcome: "reconnected_preserved" }))).toContain("See current status");
-    expect(bannerText(parsed({ outcome: "reconnected_preserved", history_enabled: false }))).not.toContain("See current status");
+    expect(bannerText(parsed({ outcome: "reconnected_preserved", history_enabled: false }))).toContain("Check sources on Overview");
     expect(bannerText(parsed({ current_mix_revision: 11 }))).not.toContain("See current status");
     expect(bannerText(parsed({ current_mix_revision: null }))).not.toContain("See current status");
   });
@@ -357,7 +439,7 @@ describe("the banner says the outcome", () => {
   });
 
   it("is a polite status", () => {
-    const html = renderToStaticMarkup(createElement(ConnectionResultBanner, { workspaceId: "ws-1", result: parsed() }));
+    const html = renderToStaticMarkup(createElement(ConnectionResultBanner, { workspaceId: "ws-1", result: parsed(), sourceMixRevision: 10 }));
     expect(html).toMatch(/^<div role="status"/);
   });
 });

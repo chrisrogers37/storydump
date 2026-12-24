@@ -10,9 +10,9 @@ the typed taxonomy the pipeline routes on:
 
 - an ``error`` body → :func:`meta_adapter.classify_error` by code (9 → cap
   deferral, 9004 → terminal, anything else → retryable);
-- a transport failure, a spent budget, an oversized body, a 5xx or a non-JSON
-  body → :class:`MetaLostResponse` (the call may or may not have landed; the
-  pipeline parks or repermits);
+- a transport failure, a spent budget, an oversized body, a redirect the floor
+  does not follow, a 5xx or a non-JSON body → :class:`MetaLostResponse` (the
+  call may or may not have landed; the pipeline parks or repermits);
 - the floor REFUSING to make the call (allowlist, private address, DNS) →
   :class:`MetaRetryableError` with code 0: nothing left the process, so the
   effect definitively did not happen and the ladder may retry — never a park;
@@ -51,6 +51,7 @@ from src.services.target import egress, refusal_evidence
 from src.services.target.egress import (
     EgressBudgetExhausted,
     EgressPolicy,
+    EgressRedirectRefused,
     EgressRefused,
     ResponseTooLarge,
 )
@@ -290,17 +291,23 @@ class InstagramGraphAdapter:
             response = await egress.request(
                 self._client, method, url, policy=policy, **kwargs
             )
+        except (
+            EgressBudgetExhausted,
+            # Ahead of its parent below: this call was made, and answered.
+            EgressRedirectRefused,
+            ResponseTooLarge,
+            httpx.HTTPError,
+        ) as exc:
+            scrubbed = refusal_evidence.scrub_text(str(exc), secrets=(token,))
+            raise MetaLostResponse(
+                f"{where}: {type(exc).__name__}: {scrubbed}"
+            ) from None
         except EgressRefused as exc:
             # The floor would not make the call: nothing left the process, so
             # the effect definitively did not happen. Retryable, never a park.
             scrubbed = refusal_evidence.scrub_text(str(exc), secrets=(token,))
             raise MetaRetryableError(
                 code=0, message=f"{where}: egress refused: {scrubbed}"
-            ) from None
-        except (EgressBudgetExhausted, ResponseTooLarge, httpx.HTTPError) as exc:
-            scrubbed = refusal_evidence.scrub_text(str(exc), secrets=(token,))
-            raise MetaLostResponse(
-                f"{where}: {type(exc).__name__}: {scrubbed}"
             ) from None
         body = json_body(response)
         if body is UNREADABLE:

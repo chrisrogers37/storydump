@@ -22,6 +22,7 @@ vi.mock("next/navigation", () => ({ useSearchParams: () => null, useRouter: () =
 
 const WS = "workspace-example";
 const RETURN_URL = "https://api.instagram.com/oauth/authorize?state=synthetic";
+const NOTHING_NEW = "No new Instagram connection was found. Open Connections to see your accounts or try again.";
 const ID = "ig-example";
 const NAME = "example_creator";
 const named: Destination = {
@@ -461,6 +462,19 @@ describe("scope and interruption", () => {
     expect(methods()).toEqual(["GET", "GET", "POST", "GET"]);
   });
 
+  it("says that no new connection was found when someone comes back without connecting", async () => {
+    fetchMock.mockResolvedValueOnce(preview()).mockResolvedValueOnce(preview())
+      .mockResolvedValueOnce(response({ authorizationUrl: RETURN_URL }))
+      .mockResolvedValueOnce(preview());
+    mount();
+    await press("Connect Instagram");
+    await press("Continue to Instagram");
+    await returned();
+    expect(host.textContent).toContain(NOTHING_NEW);
+    expect(host.textContent).not.toContain("Settings › Connections");
+    expect(host.querySelector('a[href="/dashboard/settings?tab=accounts"]')?.textContent).toBe("Open Connections");
+  });
+
   it("holds an unresolved return after a lost response and retries status without issuing another POST", async () => {
     fetchMock.mockResolvedValueOnce(preview()).mockResolvedValueOnce(preview())
       .mockRejectedValueOnce(new TypeError("synthetic network loss")).mockResolvedValueOnce(response({}, 503))
@@ -468,9 +482,11 @@ describe("scope and interruption", () => {
     mount();
     await press("Connect Instagram");
     await press("Continue to Instagram");
+    // The check itself failed, so the page says that it does not know.
+    expect(host.textContent).toContain("We don’t know yet whether Instagram connected. Choose Retry status to check again.");
     await press("Retry status");
     expect(dialog()).toBeNull();
-    expect(document.body.textContent).toContain("Check Instagram accounts under Settings › Connections in the workspace where you started");
+    expect(document.body.textContent).toContain(NOTHING_NEW);
     expect(host.textContent).not.toContain("Connect Instagram");
     expect(methods()).toEqual(["GET", "GET", "POST", "GET", "GET"]);
     expect(assign).not.toHaveBeenCalled();
@@ -534,7 +550,7 @@ function mountSettings(
       <ConnectionFixture>
         <SettingsTabSelection initialTab="general">
           {receipt && (
-            <ConnectionResultBanner workspaceId={WS} result={{
+            <ConnectionResultBanner workspaceId={WS} sourceMixRevision={settingsMix.revision} result={{
               outcome: "connected_history_on", accountId: null, historyEnabled: true, mixRevision: 8, currentMixRevision: 8,
             }} />
           )}
@@ -689,7 +705,7 @@ it("keeps an in-flight return check and Retry status across Settings tabs withou
   await switchTab("Accounts");
   expect(host.textContent).not.toContain("Connect Instagram");
   await press("Retry status");
-  expect(host.textContent).toContain("Check Instagram accounts under Settings › Connections in the workspace where you started");
+  expect(host.textContent).toContain(NOTHING_NEW);
   expect(host.textContent).not.toContain("Connect Instagram");
   expect(methods()).toEqual(["GET", "GET", "POST", "GET", "GET"]);
   expect(assign).toHaveBeenCalledExactlyOnceWith(RETURN_URL);

@@ -19,6 +19,7 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from tests.scripts.conftest import async_url, seed_workspace_chain
+from tests.scripts.test_w6_sync_gate import _bind, _notifications
 
 pytestmark = [pytest.mark.integration]
 
@@ -471,6 +472,30 @@ class TestRefreshExecutorOnTheRealMachinery:
         prompt_jobs = _jobs_of_kind(sync_conn, "reauth_prompt")
         assert {j["state"] for j in prompt_jobs} == {"succeeded"}
         _no_stranded(sync_conn)
+
+    @pytest.mark.asyncio
+    async def test_an_access_that_ends_again_within_the_week_is_told_again(
+        self, world_db, sync_conn
+    ):
+        """The week between two prompts counts within one ending: after a
+        reconnect, the next ending is told at once."""
+        from src.services.target.credential_lifecycle import RefreshRejected
+
+        chain = seed_workspace_chain(sync_conn, "w5d-again")
+        binding = _bind(sync_conn, chain["ws"])
+
+        async def rejecting(token):
+            raise RefreshRejected(401)
+
+        for told in (1, 2):
+            # A connect, then a reconnect: the account is active, its token new.
+            _set_account_state(sync_conn, chain["iga"], "active")
+            _due_now(sync_conn, await _store_cred(world_db, chain))
+            # The refresh that ends the access, then the prompt.
+            for _ in range(2):
+                _tick(sync_conn)
+                await _refresh_cycle(world_db, rejecting)
+            assert len(_notifications(sync_conn, binding)) == told
 
     @pytest.mark.asyncio
     async def test_transient_failure_retries_and_never_marks_dead(

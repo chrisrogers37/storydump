@@ -8,7 +8,8 @@ cannot call back with nothing to consume it.
 
 The token is bounded by Telegram's 64-byte `callback_data` limit: `v1:` (3)
 plus the longest action (9, `notposted`) plus `:` (1) plus a UUID (36) is 49
-bytes.
+bytes. A switch-stopped review appends a colon and its timestamp in hex
+microseconds (up to 14 digits), keeping the entire callback within 64 bytes.
 
 The identity link's confirmation (the `link-` lane's second step) mints its
 two buttons here too, so every `callback_data` the bot puts on a button has
@@ -27,11 +28,15 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Optional
 
 from src.services.target import vocabulary
 
 VERSION = 1
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_MICROSECOND = timedelta(microseconds=1)
+_STOPPED_ACTIONS = ("giveup", "notposted")
 
 #: The actions a card offers. `post` is "Post now" (→ `approve`, which
 #: checks direct publishing at tap time), `posted` is "Posted myself" (→
@@ -64,11 +69,16 @@ class Tap:
     action: str
     intent_id: str
     version: int = VERSION
+    episode: Optional[str] = None
 
 
-def token(action: str, intent_id: str) -> str:
+def token(action: str, intent_id: str, *, episode: Optional[datetime] = None) -> str:
     """`v1:<action>:<intent_id>`, refused at mint time if it would not fit."""
     data = f"v{VERSION}:{action}:{intent_id}"
+    if episode is not None:
+        if action not in _STOPPED_ACTIONS or episode < _EPOCH:
+            raise ValueError("invalid stopped review")
+        data += f":{(episode - _EPOCH) // _MICROSECOND:x}"
     if len(data.encode()) > 64:  # Telegram's callback_data bound
         raise ValueError(f"callback token exceeds 64 bytes: {data!r}")
     return data
@@ -80,17 +90,24 @@ def parse(callback_data: Optional[str]) -> Optional[Tap]:
     raises: the dispatcher answers a None by name."""
     if not isinstance(callback_data, str):
         return None
-    parts = callback_data.split(":")
-    if len(parts) != 3:
+    parts = callback_data.split(":", 3)
+    if len(parts) < 3:
         return None
-    version, action, intent_id = parts
+    version, action, intent_id = parts[:3]
     if version != f"v{VERSION}" or action not in ACTIONS:
         return None
     try:
         uuid.UUID(intent_id)
     except ValueError:
         return None
-    return Tap(action=action, intent_id=intent_id)
+    episode = None
+    if len(parts) == 4:
+        if action not in _STOPPED_ACTIONS or not re.fullmatch(
+            r"[0-9a-f]{1,14}", parts[3]
+        ):
+            return None
+        episode = (_EPOCH + int(parts[3], 16) * _MICROSECOND).isoformat()
+    return Tap(action=action, intent_id=intent_id, episode=episode)
 
 
 # ---------------------------------------------------------------------------
