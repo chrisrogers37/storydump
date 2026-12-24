@@ -101,6 +101,38 @@ list in `ci.yml` together: each leg refuses to run if they disagree.
 
 ---
 
+## Phone Pictures (Automated)
+
+`.github/workflows/phone-pictures.yml` runs on a pull request that changes
+`landing/` or the workflow itself. It builds the site, opens the homepage and
+the sample workspace in Chrome and photographs them in three windows:
+
+- **A phone**, 375 x 812 with a touch screen and two pixels to each CSS pixel.
+- **A wide window**, 1440 x 900.
+- **A laptop zoomed in to 400%**, 320 x 256, for the sample's dialog alone.
+
+The pictures stay with the run for 14 days, as its artifact `phone-pictures`,
+and are named after the page and the window's width (`homepage-375.png`):
+
+```bash
+gh run download <run-id> -n phone-pictures
+```
+
+Nothing compares them: a person looks. The check is not a required one, and it
+is red only when the site doesn't build, a page doesn't open or what it should
+show isn't there. Anyone can open the pictures, so they show public pages and
+invented data, never a workspace's own.
+
+The pages are listed in `landing/pictures/phone-pictures.spec.ts`, the windows
+in `landing/playwright.config.ts`. With Google Chrome installed, the same
+pictures can be taken locally, into `landing/test-results/`:
+
+```bash
+cd landing && npm run build && npx playwright test
+```
+
+---
+
 ## CD Pipeline (Railway Auto-Deploy)
 
 Railway deploys both services from `main` (`ci.yml:4`). For each service,
