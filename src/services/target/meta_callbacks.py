@@ -443,6 +443,10 @@ async def receive_deletion(
     payload or subject. `fingerprints` leads with the current key version's
     (`request_fingerprints`). The order evidence is typed here and judged by the
     database's clock, inside the door.
+
+    The schema owner calls it too, for a request that came by email: a digest of
+    the case stands for the fingerprint and there is no `issued_at`, so every
+    match waits for a decision (`documentation/operations/meta-deletion-review.md`).
     """
     code = token_hex(16)
     async with engine.begin() as conn:

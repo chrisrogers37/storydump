@@ -69,8 +69,9 @@ owner approval and a controlled, consenting account.
 - [ ] **Unresolved cases.** Without a usable API key ring, `received` gives no
   durable progress. Both pending work and a held request show `in_progress`.
   Require a reviewed, tested way to resolve held scopes and privacy approval
-  for retention before external reuse. A support ticket cannot complete
-  deletion. Rehearse verified inclusion and exclusion, unrecognized apps,
+  for retention before external reuse. A support ticket alone cannot
+  complete deletion. [Record it as a request](meta-deletion-review.md#record-a-request-that-came-by-email)
+  first. Rehearse verified inclusion and exclusion, unrecognized apps,
   overlapping receipts, rollback and replay in the owner procedure. Any
   unsupported case needs separate authority, tests and rollback planning.
 

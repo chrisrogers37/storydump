@@ -30,7 +30,10 @@ describe("Privacy disclosures", () => {
   it("separates source controls, deletion requests and workspace removal", () => {
     expect(text).toContain("Turning off past posts")
     expect(text).toContain("matching imports")
-    expect(text).toContain("remove the stored Instagram token and profile details")
+    expect(text).toContain("A person reviews each request before we remove a connection")
+    expect(text).toContain("Until then the account stays connected and Storydump can keep posting to it")
+    expect(text).toContain("When the review confirms that the request covers your current connection, we remove the stored Instagram token and profile details")
+    expect(text).toContain("We do this by hand and first check that the account is yours")
     expect(text).toContain("A newer connection can stay active")
     expect(text).toContain("requests with no matches")
     expect(text).toContain("make a fresh connection")

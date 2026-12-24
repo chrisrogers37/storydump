@@ -4,7 +4,7 @@ import { pageMetadata } from "@/lib/seo"
 import Link from "next/link"
 import { siteConfig } from "@/config/site"
 
-const LAST_UPDATED = "December 20, 2026"
+const LAST_UPDATED = "December 24, 2026"
 
 const linkClass = "underline underline-offset-4 hover:text-foreground"
 const email = siteConfig.contact.email
@@ -849,24 +849,30 @@ export default function PrivacyPolicy() {
           </p>
           <p id="instagram-deletion" className="mt-3 scroll-mt-24">
             <Label>Instagram data</Label> — email <EmailLink /> to request
-            deletion of your Instagram data. If Meta sends us a deletion
-            request, follow the status link Meta provides. If the status
-            only says “received”, email us so we can follow up. Keep your
-            status link private. A request stays in progress while we verify
-            which connection it covers, remove matching imports and temporary
-            copies, or review retained data. We may need your help to distinguish
-            a newer connection. “Completed” also covers requests with no matches.
+            deletion of your Instagram data and tell us which account it is
+            about. We do this by hand and first check that the account is
+            yours. If Meta sends us a deletion request, follow the status link
+            Meta provides. If the status only says “received”, email us so we
+            can follow up. Keep your status link private. A request stays in
+            progress while we verify which connection it covers, remove
+            matching imports and temporary copies, or review retained data. We
+            may need your help to distinguish a newer connection. “Completed”
+            also covers requests with no matches.
           </p>
           <p className="mt-3">
-            When the request covers your current connection, we remove the
-            stored Instagram token and profile details for that connection.
-            Removing an enabled source gives the remaining enabled sources
-            equal shares. To use the account again, make a fresh connection
-            and check your past-posts choice. Previously removed posts may
-            stay excluded to prevent repeats. A newer connection can
-            stay active and import posts again. To withdraw access at Instagram,
-            remove Storydump under Apps and websites. This may affect other
-            workspaces using the same account.
+            A person reviews each request before we remove a connection. Until
+            then the account stays connected and Storydump can keep posting to
+            it. To stop that sooner, a workspace owner or admin can remove the
+            account in Settings › Connections. When the review confirms that
+            the request covers your current connection, we remove the stored
+            Instagram token and profile details for that connection. Removing
+            an enabled source gives the remaining enabled sources equal shares.
+            To use the account again, make a fresh connection and check your
+            past-posts choice. Previously removed posts may stay excluded to
+            prevent repeats. A newer connection can stay active and import
+            posts again. To withdraw access at Instagram, remove Storydump
+            under Apps and websites. This may affect other workspaces using
+            the same account.
           </p>
           <p className="mt-3">
             We keep coded records of requests and decisions so we can answer

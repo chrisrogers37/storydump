@@ -4,19 +4,26 @@ Use synthetic provider responses and media. Exercise real HTTP routes across app
 restarts, leasing and finishing just the deletion job on a disposable database.
 """
 
-from uuid import UUID
+import re
+from functools import partial
+from hashlib import sha256
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from src.services.target import workspaces
+from src.services.target import bindings, meta_callbacks, workspaces
+from src.services.target.commands import REGISTRY, Command
 from src.services.target.meta_deletion_review import erase_reviewed
 from tests.scripts import test_instagram_observations_gate as obs
 from tests.scripts import test_meta_deletion_receipts_gate as receipts
 from tests.scripts import test_meta_deletion_review_gate as review
 from tests.scripts import test_oauth_past_posts_choice_gate as oauth
 from tests.scripts import test_past_posts_deletion_cleanup_gate as cleanup
+from tests.scripts.conftest import reap_as_worker
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 db = cleanup.db
@@ -25,6 +32,19 @@ google_configured = oauth.google_configured
 instagram_configured = oauth.instagram_configured
 scene = oauth.scene
 armed = receipts.armed
+
+RUNBOOK = (
+    Path(__file__).resolve().parents[2]
+    / "documentation/operations/meta-deletion-review.md"
+)
+
+
+async def runbook(engine, mark, **values):
+    """What the runbook's own query with *mark* in it answers, run as written."""
+    blocks = re.findall(r"```sql\n(.*?)```", RUNBOOK.read_text(), re.S)
+    [query] = [s for b in blocks if mark in b for s in b.split(";") if "SELECT" in s]
+    async with engine.connect() as conn:
+        return (await conn.execute(text(query), values)).mappings().all()
 
 
 @pytest.fixture
@@ -123,6 +143,175 @@ async def test_erasure_during_exchange_requires_a_fresh_start(
         g["account"] for g in scene.landing()["credentials"] if g["state"] == "active"
     ]
     assert active == [other.account]
+
+
+async def test_an_emailed_request_can_end_a_connection_that_still_posts(db):
+    """The runbook's calls in its order: record the request, decide it, remove
+    the account, let its Story end, erase."""
+    w, subject = review.no_history(db)
+    workspace, account = w["ws"], w["iga"]
+    [(story,)] = review.owner(
+        db,
+        "INSERT INTO post_intents(workspace_id,ig_account_id,media_item_id,"
+        "provider_account_ref,approval_mode,schedule_slot_at,state) VALUES"
+        " (%s,%s,%s,'100','manual',now()+interval '1 day','awaiting_approval')"
+        " RETURNING id",
+        (workspace, account, w["media"]),
+    )
+    connection = (
+        "SELECT a.state,c.state FROM ig_accounts a"
+        " JOIN oauth_credentials c ON c.ig_account_id=a.id WHERE a.id=%s"
+    )
+    case = uuid4()
+    engine = create_async_engine(cleanup.async_url(db["owner"]))
+    record = partial(
+        meta_callbacks.receive_deletion,
+        engine,
+        app_identity=review.doors.APP,
+        subject=subject,
+        issued_at=None,
+        fingerprints=[(1, sha256(case.bytes).hexdigest())],
+    )
+    try:
+        receipt = await record()
+        rid = receipt.receipt_id
+        # The same case is the same request.
+        again = await record()
+        assert (again.receipt_id, again.replay) == (rid, True)
+        # Without a date nothing starts: the request waits for a decision, and
+        # the connection works as before.
+        target, reason = review.case(db, rid)
+        assert reason == "ordering_ambiguous"
+        assert cleanup.one(db, connection, (account,)) == ("active", "active")
+
+        # The authorization the lookup gives confirms the target, another doesn't.
+        [found] = await runbook(
+            engine, "AS connected_at", workspace=workspace, account=account
+        )
+        assert (found["subject_ref"], found["connected_at"]) == (
+            subject,
+            review.doors.T0,
+        )
+        compare = partial(
+            runbook, engine, "AS verified_grant", receipt=rid, target=target
+        )
+        [own] = await compare(authorization=found["authorization_id"])
+        [other] = await compare(authorization=uuid4())
+        assert (own["verified_grant"], other["verified_grant"]) == (True, False)
+
+        assert review.review(db, rid, target, "include", str(case)) == "recorded"
+        assert review.doors.progress(db, rid, w, "completed") == "completed"
+        erase = partial(
+            erase_reviewed,
+            engine,
+            receipt=UUID(rid),
+            target=UUID(str(target)),
+            case=case,
+            reviewed_scopes=[UUID(str(target))],
+        )
+        with pytest.raises(DBAPIError, match="account has unresolved work"):
+            await erase()
+
+        async with engine.begin() as conn:
+            await conn.execute(text("SET LOCAL app.actor_kind = 'migration'"))
+            await REGISTRY["disable_account"](
+                conn,
+                Command(
+                    kind="disable_account",
+                    workspace_id=str(workspace),
+                    actor_user_id=review.ref(),
+                    channel="operator",
+                    args={"ig_account_id": str(account)},
+                ),
+            )
+        assert cleanup.one(db, connection, (account,)) == ("disabled", "revoked")
+        # Removed is not over: its Story still has to end.
+        with pytest.raises(DBAPIError, match="account has unresolved work"):
+            await erase()
+        await reap_as_worker(db["owner"])
+        assert cleanup.one(
+            db, "SELECT state FROM post_intents WHERE id=%s", (story,)
+        ) == ("cancelled",)
+
+        # A notice that doesn't name its account keeps the erase waiting as well.
+        # While its chat is there it gets sent. When the chat is gone, only the
+        # runbook's call ends it.
+        [(chat,)] = review.owner(
+            db,
+            "WITH chat AS (INSERT INTO channel_bindings"
+            "(workspace_id,channel,external_ref)"
+            " VALUES (%s,'telegram_group',%s) RETURNING id,workspace_id)"
+            " INSERT INTO channel_outbox(workspace_id,binding_id,kind,payload)"
+            " SELECT workspace_id,id,'notification',jsonb_build_object('v',1,'text',"
+            "'⚠️ Instagram connection for 100 needs re-authorization. Posting for this"
+            " account is paused until you reconnect it from the dashboard.')"
+            " FROM chat RETURNING binding_id",
+            (workspace, review.ref()),
+        )
+        with pytest.raises(DBAPIError, match="account has unresolved work"):
+            await erase()
+        stuck = partial(runbook, engine, "AS messages", workspace=workspace)
+        assert not await stuck()
+        review.owner(
+            db, "UPDATE channel_bindings SET state='revoked' WHERE id=%s", (chat,)
+        )
+        [row] = await stuck()
+        assert (str(row["binding_id"]), row["messages"]) == (str(chat), 1)
+        async with engine.begin() as conn:
+            await bindings.retire_unsettled(conn, binding_id=str(chat))
+
+        assert await erase() == "erased_current"
+        assert cleanup.one(db, connection, (account,)) == ("moved", "revoked")
+        assert await meta_callbacks.deletion_status(engine, receipt.code) == "completed"
+    finally:
+        await engine.dispose()
+
+
+async def test_the_runbook_dates_a_connection_by_the_persons_last_connect(db):
+    """Where the consent's time is missing. A refresh by the worker doesn't
+    count, nor does a connect after the check."""
+    w = review.doors.world(db)
+
+    def checked():
+        [(now,)] = review.owner(db, "SELECT clock_timestamp()")
+        review.doors.map_identity(
+            db,
+            w,
+            review.doors.subject(),
+            authorization=review.ref(),
+            authorized_at=None,
+            verified_at=now,
+            current=False,
+        )
+
+    def stored_by(actor):
+        review.owner(
+            db,
+            "SELECT set_config('app.actor_kind',%s,true);"
+            " UPDATE oauth_credentials SET encrypted_payload=%s WHERE id=%s",
+            (actor, review.ref(), w["credential"]),
+        )
+
+    checked()
+    stored_by("user")
+    stored_by("user")
+    stored_by("system")
+    checked()
+    stored_by("user")
+    [_, (last,), _] = review.owner(
+        db,
+        "SELECT created_at FROM audit_events"
+        " WHERE entity_id=%s AND actor_kind='user' ORDER BY id",
+        (w["credential"],),
+    )
+    engine = create_async_engine(cleanup.async_url(db["owner"]))
+    try:
+        rows = await runbook(
+            engine, "AS connected_at", workspace=w["ws"], account=w["iga"]
+        )
+    finally:
+        await engine.dispose()
+    assert [row["connected_at"] for row in rows] == [None, last]
 
 
 async def test_signed_deletion_redacts_only_the_matched_imports(
