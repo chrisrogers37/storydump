@@ -295,7 +295,7 @@ def test_the_publish_pipeline_has_exactly_one_producer_and_it_is_manual_mode_gat
         " (#1090, #1124)."
     )
     # The serve step's door, driven: whatever else would approve the story,
-    # API posting off approves nothing and mints nothing.
+    # Post to Instagram for me off approves nothing and mints nothing.
     from src.services.target import auto_approval
 
     class _FactsSession:

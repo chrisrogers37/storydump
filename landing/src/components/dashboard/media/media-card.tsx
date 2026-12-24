@@ -94,7 +94,7 @@ export function MediaCard({
   workspaceId: string;
   /** The zone the day a past-posts item was posted is read on: the workspace's. */
   tz: string;
-  /** Whether the workspace posts through the Instagram API; null when it could not be read. */
+  /** Whether Post to Instagram for me is on; null when it could not be read. */
   apiPublishing: boolean | null;
   /** Opens the grid's one Schedule dialog for this item; focus goes back to `opener`. */
   onSchedule: (item: LibraryItem, opener: HTMLButtonElement) => void;

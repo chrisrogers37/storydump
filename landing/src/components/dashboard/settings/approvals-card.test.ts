@@ -302,7 +302,7 @@ describe("the Approvals card renders the three positions and the folders", () =>
   });
 });
 
-describe("the card is held, with the reason, while API posting is off", () => {
+describe("the card can't be used, and says why, while Post to Instagram for me is off", () => {
   const REASON = "Approvals act only while Post to Instagram for me is on.";
 
   it("holds every control and says why, at the controls", () => {

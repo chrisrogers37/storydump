@@ -111,8 +111,8 @@ def _positioned(
     dry_run=False,
 ):
     """`_workspace` (an owner, a folder, a push binding) at the position
-    *mode*, its folder at *folder* (NULL: the workspace's), with API posting
-    *api* and dry run *dry_run*."""
+    *mode*, its folder at *folder* (NULL: the workspace's), with
+    Post to Instagram for me *api* and dry run *dry_run*."""
     w = _workspace(world, f"{name}-{uuid.uuid4().hex[:6]}")
     with _owner_cursor(world) as cur:
         cur.execute(

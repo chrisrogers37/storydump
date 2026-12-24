@@ -329,10 +329,10 @@ establish proof on their own account.
 
 ### Not variables
 
-The media source (a connected Google Drive folder), the schedule, **Pause
-Posting**, **Dry Run Mode** and **Instagram API** publishing are per-workspace
-settings in the ledger, set on the web (Settings › Connections and
-Settings › Publishing).
+The media sources (an account's past Instagram posts, Google Drive folders), the
+schedule, **Pause Posting**, **Dry Run Mode** and **Post to Instagram for me**
+are per-workspace settings in the ledger, set on the web
+(Settings › Connections and Settings › Publishing).
 
 ### Reading a service's variables
 
@@ -423,7 +423,7 @@ connect; every other tenant's account is refused at Meta's eligibility gate.
 
 One Google OAuth client serves two legs (`src/api/google_client.py`): **sign-in**
 (scope `openid email profile`) and the workspace's **Drive grant** (scope
-`drive.readonly`). Google Drive is the media source.
+`drive.readonly`), for a workspace that takes media from Google Drive.
 
 ### Google Cloud Setup
 
@@ -455,8 +455,9 @@ One Google OAuth client serves two legs (`src/api/google_client.py`): **sign-in*
 
 ### User Experience
 
-End users need a Google account with a Drive folder of media. They do not touch
-GCP; the project is a one-time task for the operator.
+End users need a Google account to sign in, and a Drive folder only if their
+workspace takes media from Drive. They do not touch GCP; the project is a
+one-time task for the operator.
 
 ---
 

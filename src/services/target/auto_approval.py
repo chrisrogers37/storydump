@@ -7,8 +7,9 @@ share it: the serve step (`prompts.sweep_due_prompts`' advance leg, through
 (`prompts.rerender_prompt`). So a card never says something the sweep did not
 do. The order, where the first match wins:
 
-1. **Not eligible → none.** A cancel is pending, API posting is off, there is
-   no working login and dry run is off, or the item has a link to add.
+1. **Not eligible → none.** A cancel is pending, Post to Instagram for me is
+   off, there is no working login and dry run is off, or the item has a link to
+   add.
 2. **The item is flagged → ``item``.**
 3. **The position is ``auto`` → ``auto``.** The position is the folder's own
    when it has one, else the workspace's.

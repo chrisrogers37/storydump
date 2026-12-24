@@ -196,7 +196,7 @@ second authority is how the two drift.
 
 State changes go through one closed vocabulary
 (`src/services/target/commands.py::VOCABULARY`, re-exported from
-`vocabulary.py::COMMANDS` — 32 commands). The web adapter exposes
+`vocabulary.py::COMMANDS`). The web adapter exposes
 them as a single route — `POST /api/v1/workspaces/{ws}/commands/{command}`
 (`src/api/routes/v1.py`) — whose path segment is validated against that
 vocabulary, so the route table cannot drift from it. `create_workspace` is the
