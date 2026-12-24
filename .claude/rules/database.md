@@ -140,9 +140,11 @@ Thirty-three are tenant-keyed: a `workspace_id` column, or `workspaces` itself.
   `svc_worker`), so the policies are live on every deployed path. The database
   owner, which owns every table and bypasses RLS, is `DATABASE_URL`, the
   pre-deploy runner's login alone
-  (`documentation/operations/schema-cutover.md`). The worker logs its login at
-  boot (`connection_role`, `src/worker.py:883`); `storydump posture` and the
-  API's `db_role` report the live answer. The predicate is still the first
+  (`documentation/operations/schema-cutover.md`). One query says which login a
+  process has and whether the policies bind it
+  (`unit_of_work.CONNECTION_ROLE_SQL`): in the worker's log at boot, the API's
+  `db_role` and `storydump posture`. The API and the worker warn about one they
+  do not bind, and start all the same. The predicate is still the first
   fence. Every query names its tenant with an explicit `workspace_id = :ws`
   predicate on each table it touches, as `ops_views.py` and
   `command_executors._intent_row` do, so a login that bypasses the policies

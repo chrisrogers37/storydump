@@ -77,7 +77,9 @@ psql "$DATABASE_URL" -c "\dt"               # the target tables, in `public`
   for the API and `svc_worker` for the worker. `src/models/target/ddl/01_roles.sql`
   defines these roles; each needs a password and a connection string of its own.
   The API's operating details report the login it actually holds (`db_role`,
-  `storydump health --json`, for `OPS_USER_IDS`).
+  `storydump health --json`, for `OPS_USER_IDS`). `bypassrls` is `false` there
+  for a runtime login. It is `true` for one that row-level security does not
+  bind, such as the owner's, and the service logs a warning when it starts.
 
 ### Connection Pool Sizing
 

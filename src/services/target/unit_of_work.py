@@ -586,14 +586,20 @@ def poller_session_factory(engine, tenant_id: str):
     return factory
 
 
-#: Who is this connection, and does that login bypass row-level security?
-#: Asked of the catalog, never read off the URL: the configured login and the
+#: Who is this connection, and is that login free of row-level security? Asked
+#: of the database, never read off the URL: the configured login and the
 #: effective one can disagree, and only the effective one decides whether
-#: `p_tenant` policies apply.
+#: `p_tenant` policies apply. BYPASSRLS and superuser free a login everywhere.
+#: Owning a table frees it there, and PostgreSQL itself says for which tables
+#: (`row_security_active`).
 CONNECTION_ROLE_SQL = (
-    "SELECT current_user::text AS login,"
-    " COALESCE((SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user),"
-    " false) AS bypassrls"
+    'SELECT current_user::text AS "user",'
+    " COALESCE((SELECT rolbypassrls OR rolsuper FROM pg_roles"
+    " WHERE rolname = current_user), false)"
+    " OR EXISTS (SELECT 1 FROM pg_class c"
+    " JOIN pg_namespace n ON n.oid = c.relnamespace"
+    " WHERE n.nspname = 'public' AND c.relrowsecurity"
+    " AND NOT row_security_active(c.oid)) AS bypassrls"
 )
 
 
@@ -602,7 +608,9 @@ async def connection_role(conn) -> Optional[dict]:
 
     Diagnostic, so it never raises: the API samples it once at startup and the
     worker on its election connection, and neither may die because a catalog
-    read failed. A None is reported as unknown, not invented as safe.
+    read failed. A None is reported as unknown, not invented as safe. A login
+    that is free of the policies is a warning in the log, no more: the process
+    starts.
     """
     try:
         row = (await conn.execute(text(CONNECTION_ROLE_SQL))).first()
@@ -611,7 +619,16 @@ async def connection_role(conn) -> Optional[dict]:
         return None
     if row is None:
         return None
-    return {"user": str(row[0]), "bypassrls": bool(row[1])}
+    role = {"user": str(row[0]), "bypassrls": bool(row[1])}
+    if role["bypassrls"]:
+        logger.warning(
+            "row-level security does not bind the database login %s: it has"
+            " BYPASSRLS, is a superuser or owns tables. %s is meant to name"
+            " svc_ingress on the API and svc_worker on the worker.",
+            role["user"],
+            DATABASE_URL_VAR,
+        )
+    return role
 
 
 def engine_url_refusal(url: str) -> Optional[str]:
