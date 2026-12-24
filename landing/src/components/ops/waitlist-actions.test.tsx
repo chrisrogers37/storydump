@@ -44,6 +44,7 @@ const EMAIL = "person@example.com";
 
 type Props = {
   children?: ReactNode;
+  className?: string;
   disabled?: boolean;
   role?: string;
   onClick?: () => Promise<unknown>;
