@@ -83,7 +83,8 @@ test.describe("signed in", () => {
     // By keyboard, since the lowest window has room for one line of the list.
     await dialog.getByLabel("Repeat", { exact: true }).press("Enter");
     await page.getByRole("option", { name: "Every week" }).press("Enter");
-    await expect(dialog.getByRole("region", { name: /^Already coming up/ }).getByRole("list")).toBeVisible();
+    // The week's own list: each day in it has another.
+    await expect(dialog.getByRole("region", { name: /^Already coming up/ }).getByRole("list").first()).toBeVisible();
     await dialog.evaluate((element) => element.scrollTo(0, 0));
     await take(page, "schedule-dialog");
   });
