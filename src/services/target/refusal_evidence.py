@@ -365,6 +365,9 @@ _REVIEW = {
     "publishing_disabled": lambda r: (
         "direct publishing was off when this Story was ready"
     ),
+    "publish_unclear": lambda r: (
+        "Instagram's answer did not say whether it posted this story"
+    ),
 }
 #: The kinds `review_error` records, which a card says as "Why" (`label`).
 REVIEW_KINDS = frozenset(_REVIEW)

@@ -22,6 +22,7 @@ from src.services.target.meta_adapter import (
     MetaLostResponse,
     MetaRetryableError,
     MetaTerminalError,
+    says_no,
 )
 from tests.src.services.target.conftest import SIGNED, SIGNED_PARTS
 
@@ -260,6 +261,7 @@ class TestTheTaxonomy:
         with pytest.raises(MetaRetryableError) as info:
             await a.publish(REF, "ctr-1")
         assert info.value.code == 0 and "refused" in str(info.value)
+        assert says_no(info.value)
 
     async def test_a_publish_answered_by_a_refused_redirect_is_lost(self):
         """The other side of the refusal above: this call was made, and the
@@ -383,6 +385,7 @@ class TestTheLedgerKeepsMetasWord:
         assert info.value.subcode is None
         assert info.value.detail["http_status"] == 400
         assert info.value.detail["fbtrace_id"] is None
+        assert not says_no(info.value)
 
     @pytest.mark.asyncio
     async def test_metas_text_is_capped_and_scrubbed_before_the_ledger(self):

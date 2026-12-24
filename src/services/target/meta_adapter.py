@@ -35,7 +35,9 @@ errors and the executor routes on type — each class selects one behavior:
   two closed sets (the known rate limits 4/17 and transient 2 land here by
   that default — a separate retryable set would be dead code, since nothing
   falls past it). Retries ride the job ladder's backoff; attempts
-  exhausted → poison.
+  exhausted → poison. "Definitively" has one exception: a publish call
+  answered with a code that leaves its effect open (:func:`says_no`). The
+  executor reads the container before it calls again.
 - :class:`MetaTerminalError` — Meta's definitive answer to THIS call (9004:
   "the media could not be fetched"). Definitive for the call, not for the
   file: the pipeline rides its own short ladder on it.
@@ -74,6 +76,10 @@ CAP_ERROR_CODE = 9
 
 #: Definitive for the call: 9004 = Meta could not fetch the media this time.
 TERMINAL_CODES = frozenset({9004})
+#: Codes whose text does not say whether the call took effect: a server error
+#: (-1), the Graph API's general "temporary issue" (1, 2) and an application's
+#: limit (4).
+UNCLEAR_CODES = frozenset({-1, 1, 2, 4})
 #: Meta's OAuth error code. The real adapter reports a dead or absent token as
 #: a retryable error with this code, and the pipeline hands it straight to a
 #: human (`review_required`): a retry cannot mint a credential.
@@ -116,7 +122,8 @@ class MetaCapDeferral(MetaError):
 
 
 class MetaRetryableError(MetaError):
-    """Definitive non-effect that may succeed later; the job ladder retries."""
+    """Definitive non-effect that may succeed later; the job ladder retries.
+    On a publish call :func:`says_no` decides whether it is definitive."""
 
 
 class MetaTerminalError(MetaError):
@@ -133,6 +140,16 @@ def classify_error(code: int) -> type:
     if code in TERMINAL_CODES:
         return MetaTerminalError
     return MetaRetryableError
+
+
+def says_no(exc: MetaError) -> bool:
+    """Whether an error Meta answered a publish call with says that the story
+    was not published. Not with a code in `UNCLEAR_CODES`, nor with one that
+    could not be read. That is a 0 with an HTTP status; a call that was never
+    made is a 0 without one."""
+    if exc.code == 0:
+        return exc.detail.get("http_status") is None
+    return exc.code not in UNCLEAR_CODES
 
 
 #: The most digits a number in Meta's answer may have: more than any code or
@@ -252,7 +269,7 @@ class StubMetaAdapter:
 
     Script vocabulary (``publish_outcomes`` / ``create_outcomes`` /
     ``usage_outcomes``): ``"ok"`` · ``"error_9"`` · ``"retryable"`` ·
-    ``"terminal"`` · ``"transport"``.
+    ``"unclear"`` · ``"terminal"`` · ``"transport"``.
     ``status_script`` overrides the readiness ladder with literal
     ``status_code`` values, consumed per call. The ``transport`` outcome
     raises :class:`MetaLostResponse` — typed, but deliberately NOT a
@@ -294,7 +311,16 @@ class StubMetaAdapter:
         if outcome == "error_9":
             raise MetaCapDeferral(code=9, message="Application request limit reached")
         if outcome == "retryable":
-            raise MetaRetryableError(code=4, message="stubbed rate limit")
+            raise MetaRetryableError(code=17, message="stubbed rate limit")
+        if outcome == "unclear":
+            # "Instagram server error. Try again.": an answer that does not say
+            # whether the call took effect (`says_no`).
+            raise MetaRetryableError(
+                code=-1,
+                subcode=2207001,
+                message="stubbed: Instagram server error",
+                detail={"error_subcode": 2207001, "http_status": 400},
+            )
         if outcome == "terminal":
             # The shape of Meta's answer: 9004/2207052 with a user
             # message and a trace id — the gate proves they reach the ledger.

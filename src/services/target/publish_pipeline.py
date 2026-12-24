@@ -69,7 +69,16 @@ attempts exhausted on a retryable class is poison → `review_required`
 NOT a :class:`MetaError` is a lost response — the permit stays unresolved in
 spirit and is marked `ambiguous` via the same `resume_unresolved` door a
 crash-resume uses; the intent parks `publishing_ambiguous`, ZERO retries, the
-reconciler owns it. Anything else the adapter answered definitively.
+reconciler owns it. Anything else the adapter answered, definitively but for
+one kind.
+
+**An unclear answer** is an error that does not say whether the story went out
+(`meta_adapter.says_no`). Its permit ends `ambiguous` too, but the story stays on
+its ladder, because its container can tell. The next attempt reads that before
+anything else: PUBLISHED confirms the story; FINISHED or a dead container ends
+the call as `failed`, and the ladder goes on. A status that cannot be read is
+read again, and a story whose attempts are exhausted goes to its people. Until
+the container has told, no copy, container or publish call is made.
 
 **Generations derive from `provider_operations`** (MAX per op kind), never
 from a second counter: the ops table is the durable record, and
@@ -133,6 +142,7 @@ from src.services.target.meta_adapter import (
     MetaLostResponse,
     MetaRetryableError,
     MetaTerminalError,
+    says_no,
 )
 from src.services.target import source_policy, media_adapters
 from src.services.target.source_read_admission import SourceReadRefused
@@ -274,6 +284,13 @@ class _Ctx:
         rows = [op for op in self.ops if op["op_kind"] == op_kind]
         return max(rows, key=lambda r: r["generation"]) if rows else None
 
+    @property
+    def unclear(self) -> Optional[dict]:
+        """The publish call Meta answered without saying whether the story went
+        out, until its container has told (module docstring)."""
+        call = self.latest("publish")
+        return call if call is not None and call["state"] == "ambiguous" else None
+
 
 @asynccontextmanager
 async def _leased_tx(uow, job: dict):
@@ -384,7 +401,9 @@ async def run_publish_pipeline(
             # Go straight to review, before any capture or provider read.
             # Admission honours this observation even if the switch flips back.
             return await _commit_admission(uow, ctx, backoff_seconds, now_fn, transit)
-        if ctx.intent.get("provider") == "instagram_past_posts":
+        # Preparing a past post can let go of its container, which an unclear
+        # publish call still needs.
+        if ctx.intent.get("provider") == "instagram_past_posts" and not ctx.unclear:
             from src.services.target import instagram_publish
 
             if past_posts is None:
@@ -476,7 +495,7 @@ async def run_publish_pipeline(
                     "past_posts_pipeline_not_configured"
                 )
             completed_publish = ctx.latest("publish")
-            if not (
+            if ctx.unclear is None and not (
                 ctx.intent["publish_step"] == "publish_called"
                 and completed_publish is not None
                 and completed_publish["state"] == "succeeded"
@@ -721,13 +740,19 @@ async def _park_if_manual(session, ctx: _Ctx) -> bool:
     ):
         # Use the flip's existing late-cancel path, including refund and cleanup.
         raise IntentNotApproved("cancel requested before manual review")
+    # A story the switch stopped is offered no "It posted"
+    # (`intent_ledger.STOPPED_BY_SWITCH_SQL`). One with an unclear call may be
+    # out, so it parks with that question instead.
+    unclear = ctx.unclear is not None
     parked = await park_for_review(
         session,
         workspace_id=ctx.workspace_id,
         intent_id=ctx.intent_id,
         from_state="approved",
         tz=ctx.tz,
-        notice=(
+        notice=UNCLEAR_NOTICE
+        if unclear
+        else (
             "Direct publishing was off when this Story was ready. "
             "To post it yourself, choose Give up in Queue, wait for confirmation "
             "and check Instagram first. Give up stops only this attempt. "
@@ -735,7 +760,9 @@ async def _park_if_manual(session, ctx: _Ctx) -> bool:
             "To retry, turn publishing back on and reopen Queue."
         ),
         error=_review_error(
-            "PublishingDisabled", "direct publishing was off", "publishing_disabled"
+            "PublishingDisabled",
+            "direct publishing was off",
+            "publish_unclear" if unclear else "publishing_disabled",
         ),
     )
     if not parked:
@@ -846,8 +873,10 @@ async def _commit_admission(
 async def _cancel_in(session, ctx: _Ctx) -> None:
     """`approved → cancelled` in the caller's transaction, with the refund a
     stepped-back story carries taken FIRST (the terminal freeze forbids a
-    refund after the flip) and the job finalized."""
-    if ctx.intent.get("cap_consumed_on") is not None:
+    refund after the flip) and the job finalized. A story with an unclear call
+    may be out, so it ends as one a member gives up in review does
+    (`command_executors._give_up`): the debit stays, the call ends `failed`."""
+    if ctx.intent.get("cap_consumed_on") is not None and ctx.unclear is None:
         await publish_cap.refund_cap(
             session,
             intent_id=ctx.intent_id,
@@ -866,14 +895,38 @@ async def _cancel_in(session, ctx: _Ctx) -> None:
     if cancelled is None:
         # The reaper's cancel leg (`fn_reaper_sweep` cancel leg) ends a flagged story that owes no
         # refund; a sweep landing after this job's load leaves the row already
-        # `cancelled`, and the job's work is done. A debited row never gets
-        # here: its refund above meets the terminal freeze first.
+        # `cancelled`, and the job's work is done. A debited row only gets here
+        # with an unclear call: any other's refund above meets the terminal
+        # freeze first.
         state = await intent_ledger.current_state(session, ctx.intent_id)
         if state != "cancelled":
             raise ValueError(
                 f"intent {ctx.intent_id} left 'approved' during cancel honor"
             )
+    await _settle_unclear(session, ctx, outcome="failed", verdict="cancelled")
     await finalize_job(session, ctx.job["id"], ctx.job["lease_token"], "cancelled")
+
+
+async def _settle_unclear(session, ctx: _Ctx, *, outcome: str, **evidence) -> None:
+    """End the story's unclear publish call, if it has one, with *evidence* of
+    how it went beside what Meta answered."""
+    call = ctx.unclear
+    if call is None:
+        return
+    await provider_ops.resolve_permit(
+        session,
+        op_id=call["id"],
+        outcome=outcome,
+        response_ref={**_response(call), **evidence},
+        from_state="ambiguous",
+    )
+    call["state"] = outcome
+
+
+def _response(op: Optional[dict]) -> dict:
+    """What an operation recorded (`response_ref`), empty for none."""
+    ref = (op or {}).get("response_ref") or {}
+    return json.loads(ref) if isinstance(ref, str) else ref
 
 
 async def _destroy_transit_best_effort(ctx: _Ctx, transit) -> None:
@@ -961,6 +1014,7 @@ async def _retry_or_poison(
     now_fn,
     *,
     resolve_op_id=None,
+    resolve_outcome: str = "failed",
     resolve_response: Optional[dict] = None,
     step_back_to: Optional[str] = None,
     error: dict,
@@ -975,8 +1029,10 @@ async def _retry_or_poison(
     failure records its own, so the card of a story this poisons never shows
     an earlier attempt's (`_review_error` when no provider error explains it).
     *resolve_op_id* records a definitive failure on the permit in the same
-    transaction; *step_back_to* rewinds the ladder (the dead- or
-    gone-container case).
+    transaction, or with *resolve_outcome* `ambiguous` an unclear answer;
+    *step_back_to* rewinds the ladder (the dead- or gone-container case).
+    A story this poisons while a publish call is unclear may be out: it goes
+    to its people with that question, not as a failure.
 
     The float: every wait STEPS BACK — `publishing → approved` in
     this same transaction, progress and debit kept, so the account's slot is
@@ -1000,6 +1056,10 @@ async def _retry_or_poison(
             resolve_response = {**(resolve_response or {}), "spec_drift": drift}
         else:
             error = {**error, "error": {**error["error"], "spec_drift": drift}}
+    if exhausted and (resolve_outcome == "ambiguous" or ctx.unclear is not None):
+        why = refusal_evidence.evidence("publish_unclear")
+        error = {**error, "error": {**error["error"], "refusal": why}}
+        notice = UNCLEAR_NOTICE
     now = now_fn()
     async with _leased_tx(uow, ctx.job) as session:
         # The reason, on the row, for whichever surface reads it next —
@@ -1015,7 +1075,7 @@ async def _retry_or_poison(
             await provider_ops.resolve_permit(
                 session,
                 op_id=resolve_op_id,
-                outcome="failed",
+                outcome=resolve_outcome,
                 response_ref=resolve_response,
             )
         if wait.counters:
@@ -1132,6 +1192,13 @@ SPEC_REFUSED_NOTICE = (
     " limits. Its card says why: choose there, or open the Queue on the web."
 )
 
+#: The sentence the workspace hears when a story parks that may be out
+#: (`_Ctx.unclear`): it must not say that the story couldn't be posted.
+UNCLEAR_NOTICE = (
+    "A story needs attention: Instagram didn't say whether it was posted. Check"
+    " your story first, then choose on its card, or open the Queue on the web."
+)
+
 
 async def _bump(session, ctx: _Ctx, **changes) -> dict:
     """Merge *changes* into the story's `attempts_by_step`, on the row (`||`,
@@ -1236,7 +1303,7 @@ async def _permit(engine, ctx: _Ctx, *, op_kind: str, generation: int) -> dict:
 
 
 async def _route_readiness(
-    uow, ctx: _Ctx, meta, sleep, backoff_seconds, now_fn
+    uow, ctx: _Ctx, meta, sleep, backoff_seconds, now_fn, *, transit
 ) -> Optional[str]:
     """One bounded readiness segment, routed. Returns the outcome to stop
     with, or None when the container is ready and the caller continues.
@@ -1246,10 +1313,24 @@ async def _route_readiness(
     A verdict that means one thing on one rung and another on the next is
     exactly the drift a second copy produces, so the routing lives once.
 
+    The poll also answers for an unclear publish call (`_Ctx.unclear`). Meta
+    answered that call, so it is over, and FINISHED says that it did not land.
+    Of a call whose answer was lost it cannot say that (`reconciler.py`).
+
     No transaction is open across the poll: `_await_ready` is the provider
     call and every branch below opens its own.
     """
     verdict = await _await_ready(ctx, meta, sleep)
+    if verdict == "published":
+        return await _confirm(uow, ctx, transit=transit, now_fn=now_fn)
+    if ctx.unclear is not None and verdict in ("ready", "dead"):
+        async with _leased_tx(uow, ctx.job) as session:
+            await _settle_unclear(
+                session,
+                ctx,
+                outcome="failed",
+                status_code=str(ctx.dead_status or "FINISHED"),
+            )
     if verdict == "dead":
         # The container is definitively gone; a NEW one needs a fresh
         # create (and a fresh generation) from the still-valid transit
@@ -1669,7 +1750,9 @@ async def _ladder(
             break
 
     if step == "container_created":
-        stop = await _route_readiness(uow, ctx, meta, sleep, backoff_seconds, now_fn)
+        stop = await _route_readiness(
+            uow, ctx, meta, sleep, backoff_seconds, now_fn, transit=transit
+        )
         if stop is not None:
             return stop
         async with _leased_tx(uow, ctx.job) as session:
@@ -1692,13 +1775,17 @@ async def _ladder(
         # re-arm through the readiness check so a dead container is caught
         # before a fresh permit. `succeeded` here is unreachable — the same
         # transaction that records success advances the step.
+        # `ambiguous` = an unclear answer, which the same check settles before
+        # anything is sent again.
         latest = ctx.latest("publish")
         if latest is not None and latest["state"] == "succeeded":
             raise ValueError(
                 f"intent {ctx.intent_id}: publish permit succeeded but step "
                 "is still publish_called — the terminal tx writes both"
             )
-        stop = await _route_readiness(uow, ctx, meta, sleep, backoff_seconds, now_fn)
+        stop = await _route_readiness(
+            uow, ctx, meta, sleep, backoff_seconds, now_fn, transit=transit
+        )
         if stop is not None:
             return stop
         step = "container_ready"
@@ -1753,6 +1840,31 @@ async def _ladder(
                 uow, ctx, op_id=permit["id"], exc=exc, transit=transit
             )
         except MetaError as exc:
+            unclear = ctx.count("unclear")
+            # After an unclear call "cannot find the container" is unclear too:
+            # the container may be gone because that call posted the story.
+            if not says_no(exc) or (unclear and exc.code == CONTAINER_GONE_CODE):
+                logger.warning(
+                    "publish_pipeline intent %s: Meta's answer to the publish call"
+                    " does not say whether the story was posted (code %s/%s, trace %s)",
+                    ctx.intent_id,
+                    exc.code,
+                    exc.subcode,
+                    exc.detail.get("fbtrace_id"),
+                )
+                return await _retry_or_poison(
+                    uow,
+                    ctx,
+                    backoff_seconds,
+                    now_fn,
+                    resolve_op_id=permit["id"],
+                    resolve_outcome="ambiguous",
+                    resolve_response=_permit_record(
+                        {"v": 1, "error": exc.code}, exc=exc
+                    ),
+                    error=_error_of(exc),
+                    wait=_Wait(kind="unclear", counters={"unclear": unclear + 1}),
+                )
             if exc.code == CONTAINER_GONE_CODE:
                 gone = ctx.count("container_gone") + 1
                 logger.warning(
@@ -1926,10 +2038,7 @@ def _note_drift(ctx: _Ctx, answer: dict) -> dict:
     probe, else the one the story's container permit recorded."""
     probe = ctx.probe
     if probe is None:
-        ref = (ctx.latest("container_create") or {}).get("response_ref") or {}
-        if isinstance(ref, str):
-            ref = json.loads(ref)
-        probe = ref.get("probe") or {}
+        probe = _response(ctx.latest("container_create")).get("probe") or {}
     drift = {
         "ours": {
             "length": probe.get("length"),
@@ -1962,11 +2071,14 @@ async def _tell_ops(ctx: _Ctx, ops_notice) -> None:
 
 async def _await_ready(ctx: _Ctx, meta, sleep) -> str:
     """One bounded readiness segment: 'ready' | 'dead' | 'unauthorized' |
-    'pending'.
+    'pending' | 'published'.
 
     'unauthorized' is the fourth and it is not a variant of 'pending': a dead
     credential is what no rung of the ladder can mend, so it leaves at once
     for the human instead of spending the poll budget (see below).
+
+    'published' is only said on the `publish_called` rung, where this very
+    container has had its publish call.
     """
     for attempt in range(POLL_BUDGET):
         try:
@@ -1989,6 +2101,8 @@ async def _await_ready(ctx: _Ctx, meta, sleep) -> str:
                 type(exc).__name__,
             )
             return "pending"
+        if status == "PUBLISHED" and ctx.intent["publish_step"] == "publish_called":
+            return "published"
         if status in _READY_STATUSES:
             return "ready"
         if status in _DEAD_STATUSES:
@@ -2544,8 +2658,8 @@ async def _confirm(
     uow,
     ctx: _Ctx,
     *,
-    permit: dict,
-    media_id: str,
+    permit: Optional[dict] = None,
+    media_id: Optional[str] = None,
     transit,
     now_fn=None,
 ) -> str:
@@ -2553,14 +2667,23 @@ async def _confirm(
     permit outcome + posted flip (one statement, so `ck_posted_complete`
     holds at the row) + times_posted/recent-lock/last_posted_at + job
     finalization. After commit: best-effort inline transit destroy —
-    no job; the sweep is the guarantee."""
+    no job; the sweep is the guarantee.
+
+    Without a *permit* it is the container that said PUBLISHED, on a run after
+    the call. An unclear call ends `succeeded` on that word, and the story has
+    no media id, as when the reconciler confirms one."""
     async with uow.begin() as session:
-        await provider_ops.resolve_permit(
-            session,
-            op_id=permit["id"],
-            outcome="succeeded",
-            response_ref={"v": 1, "media_id": media_id},
-        )
+        if permit is None:
+            await _settle_unclear(
+                session, ctx, outcome="succeeded", status_code="PUBLISHED"
+            )
+        else:
+            await provider_ops.resolve_permit(
+                session,
+                op_id=permit["id"],
+                outcome="succeeded",
+                response_ref={"v": 1, "media_id": media_id},
+            )
         moved = (
             await session.execute(
                 text(

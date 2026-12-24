@@ -1813,6 +1813,83 @@ class TestDefinitiveFailureClassification:
         assert edit["outcome_text"].endswith(f"\nRefused: {sentence}.")
 
 
+class TestAnUnclearPublishAnswer:
+    """An error that does not say whether the story went out
+    (`meta_adapter.says_no`). The story waits as it does after any other error,
+    but its permit stays `ambiguous` until its container has told, and nothing is
+    sent before that."""
+
+    def _publishes(self, pipe_db, intent):
+        return [o for o in _ops(pipe_db, intent) if o["op_kind"] == "publish"]
+
+    def test_a_published_container_posts_the_story_without_a_second_call(self, pipe_db):
+        intent, ref = _new_intent(pipe_db)
+        job = _leased_job(pipe_db, intent, ref=ref)
+        meta = StubMetaAdapter(
+            publish_outcomes=["unclear"], status_script=["FINISHED", "PUBLISHED"]
+        )
+        transit = FakeTransit()
+        deps = _deps(pipe_db, meta, transit)
+        assert _run(run_publish_pipeline(job, **deps)) == RETRY_SCHEDULED
+        row = _intent_row(pipe_db, intent)
+        assert (row["state"], row["publish_step"]) == ("approved", "publish_called")
+        assert [o["state"] for o in self._publishes(pipe_db, intent)] == ["ambiguous"]
+
+        job = _reclaim(pipe_db, job["id"])
+        assert _run(run_publish_pipeline(job, **deps)) == POSTED
+        assert len(meta.create_calls) == len(meta.publish_calls) == 1
+        assert [o["state"] for o in self._publishes(pipe_db, intent)] == ["succeeded"]
+        row = _intent_row(pipe_db, intent)
+        assert (row["state"], row["publish_step"]) == ("posted", "effect_confirmed")
+        assert row["ig_media_id"] is None, "a container does not name its story"
+        assert _bucket(pipe_db, _today_utc()) == 1
+        assert len(transit.destroy_calls) == 1
+
+    def test_a_story_whose_tries_are_spent_asks_its_people(self, pipe_db):
+        """What "It posted" needs to be accepted in review: the call, its
+        container, and a permit that is not a no."""
+        from src.services.target.publish_pipeline import UNCLEAR_NOTICE
+
+        intent, ref = _new_intent(pipe_db)
+        binding = _seed_card(pipe_db, intent)
+        job = _leased_job(pipe_db, intent, ref=ref, attempts=5, max_attempts=5)
+        meta = StubMetaAdapter(publish_outcomes=["unclear"])
+        assert _run(run_publish_pipeline(job, **_deps(pipe_db, meta))) == POISONED
+        row = _intent_row(pipe_db, intent)
+        assert (row["state"], row["publish_step"]) == (
+            "review_required",
+            "publish_called",
+        )
+        assert row["ig_container_id"] is not None
+        assert row["cap_refunded_at"] is None
+        assert [o["state"] for o in self._publishes(pipe_db, intent)] == ["ambiguous"]
+        assert _review_edit(pipe_db, intent, binding)["outcome_text"].endswith(
+            "\nWhy: Instagram's answer did not say whether it posted this story."
+        )
+        assert _notices(pipe_db, intent, binding) == [UNCLEAR_NOTICE]
+
+    def test_a_cancel_meanwhile_keeps_the_debit(self, pipe_db):
+        """The story may be out, so its slot is not given to another one, as
+        when a member gives a story up in review."""
+        intent, ref = _new_intent(pipe_db)
+        job = _leased_job(pipe_db, intent, ref=ref)
+        meta = StubMetaAdapter(publish_outcomes=["unclear"])
+        deps = _deps(pipe_db, meta)
+        assert _run(run_publish_pipeline(job, **deps)) == RETRY_SCHEDULED
+        _exec(
+            pipe_db,
+            "UPDATE post_intents SET cancel_requested = true WHERE id = %s",
+            (intent,),
+        )
+        job = _reclaim(pipe_db, job["id"])
+        assert _run(run_publish_pipeline(job, **deps)) == CANCELLED
+        row = _intent_row(pipe_db, intent)
+        assert row["state"] == "cancelled" and row["cap_refunded_at"] is None
+        assert _bucket(pipe_db, _today_utc()) == 1
+        (call,) = self._publishes(pipe_db, intent)
+        assert (call["state"], call["response"]["verdict"]) == ("failed", "cancelled")
+
+
 class TestAPoisonNoProviderErrorExplainsSaysItsOwnReason:
     """A rung that spends the ladder with no provider error to record still
     records why, in place of an earlier attempt's dead container, so the card
@@ -2667,7 +2744,7 @@ class TestTheFirstFetch:
     def test_an_ordinary_retryable_answer_steps_back_too(self, pipe_db):
         intent, ref = _new_intent(pipe_db)
         job = _leased_job(pipe_db, intent, ref=ref)
-        meta = StubMetaAdapter(create_outcomes=["retryable"])  # code 4, the rate limit
+        meta = StubMetaAdapter(create_outcomes=["retryable"])  # code 17, the rate limit
         assert (
             _run(run_publish_pipeline(job, **_deps(pipe_db, meta, FakeTransit())))
             == RETRY_SCHEDULED
@@ -2870,7 +2947,7 @@ class TestTheFirstFetch:
         assert row["last_error"]["evidence"]["customer_notified"] is True, (
             "the reconciler's six-hour notice must find the latch set"
         )
-        assert row["last_error"]["error"]["code"] == 4, "the reason survives the latch"
+        assert row["last_error"]["error"]["code"] == 17, "the reason survives the latch"
         assert _card_line(pipe_db, intent).startswith("👀 Needs review")
         notices = _notices(pipe_db, intent, binding)
         assert len(notices) == 1 and "needs attention" in notices[0], notices
@@ -4349,7 +4426,7 @@ class TestARefusalOfACheckedFileIsRecordedAndTold:
         )
         assert outcome == POISONED
         assert "spec_drift" not in self._container_permit(pipe_db, intent)["response"]
-        assert [key for key, _ in told.told] == ["instagram:4"]
+        assert [key for key, _ in told.told] == ["instagram:17"]
 
     def test_a_refusal_the_story_still_retries_records_nothing_yet(self, pipe_db):
         from src.services.target.meta_adapter import MetaRetryableError

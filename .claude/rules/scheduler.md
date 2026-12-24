@@ -286,5 +286,11 @@ be written. Only the empty library's notice, where nothing was minted, parks a
   it from the container's status (`PUBLISHED` → posted, `ERROR`/`EXPIRED` →
   failed) or, its ladder spent, parks it `review_required` for the workspace to
   resolve on its card.
+- An error answer to `meta.publish` that does not say no (`meta_adapter.says_no`)
+  leaves its permit `ambiguous` too, but the story keeps its ladder: the next
+  attempt reads the container before anything is sent (`PUBLISHED` → posted;
+  `FINISHED`, `ERROR` or `EXPIRED` → that call ends `failed` and the ladder goes
+  on). A story whose attempts are spent before the container has told goes to
+  review.
 - Unexpected exceptions propagate, so the lease expires and the reaper
   re-readies the job. Do not add a blanket `except` to the ladder.
