@@ -34,16 +34,14 @@ const BUSY_REASONS = new Set(["full", "busy"])
  * With `WAITLIST_SITE_SECRET` set (the same value as the API's), the call says
  * it comes from this site and names the visitor it forwards, so the API keeps
  * a limit per visitor instead of one shared by everyone. The address is
- * Vercel's: it sets `x-real-ip` and overwrites `x-forwarded-for` with the
- * connecting address, so a visitor cannot choose it. Unset, nothing is sent.
+ * `x-real-ip`, which Vercel sets and a visitor cannot choose; without it the
+ * call names nobody. With the secret unset, nothing is sent.
  */
 function siteHeaders(req: NextRequest): Record<string, string> {
   // Trimmed as the API trims, so a pasted newline cannot break the match.
   const secret = process.env.WAITLIST_SITE_SECRET?.trim()
   if (!secret) return {}
-  const visitor = (
-    req.headers.get("x-real-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0]
-  )?.trim()
+  const visitor = req.headers.get("x-real-ip")?.trim()
   const headers: Record<string, string> = { "X-Waitlist-Site-Secret": secret }
   if (visitor) headers["X-Waitlist-Visitor-IP"] = visitor
   return headers

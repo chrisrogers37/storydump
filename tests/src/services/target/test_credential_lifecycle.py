@@ -42,11 +42,28 @@ class TestClassification:
         assert token == "tok-N"
         assert expires is not None and expires > datetime.now(timezone.utc)
 
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(b"{}", id="no-token"),
+            pytest.param(b"<html>ok</html>", id="not-json"),
+            pytest.param(b"[]", id="not-an-object"),
+            pytest.param(
+                b'{"access_token": "tok-N", "expires_in": "soon"}',
+                id="an-expiry-that-is-not-a-number",
+            ),
+            pytest.param(
+                b'{"access_token": "tok-N", "expires_in": Infinity}',
+                id="an-infinite-expiry",
+            ),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_200_without_token_is_transient_never_an_answer(self, monkeypatch):
-        _door_with(monkeypatch, _Resp(200, {}))
-        with pytest.raises(cl.RefreshTransient):
+    async def test_a_200_that_is_not_an_answer_is_transient(self, monkeypatch, body):
+        _door_with(monkeypatch, httpx.Response(200, content=body))
+        with pytest.raises(cl.RefreshTransient) as exc_info:
             await cl.ig_refresh("tok-O")
+        assert exc_info.value.status_code == 200
 
     @pytest.mark.parametrize("status", [400, 401, 403])
     @pytest.mark.asyncio

@@ -173,7 +173,10 @@ Go to: `<repo>/settings/secrets/actions`
 
 | Secret | Used by | Notes |
 |--------|---------|-------|
-| None | `ci.yml` | CI uses no secrets. The test job runs a PostgreSQL service with throwaway credentials and generates a fresh Fernet key per run |
+| `PRIVATE_IDENTIFIERS` | `ci.yml`, the Public record job | The owner's private list of identifiers that nothing public may name (**Public record** in the table above). A fork's pull request and a run Dependabot starts don't get it, so the job skips both |
+
+No other job uses a secret: each test shard runs a PostgreSQL service with
+throwaway credentials and generates a fresh Fernet key.
 
 ### Railway Secrets (for CD)
 
