@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConnectionResultBanner } from "@/components/dashboard/settings/connection-result-banner";
@@ -89,9 +89,9 @@ it.each([null, 4])("keeps an old Off result historical on reload with revision %
   expect(host.textContent).not.toMatch(/Google Drive|turn past posts on|Check sources on Overview/i);
 });
 
-function panel() {
+function panel(lead?: ReactNode) {
   act(() => root.render(
-    <WorkspaceReadActions workspaceId="ws-1" actions={[
+    <WorkspaceReadActions workspaceId="ws-1" lead={lead} actions={[
       { href: "/dashboard/queue", label: "Open Queue" },
       { href: "/dashboard/settings?tab=general", label: "Check schedule" },
     ]}>
@@ -110,6 +110,14 @@ it("keeps the Queue and schedule actions distinct", () => {
 it("draws the first action as the main one and the next with a border", () => {
   panel();
   expect(Array.from(host.querySelectorAll("button"), (b) => b.dataset.variant)).toEqual(["default", "outline"]);
+});
+
+it("puts the main action right under the lead, and under both texts from `lg` on", () => {
+  panel(<p>Stories are waiting.</p>);
+  expect(host.textContent).toBe("Stories are waiting.Open QueueCurrent statusCheck schedule");
+  expect(Array.from(host.querySelectorAll("button"), (b) => b.dataset.variant)).toEqual(["default", "outline"]);
+  expect(Array.from(host.querySelectorAll('[class~="lg:-order-1"]'), (text) => text.textContent))
+    .toEqual(["Stories are waiting.", "Current status"]);
 });
 
 it.each(["mount", "click", "focus", "pageshow", "visibilitychange"])(
