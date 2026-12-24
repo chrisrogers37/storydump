@@ -1,82 +1,19 @@
-main:has(> .hero) {
-  scroll-margin-top: calc(4rem + 1px);
+/* The first line fills its column: 47.5px on a 375px phone. */
+.headline {
+  font-size: min((100cqw - 2rem) * 0.1385, 4.43rem);
+  line-height: 1.01;
 }
-.hero :is(input, button, a) {
-  scroll-margin-block: 5rem 1rem;
+.kicker {
+  display: none;
 }
-.gallery {
-  width: min(100%, 19rem);
-  margin-inline: auto;
-  align-self: center;
-}
-.controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 0.25rem;
-  margin-top: 0.75rem;
-}
-.controls button {
-  cursor: pointer;
-  display: grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-}
-.controls button:disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-.controls button:focus-visible {
-  outline: 2px solid var(--color-ink);
-  outline-offset: 1px;
-}
-.thumb span {
-  width: calc(100% - 10px);
-  height: calc(100% - 10px);
-  background: var(--color-sand) center / cover;
-  border-radius: 50%;
-}
-.thumb[aria-pressed="true"] span {
-  box-shadow: 0 0 0 2px white, 0 0 0 4px var(--color-tap);
-}
-@media (forced-colors: active) {
-  .thumb[aria-pressed="true"] span { outline: 3px solid Highlight; }
-}
-.play svg {
-  color: var(--color-ink);
-  width: 2rem;
-  height: 2rem;
-  padding: 0.5rem;
-  border-radius: 50%;
-  fill: currentColor;
-  background: #15130f0d;
-}
-.play:hover svg { background: #15130f1c; }
-@media (scripting: none) { .controls { display: none; } }
-@media (prefers-reduced-motion: no-preference) {
-  .pair { animation: reveal 320ms ease-out; }
-  .thumb span { transition: transform 160ms; }
-  .thumb:hover span { transform: scale(1.07); }
-}
-@keyframes reveal {
-  from { opacity: 0.78; transform: translateY(3px); }
-}
-@media (min-width: 640px) {
-  .gallery { width: min(100%, 26rem); }
-  .controls { gap: 0.5rem; margin-top: 1.5rem; }
-  .controls .thumb { width: 3.25rem; height: 3.25rem; }
-}
-@media (min-width: 1024px) {
-  .gallery {
-    grid-area: 1 / 2 / span 3;
-    width: min(100%, clamp(27rem, 74vh, 32rem));
+@container (min-width: 56rem) {
+  .hero > div {
+    min-height: min(100svh - 4rem, 52rem);
   }
-}
-@media (max-width: 359px) {
-  .controls { gap: 0; }
-  .gallery { width: min(100%, 17rem); }
+  .headline {
+    font-size: min(6.2cqw, 4.8rem);
+  }
+  .kicker {
+    display: flex;
+  }
 }

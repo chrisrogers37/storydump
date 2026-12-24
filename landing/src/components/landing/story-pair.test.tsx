@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs"
-import { fileURLToPath } from "node:url"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 import Home, { metadata } from "@/app/(marketing)/page"
@@ -8,7 +6,6 @@ import { exampleAsset, examples } from "@/lib/demo/creator-examples"
 import { faqs } from "@/config/faqs"
 import { ACTION_LABELS, actionsFor } from "@/lib/intents"
 import { Hero } from "./hero"
-import { StoryPair } from "./story-pair"
 import { StoryReview } from "./story-review"
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/" }))
@@ -27,33 +24,36 @@ describe("the manual Story example", () => {
     expect(hero).not.toMatch(/<text[ >]/)
   })
 
-  it("offers the five creator examples as accessible controls with a small image budget", () => {
-    expect(new Set(examples.map(item => item.id)).size).toBe(5)
-    for (const item of examples) {
-      const file = readFileSync(fileURLToPath(new URL(`../../../public${exampleAsset(item)}`, import.meta.url)))
-      expect(file.toString("ascii", 8, 12)).toBe("WEBP")
-      expect(file.byteLength).toBeLessThanOrEqual(100 * 1024)
-      expect(hero).toContain(`aria-label="${item.label}"`)
+  it("loads that image once, at the size the screen needs, ahead of everything else", () => {
+    const [post, story] = hero.match(/<img [^>]*>/g)!
+    for (const attribute of [/ srcSet="[^"]+"/, / sizes="[^"]+"/]) {
+      expect(story.match(attribute)![0]).toBe(post.match(attribute)![0])
     }
+    for (const image of [post, story]) expect(image).toMatch(/ loading="eager" fetchPriority="high"/)
+    expect(review.match(/<img [^>]*>/)![0]).toContain('loading="lazy"')
+    expect(review.match(/<img [^>]*>/)![0]).not.toContain("fetchPriority")
   })
 
-  it("keeps the gallery controls disabled until the browser can handle a choice", () => {
-    const buttons = renderToStaticMarkup(<StoryPair />).match(/<button\b[^>]*>/g) ?? []
-    expect(buttons).toHaveLength(examples.length + 1)
-    for (const button of buttons) expect(button).toContain('disabled=""')
+  it("stands still: the only button on the first screen is the form's", () => {
+    expect(hero.match(/<button\b[^>]*>/g)).toEqual([expect.stringContaining('type="submit"')])
+    expect(hero).not.toMatch(/animate-|carousel/)
   })
 
-  it("explains the source, example and decision before the waitlist even without JS", () => {
+  it("shows the pair, then the form, then what happens and who decides, even without JS", () => {
     const phrases = [
-      "professional Instagram feed",
+      "Give past posts",
+      "Feed post",
       "6 months ago",
       "Story preview",
       "Example only",
+      'id="waitlist"',
+      "Free during beta · No credit card required",
+      "Storydump can suggest photos from your professional Instagram feed.",
       "We bring back an old post.",
       "Story it or skip it?",
       "You or a teammate decide.",
       "In this example, you post in Instagram.",
-      'id="waitlist"',
+      "See a sample workspace",
     ]
     let last = -1
     for (const phrase of phrases) {

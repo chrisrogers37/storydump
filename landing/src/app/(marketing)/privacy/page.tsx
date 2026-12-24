@@ -4,7 +4,7 @@ import { pageMetadata } from "@/lib/seo"
 import Link from "next/link"
 import { siteConfig } from "@/config/site"
 
-const LAST_UPDATED = "October 19, 2026"
+const LAST_UPDATED = "December 24, 2026"
 
 const linkClass = "underline underline-offset-4 hover:text-foreground"
 const email = siteConfig.contact.email
@@ -250,8 +250,8 @@ export default function PrivacyPolicy() {
               <Label>Usage analytics</Label> — PostHog, in cookieless mode,
               counts page views on the site and dashboard, and a few actions:
               starting, completing or failing a waitlist signup, opening an FAQ
-              answer, clicking a call-to-action, Sign in or a link to the
-              sample workspace, and tapping the demo. With each one it
+              answer, and clicking a call-to-action, Sign in or a link to the
+              sample workspace. With each one it
               receives the page&apos;s address without
               its query string, the site you came from (its address only, not
               your search terms), your browser&apos;s user agent (browser,
