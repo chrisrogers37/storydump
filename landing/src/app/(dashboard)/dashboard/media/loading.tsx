@@ -7,7 +7,7 @@ export default function MediaLoading() {
       <LibraryHeader />
       <div role="status" aria-label="Loading Library" className="space-y-5">
         {/* The page folds its filters into one button on a phone. */}
-        <Skeleton className="h-11 w-28 rounded-full sm:hidden" />
+        <Skeleton className="h-9 w-28 rounded-full pointer-coarse:h-11 sm:hidden" />
         <div aria-hidden className="hidden grid-cols-2 gap-3 sm:grid xl:grid-cols-4">
           {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-10 w-full" />)}
         </div>

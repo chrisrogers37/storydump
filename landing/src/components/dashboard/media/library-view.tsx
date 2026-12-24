@@ -107,18 +107,18 @@ function LibraryFiltersForm({ filters, invalid, options, accounts, accountId, on
   return <>
   {/* What is set can be seen and taken away without opening the form. */}
   <div className="flex flex-wrap gap-2 sm:hidden">
-    <Button type="button" variant="outline" className="h-11" aria-expanded={open} aria-controls={formId} onClick={toggle}>
+    <Button type="button" variant="outline" aria-expanded={open} aria-controls={formId} onClick={toggle}>
       {applied.length ? `Filters: ${applied.length} set` : "Filters"}
       <ChevronDown aria-hidden className={open ? "rotate-180" : undefined} />
     </Button>
-    {!open && applied.map(({ name, href }) => <Button key={href} asChild variant="secondary" className="h-auto min-h-11 max-w-full text-left whitespace-normal">
+    {!open && applied.map(({ name, href }) => <Button key={href} asChild variant="secondary" className="h-auto max-w-full text-left whitespace-normal">
       <a href={href}>
         <span className="sr-only">Clear filter: </span>
         <span className="line-clamp-2 [overflow-wrap:anywhere]">{name}</span>
         <X aria-hidden />
       </a>
     </Button>)}
-    {!open && (invalid || applied.length > 1) && <Button asChild variant="link" className="h-11"><a href={LIBRARY_PATH}>Clear filters</a></Button>}
+    {!open && (invalid || applied.length > 1) && <Button asChild variant="link"><a href={LIBRARY_PATH}>Clear filters</a></Button>}
   </div>
   <form id={formId} action={LIBRARY_PATH} method="get" onSubmit={apply} onFocusCapture={() => setOpen(true)} onChangeCapture={() => setOpen(true)}
     className={cn("space-y-3 sm:block", !open && "hidden")}>
@@ -185,8 +185,8 @@ function LibraryFiltersForm({ filters, invalid, options, accounts, accountId, on
     </p>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <div className="flex flex-wrap gap-2">
-      <Button type="submit" className="h-11 sm:h-9">Apply filters</Button>
-      <Button asChild variant="outline" className="h-11 sm:h-9"><a href={LIBRARY_PATH}>Clear filters</a></Button>
+      <Button type="submit">Apply filters</Button>
+      <Button asChild variant="outline"><a href={LIBRARY_PATH}>Clear filters</a></Button>
     </div>
   </form>
   </>;

@@ -289,10 +289,10 @@ export function InviteMember({
               placeholder="name@example.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="col-span-2 min-w-0 sm:col-span-1"
+              className="col-span-2 min-w-0 pointer-coarse:min-h-11 sm:col-span-1"
             />
             <Select value={role} onValueChange={(v) => setRole(v === "admin" ? "admin" : "member")}>
-              <SelectTrigger aria-label="Role" className="w-full">
+              <SelectTrigger aria-label="Role" className="w-full pointer-coarse:min-h-11">
                 <SelectValue>{workspaceRoleLabels[role]}</SelectValue>
               </SelectTrigger>
               <SelectContent>

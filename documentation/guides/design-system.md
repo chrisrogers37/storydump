@@ -33,6 +33,11 @@ the signed-in app (all one Next.js app under `landing/`). It lives in
   that looks like a button (size `xl` is the site's 44px call to action),
   `CardTitle` for a card heading and `StatCard` for a figure with its label,
   rather than restating their classes.
+- **A finger gets 44px.** On a touch screen `Button` is at least 44px in every
+  size, by itself, so don't set that height where you use it. A field beside a
+  button takes `pointer-coarse:min-h-11`. A control that stays small, such as a
+  switch or the X of a dialog, takes `pointer-coarse:tap-area`: 44px to tap,
+  the same look.
 - **Badge colours come from `TONE_CLASS`** in
   `landing/src/components/dashboard/tone.ts`: active (green), attention
   (amber), inert (grey), progress (tap) and problem (alarm red). Don't reach

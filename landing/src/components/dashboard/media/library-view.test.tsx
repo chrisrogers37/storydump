@@ -498,7 +498,6 @@ it("folds the filters into one button on a phone, which says whether they are op
   const form = host.querySelector("form")!;
   expect(form.id).toBeTruthy();
   expect(button.getAttribute("aria-controls")).toBe(form.id);
-  expect(button.classList.contains("h-11")).toBe(true);
   // A wide screen has the form, and neither the button nor the links beside it.
   expect(button.parentElement!.classList.contains("sm:hidden")).toBe(true);
   expect(form.classList.contains("sm:block")).toBe(true);
@@ -609,7 +608,7 @@ it("gives every filter 44 px and 16 px text on a phone", async () => {
   expect([...form.querySelector('input[type="checkbox"]')!.closest("label")!.classList]).toEqual(expect.arrayContaining(["min-h-11", "sm:min-h-0"]));
   const buttons = [...form.querySelectorAll('[data-slot="button"]')];
   expect(buttons).toHaveLength(2);
-  for (const button of buttons) expect([...button.classList]).toEqual(expect.arrayContaining(["h-11", "sm:h-9"]));
+  for (const button of buttons) expect(button.classList.contains("pointer-coarse:min-h-11")).toBe(true);
 });
 
 it("shows a photo whole on a phone, in a box that is as high before it loads", async () => {
