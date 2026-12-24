@@ -277,6 +277,10 @@ be written. Only the empty library's notice, where nothing was minted, parks a
   see ORM or Core writes, a built or schema-qualified name, or a write
   outside `src/`), because a writer that forgot the rule would drift the
   day's count.
+- **An approval is carried out within `WorkerConfig.approved_ttl_seconds` (72 h)
+  or asks again.** The reaper parks an older one for review. So does the
+  admission (`_park_if_stale`), because after a long pause the job can meet the
+  story first. A paused workspace's approvals wait on purpose, however old.
 - **A story does not wait inside the slot.** Any wait between attempts steps the
   intent back `publishing → approved` with its step, transit asset and debit
   intact, and writes a `float_wait` audit row (class, rung, next run). That is

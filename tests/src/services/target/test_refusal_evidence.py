@@ -1292,7 +1292,7 @@ REVIEW_SENTENCES = [
     ),
     pytest.param(
         refusal_evidence.evidence("approved_stale", days=3),
-        "we lost track of this story for 3 days",
+        "it was approved more than 3 days ago and has waited since",
         id="approved-stale",
     ),
     pytest.param(
@@ -1367,7 +1367,7 @@ def test_every_review_kind_has_its_sentence_above():
         ),
         (
             refusal_evidence.evidence("approved_stale", days=1),
-            "we lost track of this story for 1 day",
+            "it was approved more than 1 day ago and has waited since",
         ),
     ],
 )

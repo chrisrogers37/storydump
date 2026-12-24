@@ -49,6 +49,7 @@ from src.services.target.publish_pipeline import (
     NOT_ABOUT_THE_FILE,
     PARKED_AMBIGUOUS,
     PARKED_MANUAL,
+    PARKED_STALE,
     POISONED,
     POSTED,
     RETRY_SCHEDULED,
@@ -1081,6 +1082,13 @@ class TestTheReadinessPoll:
         assert [op for op in _ops(pipe_db, intent) if op["op_kind"] == "publish"] == []
 
 
+#: What a chat reads of an approval that was not carried out in three days.
+STALE_NOTICE = (
+    "This story was approved more than 3 days ago and hasn't gone out yet: choose"
+    " on its card, or open the Queue on the web."
+)
+
+
 class TestPauseAndDryRun:
     """Settings › General: Pause Posting holds an approved intent before the
     cap is spent; Dry Run completes it as if published — the debit, the
@@ -1225,6 +1233,39 @@ class TestPauseAndDryRun:
             assert after["attempts"] == job["attempts"] - 1, "the hold burns no attempt"
         finally:
             self._flag(pipe_db, "is_paused", False)
+
+    def test_an_approval_a_long_pause_outlived_asks_again_instead_of_posting(
+        self, pipe_db
+    ):
+        """While the pause lasts the story waits on purpose. After it this job
+        can come before the reaper, and nothing approved days ago goes out
+        unasked."""
+        from src.services.target.publish_pipeline import DEFERRED_PAUSED
+
+        intent, ref = _new_intent(pipe_db, age_s=4 * 86400)
+        binding = _seed_card(pipe_db, intent)
+        job = _leased_job(pipe_db, intent, ref=ref)
+        meta, transit = StubMetaAdapter(), FakeTransit()
+        deps = _deps(pipe_db, meta, transit, approved_ttl_seconds=72 * 3600)
+        self._flag(pipe_db, "is_paused", True)
+        try:
+            assert _run(run_publish_pipeline(job, **deps)) == DEFERRED_PAUSED
+            assert _intent_row(pipe_db, intent)["state"] == "approved"
+        finally:
+            self._flag(pipe_db, "is_paused", False)
+        job = _reclaim(pipe_db, job["id"])
+        assert _run(run_publish_pipeline(job, **deps)) == PARKED_STALE
+        _says_why(pipe_db, intent, binding, "approved_stale", days=3)
+        assert _notices(pipe_db, intent, binding) == [STALE_NOTICE]
+        assert _job_row(pipe_db, job["id"])["state"] == "review_required"
+        assert _bucket(pipe_db, _today_utc()) in (None, 0)
+        assert _ops(pipe_db, intent) == [] and transit.upload_calls == []
+
+    def test_an_approval_inside_the_ttl_is_carried_out(self, pipe_db):
+        intent, ref = _new_intent(pipe_db, age_s=71 * 3600)
+        job = _leased_job(pipe_db, intent, ref=ref)
+        deps = _deps(pipe_db, StubMetaAdapter(), approved_ttl_seconds=72 * 3600)
+        assert _run(run_publish_pipeline(job, **deps)) == POSTED
 
     def test_a_cancel_asked_for_while_paused_is_honoured_not_held(self, pipe_db):
         from src.services.target.publish_pipeline import CANCELLED
@@ -3617,7 +3658,7 @@ class TestTheFloatsSafetyNets:
         assert row["cap_consumed_on"] is not None
         assert "Needs review" in _review_edit(pipe_db, stale, binding)["outcome_text"]
         notices = _notices(pipe_db, stale, binding)
-        assert len(notices) == 1 and "lost track" in notices[0]
+        assert notices == [STALE_NOTICE]
         assert _intent_row(pipe_db, floating)["state"] == "approved", (
             "inside the TTL: untouched"
         )
@@ -3699,7 +3740,7 @@ class TestTheFloatsSafetyNets:
 
     def test_the_reaper_leaves_a_paused_workspaces_stories_alone(self, pipe_db):
         """A paused workspace's approvals wait on purpose: the safety net is
-        for a story the system lost track of, not one the workspace
+        for an approval nobody carried out, not one the workspace
         parked."""
         from src.services.target.scheduler import execute_reap_expired
 

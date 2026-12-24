@@ -341,7 +341,7 @@ PUBLISH_TRYING_TO = "post this story"
 #: Why a story went into review by a route that refused nothing, given what
 #: the route counted: its container never reported ready, Instagram's answer
 #: to preparing its media was lost, its job's budget is spent, its publish was
-#: never confirmed, or it waited approved until the reaper parked it. A spent
+#: never confirmed, or it waited too long after its approval. A spent
 #: budget says what its job was trying to do (`trying_to`).
 _REVIEW = {
     "container_pending": lambda r: (
@@ -361,7 +361,8 @@ _REVIEW = {
         f" as posted ({_counted(r.get('checks'), 'check', 'checks')})"
     ),
     "approved_stale": lambda r: (
-        f"we lost track of this story for {_counted(r.get('days'), 'day', 'days')}"
+        f"it was approved more than {_counted(r.get('days'), 'day', 'days')} ago and"
+        " has waited since"
     ),
     "publishing_disabled": lambda r: (
         "direct publishing was off when this Story was ready"

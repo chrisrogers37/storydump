@@ -208,6 +208,8 @@ CONTAINER_GONE_RETRY_SECONDS = (10, 30, 60)
 DEFERRED_META_CAP = "deferred_meta_cap"
 PARKED_AMBIGUOUS = "parked_ambiguous"
 PARKED_MANUAL = "parked_manual"
+#: Approved longer ago than the TTL, so it asks again (`_park_if_stale`).
+PARKED_STALE = "parked_stale"
 RETRY_SCHEDULED = "retry_scheduled"
 POISONED = "poisoned"
 FAILED = "failed"
@@ -247,6 +249,8 @@ class _Ctx:
         #: The reason this run gave the story up on, as `last_error` records it:
         #: told after the run (`_tell_ops`).
         self.gave_up_on: Optional[dict] = None
+        #: How old an approval may be when it is carried out; None for no limit.
+        self.approved_ttl_seconds: Optional[int] = None
 
     @property
     def intent_id(self) -> str:
@@ -333,6 +337,7 @@ async def run_publish_pipeline(
     precheck=None,
     past_posts=None,
     ops_notice=None,
+    approved_ttl_seconds: Optional[int] = None,
     backoff_seconds: tuple = DEFAULT_BACKOFF_SECONDS,
     now_fn: Callable[[], datetime] = utcnow,
     sleep: Callable[[float], Any] = asyncio.sleep,
@@ -342,7 +347,8 @@ async def run_publish_pipeline(
     *job* is the claimed row (as `fn_claim_job` returns it). *meta*,
     *transit* and *media_fetch* are the injected provider seams (module
     docstring), and *ops_notice* tells the operators what the run gives up
-    (`_tell_ops`). Returns one of the outcome constants; raises on
+    (`_tell_ops`). An approval older than *approved_ttl_seconds* is not carried
+    out but asks again. Returns one of the outcome constants; raises on
     anything unexpected — a crashed run must look crashed.
     """
     job = dict(job)
@@ -354,6 +360,7 @@ async def run_publish_pipeline(
         async with uow.begin() as session:
             await finalize_job(session, job["id"], job["lease_token"], "failed")
         return FAILED
+    ctx.approved_ttl_seconds = approved_ttl_seconds
 
     async def refused(exc) -> str:
         """The wait or the end a past post's refusal brings, told if it is the
@@ -773,18 +780,50 @@ async def _park_if_manual(session, ctx: _Ctx) -> bool:
     return True
 
 
+async def _park_if_stale(session, ctx: _Ctx) -> bool:
+    """Hand an approval older than the TTL back to its workspace, as the reaper
+    does. After a long pause this job can meet the story before the reaper's
+    next beat, and nothing approved so long ago goes out unasked.
+    """
+    ttl = ctx.approved_ttl_seconds
+    if ttl is None or not await session.scalar(
+        text(
+            f"SELECT {_PAST_TTL_SQL} AND NOT i.cancel_requested"
+            "  FROM post_intents i WHERE i.id = :intent AND i.workspace_id = :ws"
+        ),
+        {"ttl": int(ttl), "intent": ctx.intent_id, "ws": ctx.workspace_id},
+    ):
+        return False
+    parked = await _park_stale(
+        session,
+        workspace_id=ctx.workspace_id,
+        intent_id=ctx.intent_id,
+        tz=ctx.tz,
+        older_than_seconds=ttl,
+    )
+    if not parked:
+        raise IntentNotApproved("story moved before review")
+    await finalize_job(
+        session, ctx.job["id"], ctx.job["lease_token"], "review_required"
+    )
+    return True
+
+
 async def _commit_admission(
     uow, ctx: _Ctx, backoff_seconds, now_fn, transit
 ) -> Optional[str]:
-    """Return a manual story to review or flip `approved → publishing` with
-    the cap debit and account lock. Only a successful flip returns None.
-    A late cancel takes precedence over review. A busy account or spent cap
-    reschedules the job. On a race, roll back and follow the intent's state.
+    """Return a manual or a stale story to review, or flip `approved →
+    publishing` with the cap debit and account lock. Only a successful flip
+    returns None. A late cancel takes precedence over review. A busy account or
+    spent cap reschedules the job. On a race, roll back and follow the intent's
+    state.
     """
     try:
         async with _leased_tx(uow, ctx.job) as session:
             if await _park_if_manual(session, ctx):
                 return PARKED_MANUAL
+            if await _park_if_stale(session, ctx):
+                return PARKED_STALE
             flip = await publish_cap.flip_to_publishing(
                 session,
                 intent_id=ctx.intent_id,
@@ -2343,6 +2382,9 @@ _INTENT_FOR_PARK = (
     " WHERE i.id = :intent"
 )
 
+#: An approval older than :ttl seconds: not carried out, but asked about again.
+_PAST_TTL_SQL = "i.entered_state_at < clock_timestamp() - make_interval(secs => :ttl)"
+
 
 async def flip_to_review(
     session, *, intent_id: str, from_state: str, error: Optional[dict] = None
@@ -2506,7 +2548,8 @@ async def park_stale_approved(session, *, older_than_seconds: int, limit: int) -
     which would undo a decision the workspace made without a word. A
     floating story re-enters `approved` at every hop, so its clock restarts
     and it never reaches the TTL; a paused workspace's stories wait on
-    purpose and are not listed. Returns how many rows were moved.
+    purpose and are not listed until it resumes. Returns how many rows were
+    moved.
 
     The reap job is a system singleton (`app.tenant_id = ''`), under which a
     plain SELECT here matches nothing on the deployed `svc_worker` connection
@@ -2538,7 +2581,6 @@ async def park_stale_approved(session, *, older_than_seconds: int, limit: int) -
         )
     ).one()
     before_tenant, before_actor = before[0] or "", before[1] or None
-    days = max(1, round(int(older_than_seconds) / SECONDS_PER_DAY))
     moved = 0
     for intent_id, workspace_id in rows:
         try:
@@ -2547,7 +2589,7 @@ async def park_stale_approved(session, *, older_than_seconds: int, limit: int) -
                     session,
                     intent_id=str(intent_id),
                     workspace_id=str(workspace_id),
-                    days=days,
+                    older_than_seconds=older_than_seconds,
                 )
         except Exception:  # noqa: BLE001 — isolated, logged, the sweep goes on
             logger.exception(
@@ -2575,7 +2617,7 @@ async def park_stale_approved_subject(
         text(
             "SELECT EXISTS(SELECT 1 FROM post_intents i JOIN workspaces w ON w.id=i.workspace_id "
             "WHERE i.workspace_id=:ws AND i.id=:id AND i.state='approved' AND NOT w.is_paused "
-            "AND i.entered_state_at < clock_timestamp()-make_interval(secs => :ttl))"
+            f"AND {_PAST_TTL_SQL})"
         ),
         dict(ws=workspace_id, id=intent_id, ttl=int(older_than_seconds)),
     )
@@ -2585,12 +2627,12 @@ async def park_stale_approved_subject(
         session,
         workspace_id=workspace_id,
         intent_id=intent_id,
-        days=max(1, round(int(older_than_seconds) / SECONDS_PER_DAY)),
+        older_than_seconds=older_than_seconds,
     )
 
 
 async def _park_or_cancel_stale(
-    session, *, intent_id: str, workspace_id: str, days: int
+    session, *, intent_id: str, workspace_id: str, older_than_seconds: int
 ) -> int:
     """One stale approved story, under its own tenant: cancelled with its
     refund when the workspace had asked for that, parked for review
@@ -2633,24 +2675,39 @@ async def _park_or_cancel_stale(
             )
         ).fetchone()
         return 1 if cancelled else 0
-    parked = await park_for_review(
+    parked = await _park_stale(
+        session,
+        workspace_id=workspace_id,
+        intent_id=intent_id,
+        tz=str(row["tz"] or "UTC"),
+        older_than_seconds=older_than_seconds,
+    )
+    return 1 if parked else 0
+
+
+async def _park_stale(
+    session, *, workspace_id: str, intent_id: str, tz: str, older_than_seconds: int
+) -> bool:
+    """An approval that was not carried out within the TTL, back with its
+    workspace. False when the row had already moved on."""
+    days = max(1, round(int(older_than_seconds) / SECONDS_PER_DAY))
+    return await park_for_review(
         session,
         workspace_id=workspace_id,
         intent_id=intent_id,
         from_state="approved",
-        tz=str(row["tz"] or "UTC"),
+        tz=tz,
         notice=(
-            f"We lost track of this story for {days} days: choose on its card,"
-            " or open the Queue on the web."
+            f"This story was approved more than {days} days ago and hasn't gone out"
+            " yet: choose on its card, or open the Queue on the web."
         ),
         error=_review_error(
             "ApprovedStale",
-            "the story stayed approved past the reaper's TTL",
+            "the story stayed approved past the TTL",
             "approved_stale",
             days=days,
         ),
     )
-    return 1 if parked else 0
 
 
 async def _confirm(
