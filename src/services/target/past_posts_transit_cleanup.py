@@ -43,8 +43,9 @@ logger = logging.getLogger(__name__)
 
 #: How long an admitted upload may stay unsettled before the caller sends it to
 #: review. A past-posts upload is one request inside the egress floor's `upload`
-#: class (60 s, one attempt): an hour is sixty of those, so an upload unsettled
-#: past it is not plausibly in flight, but nor is it proved absent.
+#: class (60 s, one attempt). The story's next try may send it again, but the
+#: callers stop the stories first. An hour is sixty of those, so an upload
+#: unsettled past it is not plausibly in flight, but nor is it proved absent.
 DRAIN_REVIEW_AFTER_SECONDS = 3600
 
 #: The most admitted uploads one call settles and destroys. A scope can hold

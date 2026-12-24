@@ -46,17 +46,36 @@ def module():
 
 
 class Transit:
-    def __init__(self, *, hold=None, uncertain=False):
+    """The transit store. *landed* is its answer about a file sent before: there
+    (True), not there (None), or an error in place of an answer."""
+
+    def __init__(self, *, hold=None, uncertain=False, landed=None):
         self.calls = []
+        self.lookups = []
+        self.destroyed = []
         self.hold = hold
         self.started = asyncio.Event()
         self.uncertain = uncertain
+        self.landed = landed
+
+    def _created(self, ref, media_kind):
+        return PastPostsUploadEvidence(
+            ref, "a" * 32, 123, media_kind, "authenticated", "b" * 40
+        )
+
+    async def past_posts_lookup(self, public_id, *, resource_type):
+        assert not in_transaction()
+        self.lookups.append(public_id)
+        if isinstance(self.landed, Exception):
+            raise self.landed
+        return self._created(public_id, resource_type) if self.landed else None
 
     def delivery_url(self, ref, *, media_kind, variant=0):
         return "https://fake-transit.invalid/" + ref
 
     async def destroy(self, ref, *, media_kind):
         assert not in_transaction()
+        self.destroyed.append(ref)
         return True
 
     async def upload(self, data, *, workspace_id, media_kind, preallocated_ref):
@@ -67,9 +86,7 @@ class Transit:
             await self.hold.wait()
         if self.uncertain:
             raise PastPostsUploadUncertain("past-posts upload uncertain")
-        return PastPostsUploadEvidence(
-            preallocated_ref, "a" * 32, 123, media_kind, "authenticated", "b" * 40
-        )
+        return self._created(preallocated_ref, media_kind)
 
 
 async def ready(engine, chain):
@@ -122,6 +139,11 @@ async def lease_publish_job(conn, chain, intent):
         )
         is publish_cap.FlipOutcome.PROCEED
     )
+    return await leased_job(conn, chain, intent)
+
+
+async def leased_job(conn, chain, intent):
+    """A claimed publish job of the story, in whatever state the story is."""
     token = str(uuid.uuid4())
     job = dict(
         (
@@ -570,24 +592,123 @@ async def test_past_posts_admission_stage_and_permit_copy_are_atomic(
         )
 
 
-async def test_uncertain_restart_never_reuploads(past_posts_engine, origin):
+async def unfinished(c, engine, job, intent, *, cut_off=False):
+    """The name of an upload whose record stays open: its answer proved nothing,
+    or it was cut off with its worker."""
     m = module()
-    src, item, intent, job, c, calls = await ready(past_posts_engine, origin)
-    transit = Transit(uncertain=True)
+    transit = Transit(hold=asyncio.Event() if cut_off else None, uncertain=True)
+    first = asyncio.create_task(
+        c.stage(engine=engine, job=job, intent_id=intent, transit=transit)
+    )
+    if cut_off:
+        await transit.started.wait()
+        for send in tuple(c._completions):
+            send.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    else:
+        with pytest.raises(
+            m.PastPostsEffectRefused, match="past_posts_upload_uncertain"
+        ):
+            await first
+    [ref] = transit.calls
+    return ref
+
+
+@pytest.mark.parametrize("landed", [None, True], ids=["not-there", "there"])
+@pytest.mark.parametrize("cut_off", [False, True], ids=["refused", "cut-off"])
+async def test_an_unfinished_upload_is_finished_under_its_own_name(
+    past_posts_engine, origin, cut_off, landed
+):
+    """The next try asks the store for the name the record holds, and sends the
+    file under it again only when it is not there. So the story goes on, and no
+    file exists that no record names."""
+    m = module()
+    _, _, intent, job, c, _ = await ready(past_posts_engine, origin)
+    ref = await unfinished(c, past_posts_engine, job, intent, cut_off=cut_off)
+    _, [record] = await state(past_posts_engine, origin, intent)
+    assert record["outcome"] == ("unsettled" if cut_off else "uncertain")
+    restarted = m.PastPostsPipeline(
+        capability=foundation.capability(), fetch_selected=c.fetch_selected
+    )
+    transit = Transit(landed=landed)
+    staged = await restarted.stage(
+        engine=past_posts_engine, job=job, intent_id=intent, transit=transit
+    )
+    row, [record] = await state(past_posts_engine, origin, intent)
+    assert staged == row["transit_asset_ref"] == record["admitted_asset_ref"] == ref
+    assert row["transit_artifact_ref"] == record["artifact_ref"]
+    assert record["outcome"] == "settled"
+    assert transit.lookups == [ref] and transit.calls == ([] if landed else [ref])
+
+
+async def test_a_store_that_answers_neither_yes_nor_no_is_sent_nothing(
+    past_posts_engine, origin
+):
+    m = module()
+    _, _, intent, job, c, _ = await ready(past_posts_engine, origin)
+    ref = await unfinished(c, past_posts_engine, job, intent)
+    transit = Transit(landed=TimeoutError("no answer"))
     with pytest.raises(m.PastPostsEffectRefused, match="past_posts_upload_uncertain"):
         await c.stage(
             engine=past_posts_engine, job=job, intent_id=intent, transit=transit
         )
-    restarted = m.PastPostsPipeline(
-        capability=foundation.capability(), fetch_selected=c.fetch_selected
+    row, [record] = await state(past_posts_engine, origin, intent)
+    assert transit.lookups == [ref] and transit.calls == []
+    assert record["outcome"] == "uncertain" and row["transit_asset_ref"] is None
+
+
+async def test_a_first_send_that_still_lands_settles_the_same_record(
+    past_posts_engine, origin
+):
+    """Two sends of one name, the first of them slow: one file, one record."""
+    module()
+    _, _, intent, job, c, _ = await ready(past_posts_engine, origin)
+    first = Transit(hold=asyncio.Event())
+    waiter = asyncio.create_task(
+        c.stage(engine=past_posts_engine, job=job, intent_id=intent, transit=first)
     )
+    await first.started.wait()
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    second = Transit()
+    ref = await c.stage(
+        engine=past_posts_engine, job=job, intent_id=intent, transit=second
+    )
+    first.hold.set()
+    await c.wait_completions()
+    row, [record] = await state(past_posts_engine, origin, intent)
+    assert first.calls == second.calls == [ref] == [row["transit_asset_ref"]]
+    assert record["outcome"] == "settled" and record["cleanup_state"] == "pending"
+
+
+async def test_an_unfinished_upload_without_a_name_is_never_sent_again(
+    past_posts_engine, origin
+):
+    """A record that names no file: nothing can be asked for, so nothing is sent."""
+    m = module()
+    _, _, intent, job, c, _ = await ready(past_posts_engine, origin)
+    async with observations.uow(past_posts_engine, origin) as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO instagram_artifacts(workspace_id,source_id,data_generation_id,"
+                "observation_revision,media_item_id,intent_id,kind,capture_epoch,"
+                "policy_revision,selected_asset_identity,validation_fingerprint,"
+                "upload_attempt_id,admitted_at,outcome) SELECT workspace_id,source_id,"
+                "capture_generation_id,capture_observation_revision,media_item_id,"
+                "intent_id,'transit',capture_epoch,last_authorized_policy_revision,"
+                "selected_asset_identity,validation_fingerprint,gen_random_uuid(),now(),"
+                "'uncertain' FROM instagram_intent_provenance WHERE intent_id=:id"
+            ),
+            dict(id=intent),
+        )
+    transit = Transit()
     with pytest.raises(m.PastPostsEffectRefused, match="past_posts_upload_uncertain"):
-        await restarted.stage(
+        await c.stage(
             engine=past_posts_engine, job=job, intent_id=intent, transit=transit
         )
-    row, artifacts = await state(past_posts_engine, origin, intent)
-    assert len(transit.calls) == 1 and row["transit_asset_ref"] is None
-    assert artifacts[0]["outcome"] == "uncertain" and artifacts[0]["settled_at"] is None
+    assert transit.lookups == [] and transit.calls == []
 
 
 async def test_cancelled_waiter_late_success_after_off_records_cleanup_only(
@@ -807,23 +928,17 @@ async def test_permit_and_copy_rollback_on_final_lease_failure(
         )
 
 
-async def test_uncertain_upload_cannot_release_stage_for_revalidation(
+async def test_an_unfinished_upload_does_not_refuse_a_release(
     past_posts_engine, origin
 ):
-    m = module()
-    src, item, intent, job, c, calls = await ready(past_posts_engine, origin)
-    with pytest.raises(m.PastPostsEffectRefused):
-        await c.stage(
-            engine=past_posts_engine,
-            job=job,
-            intent_id=intent,
-            transit=Transit(uncertain=True),
-        )
-    with pytest.raises(m.PastPostsEffectRefused, match="past_posts_upload_uncertain"):
-        await c.release_stale_stage(
-            engine=past_posts_engine, workspace_id=str(origin["ws"]), intent_id=intent
-        )
-    assert len((await state(past_posts_engine, origin, intent))[1]) == 1
+    module()
+    _, _, intent, job, c, _ = await ready(past_posts_engine, origin)
+    ref = await unfinished(c, past_posts_engine, job, intent)
+    assert not await c.release_stale_stage(
+        engine=past_posts_engine, workspace_id=str(origin["ws"]), intent_id=intent
+    )
+    _, [record] = await state(past_posts_engine, origin, intent)
+    assert (record["admitted_asset_ref"], record["outcome"]) == (ref, "uncertain")
 
 
 async def test_restaging_releases_whole_bundle_and_retains_old_owner(
@@ -916,7 +1031,7 @@ async def test_actual_past_posts_pipeline_never_uses_drive_fetch_and_copies_both
         )
 
 
-async def run_and_tell(engine, job, *, past_posts, transit):
+async def run_and_tell(engine, job, *, past_posts, transit, meta=None):
     """How the pipeline ends *job*, and the causes it told the operators."""
     from src.services.target.meta_adapter import StubMetaAdapter
 
@@ -928,7 +1043,7 @@ async def run_and_tell(engine, job, *, past_posts, transit):
     outcome = await publish_pipeline.run_publish_pipeline(
         job,
         engine=engine,
-        meta=StubMetaAdapter(),
+        meta=meta or StubMetaAdapter(),
         transit=transit,
         media_fetch=None,
         past_posts=past_posts,
@@ -938,47 +1053,112 @@ async def run_and_tell(engine, job, *, past_posts, transit):
     return outcome, told
 
 
-async def test_an_upload_the_storage_never_confirmed_is_told_to_the_operators(
-    past_posts_engine, origin
-):
-    """A past post whose upload brought no answer that proves it parks at
-    once, and the operators hear that the media storage did not carry it."""
-    _, _, _, job, coordinator, _ = await ready(past_posts_engine, origin)
-    assert await run_and_tell(
-        past_posts_engine,
-        job,
-        past_posts=coordinator,
-        transit=Transit(uncertain=True),
-    ) == (publish_pipeline.POISONED, ["storage"])
+async def waited(engine, chain, intent, waits):
+    """The story as *waits* earlier tries left it."""
+    async with observations.uow(engine, chain) as conn:
+        await conn.execute(
+            text(
+                "UPDATE post_intents SET attempts_by_step=jsonb_build_object("
+                "'v',1,'past_posts_waits',CAST(:waits AS integer)) WHERE id=:id"
+            ),
+            dict(waits=waits, id=intent),
+        )
 
 
 @pytest.mark.parametrize(
-    "reads_past_posts,key",
-    [(True, "storage"), (False, "error:past_posts_pipeline_not_configured")],
-    ids=["an-upload-never-confirmed", "a-worker-that-cannot-read"],
+    "waits,ended,state_after",
+    [
+        (3, (publish_pipeline.RETRY_SCHEDULED, []), "approved"),
+        (4, (publish_pipeline.POISONED, ["storage"]), "review_required"),
+    ],
+    ids=["fourth-try", "fifth-try"],
 )
-async def test_an_approved_past_post_that_ends_before_its_upload_is_told_too(
-    past_posts_engine, origin, reads_past_posts, key
+async def test_an_upload_the_storage_never_confirmed_is_tried_five_times_then_told(
+    past_posts_engine, origin, waits, ended, state_after
 ):
-    m = module()
+    """A past post whose upload brought no answer that proves it waits for its
+    next try, as a file from Google Drive does. After the last one the story is
+    in review and the operators hear that the media storage did not carry it."""
     _, _, intent, job, coordinator, _ = await ready(past_posts_engine, origin)
-    transit = Transit(uncertain=True)
-    with pytest.raises(m.PastPostsEffectRefused, match="past_posts_upload_uncertain"):
-        await coordinator.stage(
-            engine=past_posts_engine, job=job, intent_id=intent, transit=transit
+    await waited(past_posts_engine, origin, intent, waits)
+    assert (
+        await run_and_tell(
+            past_posts_engine,
+            job,
+            past_posts=coordinator,
+            transit=Transit(uncertain=True),
         )
+        == ended
+    )
+    async with observations.uow(past_posts_engine, origin) as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT state FROM post_intents WHERE id=:id"), dict(id=intent)
+            )
+            == state_after
+        )
+
+
+async def test_post_again_posts_a_story_whose_upload_was_never_confirmed(
+    past_posts_engine, origin
+):
+    """Post again, on a story in review whose post a sync has read again in
+    between. A record belongs to the reading of the post it was admitted for, so
+    the unfinished upload is finished first, then the story's file goes up for
+    the new reading. The story is posted once, and no file stays."""
+    from src.services.target.meta_adapter import StubMetaAdapter
+
+    src, _, intent, job, coordinator, _ = await ready(past_posts_engine, origin)
+    await waited(past_posts_engine, origin, intent, 4)
+    refused = Transit(uncertain=True)
+    assert await run_and_tell(
+        past_posts_engine, job, past_posts=coordinator, transit=refused
+    ) == (publish_pipeline.POISONED, ["storage"])
+    await observations.observe(
+        past_posts_engine, origin, src, observations.bundle(attribution="not_detected")
+    )
+    async with observations.uow(past_posts_engine, origin) as conn:
+        assert await publish_cap.resolve_retry(
+            conn,
+            intent_id=intent,
+            workspace_id=str(origin["ws"]),
+            ig_account_id=str(origin["iga"]),
+            attempts_by_step={"v": 1, "retries": 1},
+        )
+        again = await leased_job(conn, origin, intent)
+    transit, meta = Transit(), StubMetaAdapter()
+    assert await run_and_tell(
+        past_posts_engine, again, past_posts=coordinator, transit=transit, meta=meta
+    ) == (publish_pipeline.POSTED, [])
+    [old] = refused.calls
+    row, records = await state(past_posts_engine, origin, intent)
+    new = row["transit_asset_ref"]
+    assert new != old and transit.lookups == [old] and transit.calls == [old, new]
+    assert {r["admitted_asset_ref"]: r["outcome"] for r in records} == {
+        old: "settled",
+        new: "settled",
+    }
+    assert sorted(transit.destroyed) == sorted((old, new))
+    assert len(meta.create_calls) == len(meta.publish_calls) == 1
+
+
+async def test_an_approved_past_post_this_worker_cannot_read_is_told_too(
+    past_posts_engine, origin
+):
+    _, _, intent, job, _, _ = await ready(past_posts_engine, origin)
     async with observations.uow(past_posts_engine, origin) as conn:
         await conn.execute(
             text("UPDATE post_intents SET state='approved' WHERE id=:id"),
             dict(id=intent),
         )
+    transit = Transit()
     assert await run_and_tell(
-        past_posts_engine,
-        job,
-        past_posts=coordinator if reads_past_posts else None,
-        transit=transit,
-    ) == (publish_pipeline.POISONED, [key])
-    assert len(transit.calls) == 1, "nothing was uploaded again"
+        past_posts_engine, job, past_posts=None, transit=transit
+    ) == (
+        publish_pipeline.POISONED,
+        ["error:past_posts_pipeline_not_configured"],
+    )
+    assert transit.lookups == [] and transit.calls == []
 
 
 async def test_container_ready_restaging_recreates_container_with_new_generation(
@@ -1165,7 +1345,13 @@ async def test_committed_publish_prevents_restaging_and_another_upload(
         await c.release_stale_stage(
             engine=past_posts_engine, workspace_id=str(origin["ws"]), intent_id=intent
         )
-    assert len(transit.calls) == 1
+    with pytest.raises(
+        m.PastPostsEffectRefused, match="past_posts_operation_unresolved"
+    ):
+        await c.stage(
+            engine=past_posts_engine, job=job, intent_id=intent, transit=transit
+        )
+    assert transit.lookups == [] and len(transit.calls) == 1
 
 
 @pytest.mark.parametrize(

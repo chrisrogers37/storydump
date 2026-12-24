@@ -311,6 +311,20 @@ async def _check_video_delivery(conn, ws, subject, selected):
         raise PastPostsEffectRefused("past_posts_revalidation_required")
 
 
+async def _landed(transit, ref, media_kind):
+    """The proof of the file an earlier send left under *ref*, or None when the
+    store has no such file. An error is neither, so nothing is sent then."""
+    try:
+        return await transit.past_posts_lookup(ref, resource_type=media_kind)
+    except Exception as exc:  # noqa: BLE001 (no error is an answer)
+        logger.warning(
+            "past-posts upload %s: the lookup raised %s; nothing is sent",
+            ref,
+            type(exc).__name__,
+        )
+        raise PastPostsUploadUncertain("past-posts lookup unanswered") from None
+
+
 def _not_admitted(reason, subject) -> dict:
     """Why the locked subject's preparation was not admitted, as a refusal
     (`not_admitted`), for a park no refusal backs: *reason* and the item's
@@ -567,7 +581,11 @@ class PastPostsPipeline:
             ws=ws,
             id=iid,
         )
-        if any(a["outcome"] in ("unsettled", "uncertain") for a in attempts):
+        if any(
+            a["outcome"] != "settled" and a["admitted_asset_ref"] is None
+            for a in attempts
+        ):
+            # A record that names no file: `stage` could not finish that upload.
             raise PastPostsEffectRefused("past_posts_upload_uncertain")
         pending = await readers.row(
             conn,
@@ -644,26 +662,43 @@ class PastPostsPipeline:
                 raise PastPostsEffectRefused("past_posts_revalidation_required")
             # A fetch with another encoder may have landed before this lock.
             await _check_video_delivery(conn, ws, subject, selected)
-            ref = "ws/" + ws + "/" + uuid.uuid4().hex
-            artifact_ref = await instagram_artifacts.admit_upload(
-                conn,
-                workspace_id=ws,
-                source_id=str(p["source_id"]),
-                data_generation_id=str(p["capture_generation_id"]),
-                observation_revision=p["capture_observation_revision"],
-                media_item_id=str(p["media_item_id"]),
-                intent_id=iid,
-                capture_epoch=p["capture_epoch"],
-                policy_revision=p["last_authorized_policy_revision"],
-                selected_asset_identity=p["selected_asset_identity"],
-                validation_fingerprint=p["validation_fingerprint"],
-                admitted_asset_ref=ref,
-                admitted_resource_type=selected.media_kind,
-                upload_attempt_id=str(uuid.uuid4()),
-            )
+            # An unfinished upload, of which a story has at most one, is finished
+            # under the name its record holds. An upload never overwrites, so
+            # sending it again leaves no file that no record names.
+            unfinished = next((a for a in attempts if a["outcome"] != "settled"), None)
+            if unfinished is not None:
+                ref = unfinished["admitted_asset_ref"]
+                artifact_ref = str(unfinished["artifact_ref"])
+            else:
+                ref = "ws/" + ws + "/" + uuid.uuid4().hex
+                artifact_ref = await instagram_artifacts.admit_upload(
+                    conn,
+                    workspace_id=ws,
+                    source_id=str(p["source_id"]),
+                    data_generation_id=str(p["capture_generation_id"]),
+                    observation_revision=p["capture_observation_revision"],
+                    media_item_id=str(p["media_item_id"]),
+                    intent_id=iid,
+                    capture_epoch=p["capture_epoch"],
+                    policy_revision=p["last_authorized_policy_revision"],
+                    selected_asset_identity=p["selected_asset_identity"],
+                    validation_fingerprint=p["validation_fingerprint"],
+                    admitted_asset_ref=ref,
+                    admitted_resource_type=selected.media_kind,
+                    upload_attempt_id=str(uuid.uuid4()),
+                )
             await jobs.assert_lease(conn, job["id"], job["lease_token"])
         task = asyncio.create_task(
-            self._complete(engine, ws, iid, artifact_ref, ref, selected, transit)
+            self._complete(
+                engine,
+                ws,
+                iid,
+                artifact_ref,
+                ref,
+                selected,
+                transit,
+                resend=unfinished is not None,
+            )
         )
         self._completions.add(task)
 
@@ -674,6 +709,13 @@ class PastPostsPipeline:
 
         task.add_done_callback(finished)
         evidence = await asyncio.shield(task)
+        if unfinished is not None:
+            # Its record is settled now, for the reading of the post it was
+            # admitted for: staged when that is still the story's, else the
+            # story's own upload follows.
+            return await self.stage(
+                engine=engine, job=job, intent_id=iid, transit=transit
+            )
         async with self._uow(engine, ws).begin() as conn:
             locked = await lock_pipeline(
                 conn,
@@ -707,14 +749,20 @@ class PastPostsPipeline:
             await jobs.assert_lease(conn, job["id"], job["lease_token"])
         return evidence.public_id
 
-    async def _complete(self, engine, ws, iid, artifact_ref, ref, selected, transit):
+    async def _complete(
+        self, engine, ws, iid, artifact_ref, ref, selected, transit, *, resend=False
+    ):
         try:
-            evidence = await transit.upload(
-                selected.content,
-                workspace_id=ws,
-                media_kind=selected.media_kind,
-                preallocated_ref=ref,
-            )
+            evidence = None
+            if resend:
+                evidence = await _landed(transit, ref, selected.media_kind)
+            if evidence is None:
+                evidence = await transit.upload(
+                    selected.content,
+                    workspace_id=ws,
+                    media_kind=selected.media_kind,
+                    preallocated_ref=ref,
+                )
         except Exception as exc:
             async with self._uow(engine, ws).begin() as conn:
                 await lock_pipeline(

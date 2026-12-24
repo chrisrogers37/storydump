@@ -2642,7 +2642,6 @@ async def _past_posts_refusal(
     ):
         reason = "past_posts_revalidation_required"
     immediate = reason in (
-        "past_posts_upload_uncertain",
         "past_posts_operation_unresolved",
         "past_posts_content_changed",
         "past_posts_content_unavailable",
