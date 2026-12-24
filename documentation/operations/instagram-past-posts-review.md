@@ -283,8 +283,8 @@ and commit. An app role proves only its path. Each grant proves only its case.
 Keep wider access closed if any required check is missing or deletion is held.
 
 - [ ] **Granted.** Verify both requested scopes on a fresh grant with the
-  deployed client. The exchange checks the comma-separated `permissions`
-  field on the same row as the short-lived credential and discards the list.
+  deployed client. The exchange checks the `permissions`, text or a list,
+  on the same row as the short-lived credential and discards them.
   Missing, partial or malformed evidence stops the connection before the
   long-lived exchange. Check the saved account separately. An earlier
   connection cannot prove a new grant or current provider access. Follow

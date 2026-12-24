@@ -1331,6 +1331,8 @@ class TestInstagramCallback:
         )
         assert writes["log"] == []
         assert any("permissions_unconfirmed" in line for line in app_lines)
+        missing = "came as str without instagram_business_content_publish"
+        assert any(missing in line for line in app_lines)
         for private in ("synthetic-private-value", "private_extra_name"):
             assert not any(private in line for line in app_lines)
             assert private not in resp.text

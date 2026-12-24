@@ -6,5 +6,6 @@
 ### Fixed
 
 - **Instagram connections check both permissions before saving (#156).** If Storydump cannot verify account access and publishing, it leaves the previous saved connection unchanged. The connection error screen explains why earlier Instagram access may still need attention. A delayed return from Instagram can no longer replace a newer connection.
+- **Connecting Instagram sends its one-time code once (#111).** When Instagram's answer is lost, or is a redirect, the code is not sent again and the page asks to check the saved account first. A connection that never opened is still tried again.
 - **Protect reviewed Instagram deletion requests from overlapping changes (#156).** The upgrade holds undated requests for review before cleanup starts. Cleanup already underway can finish. Erasure stops if the reviewed list changes. Erasing a current connection expires unfinished first connections in that workspace and reconnects for the erased account.
 - **The CLI points to Queue when Telegram notifications are unavailable (#156).** You can still review Stories waiting for a decision on the web.

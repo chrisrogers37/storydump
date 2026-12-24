@@ -38,10 +38,11 @@ or a submission. Keep the release on hold wherever evidence is missing.
    If a feed demonstration is mandatory, hold submission. Never stage a feed
    post or present a Story as one.
 5. Verify a fresh connection and reconnect on the intended client. The
-   exchange checks the comma-separated `permissions` on the issued grant
-   before requesting a long-lived credential. If either permission cannot
-   be confirmed, the attempt stops. The list is never stored. Agree on a
-   recovery plan for an issued but unsaved grant before any live consent.
+   exchange checks the `permissions` on the issued grant, text with commas
+   or a list, before requesting a long-lived credential. If either
+   permission cannot be confirmed, the attempt stops. The list is never
+   stored. Agree on a recovery plan for an issued but unsaved grant before
+   any live consent.
    Check the affected account and shared access independently. A local
    refusal leaves provider access uncertain. Do not revoke automatically.
 

@@ -25,6 +25,10 @@ APP_ID = "1234567890"
 APP_SECRET = "shh"
 
 PERMISSIONS = "instagram_business_basic,instagram_business_content_publish"
+BASIC, PUBLISH = PERMISSIONS.split(",")
+#: How a refusal words what several answers have in common.
+NEITHER = f"without {BASIC}, {PUBLISH}"
+ODD = "with an entry that is no name"
 SHORT = {
     "data": [
         {
@@ -120,43 +124,71 @@ class TestExchangeCode:
         assert grant.app_scoped_id == "9"
         assert grant.expires_at is not None and grant.expires_at > before
 
-    async def test_flat_grant_allows_order_spaces_duplicates_and_extra_names(
-        self, monkeypatch
+    @pytest.mark.parametrize(
+        "permissions",
+        [
+            pytest.param(
+                "instagram_business_content_publish, extra_permission,"
+                " instagram_business_basic,instagram_business_basic",
+                id="text",
+            ),
+            pytest.param(
+                [
+                    "instagram_business_content_publish",
+                    " extra_permission",
+                    "instagram_business_basic",
+                    "instagram_business_basic",
+                ],
+                id="list",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("wrapped", [False, True], ids=["flat", "wrapped"])
+    async def test_the_permissions_may_be_text_or_a_list_in_any_order_with_extras(
+        self, monkeypatch, permissions, wrapped
     ):
-        short = {
-            **SHORT["data"][0],
-            "permissions": "instagram_business_content_publish, extra_permission, instagram_business_basic,instagram_business_basic",
-        }
+        row = {**SHORT["data"][0], "permissions": permissions}
+        short = {"data": [row]} if wrapped else row
         calls = queued_egress(monkeypatch, [(200, short), (200, LONG), (200, PROFILE)])
         await _exchange()
         assert len(calls) == 3
 
     @pytest.mark.parametrize(
-        "fields",
+        ("fields", "came"),
         [
-            {},
-            {"permissions": None},
-            {"permissions": ""},
-            {"permissions": "instagram_business_basic"},
-            {"permissions": "instagram_business_content_publish"},
-            {"permissions": PERMISSIONS + "_other"},
-            {"permissions": PERMISSIONS.upper()},
-            {"permissions": PERMISSIONS + ", "},
-            {"permissions": PERMISSIONS + ",invalid name"},
-            {"permissions": PERMISSIONS.split(",")},
-            {"permissions": {"granted": PERMISSIONS}},
+            ({}, "NoneType"),
+            ({"permissions": None}, "NoneType"),
+            ({"permissions": ""}, f"str {NEITHER}"),
+            ({"permissions": BASIC}, f"str without {PUBLISH}"),
+            ({"permissions": PUBLISH}, f"str without {BASIC}"),
+            ({"permissions": PERMISSIONS + "_other"}, f"str without {PUBLISH}"),
+            ({"permissions": PERMISSIONS.upper()}, f"str {NEITHER}"),
+            ({"permissions": PERMISSIONS + ", "}, f"str {ODD}"),
+            ({"permissions": PERMISSIONS + ",a b"}, f"str {ODD}"),
+            ({"permissions": []}, f"list {NEITHER}"),
+            ({"permissions": [BASIC]}, f"list without {PUBLISH}"),
+            ({"permissions": [PUBLISH]}, f"list without {BASIC}"),
+            ({"permissions": [PERMISSIONS]}, f"list {NEITHER}"),
+            ({"permissions": [BASIC, PUBLISH, "a b"]}, f"list {ODD}"),
+            ({"permissions": [BASIC, PUBLISH, ""]}, f"list {ODD}"),
+            ({"permissions": [BASIC, PUBLISH, None]}, "list with NoneType"),
+            ({"permissions": [[BASIC, PUBLISH]]}, "list with list"),
+            ({"permissions": 7}, "int"),
+            ({"permissions": True}, "bool"),
+            ({"permissions": {"granted": PERMISSIONS}}, "dict"),
         ],
     )
     async def test_requires_both_permissions_on_the_issued_grant(
-        self, monkeypatch, fields
+        self, monkeypatch, fields, came
     ):
+        """The refusal names the form or what is missing, never what was sent."""
         calls = queued_egress(
             monkeypatch, [(200, {"access_token": SENT_TOKEN, **fields})]
         )
         with pytest.raises(ig.IgOAuthRefused) as info:
             await _exchange()
         assert info.value.reason == "permissions_unconfirmed"
-        assert info.value.detail == ""
+        assert info.value.detail == f"permissions came as {came}"
         assert len(calls) == 1
 
     @pytest.mark.parametrize(
@@ -216,7 +248,13 @@ class TestExchangeCode:
     ):
         calls = queued_egress(monkeypatch, [(200, SHORT), (200, LONG), (200, PROFILE)])
         await _exchange()
-        assert all(c["policy"] is not None for c in calls)
+        # The one-time code is sent once. The attempts left are for a connection
+        # that never opened.
+        assert calls[0]["policy"] == egress.EgressPolicy(
+            timeout_class="standard", retry_after_send=False, allow_redirects=False
+        )
+        repeatable = egress.EgressPolicy(timeout_class="standard")
+        assert [c["policy"] for c in calls[1:]] == [repeatable, repeatable]
 
     @pytest.mark.parametrize(
         "body",

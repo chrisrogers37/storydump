@@ -390,6 +390,26 @@ def _grant_token(row: dict, *, exchange: str) -> str:
     return token
 
 
+def _permissions_problem(permissions: object) -> Optional[str]:
+    """Why these permissions are refused, or None when they are accepted. They
+    may be text with commas or a list of names. The answer says what is wrong
+    with their form or which of ours is missing, never what Instagram sent."""
+    came = f"permissions came as {type(permissions).__name__}"
+    names = permissions.split(",") if isinstance(permissions, str) else permissions
+    if not isinstance(names, list):
+        return came
+    for name in names:
+        if not isinstance(name, str):
+            return f"{came} with {type(name).__name__}"
+    granted = {name.strip() for name in names}
+    missing = [name for name in REQUIRED_SCOPES if name not in granted]
+    if missing:
+        return f"{came} without {', '.join(missing)}"
+    if not all(re.fullmatch(r"[a-zA-Z0-9_]+", name) for name in granted):
+        return f"{came} with an entry that is no name"
+    return None
+
+
 def _short_token(body: dict) -> str:
     """Require Meta's permission evidence on the same row as the credential.
 
@@ -410,14 +430,9 @@ def _short_token(body: dict) -> str:
         body = rows[0]
 
     token = _grant_token(body, exchange="code exchange")
-    permissions = body.get("permissions")
-    if not isinstance(permissions, str):
-        raise IgOAuthRefused(PERMISSIONS_UNCONFIRMED)
-    granted = {name.strip() for name in permissions.split(",")}
-    if not granted.issuperset(REQUIRED_SCOPES) or not all(
-        re.fullmatch(r"[a-zA-Z0-9_]+", name) for name in granted
-    ):
-        raise IgOAuthRefused(PERMISSIONS_UNCONFIRMED)
+    problem = _permissions_problem(body.get("permissions"))
+    if problem:
+        raise IgOAuthRefused(PERMISSIONS_UNCONFIRMED, problem)
     return token
 
 
@@ -436,6 +451,9 @@ async def exchange_code(
     1. ``POST api.instagram.com/oauth/access_token`` — code → short-lived token.
        Check both granted permissions before continuing.
        Instagram appends ``#_`` to the code it hands back; it is stripped here.
+       The code is good for one use, so it is sent once: not again after a lost
+       answer, and not on to a redirect. Only a connection that never opened is
+       tried again.
     2. ``GET graph.instagram.com/access_token?grant_type=ig_exchange_token`` —
        short-lived → long-lived (60 days; `expires_in` is relative, so the
        expiry is stamped here).
@@ -458,7 +476,9 @@ async def exchange_code(
         client,
         "POST",
         TOKEN_URL,
-        policy=policy,
+        policy=egress.EgressPolicy(
+            timeout_class="standard", retry_after_send=False, allow_redirects=False
+        ),
         data={
             "client_id": client_id,
             "client_secret": client_secret,
