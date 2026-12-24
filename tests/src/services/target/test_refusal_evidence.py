@@ -1300,6 +1300,11 @@ REVIEW_SENTENCES = [
         "direct publishing was off when this Story was ready",
         id="publishing-disabled",
     ),
+    pytest.param(
+        refusal_evidence.evidence("publish_unclear"),
+        "Instagram's answer did not say whether it posted this story",
+        id="publish-unclear",
+    ),
 ]
 
 #: Every kind `plain` speaks of: those with a case above, and local validation.

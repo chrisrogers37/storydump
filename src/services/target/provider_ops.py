@@ -281,10 +281,22 @@ def _as_json(payload: dict) -> str:
 
 
 async def resolve_permit(
-    conn, *, op_id, outcome: str, response_ref: Optional[dict] = None
+    conn,
+    *,
+    op_id,
+    outcome: str,
+    response_ref: Optional[dict] = None,
+    from_state: str = "permitted",
 ) -> None:
-    """Record the provider's answer."""
-    await _advance(conn, op_id=op_id, to_state=outcome, response_ref=response_ref)
+    """Record the provider's answer. One that does not say whether the effect
+    happened is recorded `ambiguous`; what tells later is recorded from there."""
+    await _advance(
+        conn,
+        op_id=op_id,
+        to_state=outcome,
+        response_ref=response_ref,
+        from_state=from_state,
+    )
 
 
 async def resolve_by_human(

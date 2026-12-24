@@ -1403,8 +1403,8 @@ async def ladder_state(story):
         }
 
 
-async def waiting_at(rung, *, engine, chain, sync_conn):
-    """An approved past-posts story the real pipeline has climbed to *rung* and
+async def waiting_at(step, script, *, engine, chain, sync_conn):
+    """An approved past-posts story the real pipeline has climbed to *step* and
     left waiting there for its next run, and what it held at that point."""
     if sys.platform != "linux":
         pytest.fail(
@@ -1412,7 +1412,6 @@ async def waiting_at(rung, *, engine, chain, sync_conn):
             " (`media_validation.run_bounded`): run this gate on the Linux lane",
             pytrace=False,
         )
-    step, script = RUNGS[rung]
     src, _, intent, job, pipeline, _ = await publish_gate.ready(engine, chain)
     story = SimpleNamespace(
         engine=engine,
@@ -1448,7 +1447,7 @@ async def test_publish_rung_survives_routine_refresh(
     container, and the one publish its authorization allows each try."""
     await store_token(ingress, origin, "tok-OLD")
     story, waiting = await waiting_at(
-        rung, engine=worker, chain=origin, sync_conn=sync_conn
+        *RUNGS[rung], engine=worker, chain=origin, sync_conn=sync_conn
     )
     staged, container = (
         waiting["intent"]["transit_asset_ref"],
@@ -1501,7 +1500,7 @@ async def test_publish_rung_restages_after_reauthorization(
     make a new container over it and publish that one. The old copy stays the
     old generation's, its cleanup pending."""
     story, waiting = await waiting_at(
-        rung, engine=worker, chain=origin, sync_conn=sync_conn
+        *RUNGS[rung], engine=worker, chain=origin, sync_conn=sync_conn
     )
     source = story.src["source_id"]
     old, old_ref = waiting["staged_generation"], waiting["intent"]["transit_asset_ref"]
@@ -1568,6 +1567,28 @@ async def test_publish_rung_restages_after_reauthorization(
     ]
     assert {o["data_generation"] for o in done["operations"][before:]} == {new}
     assert {o["data_generation"] for o in done["operations"][:before]} == {old}
+
+
+async def test_an_unclear_publish_is_told_before_a_reauthorization_restages(
+    worker, origin, sync_conn
+):
+    """A reauthorization supersedes the copy and the container a story has, and
+    its next run lets go of both. Not while Meta's answer to its publish is
+    unclear (`meta_adapter.says_no`): the container is read first, and a
+    published one confirms the story."""
+    story, waiting = await waiting_at(
+        "publish_called",
+        dict(publish_outcomes=["unclear"], status_script=["FINISHED", "PUBLISHED"]),
+        engine=worker,
+        chain=origin,
+        sync_conn=sync_conn,
+    )
+    await foundation.ensure(worker, origin, foundation.authorization())
+    assert await run_ladder(story) == publish_pipeline.POSTED
+    done = await ladder_state(story)
+    assert done["requests"] == waiting["requests"], "nothing was sent again"
+    assert done["intent"]["ig_container_id"] == waiting["intent"]["ig_container_id"]
+    assert [o["state"] for o in done["operations"]] == ["succeeded", "succeeded"]
 
 
 # --- revocation while a Graph call is in flight ------------------------------
