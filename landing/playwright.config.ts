@@ -20,7 +20,7 @@ export default defineConfig({
     { name: "phone", use: { viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true } },
     { name: "wide", use: { viewport: { width: 1440, height: 900 } } },
     // A laptop zoomed in to 400%, where even a short dialog is longer than the window.
-    { name: "zoomed", grep: /dialog/, use: { viewport: { width: 320, height: 256 }, deviceScaleFactor: 4 } },
+    { name: "zoomed", grep: /dialog/, use: { viewport: { width: 320, height: 180 }, deviceScaleFactor: 4 } },
   ],
   webServer: { command: "npm run start", url: "http://localhost:3000" },
 });

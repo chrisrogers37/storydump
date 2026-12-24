@@ -109,7 +109,7 @@ the sample workspace in Chrome and photographs them in three windows:
 
 - **A phone**, 375 x 812 with a touch screen and two pixels to each CSS pixel.
 - **A wide window**, 1440 x 900.
-- **A laptop zoomed in to 400%**, 320 x 256, for the sample's dialog alone.
+- **A laptop zoomed in to 400%**, 320 x 180, for the sample's dialog alone.
 
 The pictures stay with the run for 14 days, as its artifact `phone-pictures`,
 and are named after the page and the window's width (`homepage-375.png`):
