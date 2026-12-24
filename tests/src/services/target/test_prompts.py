@@ -917,7 +917,7 @@ class TestARendersAgainForAResend:
 
     @pytest.mark.asyncio
     async def test_no_note_without_a_rule_a_block_stopped(self):
-        """API posting off, and nothing that would approve the story."""
+        """Post to Instagram for me off, and nothing that would approve the story."""
         s = self._Session(
             self.LIVE, facts={**self.MANUAL, "api_publishing_enabled": False}
         )

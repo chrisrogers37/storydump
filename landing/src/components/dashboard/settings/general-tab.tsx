@@ -190,9 +190,10 @@ export function GeneralTab({
   /** The Category mix card, rendered right after the schedule it shapes. */
   categoryMix?: React.ReactNode;
   /**
-   * The Approvals card, right after the Toggles card whose Instagram API
-   * switch it depends on. Its own card, not a row of the toggles: a position
-   * is a three-way choice, and the toggles are booleans.
+   * The Approvals card, right after the Toggles card whose
+   * Post to Instagram for me switch it depends on. Its own card, not a row of
+   * the toggles: a position is a three-way choice, and the toggles are
+   * booleans.
    */
   approvals?: React.ReactNode;
 }) {

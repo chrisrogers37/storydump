@@ -656,12 +656,14 @@ railway logs --service worker
 - Vercel: the web front end
 
 ### Per Workspace (on the web, no deploy)
-- A Telegram group bound to the workspace
-- A Google Drive folder of media
 - An Instagram Business or Creator account
+- Media to post: the account's own past posts (they need the deployment's
+  `PAST_POSTS_HMAC_KEYS`, see `AGENTS.md`), or a Google Drive folder
+- Optional: a Telegram group for review cards. The web Queue shows every
+  waiting story without one
 
 ### Ongoing
-- Add media to Google Drive
+- Add media to Google Drive, for a workspace that uses it
 - Act on the cards — or let **Post now** publish through the API
 - `storydump health`
 

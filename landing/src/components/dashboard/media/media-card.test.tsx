@@ -354,7 +354,7 @@ describe("Auto-approve: the tooltip says when it acts", () => {
   const title = (row: MediaRow, apiPublishing: boolean | null) =>
     toggle(card(row, apiPublishing)).props.title;
 
-  it("says it takes effect once API posting is on, while posting is off", () => {
+  it("says it takes effect once Post to Instagram for me is on, while it is off", () => {
     expect(title(item(), false)).toContain(OFF);
     expect(title(item(), true)).not.toContain(OFF);
     expect(title(item(), null)).not.toContain(OFF);

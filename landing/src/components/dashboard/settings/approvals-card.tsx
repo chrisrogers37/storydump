@@ -85,7 +85,7 @@ import { ReviewSetting, SettingWriteStatus, useSettingDraft, useSettingsWrite } 
  * ── Held, with the reason said at the controls ──────────────────────────
  *
  * The house rule for this tab: a control is live only when the port accepts
- * the write AND something reads the value. While Instagram API posting is
+ * the write AND something reads the value. While Post to Instagram for me is
  * off, nothing reads a position, every story asks, and the controls say so.
  * Positions are an admin's, so a member sees them held too.
  */
@@ -126,7 +126,7 @@ export function ApprovalsCard({
   position: ApprovalPosition | null;
   /** The workspace's sources; the folders listed are the Drive card's. */
   sources: SourceRow[];
-  /** Whether the workspace posts through the Instagram API; null when it could not be read. */
+  /** Whether Post to Instagram for me is on; null when it could not be read. */
   apiPublishing: boolean | null;
   /** Admin or owner: positions are an admin's. */
   editable: boolean;
@@ -336,7 +336,7 @@ export function FolderApprovalRow({
   source: SourceRow;
   /** Whether the saved workspace position is Approve everything. */
   workspaceOnYolo: boolean;
-  /** Held by the card: API posting off, or a member. */
+  /** Set by the card: Post to Instagram for me is off, or a member is looking. */
   locked: boolean;
   /** The card's reason, while it is held. */
   describedBy?: string;
