@@ -763,12 +763,13 @@ def _past_posts_row(row: dict) -> dict:
 #: times read in.
 #:
 #: Midnight of a local date in the workspace's own zone, as the instant a slot
-#: is compared with. A scalar subquery rather than the joined `w.tz`, so the
-#: bound is one value the planner can scan an index range by
-#: (`ix_intents_workspace_slot`).
+#: is compared with. The whole calculation is one scalar subquery, so the bound
+#: is one value the planner can scan an index range by
+#: (`ix_intents_workspace_slot`). Under RLS it can't when a function is applied
+#: to a subquery's result, or to the joined `w.tz`, in the condition itself.
 LOCAL_MIDNIGHT_SQL = (
-    "(CAST(:{name} AS date)::timestamp AT TIME ZONE"
-    " (SELECT tz FROM workspaces WHERE id = :ws))"
+    "(SELECT CAST(:{name} AS date)::timestamp AT TIME ZONE tz"
+    " FROM workspaces WHERE id = :ws)"
 )
 
 #: The day a slot falls on: its date in the workspace's zone, *tz* being the

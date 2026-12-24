@@ -159,7 +159,7 @@ class TestTheThreeStatements:
             assert fence in planned, fence
             assert fence in repeating, fence
         assert "WHERE a.workspace_id = :ws AND w.id = :ws AND" in predicted
-        zone = "(SELECT tz FROM workspaces WHERE id = :ws)"
+        zone = "AT TIME ZONE tz FROM workspaces WHERE id = :ws)"
         assert planned.count(zone) == 2 and predicted.count(zone) == 2
         # the series' bounds read the joined workspace's zone instead
         assert repeating.count(zone) == 0

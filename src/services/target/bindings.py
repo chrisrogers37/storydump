@@ -30,27 +30,28 @@ A Telegram account managing one-to-many workspaces is about the
 IDENTITY, not the chat: one person with two chats is the supported shape, one
 chat driving two workspaces is not.
 
-## Why the upsert is guarded
+## Why a conflict does nothing
 
-Three forms, run against the schema as `svc_ingress` with a chat already
+Four forms, run against the schema as `svc_ingress` with a chat already
 bound to another workspace:
 
 | form | result |
 |---|---|
 | plain `INSERT` | `UniqueViolation` on `uq_binding_external` |
 | `ON CONFLICT DO UPDATE SET state='active'` | `InsufficientPrivilege` — RLS `USING` refuses |
-| the same **guarded** by `workspace_id = EXCLUDED.workspace_id` | clean, `rowcount = 0` |
+| the same, guarded by `workspace_id = EXCLUDED.workspace_id` | the same: from 17.12 on, PostgreSQL asks RLS before it reads the guard |
+| `ON CONFLICT DO NOTHING` | clean, `rowcount = 0` |
 
 RLS does refuse the theft, so no form of this silently re-points a chat. What
-the guard buys is a **refusal instead of an error**: the naive upsert fails as
-a policy violation, which a caller can only render as a 500. The guarded form
-lets the conflicting row stay invisible and reports "not yours" as an ordinary
-outcome.
+`DO NOTHING` buys is a **refusal instead of an error**: a policy violation is
+something a caller can only render as a 500. It leaves the row in the way
+alone, whoever has it, so this workspace's own row is brought back by an
+`UPDATE` that names the workspace.
 
 **On the existence oracle, stated precisely.**
-:data:`TAKEN` has exactly one cause — the conflict fired
-and the guard rejected it — so it leaks *precisely* what the `UniqueViolation`
-leaks: this chat is bound somewhere. The guarded form changes the SHAPE of that
+:data:`TAKEN` has exactly one cause: the chat had a row, and this workspace has
+none for it. So it says *precisely* what the `UniqueViolation` says: this chat
+is bound somewhere. What differs is the SHAPE of that
 answer (a value a caller can render, not an exception it can only turn into a
 500); it does not change the INFORMATION. It neither widens nor narrows the
 leak.
@@ -225,9 +226,10 @@ async def bind(
     accident, and the caller has to render it. The two error-shaped outcomes it
     replaces are in the module note.
 
-    New versus re-activated is read from `xmax = 0` on the RETURNING row —
-    `provisioning.create_destination`'s idiom, one round trip rather than a
-    read-then-write that another transaction could interleave.
+    New versus re-activated is which of two statements wrote: the insert, or the
+    update of this workspace's own row that follows when the chat has one
+    already. The insert goes first, so the update also sees a bind of the same
+    chat that another transaction committed in between.
     """
     channel, ref = _clean(chat_type, external_ref)
     if chat_type not in accepts:
@@ -249,22 +251,29 @@ async def bind(
     ).first()
     if revoked is not None:
         await retire_unsettled(session, binding_id=str(revoked[0]))
-    row = (
+    created = (
         await session.execute(
             text(
                 "INSERT INTO channel_bindings (workspace_id, channel, external_ref)"
                 " VALUES (:ws, :ch, :ref)"
-                " ON CONFLICT (channel, external_ref) DO UPDATE"
-                "    SET state = 'active'"
-                "  WHERE channel_bindings.workspace_id = EXCLUDED.workspace_id"
-                " RETURNING (xmax = 0) AS created"
+                " ON CONFLICT (channel, external_ref) DO NOTHING RETURNING id"
             ),
             params,
         )
     ).first()
-    if row is None:
-        return TAKEN
-    return BOUND if row[0] else REBOUND
+    if created is not None:
+        return BOUND
+    own = (
+        await session.execute(
+            text(
+                "UPDATE channel_bindings SET state = 'active'"
+                " WHERE workspace_id = :ws AND channel = :ch AND external_ref = :ref"
+                " RETURNING id"
+            ),
+            params,
+        )
+    ).first()
+    return TAKEN if own is None else REBOUND
 
 
 async def revoke(

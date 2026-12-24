@@ -398,7 +398,7 @@ through it, and the Homebrew `postgresql@17` keg is enough:
 ```bash
 docker run -d --name storydump-test-pg -p 65433:5432 \
   -e POSTGRES_USER=test_user -e POSTGRES_PASSWORD=test_password \
-  -e POSTGRES_DB=storyline_test postgres:17.11
+  -e POSTGRES_DB=storyline_test postgres:17
 PATH="/opt/homebrew/opt/postgresql@17/bin:$PATH" \
 DB_HOST=localhost DB_PORT=65433 DB_USER=test_user DB_PASSWORD=test_password \
 DB_NAME=storyline_ai TEST_DB_NAME=storyline_test REQUIRE_TEST_DATABASE=1 \

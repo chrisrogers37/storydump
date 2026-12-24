@@ -254,6 +254,13 @@ def extract(conn, *, read_only=False):
             ):
                 # Column ACL defaults are empty, unlike table ACL defaults.
                 row["acl"] = row["acl"] or []
+                # Each column's own version mark (PostgreSQL 17.12) is no option
+                # anybody set, and it differs between two equal databases.
+                row["options"] = [
+                    option
+                    for option in row["options"] or []
+                    if not option.startswith("pg_attver=")
+                ] or None
                 put("columns", row, acl_kind="c", deparse=("default",))
             for row in rows(
                 f"SELECT n.nspname || '.' || quote_ident(co.conname) || '@' || coalesce(c.relname,t.typname) AS key, co.contype AS kind, pg_get_constraintdef(co.oid,true) AS definition, co.condeferrable AS deferrable, co.condeferred AS deferred, co.convalidated AS validated, co.conislocal AS is_local, co.coninhcount AS inheritance_count, co.connoinherit AS no_inherit FROM pg_constraint co JOIN pg_namespace n ON n.oid=co.connamespace LEFT JOIN pg_class c ON c.oid=co.conrelid LEFT JOIN pg_type t ON t.oid=co.contypid WHERE (co.conrelid IN ({allowed}) OR (co.conrelid=0 AND {_user_schema()})) AND {_member_free('pg_constraint', 'co')}"
