@@ -382,8 +382,8 @@ async def mint_publish_job(
 ) -> None:
     """The `publish_pipeline` job for a story entering the ladder: the one mint
     for a person's `approve`, the serve step's automatic approval,
-    `resolve_review` and a give-up that leaves a transit copy
-    (`command_executors._give_up`).
+    `resolve_review`, and a give-up or a post by hand that leaves a transit copy
+    (`command_executors._destroy_copy`).
     """
     await enqueue(
         session,

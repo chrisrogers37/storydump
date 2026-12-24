@@ -60,6 +60,8 @@ function render(row: Intent, api: boolean | null = false, dryRun: boolean | null
 }
 
 const buttonNames = () => [...host.querySelectorAll("button")].map((button) => button.textContent);
+const buttonNamed = (name: string, scope: ParentNode = host) =>
+  [...scope.querySelectorAll("button")].find((button) => button.textContent === name)!;
 
 it("lets long planner names, repeat details and approval bylines wrap inside the Queue row", () => {
   const name = "Planner".repeat(12);
@@ -215,6 +217,39 @@ it("distinguishes a stopped retry from a publish with an uncertain receipt", () 
   render({ ...row, stopped_by_switch: true }, true);
   expect(buttonNames()).toContain("Post again");
   expect(buttonNames()).not.toContain("It posted");
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("says why a Story was never posted, and asks nothing before Post again or I posted it myself", async () => {
+  const line = "Not posted: its file could not be handed to Instagram.";
+  render({ ...story, state: "review_required", publish_step: "publish_called", not_posted_line: line }, true);
+  expect(host.textContent).toContain(line);
+  expect(buttonNames()).toEqual(["I posted it myself", "Post again", "Give up"]);
+
+  await act(async () => buttonNamed("Give up").click());
+  const dialog = document.querySelector("[role=dialog]")!;
+  expect(dialog.textContent).toContain(
+    "It was not posted. If you posted it yourself, choose I posted it myself instead.",
+  );
+  await act(async () => buttonNamed("Keep it", dialog).click());
+  expect(send).not.toHaveBeenCalled();
+
+  await act(async () => buttonNamed("Post again").click());
+  expect(document.querySelector("[role=dialog]")).toBeNull();
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ id: story.id }), "retry");
+
+  await act(async () => buttonNamed("I posted it myself").click());
+  expect(document.querySelector("[role=dialog]")).toBeNull();
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ id: story.id }), "resolve_posted");
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("still asks about a Story that Instagram may have posted", async () => {
+  render({ ...story, state: "review_required", publish_step: "publish_called", not_posted_line: null }, true);
+  expect(host.textContent).not.toContain("Not posted");
+  expect(buttonNames()).toEqual(["It posted", "Post again", "Give up"]);
+  await act(async () => buttonNamed("Post again").click());
+  expect(document.querySelector("[role=dialog]")?.textContent).toContain("Is it on your story?");
   expect(send).not.toHaveBeenCalled();
 });
 

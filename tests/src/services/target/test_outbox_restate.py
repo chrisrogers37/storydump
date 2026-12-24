@@ -422,6 +422,7 @@ class TestTheReviewRestateSaysWhy:
 
         seen = {
             "refusal": None,
+            "not_posted_line": None,
             "bindings": ["b1", "b2"],
             "reads": [],
             "lines": [],
@@ -430,7 +431,8 @@ class TestTheReviewRestateSaysWhy:
 
         async def settlement(session, *, workspace_id, intent_id):
             seen["reads"].append((workspace_id, intent_id))
-            return {"state": "review_required", "refusal": seen["refusal"]}
+            why = {k: seen[k] for k in ("refusal", "not_posted_line")}
+            return {"state": "review_required", **why}
 
         async def push_bindings(session, workspace_id):
             return seen["bindings"]
@@ -474,6 +476,13 @@ class TestTheReviewRestateSaysWhy:
         assert seen["lines"] == [("b1", line), ("b2", line)]
         assert seen["reads"] == [("ws", "i")], "one read, under the story's tenant"
         assert seen["notices"] == ["n"]
+
+    async def test_a_story_never_posted_has_its_cards_say_so(self, doors):
+        publish_pipeline, seen = doors
+        seen["refusal"], seen["not_posted_line"] = self.DEAD, "Not posted: why."
+        await self._restate(publish_pipeline, "review_required")
+        line = f"{self.IN_REVIEW}\nNot posted: why."
+        assert seen["lines"] == [("b1", line), ("b2", line)]
 
     async def test_a_story_in_review_whose_refusal_says_nothing_keeps_its_line(
         self, doors
@@ -701,7 +710,8 @@ class TestACardIsRenderedAgainAtClaimTime:
             [b["callback_data"] for b in r]
             for r in row["payload"]["reply_markup"]["inline_keyboard"]
         ] == [
-            [f"v1:itposted:{PARKED}", f"v1:notposted:{PARKED}"],
+            [f"v1:itposted:{PARKED}"],
+            [f"v1:notposted:{PARKED}"],
             [f"v1:giveup:{PARKED}"],
             [f"v1:cfg:{PARKED}"],
         ]

@@ -152,6 +152,17 @@ class TestPastPostsSlideRead:
             == "Instagram post, slide 3 of 10"
         )
 
+    def test_a_review_says_why_it_was_not_posted_and_never_the_error_itself(self):
+        error = {"type": "TransitError", "message": "the provider's own words"}
+        row = workspaces._past_posts_row({**self.row(), "not_posted_error": error})
+        assert row["not_posted_line"] == (
+            "Not posted: its file could not be handed to Instagram."
+        )
+        assert "not_posted_error" not in row and "own words" not in str(row)
+        other = workspaces._past_posts_row({**self.row(), "not_posted_error": None})
+        assert other["not_posted_line"] is None
+        assert "not_posted_line" not in workspaces._past_posts_row(self.row())
+
     def test_picture_joins_follow_asset_to_post_and_not_the_retired_item_column(self):
         joins = workspaces.thumbnail_joins("m.")
         assert "instagram_media_assets ma" in joins

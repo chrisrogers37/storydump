@@ -1399,6 +1399,84 @@ def test_a_refusal_and_anything_else_opens_with_refused(refusal):
     assert refusal_evidence.label(refusal) == "Refused"
 
 
+NOT_ACCEPTED = "Instagram did not accept it"
+NOT_HANDED = "its file could not be handed to Instagram"
+NOT_READ = "its file could not be read from Google Drive"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "error,why",
+    [
+        ({"type": "TransitError"}, NOT_HANDED),
+        ({"type": "TransitNotReady"}, NOT_HANDED),
+        (
+            {
+                "type": "PastPostsEffectRefused",
+                "reason": "past_posts_upload_uncertain",
+            },
+            NOT_HANDED,
+        ),
+        ({"type": "MetaTerminalError", "code": 9004}, NOT_HANDED),
+        ({"type": "MediaRetryableError"}, NOT_READ),
+        ({"type": "MediaLostResponse"}, NOT_READ),
+        ({"type": "MediaCredentialDead"}, NOT_READ),
+        ({"type": "MediaSourceGone"}, NOT_READ),
+        ({"type": "MetaRetryableError", "code": 24}, NOT_ACCEPTED),
+        ({"type": "MetaCapDeferral", "code": 9}, NOT_ACCEPTED),
+        (
+            {"type": "MetaRetryableError", "code": 190},
+            "Instagram no longer accepts this account's connection",
+        ),
+    ],
+    ids=[
+        "upload-refused",
+        "frame-never-served",
+        "past-post-upload",
+        "instagram-could-not-fetch-it",
+        "drive-refused",
+        "drive-lost-answer",
+        "drive-access-gone",
+        "drive-source-gone",
+        "instagram-refused",
+        "instagram-limit",
+        "instagram-connection-dead",
+    ],
+)
+def test_a_story_never_posted_says_what_went_wrong(error, why):
+    assert refusal_evidence.not_posted(error) == f"Not posted: {why}."
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "refusal,sentence", FETCH_SENTENCES + PUBLISH_SENTENCES + REVIEW_SENTENCES
+)
+def test_a_story_never_posted_says_the_refusal_it_holds_before_its_type(
+    refusal, sentence
+):
+    error = {"type": "MetaRetryableError", "code": 24, "refusal": refusal}
+    assert refusal_evidence.not_posted(error) == f"Not posted: {sentence}."
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "error",
+    [
+        {},
+        None,
+        "not a record",
+        {"type": "ReadTimeout"},
+        {"type": "PastPostsEffectRefused", "reason": "past_posts_operation_unresolved"},
+        # No call was made, so nobody refused anything.
+        {"type": "MetaRetryableError", "code": 0},
+        {"refusal": "not a record"},
+    ],
+    ids=["empty", "none", "text", "no-words", "our-own", "no-call", "no-record"],
+)
+def test_a_story_never_posted_claims_no_reason_it_does_not_know(error):
+    assert refusal_evidence.not_posted(error) == "Not posted."
+
+
 @pytest.mark.unit
 def test_review_error_holds_the_reason_as_the_refusal_the_card_reads():
     """The operator's type and message beside the reason, under `refusal`,

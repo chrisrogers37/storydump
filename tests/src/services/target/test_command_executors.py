@@ -112,7 +112,9 @@ def world(monkeypatch):
 
     # The review resolutions: the ledger's own resolve doors and
     # the restate-by-ref that reaches a card the tap already superseded.
-    log.update({"retries": [], "posted": [], "cancels": [], "restates": []})
+    log.update(
+        {"retries": [], "posted": [], "by_hand": [], "cancels": [], "restates": []}
+    )
 
     async def resolve_retry(
         session, *, intent_id, workspace_id, ig_account_id, attempts_by_step
@@ -124,6 +126,10 @@ def world(monkeypatch):
 
     async def resolve_posted(session, *, intent_id):
         log["posted"].append(intent_id)
+        return log.get("posted_ok", True)
+
+    async def resolve_posted_by_hand(session, *, intent_id, **day):
+        log["by_hand"].append((intent_id, day))
         return log.get("posted_ok", True)
 
     async def resolve_cancel(session, *, intent_id):
@@ -153,6 +159,9 @@ def world(monkeypatch):
 
     monkeypatch.setattr(command_executors.publish_cap, "resolve_retry", resolve_retry)
     monkeypatch.setattr(command_executors.publish_cap, "resolve_posted", resolve_posted)
+    monkeypatch.setattr(
+        command_executors.publish_cap, "resolve_posted_by_hand", resolve_posted_by_hand
+    )
     monkeypatch.setattr(command_executors.publish_cap, "resolve_cancel", resolve_cancel)
     monkeypatch.setattr(command_executors, "_restate_everywhere", _restate_everywhere)
     monkeypatch.setattr(command_executors, "_intent_row", _intent_row)
@@ -387,6 +396,14 @@ class TestTheReviewCardIsTheTenantsToResolve:
             and parked["verdicts"] == []
         )
 
+    async def test_a_lost_answer_is_named_before_approves_preconditions(self, parked):
+        """Instagram may have posted it: that is the first thing to know, also
+        where the workspace can't publish right now."""
+        parked["row"]["api_publishing_enabled"] = False
+        with pytest.raises(commands.CommandRefused) as exc:
+            await command_executors.resolve_review(_Session(), _review("retry"))
+        assert exc.value.reason == "may_have_posted"
+
     async def test_retry_with_the_verdict_terminalizes_the_op_then_reapproves(
         self, parked
     ):
@@ -509,26 +526,47 @@ class TestTheReviewCardIsTheTenantsToResolve:
             ("op-9", "succeeded", "posted", "u1", "ambiguous")
         ], "the human verdict ends the ambiguous op so it can retire"
 
-    async def test_posted_needs_a_publish_call_to_confirm(self, parked):
-        """Poison before the publish rung means Instagram was never asked:
-        there is nothing to confirm, and the member is told which two levers
-        remain."""
-        parked["row"]["publish_step"] = "container_ready"
-        parked["op"] = None
-        with pytest.raises(commands.CommandRefused) as exc:
-            await command_executors.resolve_review(_Session(), _review("posted"))
-        assert exc.value.reason == "nothing_to_confirm"
-        assert parked["posted"] == [] and parked["restates"] == []
+    @pytest.mark.parametrize(
+        "publish_step, op",
+        [("container_ready", None), ("publish_called", "failed")],
+        ids=["never-asked", "answered-no"],
+    )
+    async def test_posted_on_a_story_never_posted_is_recorded_as_by_hand(
+        self, parked, publish_step, op
+    ):
+        """No call of ours can have posted it, so a person did. `publish_step`
+        stays `publish_called` after a publish Meta definitively refused (the
+        permit resolved `failed`): the op says it, not the step."""
+        parked["row"]["publish_step"] = publish_step
+        parked["op"] = op and {"id": "op-9", "state": op}
+        session = _Session()
+        out = await command_executors.resolve_review(session, _review("posted"))
+        assert out.outcome == "executed" and out.data["state"] == "posted"
+        assert out.data["published_via"] == "manual"
+        day = {
+            "workspace_id": "ws",
+            "ig_account_id": "a1",
+            "tz": "UTC",
+            "effective_cap": 3,
+        }
+        assert parked["by_hand"] == [("i1", day)] and parked["posted"] == []
+        sql = " ".join(s for s, _ in session.statements)
+        assert "times_posted = times_posted + 1" in sql
+        assert "'recent'" in sql and "last_posted_at = now()" in sql
+        assert "Posted" in parked["restates"][0][2]
+        assert parked["verdicts"] == [], "no call of ours is left to end"
 
-    async def test_posted_is_refused_when_instagram_answered_no(self, parked):
-        """`publish_step` stays `publish_called` after a publish Meta
-        definitively refused (the permit resolved `failed`); the step alone
-        would let a member confirm a story that never landed."""
-        parked["op"] = {"id": "op-9", "state": "failed"}
+    @pytest.mark.parametrize("op", ["ambiguous", "failed"], ids=["api", "by-hand"])
+    async def test_a_lost_posted_race_is_an_illegal_transition(self, parked, op):
+        parked["row"]["transit_asset_ref"] = "ws/x/t1"
+        parked["op"] = {"id": "op-9", "state": op}
+        parked["posted_ok"] = False
+        session = _Session()
         with pytest.raises(commands.CommandRefused) as exc:
-            await command_executors.resolve_review(_Session(), _review("posted"))
-        assert exc.value.reason == "nothing_to_confirm"
-        assert parked["posted"] == [] and parked["verdicts"] == []
+            await command_executors.resolve_review(session, _review("posted"))
+        assert exc.value.reason == "illegal_transition"
+        assert session.statements == [] and parked["restates"] == []
+        assert parked["jobs"] == [] and parked["verdicts"] == []
 
     async def test_cancel_gives_up_and_keeps_the_debit(self, parked):
         out = await command_executors.resolve_review(_Session(), _review("cancel"))
@@ -572,16 +610,19 @@ class TestTheReviewCardIsTheTenantsToResolve:
         else:
             assert "series" not in line, line
 
-    @pytest.mark.parametrize("via", ["resolve_review", "cancel"])
-    async def test_a_give_up_with_a_transit_copy_mints_the_job_that_destroys_it(
+    @pytest.mark.parametrize("via", ["resolve_review", "cancel", "by_hand"])
+    async def test_a_review_ended_with_a_transit_copy_mints_the_job_that_destroys_it(
         self, parked, via
     ):
         """The API holds no transit credentials; the worker's pipeline job
-        meets the intent `cancelled` and destroys the copy (instead of the
-        sweep, up to two days later)."""
+        meets the intent `cancelled`, or `posted` by hand, and destroys the copy
+        (instead of the sweep, up to two days later)."""
         parked["row"]["transit_asset_ref"] = "ws/x/t1"
         if via == "cancel":
             await command_executors.cancel(_Session(), _cmd("cancel"))
+        elif via == "by_hand":
+            parked["op"] = None
+            await command_executors.resolve_review(_Session(), _review("posted"))
         else:
             await command_executors.resolve_review(_Session(), _review("cancel"))
         assert [j["kind"] for j in parked["jobs"]] == ["publish_pipeline"]
@@ -635,7 +676,7 @@ class TestTheReviewCardIsTheTenantsToResolve:
     def test_the_floor_is_the_members_like_every_other_intent_command(self):
         assert commands.ROLE_FLOOR["resolve_review"] == "member"
         assert commands.REGISTRY["resolve_review"] is command_executors.resolve_review
-        assert {"nothing_to_confirm", "may_have_posted"} <= set(commands.REASONS)
+        assert "may_have_posted" in commands.REASONS
 
 
 ACCOUNT = "7a1c3d5e-0000-4000-8000-00000000000a"

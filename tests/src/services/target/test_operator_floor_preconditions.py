@@ -266,19 +266,19 @@ def test_the_publish_pipeline_has_exactly_one_producer_and_it_is_manual_mode_gat
         and node.name != "mint_publish_job"
         and calls_the_mint(node)
     )
-    # `_give_up` mints it too, and parks nothing: it runs only from a row
-    # already `review_required`, and its job meets the intent `cancelled` —
+    # `_destroy_copy` mints it too, and parks nothing: it runs only as a
+    # `review_required` row ends, and its job meets the intent already settled:
     # the pipeline's terminal route destroys the transit copy and finalizes
     # (`publish_pipeline.run_publish_pipeline`), and `park_exhausted` parks
     # no settled story. Reaching `review_required` still needs an approval.
     assert reaches_the_mint == [
         "auto_approval.approve_if_due",
-        "command_executors._give_up",
+        "command_executors._destroy_copy",
         "command_executors.approve",
         "command_executors.resolve_review",
     ], (
         f"the publish_pipeline job is now minted by {reaches_the_mint} — a"
-        " door other than an approval (or the give-up's transit destroy) can"
+        " door other than an approval (or an ended review's transit destroy) can"
         " park an intent. See above."
     )
 

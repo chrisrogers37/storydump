@@ -95,12 +95,19 @@ ACTION_TO_COMMAND = {
     # The review card: one command, the resolution in `args`.
     "itposted": "resolve_review",
     "notposted": "resolve_review",
+    "again": "resolve_review",
     "giveup": "resolve_review",
 }
-RESOLUTION_OF = {"itposted": "posted", "notposted": "retry", "giveup": "cancel"}
+RESOLUTION_OF = {
+    "itposted": "posted",
+    "notposted": "retry",
+    "again": "retry",
+    "giveup": "cancel",
+}
 #: The verdict a review button's label carries: "🔁 Not there — post again"
 #: is the member saying the story is not on Instagram, which `resolve_review`
 #: requires before it re-approves an intent whose publish answer was lost.
+#: "🔁 Post again" carries none: nothing was posted, so nobody was asked.
 VERDICT_OF = {"notposted": "not_posted"}
 
 #: The outcomes a tap can end in that are not a command refusal reason or a
@@ -160,11 +167,6 @@ ANSWERS: dict[str, tuple[str, bool]] = {
         " Connections, or post by hand and tap ✅ Posted myself.",
         True,
     ),
-    "nothing_to_confirm": (
-        "Instagram didn't post this one — it was never asked, or it answered no —"
-        " so there is nothing to confirm. Tap 🔁 Not there — post again, or 🚫 Give up.",
-        True,
-    ),
     "may_have_posted": (
         "Instagram may have posted this one. Check your story: tap ✅ It posted"
         " if it's there, or 🔁 Not there — post again if it isn't.",
@@ -200,7 +202,7 @@ def _executed_text(action: Optional[str], result: CommandResult) -> str:
         return "✅ Approved — posting shortly"
     if action == "posted" or action == "itposted":
         return "✅ Marked posted"
-    if action == "notposted":
+    if action in ("notposted", "again"):
         if data.get("dry_run"):
             return "🔁 Posting again — dry run, nothing will be published"
         if data.get("paused"):
@@ -252,6 +254,13 @@ def answer_for(
             if key == "manual_mode"
             else "Reconnect Instagram in Settings › Connections."
         )
+        if action == "again":
+            # Never posted, so its card has a button for a post by hand.
+            return (
+                f"{cause} Or post it in Instagram yourself, then tap"
+                " ✅ I posted it myself.",
+                True,
+            )
         return (
             f"{cause} Check Instagram first. Open Queue to retry or choose Give up."
             " Wait for cancellation confirmation before posting yourself.",

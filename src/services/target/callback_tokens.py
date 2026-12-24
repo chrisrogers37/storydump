@@ -41,11 +41,13 @@ _STOPPED_ACTIONS = ("giveup", "notposted")
 #: The actions a card offers. `post` is "Post now" (→ `approve`, which
 #: checks direct publishing at tap time), `posted` is "Posted myself" (→
 #: `mark_posted`), `skip` and `reject` their commands (one tap is final;
-#: no confirm token). The review card's three (the workspace
+#: no confirm token). The review card's own (the workspace
 #: resolves its own `review_required` card): `itposted` (Instagram did post
 #: it), `notposted` (it is not on the story — post again; the label IS the
 #: member's verdict, which the resolution needs when the publish answer was
-#: lost) and `giveup` (cancel), all → `resolve_review`.
+#: lost) and `giveup` (cancel), all → `resolve_review`. `again` is the retry of
+#: a story that was never posted: it carries no verdict, so on a card that is no
+#: longer true the port still refuses it once an answer was lost.
 ACTIONS: tuple[str, ...] = (
     "post",
     "posted",
@@ -53,6 +55,7 @@ ACTIONS: tuple[str, ...] = (
     "reject",
     "itposted",
     "notposted",
+    "again",
     "giveup",
     # Configure and its menu (#1477): open it, go back, and the item's
     # Auto-approve flag on and off. None runs a card command; the longest

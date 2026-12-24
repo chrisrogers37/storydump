@@ -25,7 +25,7 @@ from sqlalchemy.exc import DBAPIError
 
 from src.config.defaults import DEFAULT_REPOST_TTL_DAYS
 from src.exceptions.base import StorydumpError
-from src.services.target import audit, vocabulary
+from src.services.target import audit, refusal_evidence, vocabulary
 from src.services.target._dbapi import driver_error_is
 
 
@@ -110,6 +110,28 @@ STOPPED_BY_SWITCH_SQL = (
     "i.state = 'review_required' AND COALESCE("
     "i.last_error #>> '{error,refusal,kind}' = 'publishing_disabled', false)"
 )
+
+#: The error of a story in review that was never posted, for
+#: :func:`not_posted_line`. NULL for any other story: one that a call to publish
+#: may have posted, since Instagram never answered it "no" (the review asks),
+#: and one the switch stopped, whose card has words of its own.
+NOT_POSTED_SQL = (
+    f"CASE WHEN i.state = 'review_required' AND NOT ({STOPPED_BY_SWITCH_SQL})"
+    " AND NOT EXISTS (SELECT 1 FROM provider_operations o"
+    " WHERE o.workspace_id = i.workspace_id AND o.intent_id = i.id"
+    " AND o.op_kind = 'publish' AND o.state <> 'failed')"
+    " THEN COALESCE(i.last_error -> 'error', '{}'::jsonb) END"
+)
+
+
+def not_posted_line(error) -> Optional[str]:
+    """What a story's card and its row in the Queue say of a `NOT_POSTED_SQL`
+    value; None for a NULL one."""
+    if error is None:
+        return None
+    if isinstance(error, str):
+        error = json.loads(error)
+    return refusal_evidence.not_posted(error)
 
 
 def repeat_sql(prefix: str = "") -> str:
@@ -208,7 +230,8 @@ async def settlement(session, *, workspace_id: str, intent_id: str) -> dict:
                 text(
                     "SELECT i.state, i.published_via, i.entered_state_at,"
                     "       i.approval_rule, a.actor_user_id, a.created_at,"
-                    "       i.last_error -> 'error' -> 'refusal' AS refusal"
+                    "       i.last_error -> 'error' -> 'refusal' AS refusal,"
+                    f"       {NOT_POSTED_SQL} AS not_posted_error"
                     "  FROM post_intents i"
                     "  LEFT JOIN LATERAL ("
                     "    SELECT actor_user_id, created_at FROM audit_events e"
@@ -232,6 +255,7 @@ async def settlement(session, *, workspace_id: str, intent_id: str) -> dict:
             "by_user_id": None,
             "at": None,
             "refusal": None,
+            "not_posted_line": None,
         }
     refusal = row["refusal"]
     if isinstance(refusal, str):
@@ -247,6 +271,8 @@ async def settlement(session, *, workspace_id: str, intent_id: str) -> dict:
         # Why a story in review was refused (`refusal_evidence`), for its card's
         # line; None for every other state.
         "refusal": refusal if row["state"] == "review_required" else None,
+        # The line it says instead when it was never posted.
+        "not_posted_line": not_posted_line(row["not_posted_error"]),
     }
 
 
