@@ -20,6 +20,7 @@ import datetime as dt
 from typing import Any
 
 from src.services.target import audit, readers
+from src.services.target.unit_of_work import CONNECTION_ROLE_SQL
 from src.services.target.vocabulary import FLOATING_LIMIT, FLOATING_LIMIT_MAX
 
 #: The bound inside a story's own timeline (audit rows) and per-section lists.
@@ -371,12 +372,7 @@ async def posture(conn) -> dict[str, Any]:
     state, and the SECURITY DEFINER census. A missing ledger (a replayed
     gate database) is reported, never guessed. Deployment internals, by
     design, to any authenticated principal."""
-    role = await readers.row(
-        conn,
-        'SELECT current_user AS "user",'
-        " (SELECT rolbypassrls OR rolsuper FROM pg_roles WHERE rolname = current_user)"
-        " AS bypassrls",
-    )
+    role = await readers.row(conn, CONNECTION_ROLE_SQL)
     # the catalogs, by oid: resolving the NAME of a table in a schema the
     # role has no USAGE on is itself a permission error (`to_regclass` raised
     # it), and a role without the grant is exactly the case to report

@@ -82,10 +82,10 @@ property of the data rather than of this code. `publishing` and
 `publishing_ambiguous` are reachable only through the publish pipeline, and
 none of its producers (`jobs.mint_publish_job`) runs without
 `api_publishing_enabled`: `approve` and `resolve_review` refuse with
-`manual_mode`, the automatic approval declines (`api_off`), and a give-up mints
-one only for a story that reached the transit upload. The same gate means no
-intent carries a `transit_asset_ref`. Both legs are built, and act on such rows
-wherever they exist.
+`manual_mode`, the automatic approval declines (`api_off`), and a review that is
+given up or posted by hand mints one only for a story that reached the transit
+upload. The same gate means no intent carries a `transit_asset_ref`. Both legs
+are built, and act on such rows wherever they exist.
 """
 
 from __future__ import annotations

@@ -5,7 +5,7 @@ errors and the executor routes on type. The taxonomy IS the routing table,
 so each class is pinned to the behavior it selects:
 
 - ``MetaCapDeferral`` (code 9) → defer to the next slot, no quarantine.
-- ``MetaRetryableError`` → definitive non-effect, retry on the job ladder.
+- ``MetaRetryableError`` → retry on the job ladder.
 - ``MetaTerminalError`` → definitive permanent failure → fail + refund.
 - anything NOT a MetaError (transport loss) → AMBIGUOUS → park, zero retries.
 
@@ -25,6 +25,7 @@ from src.services.target.meta_adapter import (
     StubMetaAdapter,
     classify_error,
     number_of,
+    says_no,
 )
 
 
@@ -36,9 +37,8 @@ class TestTheErrorTaxonomy:
 
     @pytest.mark.parametrize("code", [4, 17, 2])
     def test_rate_and_transient_codes_are_retryable(self, code):
-        """Meta answered — the effect definitively did not happen — and says
-        try later (4/17 rate limits, 2 temporary). Definitive non-effects
-        may retry on the job ladder.
+        """Meta answered and says try later (4/17 rate limits, 2 temporary), so the
+        job ladder retries.
         Mutation that reddens: drop any from the retryable set."""
         assert classify_error(code) is MetaRetryableError
 
@@ -66,6 +66,26 @@ class TestTheErrorTaxonomy:
         err = MetaCapDeferral(code=9, message="cap hit")
         assert err.code == 9
         assert "cap hit" in str(err)
+
+
+class TestWhetherAnErrorSaysNo:
+    """After an error to a publish call, a second call is only safe when the
+    first did nothing (`says_no`)."""
+
+    @pytest.mark.parametrize("code", [9, 17, 24, 25, 100, 190, 9004])
+    def test_a_code_with_a_reason_is_a_no(self, code):
+        assert says_no(classify_error(code)(code=code, detail={"http_status": 400}))
+
+    @pytest.mark.parametrize("code", [-1, 1, 2, 4])
+    def test_a_general_error_leaves_it_open(self, code):
+        exc = classify_error(code)(code=code, detail={"http_status": 400})
+        assert not says_no(exc)
+
+    def test_a_code_nobody_could_read_leaves_it_open(self):
+        assert not says_no(MetaRetryableError(code=0, detail={"http_status": 400}))
+
+    def test_a_call_that_was_never_made_is_a_no(self):
+        assert says_no(MetaRetryableError(code=0, message="egress refused"))
 
 
 class TestTheNumbersInMetasErrorObject:

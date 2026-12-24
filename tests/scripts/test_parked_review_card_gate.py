@@ -82,7 +82,7 @@ async def test_a_parked_storys_review_card_and_notice_say_why_it_was_refused(
     rows = _outbox_rows(sync_conn, intent)
     (card,) = [r[3] for r in rows if r[1] == "approval_prompt"]
     assert card["outcome_text"].startswith("👀 Needs review")
-    assert card["outcome_text"].endswith(f"\nRefused: {sentence}.")
+    assert card["outcome_text"].endswith(f"\nNot posted: {sentence}.")
     (notice,) = [r[3] for r in rows if r[1] == "notification"]
     assert f"Refused: {sentence}." in str(notice)
     assert "unavailable or changed" not in str(notice)
@@ -126,19 +126,19 @@ async def test_a_park_no_refusal_backs_says_why_on_its_card_and_its_notice(
     sentence = "the chosen post could not be fetched, and no detail was recorded"
     rows = _outbox_rows(sync_conn, intent)
     (card,) = [r[3] for r in rows if r[1] == "approval_prompt"]
-    assert card["outcome_text"].endswith(f"\nRefused: {sentence}.")
+    assert card["outcome_text"].endswith(f"\nNot posted: {sentence}.")
     (notice,) = [r[3] for r in rows if r[1] == "notification"]
     assert f"Refused: {sentence}." in str(notice)
     assert "no longer available" not in str(notice)
 
 
-async def test_a_story_whose_item_was_removed_parks_with_give_up_alone(
+async def test_a_story_whose_item_was_removed_parks_without_a_retry(
     past_posts_engine, origin, sync_conn
 ):
     """A story whose item is removed still parks for review with its review
-    card in every bound chat, and the keyboard its card carries is Give up
-    alone: the item cannot post again, and giving the story up ends the
-    review."""
+    card in every bound chat, and the keyboard its card carries has no retry:
+    the item cannot post again, and a post by hand or giving the story up ends
+    the review."""
     from src.services.target import prompts
 
     chats = [_bind(sync_conn, origin["ws"]) for _ in range(2)]
@@ -178,7 +178,13 @@ async def test_a_story_whose_item_was_removed_parks_with_give_up_alone(
         )
     assert keyboard == {
         "inline_keyboard": [
-            [{"text": "🚫 Give up", "callback_data": f"v1:giveup:{intent}"}]
+            [
+                {
+                    "text": "✅ I posted it myself",
+                    "callback_data": f"v1:itposted:{intent}",
+                }
+            ],
+            [{"text": "🚫 Give up", "callback_data": f"v1:giveup:{intent}"}],
         ]
     }
 

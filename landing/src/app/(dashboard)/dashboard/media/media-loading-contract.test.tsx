@@ -10,4 +10,12 @@ describe("Library loading", () => {
     expect(markup).toContain("grid-cols-2");
     expect(markup).not.toMatch(/pool|ready to post|items on this page/i);
   });
+
+  it("reserves one 44 px button for the filters on a phone, as the page shows them", () => {
+    const markup = renderToStaticMarkup(<MediaLoading />);
+    const bars = [...markup.matchAll(/class="([^"]*)"/g)].map((match) => match[1].split(" "));
+    expect(bars.filter((names) => names.includes("h-11") && names.includes("sm:hidden"))).toHaveLength(1);
+    const fields = bars.find((names) => names.includes("grid-cols-2"))!;
+    expect(fields).toEqual(expect.arrayContaining(["hidden", "sm:grid"]));
+  });
 });

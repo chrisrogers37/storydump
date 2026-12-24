@@ -6,8 +6,10 @@ then apply later migrations. The marker is never executed. The owner
 role performs schema changes; the API uses `svc_ingress` and the worker
 uses `svc_worker`. `make reset-db` drops and rebuilds a local database.
 
-This directory holds one GitHub Actions workflow: `ci.yml`, the pull-request
-and push gate.
+This directory has two GitHub Actions workflows: `ci.yml`, the pull-request
+and push gate, and `phone-pictures.yml`, which photographs the web app on a pull
+request that changes it
+([where the pictures are](../documentation/guides/ci-cd-pipeline.md#phone-pictures-automated)).
 
 ---
 

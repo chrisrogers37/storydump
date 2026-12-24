@@ -43,7 +43,6 @@ FIXES: Mapping[str, str] = {
     ),
     "illegal_transition": "storydump story <story> shows the state the story is in",
     "not_found": "storydump floating and storydump story <story> find a story",
-    "nothing_to_confirm": "storydump story <story> shows what Instagram was asked",
     "cancelling": "wait for the cancel to land; storydump story <story> shows it",
     "invalid_args": "see storydump <verb> --help",
     "workspace_required": "pass --workspace <id or name>",

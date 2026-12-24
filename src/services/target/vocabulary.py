@@ -73,7 +73,6 @@ REASONS: tuple[str, ...] = (
     "manual_mode",
     "cancelling",
     "not_connected",
-    "nothing_to_confirm",
     "may_have_posted",
     "locked",
     "media_unsuitable",
@@ -587,9 +586,6 @@ REASON_SENTENCES: Mapping[str, str] = {
     "not_connected": "this workspace has no connected Instagram account",
     "media_unsuitable": "the selected media is not currently authorized or ready",
     "slide_not_first": "this source is set to use only the first slide of each carousel",
-    "nothing_to_confirm": (
-        "Instagram was never asked to post this story, so there is nothing to confirm"
-    ),
     "may_have_posted": (
         "the last publish answer was lost — say whether the story is on Instagram:"
         " resolve <story> retry --not-posted, or resolve <story> posted"

@@ -91,8 +91,9 @@ class RefreshRejected(StorydumpError):
 
 
 class RefreshTransient(StorydumpError):
-    """No answer about the credential: a 429 or 5xx, or a 400, 401 or 403
-    carrying one of Meta's temporary codes. The lane's ladder owns the retry."""
+    """No answer about the credential: a 429 or 5xx, a 400, 401 or 403 carrying
+    one of Meta's temporary codes, or a 200 without a token or with an expiry
+    that is not a number. The lane's ladder owns the retry."""
 
     def __init__(self, status_code: int):
         self.status_code = status_code
@@ -134,16 +135,19 @@ async def ig_refresh(
                 own, "GET", oauth.REFRESH_URL, policy=policy, params=params
             )
     if resp.status_code == 200:
-        body = resp.json()
-        new_token = body.get("access_token")
+        body = meta_adapter.json_body(resp)
+        new_token = body.get("access_token") if isinstance(body, dict) else None
         if not new_token:
             # A 200 with no token is not an answer; retry, never mark dead.
             raise RefreshTransient(200)
         expires_at = None
         if body.get("expires_in") is not None:
-            expires_at = datetime.now(timezone.utc) + timedelta(
-                seconds=int(body["expires_in"])
-            )
+            try:
+                expires_at = datetime.now(timezone.utc) + timedelta(
+                    seconds=int(body["expires_in"])
+                )
+            except (TypeError, ValueError, OverflowError):
+                raise RefreshTransient(200) from None
         return new_token, expires_at
     if resp.status_code in _REJECTED_STATUSES:
         if meta_adapter.error_code(resp) in _TEMPORARY_CODES:

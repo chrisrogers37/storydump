@@ -90,6 +90,12 @@ export type Intent = {
   publish_step: string | null;
   /** The worker saw direct publishing off before starting or retrying. */
   stopped_by_switch?: boolean;
+  /**
+   * "Not posted: …", the words the story's Telegram card says, while it is in
+   * review and nothing can have posted it. Null when Instagram may have, so the
+   * review asks first.
+   */
+  not_posted_line?: string | null;
   cancel_requested: boolean;
   ig_permalink: string | null;
   entered_state_at: string;
@@ -252,6 +258,19 @@ export const ACTION_LABELS: Record<QueueAction, string> = {
   cancel_series: "Stop the series",
 };
 
+/**
+ * A row's button in words. A story nothing of ours can have posted was posted
+ * by hand, if it was: the port records it so, and the button says it.
+ */
+export function actionLabel(
+  action: RowAction,
+  intent: Pick<Intent, "not_posted_line">,
+): string {
+  return action === "resolve_posted" && intent.not_posted_line
+    ? "I posted it myself"
+    : ACTION_LABELS[action];
+}
+
 type ReviewAction = "retry" | "resolve_posted" | "resolve_cancel";
 
 const RESOLUTION_OF: Record<ReviewAction, string> = {
@@ -274,10 +293,12 @@ export type ActionRequest = { command: QueueCommand; body: Record<string, unknow
  * again carries the member's verdict (`not_posted`): the Queue asks "is it
  * on your story?" before sending, and the port needs that answer when the
  * publish answer was lost — a plain retry could post the story twice.
+ * A story that was never posted raises no question, so its Post again carries
+ * none.
  */
 export function requestFor(
   action: IntentKeyedAction,
-  intent: Pick<Intent, "id" | "entered_state_at">,
+  intent: Pick<Intent, "id" | "entered_state_at" | "not_posted_line">,
 ): ActionRequest {
   if (isReviewAction(action)) {
     return {
@@ -285,7 +306,7 @@ export function requestFor(
       body: {
         intent_id: intent.id,
         resolution: RESOLUTION_OF[action],
-        ...(action === "retry" ? { verdict: "not_posted" } : {}),
+        ...(action === "retry" && !intent.not_posted_line ? { verdict: "not_posted" } : {}),
         episode: intent.entered_state_at,
       },
     };
@@ -304,14 +325,15 @@ export function isQueueCommand(value: unknown): value is QueueCommand {
 
 /** What `actionsFor` reads of a row: its state, and whatever else the caller knows of it. */
 export type ActionsInput = Pick<Intent, "state"> &
-  Partial<Pick<Intent, "cancel_requested" | "publish_step" | "stopped_by_switch" | "origin" | "link_url" | "repeat">>;
+  Partial<Pick<Intent, "cancel_requested" | "publish_step" | "stopped_by_switch" | "not_posted_line" | "origin" | "link_url" | "repeat">>;
 
 /**
  * The buttons a row gets. `awaiting_approval` has the matrix's four user
  * edges; hybrid (`api_publishing_enabled`) keeps the manual buttons beside
- * Approve. `review_required` has the three resolutions: It posted
- * only once a publish call was made, except when the switch stopped a retry
- * after a definitive refusal. Post again needs the API to publish.
+ * Approve. `review_required` has the three resolutions: It posted once a publish
+ * call was made that may have posted the story, or, as I posted it myself, where
+ * none can have; not for a retry the switch stopped. Post again needs the API to
+ * publish.
  * Give up is offered even while a cancel is pending, because it IS the
  * cancel. A planned story still in `scheduled` can be rescheduled or
  * cancelled — the port allows the move nowhere else. A story whose
@@ -339,7 +361,9 @@ function storyLevers(intent: ActionsInput, apiPublishingEnabled: boolean): RowAc
   if (intent.state === "review_required") {
     if (intent.cancel_requested) return ["resolve_cancel"];
     const actions: RowAction[] = [];
-    if (intent.publish_step === "publish_called" && !intent.stopped_by_switch) actions.push("resolve_posted");
+    if (intent.not_posted_line || (intent.publish_step === "publish_called" && !intent.stopped_by_switch)) {
+      actions.push("resolve_posted");
+    }
     if (apiPublishingEnabled) actions.push("retry");
     actions.push("resolve_cancel");
     return actions;
@@ -384,8 +408,6 @@ export function refusalCopy(reason: unknown, action?: TapAction): string {
       return "This workspace posts by hand. Post the story on Instagram, then tap Posted myself.";
     case "not_connected":
       return "Instagram is not connected for this account. Connect it in Settings › Connections, or post by hand.";
-    case "nothing_to_confirm":
-      return "Instagram did not post this one — it was never asked, or it answered no — so there is nothing to confirm. Post again, or give up.";
     case "may_have_posted":
       return "Instagram may have posted this one. Check your story first: choose It posted if it is there.";
     case "cancelling":

@@ -725,18 +725,21 @@ class TestTheConfigureMenu:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("action", ["cfg", "back", "aa1", "aa0"])
-    async def test_a_removed_items_card_in_review_heals_to_give_up(self, menu, action):
+    async def test_a_removed_items_card_in_review_heals_to_what_can_end_it(
+        self, menu, action
+    ):
         """The item cannot post again, so a touch heals its story's card to the
-        story's own keyboard: Give up alone, the one resolution left, and no
-        command runs."""
-        menu["menu_row"].update(state="review_required", item_state="removed")
+        story's own keyboard, without a retry, and no command runs."""
+        menu["menu_row"].update(
+            state="review_required", item_state="removed", not_posted=True
+        )
         r = await telegram_dispatch.TelegramDispatcher()(None, tap(action))
         assert r.answer_text == "This item can't post again."
-        assert r.edit_markup == {
-            "inline_keyboard": [
-                [{"text": "🚫 Give up", "callback_data": f"v1:giveup:{INTENT}"}]
-            ]
-        }
+        buttons = [b for row in r.edit_markup["inline_keyboard"] for b in row]
+        assert [b["callback_data"] for b in buttons] == [
+            f"v1:itposted:{INTENT}",
+            f"v1:giveup:{INTENT}",
+        ]
         assert menu["log"]["executed"] == []
 
     @pytest.mark.asyncio
@@ -1393,13 +1396,18 @@ class TestATapIsCheap:
 
 
 class TestTheReviewTaps:
-    """The review card's three buttons are one command — `resolve_review` —
-    with the resolution in `args`; the answer names what happens next."""
+    """The review card's buttons are one command (`resolve_review`), with the
+    resolution in `args`; the answer names what happens next."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("action", "resolution"),
-        [("notposted", "retry"), ("itposted", "posted"), ("giveup", "cancel")],
+        [
+            ("notposted", "retry"),
+            ("again", "retry"),
+            ("itposted", "posted"),
+            ("giveup", "cancel"),
+        ],
     )
     async def test_a_review_tap_carries_its_resolution(self, seams, action, resolution):
         seams["result"] = CommandResult(
@@ -1413,27 +1421,29 @@ class TestTheReviewTaps:
         expected = {"intent_id": INTENT, "resolution": resolution}
         if action == "notposted":
             # The button's label IS the member's verdict: "not on my story".
+            # A plain Post again asked nobody, so it carries none.
             expected["verdict"] = "not_posted"
         assert cmd.args == expected
 
-    def test_the_answers_name_what_happens_next(self):
+    @pytest.mark.parametrize("action", ["notposted", "again"])
+    def test_the_answer_to_a_retry_names_what_happens_next(self, action):
         from src.services.target.telegram_dispatch import _executed_text
 
         retry = CommandResult("enqueued", {"state": "approved", "dry_run": False})
-        assert "again" in _executed_text("notposted", retry).lower()
+        assert "again" in _executed_text(action, retry).lower()
         dry = CommandResult("enqueued", {"state": "approved", "dry_run": True})
-        assert "dry run" in _executed_text("notposted", dry)
+        assert "dry run" in _executed_text(action, dry)
         paused = CommandResult("enqueued", {"state": "approved", "paused": True})
-        assert "paused" in _executed_text("notposted", paused)
+        assert "paused" in _executed_text(action, paused)
+
+    def test_the_other_answers_name_what_happened(self):
+        from src.services.target.telegram_dispatch import _executed_text
+
         assert (
             "posted"
             in _executed_text("itposted", CommandResult("executed", {})).lower()
         )
         assert "Cancelled" in _executed_text("giveup", CommandResult("executed", {}))
-
-    def test_a_posted_claim_with_nothing_to_confirm_is_told_why(self):
-        text, alert = telegram_dispatch.answer_for("nothing_to_confirm")
-        assert alert is True and "post again" in text.lower()
 
     def test_a_retry_on_a_lost_answer_is_told_to_look_first(self):
         text, alert = telegram_dispatch.answer_for("may_have_posted")
@@ -1448,6 +1458,15 @@ class TestTheReviewTaps:
         assert "Wait for cancellation confirmation" in text and len(text) <= 200
         text, _ = telegram_dispatch.answer_for(reason, action="post")
         assert "Posted myself" in text
+
+    @pytest.mark.parametrize("reason", ["manual_mode", "not_connected"])
+    def test_a_refused_post_again_names_the_button_for_a_post_by_hand(self, reason):
+        """Nothing was posted, so there is nothing to check first, and giving up
+        before posting by hand would leave the post unrecorded."""
+        text, alert = telegram_dispatch.answer_for(reason, action="again")
+        assert alert is True and "✅ I posted it myself" in text
+        assert "Check Instagram" not in text and "Give up" not in text
+        assert len(text) <= 200
 
 
 # ---------------------------------------------------------------------------

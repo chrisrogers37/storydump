@@ -641,6 +641,7 @@ def build_registry(deps: WorkerDeps) -> dict:
             precheck=deps.precheck,
             past_posts=deps.past_posts,
             ops_notice=deps.ops_notice,
+            approved_ttl_seconds=cfg.approved_ttl_seconds,
         )
         logger.info("publish_pipeline %s -> %s", job["id"], outcome)
         # The pipeline finalizes or reschedules its own job in its own

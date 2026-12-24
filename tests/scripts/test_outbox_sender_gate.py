@@ -2404,8 +2404,8 @@ class TestACardIsRenderedAgainAtClaimTime:
         assert result is not None and result["state"] == "sent"
         assert len(sent) == 1, "the parked story's card goes out once"
         assert sent[0]["outcome_text"].startswith("👀 Needs review")
-        # Its review keyboard (the three resolutions, then Configure) arrives
-        # by the edit that follows the send, as every card's does.
+        # Its review keyboard arrives by the edit that follows the send, as
+        # every card's does.
         assert "reply_markup" not in sent[0]
         assert _state(outbox_db, row_id)[0] == "superseded", (
             "a card sent with its line is recorded settled, its ref kept"
@@ -2465,7 +2465,7 @@ class TestACardIsRenderedAgainAtClaimTime:
         assert len(sent) == 1, "the parked story's card goes out once"
         line = sent[0]["outcome_text"]
         assert line.startswith("👀 Needs review")
-        assert line.endswith(f"\nRefused: {refusal_evidence.plain(refusal)}.")
+        assert line.endswith(f"\nNot posted: {refusal_evidence.plain(refusal)}.")
 
     @pytest.mark.asyncio
     async def test_a_card_for_a_live_slot_goes_out_fresh_and_without_a_keyboard(
