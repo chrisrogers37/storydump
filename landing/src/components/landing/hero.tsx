@@ -1,12 +1,10 @@
+import { ExampleNames, ExampleScreen } from "@/components/landing/example-names"
 import { HeroSignup, SampleWorkspaceLink } from "@/components/landing/hero-signup"
-import { PairScreen } from "@/components/pair/pair-screen"
-import { examples } from "@/lib/demo/creator-examples"
 import styles from "./hero.module.css"
 
 export function Hero() {
   return (
-    <PairScreen
-      example={examples[0]}
+    <ExampleScreen
       labelledBy="hero-heading"
       className={styles.hero}
       title={
@@ -19,6 +17,7 @@ export function Hero() {
             Give past posts <br />
             another Story.
           </h1>
+          <ExampleNames />
         </>
       }
       action={<HeroSignup wall />}
@@ -29,6 +28,6 @@ export function Hero() {
         You or a teammate decide. In this example, you post in Instagram.
       </p>
       <SampleWorkspaceLink className="mt-1 inline-flex min-h-11 items-center gap-2 text-sm" arrow />
-    </PairScreen>
+    </ExampleScreen>
   )
 }

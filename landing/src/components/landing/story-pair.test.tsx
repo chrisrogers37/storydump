@@ -34,14 +34,16 @@ describe("the manual Story example", () => {
     expect(review.match(/<img [^>]*>/)![0]).not.toContain("fetchPriority")
   })
 
-  it("stands still: the only button on the first screen is the form's", () => {
+  it("stands still: one choice for a visitor to make, and one button, the form's", () => {
     expect(hero.match(/<button\b[^>]*>/g)).toEqual([expect.stringContaining('type="submit"')])
+    expect(hero.match(/<input\b[^>]*type="radio"[^>]*>/g)).toHaveLength(examples.length)
     expect(hero).not.toMatch(/animate-|carousel/)
   })
 
-  it("shows the pair, then the form, then what happens and who decides, even without JS", () => {
+  it("names the creators, shows the pair, then the form, then what happens and who decides, even without JS", () => {
     const phrases = [
       "Give past posts",
+      ...examples.map((example) => example.label),
       "Feed post",
       "6 months ago",
       "Story preview",

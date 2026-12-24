@@ -1,16 +1,24 @@
-/* One drawing, 343px wide on a phone and the same at any other size: 1cqw is a
-   hundredth of its width. Only the captions stay near one size. */
+/* One drawing in one unit: `--u`, a hundredth of its width, 3.43px on a phone.
+   A page with little height gives a smaller `--pair-unit`. The post keeps the
+   left edge then, the Story and the arrow the right one, and the gap between
+   them grows. Only the captions stay near one size. */
 .pair {
   container-type: inline-size;
   position: relative;
-  display: grid;
-  grid-template-columns: 108fr 224fr;
-  align-items: start;
-  column-gap: 3.207%;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
   text-align: center;
 }
+.pair > * {
+  --u: var(--pair-unit, 1cqw);
+}
 .post {
-  margin-top: 46.36cqw;
+  width: calc(31.487 * var(--u));
+  margin-top: calc(46.36 * var(--u));
+}
+.story {
+  width: calc(65.306 * var(--u));
 }
 .frame {
   position: relative;
@@ -18,14 +26,14 @@
   place-items: center;
   overflow: hidden;
   isolation: isolate;
-  border: max(3px, 0.875cqw) solid var(--color-white);
+  border: max(3px, 0.875 * var(--u)) solid var(--color-white);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.2), 0 14px 30px rgb(0 0 0 / 0.26);
 }
 .post .frame {
-  border-radius: 2.333cqw;
+  border-radius: calc(2.333 * var(--u));
 }
 .story .frame {
-  border-radius: 8.163cqw;
+  border-radius: calc(8.163 * var(--u));
 }
 /* The Story's shape, inside the white line. */
 .story .frame::before {
@@ -39,7 +47,7 @@
   inset: -12%;
   background-position: center;
   background-size: cover;
-  filter: blur(5.25cqw);
+  filter: blur(calc(5.25 * var(--u)));
 }
 .photo {
   position: relative;
@@ -57,7 +65,7 @@
 }
 .pair figcaption {
   margin-top: 6px;
-  font-size: clamp(0.8125rem, 2.6cqw, 0.9375rem);
+  font-size: clamp(0.8125rem, 2.6 * var(--u), 0.9375rem);
   line-height: 1.3;
 }
 .pair strong {
@@ -66,7 +74,7 @@
 .arrow {
   position: absolute;
   top: 0;
-  left: 0;
-  width: 100%;
+  right: 0;
+  width: calc(100 * var(--u));
   pointer-events: none;
 }

@@ -14,6 +14,7 @@ import { fileURLToPath } from "url";
 import { describe, expect, it, vi } from "vitest";
 import {
   CTA_LOCATIONS,
+  DEMO_ACTIONS,
   SAMPLE_WORKSPACE_LOCATIONS,
   SIGN_IN_LOCATIONS,
   trackEvent,
@@ -55,7 +56,7 @@ const uses = SOURCES.flatMap((source) =>
 );
 
 describe("the events the site sends", () => {
-  it("are the seven goals, spelled exactly as the PostHog insights and funnels match them", () => {
+  it("are the eight goals, spelled exactly as the PostHog insights and funnels match them", () => {
     expect(new Set(uses.map((u) => u.name))).toEqual(
       new Set([
         "Waitlist Signup",
@@ -65,6 +66,7 @@ describe("the events the site sends", () => {
         "CTA Click",
         "Sign In Click",
         "Sample Workspace Click",
+        "Demo Tap",
       ]),
     );
   });
@@ -74,10 +76,18 @@ describe("the events the site sends", () => {
     expect(keys.filter((key) => /email|name|token|user|(^|_)id($|_)|phone/i.test(key))).toEqual([]);
   });
 
-  it("take their locations from fixed lists", () => {
+  it("take their locations and demo actions from fixed lists", () => {
     expect(CTA_LOCATIONS).toEqual(["header", "blog_post", "use_case"]);
     expect(SIGN_IN_LOCATIONS).toEqual(["header", "hero", "closing", "footer"]);
     expect(SAMPLE_WORKSPACE_LOCATIONS).toEqual(["header", "hero"]);
+    expect(DEMO_ACTIONS).toEqual([
+      "post_now",
+      "posted_myself",
+      "skip",
+      "reject",
+      "open_instagram",
+      "another",
+    ]);
   });
 
   it("track every listed location somewhere", () => {

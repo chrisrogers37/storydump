@@ -1,5 +1,5 @@
 import { ArrowRight } from "lucide-react"
-import { TrackedLink } from "@/components/analytics/tracked-link"
+import { SampleLink } from "@/components/landing/example-selection"
 import { TextLink, linkClass } from "@/components/landing/text-link"
 import { WaitlistForm } from "@/components/landing/waitlist-form"
 import { cn } from "@/lib/utils"
@@ -51,14 +51,12 @@ export function HeroSignup({ wall = false }: { wall?: boolean }) {
 
 export function SampleWorkspaceLink({ className, arrow = false }: { className?: string; arrow?: boolean }) {
   return (
-    <TrackedLink
-      href="/demo"
-      prefetch={false}
+    <SampleLink
       track={{ event: "Sample Workspace Click", props: { location: "hero" } }}
       className={cn(linkClass, className)}
     >
       See a sample workspace
       {arrow && <ArrowRight aria-hidden="true" className="size-4" />}
-    </TrackedLink>
+    </SampleLink>
   )
 }

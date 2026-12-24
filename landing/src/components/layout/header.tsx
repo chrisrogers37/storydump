@@ -1,3 +1,4 @@
+import { SampleLink } from "@/components/landing/example-selection"
 import Link from "next/link"
 import { TrackedLink } from "@/components/analytics/tracked-link"
 import { buttonVariants } from "@/components/ui/button"
@@ -33,14 +34,12 @@ export function Header() {
             338px, so below 360px Blog is left out, and the footer carries it
             on every page.
           */}
-          <TrackedLink
-            href="/demo"
-            prefetch={false}
+          <SampleLink
             track={{ event: "Sample Workspace Click", props: { location: "header" } }}
             className={`hidden sm:inline ${navLinkClass}`}
           >
             Demo
-          </TrackedLink>
+          </SampleLink>
           <Link href="/blog" className={`hidden min-[360px]:inline ${navLinkClass}`}>
             Blog
           </Link>

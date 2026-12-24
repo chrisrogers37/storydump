@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
-import { exampleAsset, exampleSrcSet, examples } from "./creator-examples"
+import { exampleAsset, exampleById, exampleSrcSet, examples } from "./creator-examples"
 
 const file = (url: string) => readFileSync(path.join(__dirname, "../../../public", url))
 
@@ -15,9 +15,10 @@ function whiteOn(hex: string) {
 }
 
 describe.each(examples)("the example photo $id", (example) => {
-  it("stands on a wall that carries white words at 7:1", () => {
+  it("stands on a wall of its own that carries white words at 7:1", () => {
     expect(example.wall).toMatch(/^#[0-9a-f]{6}$/)
     expect(whiteOn(example.wall)).toBeGreaterThanOrEqual(7)
+    expect(examples.filter((other) => other.wall === example.wall)).toHaveLength(1)
   })
 
   it("comes in two files, the one for most phones the lighter", () => {
@@ -34,4 +35,14 @@ describe.each(examples)("the example photo $id", (example) => {
     expect(example.blur.length).toBeLessThanOrEqual(400)
     expect(examples.filter((other) => other.blur === example.blur)).toHaveLength(1)
   })
+})
+
+it("opens a link to the sample on the photo it names, the links of earlier versions too", () => {
+  for (const id of ["dj", "art", "photography", "strings", "fashion", "meme"]) {
+    expect(exampleAsset(exampleById(id))).toBe(`/examples/${id}.webp`)
+  }
+})
+
+it("says the words that stand in a photo", () => {
+  expect(exampleById("meme").alt).toContain("“Posted at 3 a.m. Nobody saw it.”")
 })

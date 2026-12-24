@@ -7,20 +7,23 @@ import { Header } from "./header"
 const route = vi.hoisted(() => ({ pathname: "/" }))
 vi.mock("next/navigation", () => ({ usePathname: () => route.pathname }))
 
-/** The header's own tag on a page. */
-function bar(pathname: string) {
+function render(pathname: string) {
   route.pathname = pathname
-  return renderToStaticMarkup(<Header />).match(/^<header[^>]*>/)![0]
+  const html = renderToStaticMarkup(<Header />)
+  return { html, bar: html.match(/<header[^>]*>/)![0] }
 }
 
-it("wears the colour of the first screen's wall on the homepage", () => {
+it("wears the colour of the first screen's wall on the homepage, and so does the browser's bar", () => {
   const wall = `style="--wall:${examples[0].wall}"`
   expect(renderToStaticMarkup(<Hero />).match(/<section[^>]*>/)![0]).toContain(wall)
-  expect(bar("/")).toContain(wall)
-  expect(bar("/")).toContain("surface-wall")
+  const { html, bar } = render("/")
+  expect(bar).toContain(wall)
+  expect(bar).toContain("surface-wall")
+  expect(html).toContain(`<meta name="theme-color" content="${examples[0].wall}"/>`)
 })
 
 it.each(["/blog", "/use-cases", "/terms"])("stays white on %s", (pathname) => {
-  expect(bar(pathname)).toContain("bg-white/85")
-  expect(bar(pathname)).not.toContain("wall")
+  const { html, bar } = render(pathname)
+  expect(bar).toContain("bg-white/85")
+  expect(html).not.toMatch(/--wall|theme-color/)
 })

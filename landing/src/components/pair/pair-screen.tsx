@@ -12,7 +12,7 @@ import { StoryPair } from "./story-pair"
  * the sample share it, so each part stands at the same place on both. With
  * room for two columns the pair stands beside the rest.
  */
-export function PairScreen({ example, labelledBy, title, action, children, className }: {
+export function PairScreen({ example, labelledBy, title, action, children, className, announce = false }: {
   example: CreatorExample
   /** The id of the heading in `title`. */
   labelledBy: string
@@ -20,6 +20,8 @@ export function PairScreen({ example, labelledBy, title, action, children, class
   action: ReactNode
   children: ReactNode
   className?: string
+  /** Reads a new photo out, for a page where the choice keeps the focus. */
+  announce?: boolean
 }) {
   return (
     <section
@@ -29,7 +31,7 @@ export function PairScreen({ example, labelledBy, title, action, children, class
     >
       <div className={styles.grid}>
         <div className={styles.title}>{title}</div>
-        <div className={styles.pair}>
+        <div className={styles.pair} aria-live={announce ? "polite" : undefined}>
           {/* A new photo gets new frames: its placeholder shows, not the photo before. */}
           <StoryPair key={example.id} example={example} />
         </div>
