@@ -48,6 +48,12 @@ function DialogOverlay({
   )
 }
 
+/**
+ * Never taller than the window: what is in a long dialog scrolls, and its
+ * `DialogFooter` stays at the lower edge. That takes a footer that comes last,
+ * in the dialog or in a form that does. It also takes a flex column, since a
+ * grid item can't leave its own row to stick.
+ */
 function DialogContent({
   className,
   children,
@@ -65,8 +71,12 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border bg-background p-6 shadow-lg duration-200 focus-visible:outline-hidden data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
-          scope && "max-h-[calc(100dvh-2rem)] overflow-y-auto",
+          "fixed top-[50%] left-[50%] z-50 flex w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] flex-col gap-4 rounded-lg border bg-background p-6 shadow-lg duration-200 focus-visible:outline-hidden data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
+          // Nothing in it gives way first, such as a list with a scrollbar of its own.
+          "max-h-[calc(100dvh-2rem)] overflow-y-auto *:shrink-0",
+          // The footer brings the lower padding. What takes focus scrolls clear of
+          // its buttons: up to three under each other on a phone, one row from `sm`.
+          "scroll-pb-48 has-data-[slot=dialog-footer]:pb-0 sm:scroll-pb-20",
           className
         )}
         {...props}
@@ -97,6 +107,11 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   )
 }
 
+/**
+ * The buttons, in view for as long as the dialog is. It covers the dialog's
+ * padding, so nothing scrolls past beside or below them, and the text fades out
+ * in the gap above. In a short dialog that gap is empty and nothing shows.
+ */
 function DialogFooter({
   className,
   showCloseButton = false,
@@ -109,7 +124,9 @@ function DialogFooter({
     <div
       data-slot="dialog-footer"
       className={cn(
-        "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
+        "sticky bottom-0 -mx-6 flex flex-col-reverse gap-2 bg-background px-6 pb-6 sm:flex-row sm:justify-end",
+        // Behind the buttons, whose focus ring reaches into the gap.
+        "before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:-z-10 before:h-3 before:bg-linear-to-t before:from-background",
         className
       )}
       {...props}

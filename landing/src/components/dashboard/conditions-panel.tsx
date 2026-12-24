@@ -49,13 +49,23 @@ export function ConditionsPanel({
   nextCheck?: (NextCheck & { workspaceId: string }) | null;
 }) {
   if (nextCheck) {
+    // `details` and `actions` each start with the one that matters most.
+    const [first, ...rest] = nextCheck.details;
     return (
       <Card className="min-w-0 py-4 [overflow-wrap:anywhere]">
         <CardContent>
-          <WorkspaceReadActions workspaceId={nextCheck.workspaceId} actions={nextCheck.actions}>
-            <h2 className="font-medium">{nextCheck.title}</h2>
+          <WorkspaceReadActions
+            workspaceId={nextCheck.workspaceId}
+            actions={nextCheck.actions}
+            lead={
+              <>
+                <h2 className="font-medium">{nextCheck.title}</h2>
+                <p className="text-sm text-muted-foreground">{first}</p>
+              </>
+            }
+          >
             <div className="space-y-1 text-sm text-muted-foreground">
-              {nextCheck.details.map((detail) => <p key={detail}>{detail}</p>)}
+              {rest.map((detail) => <p key={detail}>{detail}</p>)}
               {nextCheck.checkClock && <DeviceCheckTime {...nextCheck.checkClock} />}
             </div>
             {nextCheck.possibleMatch && possibleMatch(nextCheck.possibleMatch, nextCheck.workspaceId)}
