@@ -6,9 +6,10 @@ export function wallOf({ wall }: { wall: string }) {
 }
 
 /** For a call to action beside the wall's one black button: an outline there,
- *  the ink pill everywhere else. The outline is slim, a thumb gets 44px. */
+ *  the ink pill everywhere else. The outline is slim on a touch screen too, and a
+ *  thumb gets 44px around it. */
 export const outlineOnWall =
-  "relative on-wall:border-[1.5px] on-wall:border-white on-wall:bg-transparent on-wall:hover:bg-accent on-wall:after:absolute on-wall:after:inset-x-0 on-wall:after:-inset-y-1.5"
+  "relative on-wall:min-h-0 on-wall:border-[1.5px] on-wall:border-white on-wall:bg-transparent on-wall:hover:bg-accent on-wall:after:absolute on-wall:after:inset-x-0 on-wall:after:-inset-y-1.5"
 
 /** The white pill under a pair. */
 export const pillClass = "flex h-13 w-full rounded-full bg-white p-[3px]"

@@ -30,7 +30,8 @@ export function PairScreen({ example, labelledBy, title, action, children, class
       <div className={styles.grid}>
         <div className={styles.title}>{title}</div>
         <div className={styles.pair}>
-          <StoryPair example={example} />
+          {/* A new photo gets new frames: its placeholder shows, not the photo before. */}
+          <StoryPair key={example.id} example={example} />
         </div>
         <div className={styles.action}>{action}</div>
         <div className={styles.words}>{children}</div>

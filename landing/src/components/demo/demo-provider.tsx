@@ -20,6 +20,8 @@ type DemoActions = {
   act: (intent: Intent, action: QueueAction) => void;
   /** The illustrated review never acts on a row. */
   showExample: (step: ExampleStep) => void;
+  /** Starts the illustrated review over, with the next photo. */
+  reviewNext: () => void;
   dismiss: () => void;
 };
 
@@ -45,13 +47,15 @@ const DemoContext = createContext<DemoContextValue | null>(null);
  * page is the browser's, the sample is built from the visitor's own clock, the
  * clock their taps are timed by.
  */
-export function DemoProvider({ photo, wall, children }: {
+export function DemoProvider({ photo, wall, onNextPhoto, children }: {
   photo: CreatorExample | null;
   /** The photo whose wall the page begins with, if it has one. */
   wall?: CreatorExample;
+  onNextPhoto: () => void;
   children: ReactNode;
 }) {
-  return photo ? <DemoSession photo={photo}>{children}</DemoSession> : <DemoPlaceholder wall={wall} />;
+  if (!photo) return <DemoPlaceholder wall={wall} />;
+  return <DemoSession photo={photo} onNextPhoto={onNextPhoto}>{children}</DemoSession>;
 }
 
 /**
@@ -59,7 +63,11 @@ export function DemoProvider({ photo, wall, children }: {
  * them. Exported so the pages can be rendered over a built sample in tests,
  * where no browser takes the page over.
  */
-export function DemoSession({ photo = examples[0], children }: { photo?: CreatorExample; children: ReactNode }) {
+export function DemoSession({ photo = examples[0], onNextPhoto, children }: {
+  photo?: CreatorExample;
+  onNextPhoto?: () => void;
+  children: ReactNode;
+}) {
   const [sample] = useState(sampleNow);
   const [state, dispatch] = useReducer(demoReducer, sample.queue, initialDemoState);
 
@@ -68,9 +76,13 @@ export function DemoSession({ photo = examples[0], children }: { photo?: Creator
       act: (intent, action) =>
         dispatch({ type: "act", intentId: intent.id, action, at: new Date().toISOString() }),
       showExample: (step) => dispatch({ type: "example", step }),
+      reviewNext: () => {
+        onNextPhoto?.();
+        dispatch({ type: "example", step: "review" });
+      },
       dismiss: () => dispatch({ type: "dismiss" }),
     }),
-    [],
+    [onNextPhoto],
   );
 
   const value = useMemo(

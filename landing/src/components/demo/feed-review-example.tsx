@@ -26,7 +26,7 @@ const quiet = cn(yes, "text-ink hover:bg-ink/5 hover:text-ink");
 /** A guided choice, never a Queue action or a story in the sample's history.
  *  It opens the sample's Overview and Queue, their headings included. */
 export function FeedReviewExample({ overview = false }: { overview?: boolean }) {
-  const { state, showExample, photo } = useDemo();
+  const { state, showExample, reviewNext, photo } = useDemo();
   const { example } = state;
   const title = useRef<HTMLHeadingElement>(null);
   const previous = useRef(example);
@@ -79,7 +79,7 @@ export function FeedReviewExample({ overview = false }: { overview?: boolean }) 
             </>
           )}
           {(step === "handoff" || step === "skipped") && (
-            <Button variant="ghost" className={quiet} onClick={() => showExample("review")}>
+            <Button variant="ghost" className={quiet} onClick={reviewNext}>
               Review again
             </Button>
           )}

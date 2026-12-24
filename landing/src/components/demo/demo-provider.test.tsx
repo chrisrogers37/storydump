@@ -51,7 +51,8 @@ describe("the sample while it loads", () => {
       const html = render(pathname);
       expect(html.match(/<header[^>]*>/)![0], pathname).toContain(wall);
       expect(html.match(/<div[^>]*role="status"[^>]*>/)![0], pathname).toContain(wall);
+      expect(html, pathname).toContain(`<meta name="theme-color" content="${examples[0].wall}"/>`);
     }
-    expect(render("/demo/calendar")).not.toContain("--wall");
+    expect(render("/demo/calendar")).not.toMatch(/--wall|theme-color/);
   });
 });

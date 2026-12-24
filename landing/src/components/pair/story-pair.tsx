@@ -3,7 +3,7 @@ import styles from "./story-pair.module.css"
 
 // How wide the photo stands in the Story. The small places use it too: a page
 // that shows a photo several times then loads one file of it.
-const SIZES = "(min-width: 34rem) 20.5rem, 59vw"
+const SIZES = "(min-width: 34rem) 20.5rem, 58vw"
 
 /** The photo of a feed post, 4:5. */
 export function FeedPhoto({ example, alt = example.alt, first = false }: {
