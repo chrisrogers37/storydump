@@ -41,14 +41,14 @@ async function show(
   options: LibraryOptions | null = choices,
   query: LibraryQuery = { filters: {} },
   { accounts = [], check = null, usable = null }: Partial<Pick<ComponentProps<typeof LibraryView>, "accounts" | "check" | "usable">> = {},
-  failure?: { status: number; error: string },
+  failure?: { status: number; error: string } | null,
 ) {
   await act(async () => {
     root.render(<>
       <LibraryHistory />
       <Activity mode={mode}><LibraryView
         key={query.cursor} workspaceId="A" query={query} options={options} accounts={accounts} check={check} usable={usable}
-        page={failure ? { ok: false, ...failure }
+        page={failure === null ? null : failure ? { ok: false, ...failure }
           : { ok: true, data: { items: rows, first: "cutoff", next: null, workspace_tz: "UTC", as_of: "2026-01-02" } }}
       /></Activity>
     </>);
@@ -272,6 +272,27 @@ it("offers setup when no sources are connected", async () => {
   expect(host.querySelector('a[href="/dashboard/settings?tab=accounts"]')?.textContent).toBe("Check Instagram options");
 });
 
+/** Everything a Tab stops at, in order. */
+const stops = () => [...host.querySelectorAll<HTMLElement>("a, button, select, input")];
+
+it("puts the way on before everything else on a phone while the Library is empty", async () => {
+  await show("visible", []);
+  expect(stops().slice(0, 2).map(({ textContent }) => textContent)).toEqual(["Check Instagram options", "Set up Google Drive"]);
+  const [phone, wide, ...more] = host.querySelectorAll('a[href="/dashboard/settings?tab=integrations"]');
+  expect(more).toEqual([]);
+  // One of the two on each width: a wide screen keeps it under the results.
+  expect(phone.closest("div")!.classList.contains("sm:hidden")).toBe(true);
+  expect(phone.closest("div")!.className).toContain("[&_a]:min-h-11");
+  expect([...wide.closest("div")!.classList]).toEqual(["hidden", "sm:block"]);
+  expect(host.querySelector("h2")!.compareDocumentPosition(wide) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("starts with the filters when they are what leaves the page empty", async () => {
+  await show("visible", [], choices, { filters: { kind: "video" } });
+  expect(stops()[0].textContent).toBe("Filters: 1 set");
+  expect(host.textContent).not.toContain("No sources connected");
+});
+
 it("does not infer Drive-only capability from a complete picker containing only a Drive source", async () => {
   await show("visible", [], { ...choices, sources: [
     { id: "drive", label: "Folder", provider: "gdrive", status: "connected" },
@@ -464,6 +485,145 @@ it("offers the filter once an account is chosen", async () => {
   expect(box.checked).toBe(false);
 });
 
+const folding = () => host.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+/** What each link of the folded filters takes away, and the address it leaves. */
+const clears = () => [...host.querySelectorAll("a")].map((a) => [a.textContent!, a.getAttribute("href")!])
+  .filter(([text]) => text.startsWith("Clear filter: ")).map(([text, href]) => [text.slice("Clear filter: ".length), href]);
+const clearAll = () => [...folding().parentElement!.querySelectorAll("a")].filter(({ textContent }) => textContent === "Clear filters")
+  .map((a) => a.getAttribute("href"));
+
+it("folds the filters into one button on a phone, which says whether they are open and keeps the focus", async () => {
+  await show("visible", items, choices, { filters: { kind: "image" } });
+  const button = folding();
+  const form = host.querySelector("form")!;
+  expect(form.id).toBeTruthy();
+  expect(button.getAttribute("aria-controls")).toBe(form.id);
+  expect(button.classList.contains("h-11")).toBe(true);
+  // A wide screen has the form, and neither the button nor the links beside it.
+  expect(button.parentElement!.classList.contains("sm:hidden")).toBe(true);
+  expect(form.classList.contains("sm:block")).toBe(true);
+  const seen = () => [button.getAttribute("aria-expanded"), !form.classList.contains("hidden"), clears().length];
+  expect(seen()).toEqual(["false", false, 1]);
+
+  button.focus();
+  await act(async () => button.click());
+  expect(seen()).toEqual(["true", true, 0]);
+  expect(document.activeElement).toBe(button);
+  expect(stops()[stops().indexOf(button) + 1].getAttribute("name")).toBe("provider");
+
+  await act(async () => button.click());
+  expect(seen()).toEqual(["false", false, 1]);
+  expect(document.activeElement).toBe(button);
+});
+
+const moved = { ...first, id: "55555555-5555-4555-8555-555555555555", display_name: "Old account", state: "moved" };
+const folder = { id: "33333333-3333-4333-8333-333333333333", label: "Trips", provider: "gdrive", status: "connected" } as const;
+it.each<[string, LibraryQuery["filters"], string[]]>([
+  ["nothing", {}, []],
+  ["the length of a page, which nobody sets", { limit: "12" }, []],
+  ["a provider", { provider: "gdrive" }, ["Google Drive"]],
+  ["a source, as the picker names it", { source: folder.id }, ["Trips · Drive"]],
+  ["a source it can't name", { source: first.id }, ["Selected source (details unavailable)"]],
+  ["a kind", { kind: "image" }, ["Photo"]],
+  ["a category", { category: "Food & drink" }, ["Category · Food & drink"]],
+  ["a date and both its ends, as one", { date: "original", from: "2026-10-01", to: "2026-10-08" },
+    ["Original post · From Oct 1, 2026 · Before Oct 8, 2026"]],
+  ["a date that is unknown", { date: "unknown" }, ["Original date unavailable (Instagram)"]],
+  ["a rotation use", { use: "workspace_unused" }, ["Workspace rotation · None recorded"]],
+  ["the checked account", { account: second.id }, ["Second account"]],
+  ["an account it can't name", { account: folder.id }, ["Selected account (details unavailable)"]],
+  ["an account that takes no Stories any more", { account: moved.id }, ["Old account \u2014 Moved"]],
+  ["the account and only what it can use", { account: second.id, show: "usable" },
+    ["Second account", "Show only what this account can use now"]],
+])("says on the folded filters what is set: %s", async (_, filters, names) => {
+  await show("visible", items, { ...choices, sources: [folder] }, { filters }, { accounts: [first, second, moved] });
+  expect(clears().map(([name]) => name)).toEqual(names);
+  expect(folding().textContent).toBe(names.length ? `Filters: ${names.length} set` : "Filters");
+});
+
+it("takes one filter away and keeps the rest, without opening the form", async () => {
+  const day = "date=added&from=2026-10-01";
+  const account = `account=${second.id}`;
+  const filters = { provider: "gdrive", kind: "image", date: "added", from: "2026-10-01", account: second.id, show: "usable", limit: "12" };
+  await show("visible", items, choices, { filters, cursor: "page" }, { accounts: [first, second], usable: { item: answer } });
+  expect(clears()).toEqual([
+    ["Google Drive", `/dashboard/media?kind=image&${day}&${account}&show=usable&limit=12`],
+    ["Photo", `/dashboard/media?provider=gdrive&${day}&${account}&show=usable&limit=12`],
+    ["Added to Library · From Oct 1, 2026", `/dashboard/media?provider=gdrive&kind=image&${account}&show=usable&limit=12`],
+    // Only an account can use something, so that goes with it.
+    ["Second account", `/dashboard/media?provider=gdrive&kind=image&${day}&limit=12`],
+    ["Show only what this account can use now", `/dashboard/media?provider=gdrive&kind=image&${day}&${account}&limit=12`],
+  ]);
+});
+
+it.each([[{ kind: "image" }, 0], [{ kind: "image", provider: "gdrive" }, 1]])(
+  "offers to clear all filters at once from two on: %o", async (filters, offers) => {
+    await show("visible", items, choices, { filters });
+    expect(clearAll()).toEqual(Array(offers).fill("/dashboard/media"));
+  });
+
+it("names what it can't read as it came, and always offers a way out of an address the page can't use", async () => {
+  await show("visible", [], choices, { filters: { provider: "constructor", from: "2026-02-31" }, error: "filters" }, {}, null);
+  expect(host.querySelector('[role="alert"]')!.textContent).toBe("Check the filter values and date range.");
+  expect(clears()).toEqual([
+    ["constructor", "/dashboard/media?from=2026-02-31"],
+    ["From 2026-02-31", "/dashboard/media?provider=constructor"],
+  ]);
+  // A filter that stands in the address twice has no value to name.
+  await show("visible", [], choices, { filters: {}, error: "filters" }, {}, null);
+  expect(clears()).toEqual([]);
+  expect(clearAll()).toEqual(["/dashboard/media"]);
+});
+
+// Safari doesn't focus a box that is ticked by a tap.
+it.each([
+  ["a field has the focus", () => host.querySelector<HTMLSelectElement>('select[name="kind"]')!.focus()],
+  ["a box was ticked", () => host.querySelector<HTMLInputElement>('input[name="show"]')!.click()],
+])("keeps the form a phone was turned upright on, since a phone on its side shows it unfolded: %s", async (_, use) => {
+  await show("visible", items, choices, { filters: { account: second.id } }, { accounts: [first, second], check: Promise.resolve({ item: answer }) });
+  expect(folding().getAttribute("aria-expanded")).toBe("false");
+  await act(async () => use());
+  expect(folding().getAttribute("aria-expanded")).toBe("true");
+  expect(host.querySelector("form")!.classList.contains("hidden")).toBe(false);
+});
+
+it("goes back to the account in the address when the filters fold, so the shortlist stays", async () => {
+  await show("visible", items, choices, { filters: { account: second.id } }, { accounts: [first, second], check: Promise.resolve({ item: answer }) });
+  const account = host.querySelector<HTMLSelectElement>('select[name="account"]')!;
+  const seen = () => [account.value, host.textContent!.includes("Shortlist for Second account")];
+  for (const other of [first.id, ""]) {
+    await act(async () => folding().click());
+    await change(account, other);
+    expect(seen()).toEqual([other, false]);
+    await act(async () => folding().click());
+    expect(seen()).toEqual([second.id, true]);
+  }
+});
+
+it("gives every filter 44 px and 16 px text on a phone", async () => {
+  await show();
+  const form = host.querySelector("form")!;
+  const fields = [...form.querySelectorAll('select, input:not([type="checkbox"])')];
+  expect(fields).toHaveLength(9);
+  for (const field of fields) expect([...field.classList]).toEqual(expect.arrayContaining(["min-h-11", "sm:min-h-0", "text-base", "sm:text-sm"]));
+  expect([...form.querySelector('input[type="checkbox"]')!.closest("label")!.classList]).toEqual(expect.arrayContaining(["min-h-11", "sm:min-h-0"]));
+  const buttons = [...form.querySelectorAll('[data-slot="button"]')];
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) expect([...button.classList]).toEqual(expect.arrayContaining(["h-11", "sm:h-9"]));
+});
+
+it("shows a photo whole on a phone, in a box that is as high before it loads", async () => {
+  await show("visible", [item, { ...item, id: "bare", file_name: "Bare", has_thumbnail: false }]);
+  const [box, bare] = [...host.querySelectorAll('[data-slot="card"]')].map((card) => card.firstElementChild!);
+  expect(box.className).toContain("h-64 sm:h-32");
+  expect(bare.classList.contains("h-32")).toBe(true);
+  expect(bare.className).not.toContain("h-64");
+  vi.mocked(loadLibraryPreview).mockResolvedValueOnce("data:image/jpeg;base64,YQ==");
+  await click("Show preview");
+  expect([...host.querySelector("img")!.classList]).toEqual(["absolute", "inset-0", "h-full", "w-full", "object-contain", "sm:static", "sm:object-cover"]);
+  expect(box.className).toContain("h-64 sm:h-32");
+});
+
 it("lists what the account can use, each item with its answer from the start", async () => {
   const rows = [item, { ...item, id: "reused", file_name: "Reused photo" }];
   await show("visible", rows, choices, usableOnly, { accounts: [first, second], usable: { item: answer, reused: asks } });
@@ -543,6 +703,8 @@ it("previews once across views and swaps, dismisses and resets without any write
   expect(names()).toEqual(["Schedule Instagram post", "Schedule B", "Schedule C"]);
   expect(host.textContent).toContain("from this page only");
   expect(host.querySelector("img")).toBe(picture);
+  // Whole on every width while comparing.
+  expect(picture!.className).toBe("absolute inset-0 h-full w-full object-contain");
   expect(picks()[1].closest('[data-slot="card"]')!.textContent).toContain("Preview unavailable");
   for (const button of picks()) {
     const card = button.closest('[data-slot="card"]')!;
