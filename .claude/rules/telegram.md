@@ -267,8 +267,9 @@ says so in one line under its slot (`prompt_rendering.block_note`).
   whose description reads "Too Many Requests: retry after N" is the same flood
   wait and is paced the same way, never refused.
 - A gone chat (`DestinationGone`: kicked, blocked, deleted, migrated) fails the
-  row outright, and the sender re-points the binding at the successor chat or
-  revokes it (`bindings.follow_or_retire`, the rule the migration notice uses
+  row outright, and the sender re-points the binding at the successor chat, or
+  revokes it and supersedes what still waits for the chat
+  (`bindings.follow_or_retire`, the rule the migration notice uses
   too — the notice normally moves the binding first; this is the backstop for
   a send that reaches the old id before it has). It is a chat-level fact,
   never the credential's.
