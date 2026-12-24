@@ -50,8 +50,9 @@ A destination created with
 `next_slot_at = NULL` is therefore invisible to the clock forever, and
 `plan_slot` stays built-and-dead.
 
-So the destination writer seeds the cursor, using the SHIPPED `fn_next_slot`
-against the SHIPPED effective-settings expression (`04_functions.sql`'s own
+So the destination writer seeds the cursor with the account's first slot from
+now on (`upcoming.first_slot_sql`), using the SHIPPED `fn_next_slot` against
+the SHIPPED effective-settings expression (`04_functions.sql`'s own
 `COALESCE(account, workspace)` ladder) rather than a second copy of either. A
 private copy of the slot arithmetic is how the clock and the writer come to
 disagree about when a workspace posts.
@@ -97,6 +98,7 @@ from src.services.target import (
     oauth_states,
     prompts,
     readers,
+    upcoming,
     vocabulary,
 )
 from src.services.target.intent_ledger import NOT_TERMINAL
@@ -291,18 +293,7 @@ async def create_destination(
     that failure would leave no trace anywhere.
     """
     ref, display_handle = _identity_for(provider_account_ref, handle)
-    # `fn_next_slot(now(), …)` against `04_functions.sql`'s effective-settings ladder. Written
-    # as a scalar subquery over `workspaces` because the settings live there
-    # and the account row does not exist yet to join to.
-    seed = (
-        "(SELECT fn_next_slot(now(), COALESCE(:tz, w.tz),"
-        "                     COALESCE(:hs, w.posting_hours_start),"
-        "                     COALESCE(:he, w.posting_hours_end),"
-        "                     COALESCE(:ppd, w.posts_per_day))"
-        "   FROM workspaces w WHERE w.id = :ws)"
-        if schedule
-        else "NULL"
-    )
+    seed = upcoming.first_slot_sql("now()") if schedule else "NULL"
     result = await executor.execute(
         text(
             "INSERT INTO ig_accounts"
@@ -317,13 +308,9 @@ async def create_destination(
             "ws": str(workspace_id),
             "ref": ref,
             "handle": display_handle,
-            # Per-account overrides are not settable at creation; NULL means
-            # "inherit the workspace column", which is what `accounts_sources_media.py`'s schedule
-            # columns document NULL to mean.
-            "tz": None,
-            "hs": None,
-            "he": None,
-            "ppd": None,
+            # No row to read yet, and per-account overrides are not settable at
+            # creation: the first slot is the workspace's.
+            "acct": None,
         },
     )
     row = result.mappings().one()
@@ -607,14 +594,9 @@ async def attach_connected_identity(
                 # A row coming back to `active` gets a FRESH cursor, not one for
                 # `scheduler.skip_missed_slots` to move on, so it shows no past slot
                 # while that job is still to come. Same seed as `create_destination`.
-                "       next_slot_at = CASE"
-                "         WHEN state IN ('reauth_required', 'disabled') THEN"
-                "           (SELECT fn_next_slot(now(), COALESCE(ig_accounts.tz, w.tz),"
-                "                     COALESCE(ig_accounts.posting_hours_start, w.posting_hours_start),"
-                "                     COALESCE(ig_accounts.posting_hours_end, w.posting_hours_end),"
-                "                     COALESCE(ig_accounts.posts_per_day, w.posts_per_day))"
-                "              FROM workspaces w WHERE w.id = ig_accounts.workspace_id)"
-                "         ELSE next_slot_at END"
+                "       next_slot_at = CASE WHEN state IN ('reauth_required', 'disabled')"
+                f"                    THEN {upcoming.first_slot_sql('now()')}"
+                "                    ELSE next_slot_at END"
                 " WHERE id = :acct AND workspace_id = :ws AND state <> 'moved'"
                 "   AND (provider_account_ref = :ref"
                 "        OR (provider_account_ref LIKE :manual_prefix"

@@ -203,9 +203,9 @@ with `could not determine data type of parameter $N` — never in the unit tests
 
 - a nullable parameter tested alone: write `CAST(:p AS text) IS NULL`
   (`provisioning.attach_connected_identity`,
-  `src/services/target/provisioning.py:613`), or drop the guard when
+  `src/services/target/provisioning.py:604`), or drop the guard when
   `col = :p` already yields NULL for a NULL parameter
-  (`provisioning.connect_destination`'s lookup, `:727`);
+  (`provisioning.connect_destination`'s lookup, `:718`);
 - a string that must become a timestamp: `CAST(CAST(:p AS text) AS timestamptz)`
   (`src/services/target/work_loop.py:332` — a bare `CAST(:p AS timestamptz)`
   makes asyncpg refuse the string).

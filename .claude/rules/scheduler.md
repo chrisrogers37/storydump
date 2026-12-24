@@ -90,11 +90,15 @@ use the ledger verbs — `storydump jobs`, `storydump floating`,
   (`WorkerConfig.planned_late_seconds`) after its slot mints no story: it moves
   the cursor on past every slot that old (`skip_missed_slots`). Each slot is
   judged by its own age, so one from inside the window still brings its story.
-  The calendar's predicted slots are that function walked forward
-  (`upcoming.py`), and its walk may start ahead of the cursor: it relies on
-  the function answering ANY instant with a slot of one daily grid, a grid the
+  A new account starts at its first slot from now on, and so does one that comes
+  back (`provisioning.py`). That slot, like the one a missed slot moves on to, is
+  walked to (`upcoming.first_slot_sql`): `fn_next_slot` rounds to the nearest
+  slot, so asked for an instant between two it can pass over the next.
+  The calendar's predicted slots are that function walked forward, too
+  (`upcoming.py`). Neither walk has to start at the cursor: both rely on the
+  function answering ANY instant with a slot of one daily grid, a grid the
   settings alone fix. A change that makes a slot depend on the slots before it
-  breaks that read.
+  breaks them.
 - Every scheduling decision reads the DATABASE clock (`now()` inside the door);
   the loop paces on `asyncio.sleep`. Do not pass a host timestamp into a door.
 - The recurring kinds this worker asks for are `compose`'s (`worker.py:415`):

@@ -1171,7 +1171,6 @@ class TestPlanSlotAdapterMapsThePayload:
         )
         assert "UPDATE ig_accounts SET next_slot_at" in moved
         assert bound == {
-            "slot": slot,
             "acct": "acct-1",
             "ws": "ws-1",
             "late": read["late"],

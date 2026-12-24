@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from src.services.target import upcoming
 from src.services.target.provisioning import (
     ACCOUNT_REF_MAX,
     HANDLE_MAX,
@@ -283,9 +284,8 @@ class TestAttachConnectedIdentityRefusesTheWrongAccount:
         assert "provider_account_ref LIKE :manual_prefix" in sql
         assert "provider_account_ref = :expected_manual" in sql
         assert "w.state = 'active'" in sql
-        assert "next_slot_at = CASE" in sql and "fn_next_slot(now()" in sql, (
-            "a row coming back to active gets a fresh cursor, not a catch-up burst"
-        )
+        # A row coming back to active gets a fresh cursor, not a catch-up burst.
+        assert f"THEN {upcoming.first_slot_sql('now()')}" in sql
         assert params["expected_manual"] == "manual:example.brand"
         assert params["manual_prefix"] == "manual:%"
 
