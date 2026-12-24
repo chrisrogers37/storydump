@@ -239,6 +239,31 @@ describe("ConditionsPanel — a converted workspace's readiness", () => {
   });
 });
 
+describe("the next step", () => {
+  it("has its first action right under its first line, and the other actions after the rest", () => {
+    const html = renderToStaticMarkup(createElement(ConditionsPanel, {
+      conditions: [],
+      nextCheck: {
+        workspaceId: "ws-1",
+        title: "Next step for Example studio",
+        details: ["Check current Story activity in Queue.", "Nothing has posted since Friday.", "No Telegram group any more."],
+        actions: [
+          { href: "/dashboard/queue", label: "Open Queue" },
+          { href: "/dashboard/settings?tab=connections#telegram", label: "Open Telegram settings" },
+        ],
+      },
+    }));
+    expect(Array.from(html.matchAll(/>([^<]+)</g), ([, text]) => text)).toEqual([
+      "Next step for Example studio",
+      "Check current Story activity in Queue.",
+      "Open Queue",
+      "Nothing has posted since Friday.",
+      "No Telegram group any more.",
+      "Open Telegram settings",
+    ]);
+  });
+});
+
 describe("the possible match on the next step", () => {
   it("draws its picture through the past-posts loader, with room to say why it is missing and to retry", () => {
     const tree = ConditionsPanel({
