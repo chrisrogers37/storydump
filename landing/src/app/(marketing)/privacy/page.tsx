@@ -205,19 +205,22 @@ export default function PrivacyPolicy() {
                 <li>
                   After you pick one, we list the photos and videos in it and
                   its subfolders, reading each file&apos;s ID, name, type, size,
-                  modified time, checksum and parent folder.
+                  modified time, checksum, parent folder and preview link.
                 </li>
                 <li>
                   We do not keep your files. We store a reference to each (its
-                  Drive file ID, name, type, checksum, folder and the subfolder
-                  it sits in), plus Google&apos;s access grant for your Drive,
-                  encrypted.
+                  Drive file ID, name, type, size, checksum, Google&apos;s
+                  short-lived preview link, the folder and subfolder it sits in,
+                  and when we last saw it there), plus Google&apos;s access grant
+                  for your Drive, encrypted.
                 </li>
                 <li>
-                  We download a file when we send its approval card and when we
-                  post it. To post a Story, we upload a copy to our media
-                  processor, Cloudinary, which frames it for Instagram.
-                  Section 9 describes cleanup.
+                  To show a file in the Library, Queue or Calendar, we fetch
+                  Google&apos;s small preview picture of it and don&apos;t
+                  store it. We download the file itself when we send its
+                  approval card and when we post it. To post a Story, we upload
+                  a copy to our media processor, Cloudinary, which frames it for
+                  Instagram. Section 9 describes cleanup.
                 </li>
                 <li>
                   If you link the Storydump Telegram bot, each approval card it
@@ -338,12 +341,14 @@ export default function PrivacyPolicy() {
               its subfolders so you can build a posting queue.
             </li>
             <li>
-              Downloading a file to show it on its approval card and to post it
-              to your own Instagram account on your behalf.
+              Fetching a file&apos;s preview picture to show it in your Library,
+              Queue and Calendar, and downloading the file to show it on its
+              approval card and to post it to your own Instagram account on your
+              behalf.
             </li>
             <li>
-              Storing each file&apos;s ID, name, type, checksum and folder to
-              track your queue and avoid posting duplicates.
+              Storing each file&apos;s details, the ones listed in section 3, to
+              show your Library, track your queue and avoid posting duplicates.
             </li>
             <li>
               Passing Drive data on only to do these things: a copy of the file
@@ -546,9 +551,9 @@ export default function PrivacyPolicy() {
             8. Cookies &amp; local storage
           </h2>
           <p className="mt-3">
-            Storydump uses five cookies and one browser-storage entry, each
-            needed for sign-in, invitations or remembering a choice, plus
-            cookieless analytics:
+            Storydump uses six cookies and two browser-storage entries, each
+            needed for sign-in, invitations, remembering a choice or paging
+            through the Library, plus cookieless analytics:
           </p>
           <div className="mt-4 overflow-x-auto max-md:scroll-hint">
             <table className="w-full min-w-[36rem] border-collapse text-left text-sm [&_td]:align-top">
@@ -625,7 +630,7 @@ export default function PrivacyPolicy() {
                     Carries an invitation through sign-in; deleted when you
                     accept it
                   </td>
-                  <td className="py-2">15 minutes</td>
+                  <td className="py-2">30 minutes</td>
                 </tr>
                 <tr className="border-b">
                   <td className="py-2 pr-4">
@@ -637,6 +642,20 @@ export default function PrivacyPolicy() {
                     &quot;true&quot;, never your email)
                   </td>
                   <td className="py-2">Until cleared</td>
+                </tr>
+                <tr className="border-b">
+                  <td className="py-2 pr-4">
+                    <Code>storydump.library.next</Code>
+                  </td>
+                  <td className="py-2 pr-4">sessionStorage</td>
+                  <td className="py-2 pr-4">
+                    Lets Previous work after Next in the Library (holds the
+                    workspace&apos;s ID and the next page&apos;s address with
+                    your filters)
+                  </td>
+                  <td className="py-2">
+                    Until that page opens or you close the tab
+                  </td>
                 </tr>
                 <tr>
                   <td className="py-2 pr-4">PostHog</td>
