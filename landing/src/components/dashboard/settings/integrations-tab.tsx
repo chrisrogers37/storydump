@@ -46,6 +46,7 @@ import { TelegramCard } from "./telegram-card";
 export function IntegrationsTab({
   settings,
   sources,
+  tz,
   drive,
   mix,
   mixEstablished,
@@ -59,6 +60,8 @@ export function IntegrationsTab({
   settings: SettingsView;
   /** The workspace's sources, unflattened — the Drive card renders them per row. */
   sources: SourceRow[];
+  /** The workspace's clock, for the Drive card's dates. */
+  tz: string;
   /** The workspace's Google Drive grant; null = could not be loaded. */
   drive: DriveStatus | null;
   /**
@@ -100,6 +103,7 @@ export function IntegrationsTab({
       ) : (
         <DriveCard
           sources={sources}
+          tz={tz}
           drive={drive}
           mix={mix}
           mixEstablished={mixEstablished}
