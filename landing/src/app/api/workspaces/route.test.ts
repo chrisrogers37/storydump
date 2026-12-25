@@ -23,7 +23,7 @@ const CREATED = {
   data: { id: "ws-1", name: "Northside", role: "owner", state: "active" },
 } as const;
 
-/** What the port answers the next create. A refusal is `{ ok: false, status, error }`. */
+/** What the port answers a create, by what it was sent. A refusal is `{ ok: false, status, error }`. */
 let portAnswer: unknown = CREATED;
 
 vi.mock("@/lib/session", () => ({
@@ -35,7 +35,7 @@ vi.mock("@/lib/session", () => ({
 vi.mock("@/lib/target-api", () => ({
   targetFetch: async (path: string, _token: string | null, init?: Record<string, unknown>) => {
     captured.push({ path, init });
-    return portAnswer;
+    return typeof portAnswer === "function" ? portAnswer(JSON.parse(String(init?.body))) : portAnswer;
   },
 }));
 
@@ -84,6 +84,52 @@ describe("POST /api/workspaces", () => {
     const res = await POST(req({ name: "   " }));
     expect(res.status).toBe(400);
     expect(captured).toHaveLength(0);
+  });
+});
+
+describe("POST /api/workspaces: the clock a new workspace starts on", () => {
+  beforeEach(() => {
+    captured.length = 0;
+  });
+  afterEach(() => {
+    portAnswer = CREATED;
+  });
+
+  const sent = () => captured.map(({ init }) => JSON.parse(String(init?.body)));
+  const refuses = (error: string, status: number) => ({ ok: false, status, error });
+
+  it("sends the form's time zone, and answers with it", async () => {
+    const res = await POST(req({ name: "Northside", tz: "Asia/Calcutta" }));
+    expect(sent()).toEqual([{ name: "Northside", tz: "Asia/Calcutta" }]);
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ ...CREATED.data, tz: "Asia/Calcutta" });
+  });
+
+  it("asks again without a time zone the database doesn't know, and answers UTC", async () => {
+    portAnswer = ({ tz }: { tz?: string }) => tz ? refuses("invalid_args", 400) : CREATED;
+    const res = await POST(req({ name: "Northside", tz: "Mars/Olympus" }));
+    expect(sent()).toEqual([{ name: "Northside", tz: "Mars/Olympus" }, { name: "Northside" }]);
+    // One submission: the refused try wrote nothing, its key included.
+    expect(new Set(captured.map(({ init }) => (init!.headers as Record<string, string>)["Idempotency-Key"])).size).toBe(1);
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ ...CREATED.data, tz: "UTC" });
+  });
+
+  it.each([undefined, null, 5, ""])("leaves out a time zone of %j, and answers UTC", async (tz) => {
+    const res = await POST(req({ name: "Northside", tz }));
+    expect(sent()).toEqual([{ name: "Northside" }]);
+    expect(await res.json()).toMatchObject({ tz: "UTC" });
+  });
+
+  it.each([
+    // It may have been created: a second try could make two.
+    ["a try without an answer", "America/New_York", refuses("target_router_unreachable", 503)],
+    ["a refusal that no time zone is part of", undefined, refuses("invalid_args", 400)],
+  ])("asks once after %s", async (_case, tz, answer) => {
+    portAnswer = answer;
+    const res = await POST(req({ name: "Northside", tz }));
+    expect(captured).toHaveLength(1);
+    expect(res.status).toBe(answer.status);
   });
 });
 

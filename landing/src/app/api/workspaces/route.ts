@@ -29,7 +29,9 @@ export async function GET() {
 }
 
 /**
- * POST /api/workspaces — create one, with this user as its owner.
+ * POST /api/workspaces: create one, with this user as its owner, on the clock
+ * the form sends. The answer names the clock it got: UTC without one, or when
+ * the database doesn't know the one that was sent.
  *
  * ATOMICITY IS THE ROUTER'S AND IT IS NOT OPTIONAL. `ct_workspaces_owner_at_insert`
  * is a DEFERRED constraint trigger, so a workspace with no owner row does not
@@ -51,7 +53,7 @@ export async function POST(request: NextRequest) {
   if (parsedBody.raw == null) {
     return NextResponse.json({ error: "malformed_body" }, { status: 400 });
   }
-  const { name } = parsedBody.raw as { name?: unknown };
+  const { name, tz } = parsedBody.raw as { name?: unknown; tz?: unknown };
 
   // `workspaces.name` is VARCHAR(100) NOT NULL — `WORKSPACE_NAME_MAX`, which
   // both forms cap at. Checked here so a blank field is a field error
@@ -74,14 +76,22 @@ export async function POST(request: NextRequest) {
   // name never collides across users, and `principal` is the SESSION: a
   // double-click replays, while a deliberate second workspace of the same name
   // later is a new session and is created.
-  const result = await targetFetch<Workspace>("/workspaces", token, {
+  const create = (zone?: string) => targetFetch<Workspace>("/workspaces", token, {
     method: "POST",
-    body: JSON.stringify({ name: trimmed }),
+    body: JSON.stringify({ name: trimmed, tz: zone }),
     headers: {
       "Idempotency-Key": idempotencyKeyFor("create_workspace", createHash("sha256").update(trimmed).digest("hex")),
     },
   });
+  let zone = typeof tz === "string" && tz ? tz : undefined;
+  let result = await create(zone);
+  // A time zone the database doesn't know refuses the whole create, and nothing
+  // is written, the key included. No workspace should fail over its clock.
+  if (!result.ok && zone && result.error === "invalid_args") {
+    zone = undefined;
+    result = await create();
+  }
 
   if (!result.ok) return passThrough(result);
-  return NextResponse.json(result.data, { status: 201 });
+  return NextResponse.json({ ...result.data, tz: zone ?? "UTC" }, { status: 201 });
 }

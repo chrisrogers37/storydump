@@ -3,7 +3,8 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { CHECK_DATE_OPTIONS, formatScheduleTime, knownTimeZone, sameClock, scheduleInstant } from "@/lib/zoned-dates";
 
-function readDeviceZone() {
+/** The time zone the browser gives for this device. Null where it gives none, or one that is no zone. */
+export function readDeviceZone() {
   try {
     return knownTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
   } catch {

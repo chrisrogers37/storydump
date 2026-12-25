@@ -9,7 +9,7 @@ import { knownTimeZone } from "./zoned-dates";
  * `slotLabels` mirrors `fn_next_slot` (`04_functions.sql`): a window of `end - start`
  * hours (24 when they are equal) split into `postsPerDay` equal parts, the
  * first slot at the window start. The card shows these so "3 posts between
- * 2 PM and 2 AM" reads as "2 PM, 6 PM, 10 PM" — and so a workspace running
+ * 10 AM and 10 PM" reads as "10 AM, 2 PM, 6 PM", and so a workspace running
  * on UTC sees, in its own hours, why a slot passed when nothing arrived.
  */
 /**
@@ -21,9 +21,9 @@ import { knownTimeZone } from "./zoned-dates";
  * as its own function so those two cannot disagree: a bare
  * `end - start` guarded on `> 0` drops both shapes this handles — a wrap gives
  * a negative, an equal pair gives zero — and the card would read "interval
- * not set" for them. 14 → 2 is the schema DEFAULT for a workspace, so that is
- * what a new tenant would see on the one page whose job is to say when posts
- * go out.
+ * not set" for them. Many workspaces run 14 → 2, the columns' default, so that
+ * is what they would see on the one page whose job is to say when posts go
+ * out. A new one starts on 10 → 22.
  */
 function windowHours(
   startHour: number | null,
