@@ -44,5 +44,5 @@ it("opens a link to the sample on the photo it names, the links of earlier versi
 })
 
 it("says the words that stand in a photo", () => {
-  expect(exampleById("meme").alt).toContain("“Posted at 3 a.m. Nobody saw it.”")
+  expect(exampleById("meme").alt).toContain("“Posted a banger at 3 a.m. Nobody saw it.”")
 })

@@ -13,18 +13,18 @@
  */
 export const examples = [
   {
-    id: "fashion",
-    label: "Model",
-    alt: "A model in a chartreuse coat against a deep blue sky",
-    wall: "#1e4d96",
-    blur: "data:image/webp;base64,UklGRpwAAABXRUJQVlA4IJAAAAAwBACdASoQABQAPrVInkmnJCKhMAgA4BaJbACdMoRwIsAAszcJmVah5bAA/uQjWMLPsJ6LgAmycOTKcgHg58Yq7/cIKkl4IXfJeDlV2x1JK8n3SxOKAy/79ZFcF9Xn4RXdTlLgLUcGYtqjYXrFJ40hXgqtxMmMaTea+qj88mz7WQVnUin4Nb1GVRkA8LcAAAA=",
-  },
-  {
     id: "photography",
     label: "Photographer",
     alt: "An aerial photo of a surfer on a yellow board beside a breaking wave",
     wall: "#0f4642",
     blur: "data:image/webp;base64,UklGRmIAAABXRUJQVlA4IFYAAAAwBACdASoQABQAPrVInkmnJCKhMAgA4BaJYgCdMoACiMsZW+WFUYwhagAA/NftEoDJEj2OSkCWbnOFUSona4dFYx9pH7QZT+FCQOgwSBE9pi0Y/wwAAA==",
+  },
+  {
+    id: "fashion",
+    label: "Model",
+    alt: "A model in a chartreuse coat against a deep blue sky",
+    wall: "#1e4d96",
+    blur: "data:image/webp;base64,UklGRpwAAABXRUJQVlA4IJAAAAAwBACdASoQABQAPrVInkmnJCKhMAgA4BaJbACdMoRwIsAAszcJmVah5bAA/uQjWMLPsJ6LgAmycOTKcgHg58Yq7/cIKkl4IXfJeDlV2x1JK8n3SxOKAy/79ZFcF9Xn4RXdTlLgLUcGYtqjYXrFJ40hXgqtxMmMaTea+qj88mz7WQVnUin4Nb1GVRkA8LcAAAA=",
   },
   {
     id: "art",
@@ -50,9 +50,9 @@ export const examples = [
   {
     id: "meme",
     label: "Meme",
-    alt: "An alpaca with red hair over its eyes. Above it: “Posted at 3 a.m. Nobody saw it.”",
+    alt: "An alpaca with red hair over its eyes. Above it: “Posted a banger at 3 a.m. Nobody saw it.”",
     wall: "#6d5600",
-    blur: "data:image/webp;base64,UklGRq4AAABXRUJQVlA4IKIAAADwAwCdASoQABQAPtFUo0uoJKMhsAgBABoJbACdMoADRqUQVBe/w3wAAP7h4QRd5Y61qHzdMoh3VU8E1aJZa/zx4cX4FpCrO/Ehm7e0lEUhFsOspFCzkk6GD882act5+/vtA3DAzWsnRoEJ6OliQjRpzJo+DAz9xlo1m3ww5MCEEBghl0izNuOMhqExwzgpMrExNrXVt3ogro6TYjFmPJxAAAA=",
+    blur: "data:image/webp;base64,UklGRqoAAABXRUJQVlA4IJ4AAABQBACdASoQABQAPtFUo0uoJKMhsAgBABoJbACdMoMYAEmlW6XkFEpWTBSQAP7rHnH03GwMGoMuygouLF/09LdyCagr6qc9pKq/s/MfOGD2oI15v1aEQVHASv6Qed3Itm8wPkW5TPpjxKuvEZQMOl49B8Ew4NulhPqp5rvbulbsMqJucvPihVMEaoF6WVwbdIZjqIeoYYhk5/k3R0mwAA==",
   },
 ] as const
 

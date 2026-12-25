@@ -53,7 +53,7 @@ const all = (example: CreatorExample) => ({
 })
 
 it("names the kinds of creators in one row and opens on the first", () => {
-  expect(names().map(label)).toEqual(["Model", "Photographer", "Artist", "Musician", "DJ", "Meme"])
+  expect(names().map(label)).toEqual(["Photographer", "Model", "Artist", "Musician", "DJ", "Meme"])
   expect(shown()).toEqual(all(examples[0]))
 })
 
