@@ -7,9 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ItemLink } from "@/components/dashboard/item-link";
 import { LinkDialog } from "@/components/dashboard/media/link-dialog";
+import { LibraryPhoto } from "./library-photo";
 import { LibraryPreview } from "./library-preview";
 import { MarkLine } from "./mark-line";
-import { PhotoViewer } from "./photo-viewer";
 import { TONE_CLASS } from "@/components/dashboard/tone";
 import { RULE_LABELS, autoApproveHint } from "@/lib/approvals";
 import {
@@ -22,24 +22,31 @@ import {
   allowItemRefusalCopy,
   autoApproveRefusalCopy,
   linkRefusalCopy,
+  notBeforeRefusalCopy,
   submitAllowItem,
   submitSetItemAutoApprove,
   submitSetItemLink,
+  submitSetItemNotBefore,
 } from "@/lib/command-client";
 import type { LibraryItem } from "@/lib/dashboard-payloads";
+import type { RefusalFacts } from "@/lib/refusal-facts";
 import type { LibraryPreviewBudget } from "@/lib/library-previews";
+import { dayLabel, notBeforeDay } from "@/lib/not-before";
 import { formatInZone, instant } from "@/lib/zoned-dates";
 import { thumbnailFor } from "@/lib/thumbnails";
 import { cn } from "@/lib/utils";
 
 /**
- * One item in the library: its picture, which opens when tapped (`PhotoViewer`),
+ * One item in the library: its picture, which opens when tapped (`LibraryPhoto`),
  * its name, link and badges, and its three actions, Link…, Schedule… and
  * Auto-approve.
  *
  * A rejected item says so under its name, beside the button that allows it
- * again. It can't be scheduled, so it has no Schedule… until then. That button
- * takes the focus, where the one that was pressed goes with its line.
+ * again. It can't be scheduled, so it has no Schedule… until then. An item that
+ * is not to run before a day names the day there, beside the button that removes
+ * it, and can be scheduled for a day from then on. Where the button that was
+ * pressed goes with its line, Schedule… takes the focus, or Allow again on an
+ * item that is still rejected.
  *
  * ── Auto-approve (#1477), and why the card is its own component ──────────
  *
@@ -129,13 +136,17 @@ export function MediaCard({
   const [pending, startTransition] = useTransition();
   const [notice, setNotice] = useState<string | null>(null);
   const rejected = !!item.marks?.some(({ kind }) => kind === "reject");
+  const notBefore = notBeforeDay(item, tz);
   const schedule = useRef<HTMLButtonElement>(null);
-  const allowing = useRef(false);
+  const allow = useRef<HTMLButtonElement>(null);
+  /** The marks when one was last taken off, until the re-read shows them without it. */
+  const takenOff = useRef<string | null>(null);
+  const marks = `${rejected} ${notBefore}`;
   useEffect(() => {
-    if (rejected || !allowing.current) return;
-    allowing.current = false;
-    if (document.activeElement === document.body) schedule.current?.focus({ preventScroll: true });
-  }, [rejected]);
+    if (takenOff.current === null || takenOff.current === marks) return;
+    takenOff.current = null;
+    if (document.activeElement === document.body) (schedule.current ?? allow.current)?.focus({ preventScroll: true });
+  }, [marks]);
 
   // Sets or clears an item's link; answers the refusal's sentence, or null once saved.
   async function saveLink(target: Pick<LibraryItem, "id">, link: string | null): Promise<string | null> {
@@ -148,9 +159,20 @@ export function MediaCard({
     return linkRefusalCopy(result.error, result.status);
   }
 
+  // Sets or removes the day it may run again; answers as `saveLink` does.
+  async function saveNotBefore(day: string | null): Promise<string | null> {
+    const result = await submitSetItemNotBefore(workspaceId, item.id, day);
+    if (result.ok) {
+      router.refresh();
+      return null;
+    }
+    if (result.status === 404) router.refresh();
+    return notBeforeRefusalCopy(result.error, result.status, result.facts, tz);
+  }
+
   function submit(
     send: () => ReturnType<typeof submitAllowItem>,
-    refusalCopy: (reason: unknown, status?: number) => string,
+    refusalCopy: (reason: unknown, status?: number, facts?: RefusalFacts) => string,
   ) {
     // One at a time: a tap while the last, or its re-read, is awaited does nothing.
     if (pending) return;
@@ -163,7 +185,7 @@ export function MediaCard({
         router.refresh();
         return;
       }
-      setNotice(refusalCopy(result.error, result.status));
+      setNotice(refusalCopy(result.error, result.status, result.facts));
       // A refusal about the item (gone, or removed) means the library is stale.
       if (result.status === 404 || result.status === 409) router.refresh();
     });
@@ -202,12 +224,15 @@ export function MediaCard({
             kind={origin ? "instagram" : "drive"}
             budget={previewBudget}
             viewer={(src) => (
-              <PhotoViewer
+              <LibraryPhoto
                 media={media}
                 workspaceId={workspaceId}
                 src={src}
                 by={origin ? provenanceLabel(origin, tz) : item.category ?? "Uncategorised"}
-                buttonClass="focus-visible:ring-inset"
+                tz={tz}
+                rejected={rejected}
+                notBefore={notBefore}
+                onNotBefore={pick ? undefined : saveNotBefore}
               />
             )}
           />
@@ -222,14 +247,25 @@ export function MediaCard({
           {item.file_name}
         </p>
         {rejected && <MarkLine
+          button={allow}
           text="Rejected"
           action="Allow again"
           label={`Allow ${item.file_name} again`}
           pending={pending}
           onAction={() => submit(() => {
-            allowing.current = true;
+            takenOff.current = marks;
             return submitAllowItem(workspaceId, item.id);
           }, allowItemRefusalCopy)}
+        />}
+        {notBefore && <MarkLine
+          text={`Not before ${dayLabel(notBefore)}`}
+          action="Remove date"
+          label={`Remove date from ${item.file_name}`}
+          pending={pending}
+          onAction={() => submit(() => {
+            takenOff.current = marks;
+            return submitSetItemNotBefore(workspaceId, item.id, null);
+          }, (reason, status, facts) => notBeforeRefusalCopy(reason, status, facts, tz))}
         />}
         {origin?.slide && !pick && <p className="text-xs font-medium">{slideLabel(origin.slide)}</p>}
         {origin && (

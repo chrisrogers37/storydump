@@ -500,7 +500,8 @@ A posted story locks its media for that account for the workspace's
 repost period (30 days by default; `posted_effects`,
 `src/services/target/intent_ledger.py:184`), **Skip** locks it for the skip
 period (45 days by default), **Reject** locks it until
-someone chooses **Allow again** on it in the Library
+someone chooses **Allow again** on it in the Library, and a **Not before**
+date set there keeps it out until that day
 (`src/services/target/command_executors.py:461-515`, `src/config/defaults.py:21-22`).
 
 ---

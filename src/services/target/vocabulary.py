@@ -37,6 +37,7 @@ COMMANDS: tuple[str, ...] = (
     "set_item_link",
     "set_item_auto_approve",
     "allow_item",
+    "set_item_not_before",
     "autopost_now",
     "sync_now",
     "settings_change",
@@ -308,11 +309,13 @@ WAITLIST_REF_HEX = 32
 #: rule. A blocking kind refuses a planned story, and at its
 #: time the serve door turns it into a miss; a warning kind refuses a
 #: schedule only until the person overrides it, and never causes a miss.
+#: `seasonal` is an item's Not before date: it ends on a day, so a planned story
+#: is judged by its own.
 BLOCKING_LOCKS: tuple[str, ...] = ("reject", "unsupported", "hold", "seasonal")
 WARNING_LOCKS: tuple[str, ...] = ("skip", "recent")
 #: The kinds a person sets on an item and takes off again on its card in the
 #: Library, which names them there (`marks`).
-MARK_LOCKS: tuple[str, ...] = ("reject",)
+MARK_LOCKS: tuple[str, ...] = ("reject", "seasonal")
 
 #: `media_items.state` (``ck_media_state``). Only `available` is drawn.
 #: `unsupported` is the sync's judgment that the publish could never fetch the
@@ -650,7 +653,7 @@ IN_THE_WAY: Mapping[str, str] = {
     "reject": "it was rejected",
     "unsupported": "it is marked as one that cannot be posted",
     "hold": "it is on hold",
-    "seasonal": "it is out of season",
+    "seasonal": "it has a Not before date",
     "skip": "it was skipped recently",
     "recent": "it was posted on this account recently",
 }

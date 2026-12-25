@@ -518,6 +518,22 @@ export const COMMAND_SPECS: Record<string, CommandSpec> = {
     isUuid(raw.media_item_id)
       ? { ok: true, body: { media_item_id: raw.media_item_id } }
       : { ok: false, error: "invalid_media_item_id" }),
+
+  /**
+   * The day an item may run again, `YYYY-MM-DD`, or `null` to remove it: the
+   * photo opened in the Library, and its card. Any member's, as Skip and Reject
+   * are. The port reads the day in the workspace's zone and owns which days
+   * there are. `null` rides explicitly: a missing key is a mistake, never a day
+   * removed. Keyed per submission, like the link.
+   */
+  set_item_not_before: submissionCommand((raw) => {
+    if (!isUuid(raw.media_item_id)) return { ok: false, error: "invalid_media_item_id" };
+    const day = raw.not_before;
+    if (day !== null && !(typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day))) {
+      return { ok: false, error: "invalid_not_before" };
+    }
+    return { ok: true, body: { media_item_id: raw.media_item_id, not_before: day } };
+  }),
 };
 
 export function isOfferedCommand(value: unknown): value is string {

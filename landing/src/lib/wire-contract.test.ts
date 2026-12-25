@@ -12,6 +12,7 @@ import {
   NO_PUSH_BINDING,
   PLAN_HORIZON_DAYS,
   REPEAT_COPY,
+  WARNING_LOCKS,
 } from "./command-client";
 import { parseConnectPreview, startBody } from "./connect-choice";
 import { CONNECTION_OUTCOMES } from "./connection-result";
@@ -193,6 +194,7 @@ describe("the wire spellings are the vocabulary's", () => {
     expect(Object.keys(LOCK_CLAUSES).sort()).toEqual(
       [...tuple("BLOCKING_LOCKS"), ...tuple("WARNING_LOCKS")].sort(),
     );
+    expect(WARNING_LOCKS).toEqual(tuple("WARNING_LOCKS"));
   });
   it("what an item's use on an account is called", () => {
     // A rename on either side would leave every suggestion without its reason, with no error.
@@ -397,7 +399,7 @@ describe("the wire spellings are the vocabulary's", () => {
     for (const use of quoted(uses ?? "", '"')) expect(readLibraryQuery({ use }).error, use).toBeUndefined();
     const marks: keyof LibraryItem = "marks";
     expect(apiFile("services/target/workspaces.py")).toContain(` AS ${marks},`);
-    const kinds: Record<LibraryMark["kind"], true> = { reject: true };
+    const kinds: Record<LibraryMark["kind"], true> = { reject: true, seasonal: true };
     expect(tuple("MARK_LOCKS")).toEqual(Object.keys(kinds));
   });
   it("the codes the Library page has a sentence for", () => {
