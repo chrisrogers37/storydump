@@ -105,7 +105,7 @@ list in `ci.yml` together: each leg refuses to run if they disagree.
 
 `.github/workflows/phone-pictures.yml` runs on a pull request that changes
 `landing/` or the workflow itself. It builds the site and photographs the
-homepage, the sample workspace and three pages behind the sign-in, in Chrome
+homepage, the sample workspace and four pages behind the sign-in, in Chrome
 and in three windows:
 
 - **A phone**, 375 x 812 with a touch screen and two pixels to each CSS pixel.

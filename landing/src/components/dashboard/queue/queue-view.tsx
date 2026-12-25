@@ -18,6 +18,7 @@ import { EmptyState } from "@/components/dashboard/empty-state";
 import { ItemLink } from "@/components/dashboard/item-link";
 import { mediaTile } from "@/components/dashboard/media/media-tile";
 import { RescheduleDialog } from "@/components/dashboard/queue/reschedule-dialog";
+import { StoryViewer, isPhotoToSave } from "@/components/dashboard/queue/story-viewer";
 import { INTENT_STATE_TONE, TONE_CLASS } from "@/components/dashboard/tone";
 import { pastPostsProvenance, provenanceLabel, withPastPostsName } from "@/lib/past-posts-media";
 import type { RescheduleChange } from "@/lib/command-client";
@@ -47,6 +48,9 @@ import { cn } from "@/lib/utils";
  * the command; the sample workspace (`/demo`) passes its own levers and
  * answers in the browser. One row, two callers, so the sample cannot drift
  * from the screen it shows.
+ *
+ * A tap on a row's picture opens it whole, with the Story's buttons under it too
+ * (`StoryViewer`).
  *
  * Reject asks first. It is the one action whose lock is permanent — the
  * story is never offered again — and the button sits beside Skip, whose
@@ -93,6 +97,8 @@ const ACTION_VARIANT: Record<RowAction, "default" | "outline" | "destructive"> =
   stop_repeating: "outline",
 };
 
+/** The buttons that act or ask first; the other two open the reschedule dialog. */
+type Lever = Exclude<RowAction, "reschedule" | "edit_series">;
 type Answer = { text: string; variant: "outline" | "destructive"; action: TapAction };
 type Question = { title: string; body: string; answers: Answer[] };
 
@@ -253,25 +259,33 @@ function RealSlot({ intent, workspaceZone }: { intent: Intent; workspaceZone: st
 const identityClass = "min-w-0 grow basis-56";
 const tileSize = { box: "h-10 w-10 rounded-md", glyph: "h-5 w-5" };
 
-/** Scope fallback guidance to an actual actionable row and its current image. */
-function ReviewPreview({ intent, workspaceId, children }: {
+/** Scope the lines about a picture to an actual actionable row and its current image. */
+function ReviewPreview({ intent, workspaceId, toSave, photo, children }: {
   intent: Intent;
   workspaceId: string | null;
+  /** Whether a person saves this photo to post it. */
+  toSave: boolean;
+  /** Draws the row's picture. */
+  photo: (onUnavailableChange: (unavailable: boolean) => void) => ReactNode;
   children: ReactNode;
 }) {
   const [failed, setFailed] = useState(false);
   const pastPosts = pastPostsProvenance(intent);
+  const missing = failed || !thumbnailFor(intent, workspaceId);
   return (
     <>
-      {mediaTile({ media: intent, workspaceId, ...tileSize, onUnavailableChange: setFailed })}
+      {photo(setFailed)}
       <div className={identityClass}>
         {children}
-        {workspaceId !== null && (failed || !thumbnailFor(intent, workspaceId)) && (
+        {workspaceId !== null && missing && (
           <p role="status" className="mt-1 text-xs text-muted-foreground">
             {pastPosts
               ? "Preview unavailable. Find the original in Instagram before posting, or come back to this Story."
               : "Preview unavailable. Check the original before posting, or come back to this Story."}
           </p>
+        )}
+        {toSave && !missing && (
+          <p className="mt-1 text-xs text-muted-foreground">Open the photo to save it.</p>
         )}
       </div>
     </>
@@ -365,6 +379,45 @@ export function QueueView({
               {intent.link_url && <ItemLink link={intent.link_url} className="mt-0.5" />}
             </>
           );
+          const act = (action: TapAction) => onAction(intent, action);
+          // One of the Story's buttons, for the row and for its opened photo. `answer` hears
+          // the tap, or what a person chose where the button asks first.
+          const lever = (action: Lever, answer: (action: TapAction) => void) => {
+            const question: Question | undefined = reviewSettings && action === "reject"
+              ? {
+                  title: "Reject this Story?",
+                  body: repeats
+                    ? `${intent.file_name} repeats ${repeats}. ${SERIES_REJECT} ${SERIES_SKIP}`
+                    : `${intent.file_name} will be excluded from rotation across this workspace. Choose Skip to hold it temporarily.`,
+                  answers: [{ text: "Reject", variant: "destructive", action: "reject" }],
+                }
+              : ASK[action]?.(intent, repeats);
+            if (question) return askFirst(action, disabled, question, answer);
+            return (
+              <Button
+                key={action}
+                size="sm"
+                // Beside Approve, Posted myself is the other way and must not look like it.
+                variant={action === "mark_posted" && actions.includes("approve") ? "outline" : ACTION_VARIANT[action]}
+                disabled={disabled}
+                onClick={() => answer(action)}
+              >
+                {actionLabel(action, intent)}
+              </Button>
+            );
+          };
+          const photo = (onUnavailableChange?: (unavailable: boolean) => void) => (
+            <StoryViewer
+              key={thumbnailFor(intent, workspaceId)}
+              intent={intent}
+              workspaceId={workspaceId}
+              actions={actions}
+              lever={lever}
+              onAction={act}
+            >
+              {mediaTile({ media: intent, workspaceId, ...tileSize, onUnavailableChange })}
+            </StoryViewer>
+          );
           return (
             <li
               key={intent.id}
@@ -373,12 +426,18 @@ export function QueueView({
             >
               <div className="flex flex-wrap items-center gap-4">
                 {review ? (
-                  <ReviewPreview key={thumbnailFor(intent, workspaceId) ?? "missing"} intent={intent} workspaceId={workspaceId}>
+                  <ReviewPreview
+                    key={thumbnailFor(intent, workspaceId) ?? "missing"}
+                    intent={intent}
+                    workspaceId={workspaceId}
+                    toSave={isPhotoToSave(intent, actions)}
+                    photo={photo}
+                  >
                     {identity}
                   </ReviewPreview>
                 ) : (
                   <>
-                    {mediaTile({ media: intent, workspaceId, ...tileSize })}
+                    {photo()}
                     <div className={identityClass}>{identity}</div>
                   </>
                 )}
@@ -438,30 +497,7 @@ export function QueueView({
                           />
                         ) : null;
                       }
-                      const question: Question | undefined = reviewSettings && action === "reject"
-                        ? {
-                            title: "Reject this Story?",
-                            body: repeats
-                              ? `${intent.file_name} repeats ${repeats}. ${SERIES_REJECT} ${SERIES_SKIP}`
-                              : `${intent.file_name} will be excluded from rotation across this workspace. Choose Skip to hold it temporarily.`,
-                            answers: [{ text: "Reject", variant: "destructive", action: "reject" }],
-                          }
-                        : ASK[action]?.(intent, repeats);
-                      return question ? (
-                        askFirst(action, disabled, question, (answer) =>
-                          onAction(intent, answer),
-                        )
-                      ) : (
-                        <Button
-                          key={action}
-                          size="sm"
-                          variant={ACTION_VARIANT[action]}
-                          disabled={disabled}
-                          onClick={() => onAction(intent, action)}
-                        >
-                          {actionLabel(action, intent)}
-                        </Button>
-                      );
+                      return lever(action, act);
                     })}
                   </div>
                 )}

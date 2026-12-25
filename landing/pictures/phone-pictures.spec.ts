@@ -74,6 +74,22 @@ test.describe("signed in", () => {
     await take(page, "overview");
   });
 
+  test("queue and photo dialog", async ({ page }) => {
+    await open(page, "/dashboard/queue");
+    const view = page.getByRole("button", { name: "View Instagram post" });
+    // The page asks for this photo only once its row is near the window. It can
+    // draw the rows anew while it starts, and only a row that stays gets a photo.
+    await expect(async () => {
+      await view.scrollIntoViewIfNeeded({ timeout: 1_000 });
+      await expect(page.locator('[data-preview-phase="loaded"]')).toBeVisible({ timeout: 1_000 });
+    }).toPass({ timeout: 15_000 });
+    await page.getByRole("img", { name: "Instagram post" }).evaluate((photo: HTMLImageElement) => photo.decode());
+    await take(page, "queue");
+    await view.click();
+    await page.getByRole("dialog").getByRole("img").evaluate((photo: HTMLImageElement) => photo.decode());
+    await take(page, "photo-dialog");
+  });
+
   test("schedule dialog", async ({ page }) => {
     await open(page, "/dashboard/media");
     await page.getByRole("button", { name: /^Schedule / }).first().click();

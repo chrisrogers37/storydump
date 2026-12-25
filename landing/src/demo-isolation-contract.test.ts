@@ -44,6 +44,8 @@ const SHARED_FILES = [
   path.join("components", "dashboard", "queue", "queue-view.tsx"),
   // QueueView draws Reschedule… with it, so the sample imports it too.
   path.join("components", "dashboard", "queue", "reschedule-dialog.tsx"),
+  // QueueView opens a row's photo with it, so the sample imports it too.
+  path.join("components", "dashboard", "queue", "story-viewer.tsx"),
   // QueueView draws an item's link with it, so the sample imports it too.
   path.join("components", "dashboard", "item-link.tsx"),
   // QueueView draws a row's thumbnail with these, so the sample imports them

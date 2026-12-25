@@ -45,6 +45,12 @@ function answers(query: URLSearchParams): Record<string, unknown> {
   const account = { ...sample.accounts.accounts[0], id: ACCOUNT };
   const { handle, display_name } = account;
   const created = sample.config.created_at;
+  // The one post that comes with a picture, an old photo from Instagram.
+  const post = {
+    media_item_id: POST, file_name: POST_NAME, media_kind: "image" as const, has_thumbnail: true, thumbnail_version: "1",
+    provenance: { provider: PAST_POSTS, origin_handle: handle, original_at: created },
+  };
+  const state = query.get("state") ?? "";
 
   return {
     me: {
@@ -67,7 +73,13 @@ function answers(query: URLSearchParams): Record<string, unknown> {
     } satisfies MembersResponse,
     "workspace/tokens": { tokens: [] },
     "workspace/stats": sample.stats satisfies StatsResponse,
-    "workspace/intents": { intents: query.get("state") === "expired" ? [] : sample.history.slice(0, 10), limit: 10 },
+    "workspace/intents": {
+      // What waits for the Queue, and what is done for the Overview.
+      intents: state.includes("awaiting_approval")
+        ? sample.queue.map((story, n) => (n === 0 ? { ...story, ...post } : story))
+        : state === "expired" ? [] : sample.history.slice(0, 10),
+      limit: 10,
+    },
     "workspace/runway": {
       below_days: 7,
       accounts: [{
@@ -103,10 +115,7 @@ function answers(query: URLSearchParams): Record<string, unknown> {
       destinations: [{
         account_id: ACCOUNT, handle, display_name, state: "ready", tone: "active", remedy: null,
         partial_coverage: false, candidates: CANDIDATES, eligible: VERIFIED, leading_exclusion: null, sources: [],
-        possible_match: {
-          media_item_id: POST, file_name: POST_NAME, media_kind: "image", has_thumbnail: true, thumbnail_version: "1",
-          provenance: { provider: PAST_POSTS, origin_handle: handle, original_at: created },
-        },
+        possible_match: post,
       }],
       guidance: { active: 1, ready: 1, intentional: null, incomplete: [] },
     },
