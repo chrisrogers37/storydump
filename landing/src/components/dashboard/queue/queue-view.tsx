@@ -267,7 +267,7 @@ type ReviewSettings = {
 };
 
 const SERIES_SKIP = "Skip allows the series to continue and holds the item temporarily.";
-const SERIES_REJECT = "Reject ends this series and excludes the item from rotation across this workspace.";
+const SERIES_REJECT = "Reject ends this series, and the item stays out of rotation across this workspace until someone allows it again in the Library.";
 
 function reviewGuidance(intent: Intent, actions: RowAction[], settings?: ReviewSettings): string[] | null {
   if (intent.stopped_by_switch && actions.includes("resolve_cancel")) {
