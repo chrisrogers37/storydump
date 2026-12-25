@@ -251,8 +251,7 @@ export default async function CalendarPage({
   // Through `schedule.ts`, which mirrors `fn_next_slot` — the function that
   // actually decides when posts go out — so it has an answer for the two
   // shapes a bare `end - start` guarded on `> 0` does not: a window that wraps
-  // midnight reads negative, and a 24-hour window reads zero. 14 → 2 is the
-  // schema default (#1367).
+  // midnight, such as 14 → 2, reads negative, and a 24-hour window reads zero.
   const perDay = account?.posts_per_day ?? config.posts_per_day;
   const intervalMinutes = postingIntervalMinutes(
     account?.posting_hours_start ?? config.posting_hours_start,

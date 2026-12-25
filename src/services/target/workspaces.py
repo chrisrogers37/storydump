@@ -242,9 +242,14 @@ async def _create_workspace(
             actor_user_id=str(owner_user_id),
             channel=channel,
         )
+    # Three checks a day, at 10 AM, 2 PM and 6 PM on the workspace's own clock:
+    # by day, when somebody is there to decide. This is the one place a
+    # workspace is created, so the columns' own defaults reach none.
     await _write(
         executor,
-        "INSERT INTO workspaces (id, name, tz) VALUES (:id, :name, COALESCE(:tz, 'UTC'))",
+        "INSERT INTO workspaces"
+        " (id, name, tz, posts_per_day, posting_hours_start, posting_hours_end)"
+        " VALUES (:id, :name, COALESCE(:tz, 'UTC'), 3, 10, 22)",
         id=ws_id,
         name=name,
         tz=tz,

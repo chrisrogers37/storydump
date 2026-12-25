@@ -25,12 +25,20 @@ function type(name: string) {
   });
 }
 
-/** The port names the new workspace `workspace_id`; the select route sets the cookie. */
-async function create({ selected = true, meanwhile = () => {} } = {}) {
+const { resolvedOptions } = Intl.DateTimeFormat.prototype;
+/** What this browser says its time zone is. */
+function deviceZone(timeZone: unknown) {
+  vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (this: Intl.DateTimeFormat) {
+    return { ...resolvedOptions.call(this), timeZone: timeZone as string };
+  });
+}
+
+/** The route names the new workspace `workspace_id`, and its time zone; the select route sets the cookie. */
+async function create({ selected = true, meanwhile = () => {}, tz = "UTC" } = {}) {
   fetchMock.mockImplementation(async (path) => {
     if (path === "/api/workspaces") {
       meanwhile();
-      return new Response(JSON.stringify({ outcome: "executed", workspace_id: NEW_WORKSPACE }), { status: 201 });
+      return new Response(JSON.stringify({ outcome: "executed", workspace_id: NEW_WORKSPACE, tz }), { status: 201 });
     }
     if (selected) document.cookie = `${WORKSPACE_COOKIE}=${NEW_WORKSPACE}; path=/`;
     return new Response("{}", { status: selected ? 200 : 503 });
@@ -56,6 +64,7 @@ afterEach(() => {
   host.remove();
   document.cookie = `${WORKSPACE_COOKIE}=; path=/; max-age=0`;
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   fetchMock.mockReset();
 });
 
@@ -95,6 +104,36 @@ it("explains both media paths and where to resume without Telegram", async () =>
   expect(host.textContent).toMatch(/past posts are off or unavailable.+Google Drive folder/);
   expect(host.textContent).toMatch(/web Queue.+Telegram is optional.+Overview/);
   expect(host.querySelectorAll("button")).toHaveLength(2);
+});
+
+/** What the form sent with the name. */
+const sent = () => JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+
+it.each(["America/New_York", "Asia/Calcutta"])("starts the workspace in this device's time zone, %s, and says so", async (tz) => {
+  deviceZone(tz);
+  await create({ tz });
+  expect(sent()).toEqual({ name: "Example studio", tz });
+  expect(host.textContent).toContain(`Its times are in ${tz}, this device’s time zone. You can change that in Settings › Publishing.`);
+  expect(host.textContent).not.toContain("UTC");
+});
+
+it.each([
+  ["does not say", undefined],
+  ["cannot tell", "Etc/Unknown"],
+  ["names one that is no zone", "Mars/Olympus"],
+])("sends no time zone where the browser %s, and says UTC", async (_case, tz) => {
+  deviceZone(tz);
+  await create();
+  expect(sent()).toEqual({ name: "Example studio", tz: null });
+  expect(host.textContent).toContain("Its times are in UTC. Choose your time zone in Settings › Publishing.");
+});
+
+it("says UTC, not this device's time zone, when the workspace could not start in it", async () => {
+  deviceZone("Asia/Calcutta");
+  await create({ tz: "UTC" });
+  expect(sent().tz).toBe("Asia/Calcutta");
+  expect(host.textContent).toContain("Its times are in UTC.");
+  expect(host.textContent).not.toMatch(/Calcutta|this device/);
 });
 
 it("names the workspace that was created, not what was typed while it was", async () => {

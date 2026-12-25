@@ -17,6 +17,9 @@ describe("slotLabels — the clock's slots, said in the workspace's own hours", 
   it("spreads posts evenly across a window that wraps midnight (fn_next_slot's math)", () => {
     expect(slotLabels(14, 2, 3)).toEqual(["2:00 PM", "6:00 PM", "10:00 PM"]);
   });
+  it("a new workspace's checks come by day", () => {
+    expect(slotLabels(10, 22, 3)).toEqual(["10:00 AM", "2:00 PM", "6:00 PM"]);
+  });
   it("start == end is a 24-hour window", () => {
     expect(slotLabels(9, 9, 4)).toEqual([
       "9:00 AM",
@@ -39,9 +42,9 @@ describe("slotLabels — the clock's slots, said in the workspace's own hours", 
 
 describe("postingIntervalMinutes — the Calendar's Posting Rate (#1367)", () => {
   // A bare `end - start` guarded on `> 0` drops both shapes `fn_next_slot`
-  // handles, and the card would read "interval not set". 14 → 2 is the schema
-  // DEFAULT, so that is what a new workspace would see on a page whose whole
-  // job is to say when posts go out.
+  // handles, and the card would read "interval not set". Many workspaces run
+  // 14 → 2, so that is what they would see on a page whose whole job is to say
+  // when posts go out.
   it("answers for a window that wraps midnight", () => {
     // 14:00–02:00 is 12 hours; 3 posts is one every 4 hours.
     expect(postingIntervalMinutes(14, 2, 3)).toBe(240);
@@ -57,7 +60,8 @@ describe("postingIntervalMinutes — the Calendar's Posting Rate (#1367)", () =>
     // over the shapes below, so they cannot diverge unseen.
     const shapes: [number, number, number][] = [
       [9, 23, 20], // ordinary
-      [14, 2, 3], // wraps midnight — the schema default
+      [10, 22, 3], // a new workspace's
+      [14, 2, 3], // wraps midnight, the columns' default
       [9, 9, 4], // 24 hours
       [9, 12, 2], // a division that lands on a half hour
     ];
