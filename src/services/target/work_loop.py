@@ -1065,13 +1065,13 @@ PAST_POSTS_RECONCILE_LIMIT = 5
 FAILURE_NOTICES: dict[str, str] = {
     "sync_media_source": (
         "The sync of your Drive folder failed and will try again tomorrow;"
-        " open Settings › Connections on the web to check the folder, or pick"
-        " it again to sync now."
+        " open Settings › Connections on the web to check the folder, or"
+        " choose Sync Now there."
     ),
     "first_ingest_chunk": (
         "Reading your Drive folder failed part-way and will try again tomorrow;"
-        " open Settings › Connections on the web to check the folder, or pick"
-        " it again to sync now."
+        " open Settings › Connections on the web to check the folder, or"
+        " choose Sync Now there."
     ),
     "refresh_credential": (
         "Renewing a connection to Instagram or Google Drive failed and won't"

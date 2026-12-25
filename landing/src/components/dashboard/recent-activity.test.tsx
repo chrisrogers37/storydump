@@ -7,7 +7,8 @@
  */
 
 import { afterAll, describe, expect, it } from "vitest";
-import { isValidElement } from "react";
+import { createElement, isValidElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { RecentActivity } from "./recent-activity";
 
 const zone = process.env.TZ;
@@ -54,6 +55,21 @@ describe.each([
     expect(new Date(ROW.entered_state_at).getHours()).toBe(hour);
     const strings = [...text(RecentActivity({ items: [ROW], tz: "America/New_York" }))];
     expect(strings.map(spaced)).toContain("Oct 1, 9:30 PM");
+  });
+});
+
+describe("with nothing to list", () => {
+  const empty = (waiting?: boolean) => renderToStaticMarkup(createElement(RecentActivity, { items: [], waiting }));
+
+  it("says what it lists", () => {
+    expect(empty()).toContain("<p>Posted, skipped and rejected Stories show up here.</p>");
+    expect(empty()).toContain('href="/dashboard/settings"');
+  });
+
+  it("points to the Queue while a Story waits there", () => {
+    expect(empty(true)).toContain("<p>Posted, skipped and rejected Stories show up here. A Story is waiting for you in the Queue.</p>");
+    expect(empty(true)).toContain('href="/dashboard/queue"');
+    expect(empty(true)).not.toContain("Go to Settings");
   });
 });
 

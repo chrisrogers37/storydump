@@ -5,6 +5,7 @@ import { WorkspacePageScope } from "@/components/dashboard/workspace-context-bou
 import { workspaceFetch } from "@/lib/workspaces";
 import {
   HISTORY_STATES,
+  REVIEW_REQUIRED_STATE,
   deriveFolderMix,
   deriveSourceShares,
   deriveSummary,
@@ -213,6 +214,7 @@ async function readOverview(
 
       <RecentActivity
         items={historyResult.data.intents ?? []}
+        waiting={["awaiting_approval", REVIEW_REQUIRED_STATE].some((state) => stats.intents_by_state[state] > 0)}
         tz={configResult.data.tz ?? "UTC"}
       />
     </div>

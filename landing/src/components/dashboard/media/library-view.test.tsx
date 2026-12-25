@@ -308,6 +308,28 @@ it("restores the Posting mix route for a complete list of Off Instagram sources"
   expect(host.querySelector('a[href="/dashboard/settings?tab=general#posting-mix"]')).toBeTruthy();
 });
 
+const folder = { id: "33333333-3333-4333-8333-333333333333", label: "Trips", provider: "gdrive", status: "connected" } as const;
+const AFTER_THE_SYNC = "Photos and videos from Google Drive appear here after a folder’s first sync.";
+it.each([
+  ["beside past posts that are Off", [off, { ...folder, coverage: "not_synced" }]],
+  ["alone", [{ ...folder, coverage: "not_synced" }]],
+  // It syncs while it is Off in Posting mix too.
+  ["and Off", [{ ...folder, status: "off" as const, coverage: "not_synced" }]],
+  ["beside one that has synced", [{ ...folder, id: "other", coverage: "complete" }, { ...folder, coverage: "not_synced" }]],
+])("says when the photos come of a folder that has not synced yet, %s", async (_, sources) => {
+  await show("visible", [], { ...choices, sources });
+  expect(host.textContent).toContain(AFTER_THE_SYNC);
+  expect(host.querySelector('a[href="/dashboard/settings?tab=integrations"]')?.textContent).toBe("Open Connections");
+  expect(host.textContent).not.toMatch(/You can also use|past posts are Off in Posting mix/);
+});
+
+it.each(["complete", "partial", "error", "paused", null])("promises nothing of a folder whose coverage is %s, and offers no other", async (coverage) => {
+  await show("visible", [], { ...choices, sources: [off, { ...folder, coverage }] });
+  expect(host.textContent).not.toContain(AFTER_THE_SYNC);
+  expect(host.textContent).toContain("Your past posts are Off in Posting mix.");
+  expect(host.textContent).not.toContain("You can also use");
+});
+
 it.each([null, { ...choices, sources_truncated: true, sources: [off] },
   { ...choices, sources_truncated: true },
   { ...choices, categories_truncated: true },
@@ -531,7 +553,6 @@ it("folds the filters into one button on a phone, which says whether they are op
 });
 
 const moved = { ...first, id: "55555555-5555-4555-8555-555555555555", display_name: "Old account", state: "moved" };
-const folder = { id: "33333333-3333-4333-8333-333333333333", label: "Trips", provider: "gdrive", status: "connected" } as const;
 it.each<[string, LibraryQuery["filters"], string[]]>([
   ["nothing", {}, []],
   ["the length of a page, which nobody sets", { limit: "12" }, []],

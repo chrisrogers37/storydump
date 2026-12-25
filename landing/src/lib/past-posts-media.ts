@@ -148,9 +148,10 @@ export function pastPostsOf(
 }
 
 /** Source evidence for the empty view, separate from the library read itself. */
-export type EmptyLibrarySource = PastPosts | "drive-only" | "unknown";
+export type EmptyLibrarySource = PastPosts | "drive-only" | "drive-waiting" | "unknown";
 
-export function emptyLibrary(source: EmptyLibrarySource): {
+/** `hasFolder`: the workspace has a Drive folder, so it is not told that it could use one. */
+export function emptyLibrary(source: EmptyLibrarySource, hasFolder = false): {
   title: string;
   description: string;
   action: { href: string; label: string };
@@ -161,8 +162,16 @@ export function emptyLibrary(source: EmptyLibrarySource): {
       title,
       description: source === "on"
         ? "Your past posts are on. Check Posting mix for their current status. Google Drive is optional."
-        : "Your past posts are Off in Posting mix. An owner or admin can turn them on if eligible posts are available. You can also use an enabled Google Drive folder with eligible media.",
+        : "Your past posts are Off in Posting mix. An owner or admin can turn them on if eligible posts are available." +
+          (hasFolder ? "" : " You can also use an enabled Google Drive folder with eligible media."),
       action: { href: POSTING_MIX_HREF, label: "Open Posting mix" },
+    };
+  }
+  if (source === "drive-waiting") {
+    return {
+      title,
+      description: "Photos and videos from Google Drive appear here after a folder’s first sync.",
+      action: { href: "/dashboard/settings?tab=integrations", label: "Open Connections" },
     };
   }
   if (source === "drive-only") {

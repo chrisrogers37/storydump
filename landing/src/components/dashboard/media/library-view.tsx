@@ -204,8 +204,12 @@ function EmptyLibrary({ options }: { options: LibraryOptions | null }) {
   const instagram = sources?.filter((source) => source.provider === "instagram_past_posts");
   const known = sources?.every(({ status }) => status === "connected" || status === "off");
   // Even a complete picker lists sources only. Drive rows cannot establish Instagram capability.
-  const empty = emptyLibrary(!known || !instagram?.length ? "unknown"
-    : instagram.every(({ status }) => status === "off") ? "off" : "on");
+  const pastPosts = !known || !instagram?.length ? "unknown"
+    : instagram.every(({ status }) => status === "off") ? "off" : "on";
+  const folders = sources?.filter((source) => source.provider === "gdrive") ?? [];
+  // A folder syncs while it is Off in Posting mix too, so its `coverage` decides and not its status.
+  const waiting = pastPosts !== "on" && folders.some(({ coverage }) => coverage === "not_synced");
+  const empty = emptyLibrary(waiting ? "drive-waiting" : pastPosts, folders.length > 0);
   return <p>
     No indexed items are available yet. {empty.description}{" "}
     <Link href={empty.action.href} prefetch={false} className="underline">{empty.action.label}</Link>

@@ -18,7 +18,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 const { workspaceFetch, viewer } = vi.hoisted(() => ({
   workspaceFetch: vi.fn(),
-  viewer: { role: "admin", hasMembership: true, workspaceId: "ws-1" },
+  viewer: { role: "admin", hasMembership: true, several: true, workspaceId: "ws-1" },
 }));
 
 vi.mock("@/lib/page-guards", () => ({
@@ -29,7 +29,7 @@ vi.mock("@/lib/page-guards", () => ({
       userId: "u-1",
       workspaces: viewer.hasMembership ? [
         { id: "ws-1", name: "Example Workspace", role: viewer.role, state: "active" },
-        { id: "ws-2", name: "Other Workspace", role: "member", state: "active" },
+        ...(viewer.several ? [{ id: "ws-2", name: "Other Workspace", role: "member", state: "active" }] : []),
       ] : [],
     },
   }),
@@ -83,6 +83,9 @@ let resultRead: unknown = ok(applied());
 let mixRead: unknown;
 let missingStats = false;
 let matchingAccount = true;
+let credential = "active";
+let driveRead: unknown;
+let sourcesRead: unknown;
 
 function answer(path: string) {
   if (path.startsWith("connection-results/")) return resultRead;
@@ -92,14 +95,14 @@ function answer(path: string) {
     case "accounts":
       return ok({ accounts: matchingAccount ? [{
         id: "55555555-5555-4555-8555-555555555555",
-        display_name: "Example creator", handle: null, credential_status: "active", state: "active",
+        display_name: "Example creator", handle: null, credential_status: credential, state: "active",
       }] : [] });
     case "sources":
-      return ok({ sources: [] });
+      return sourcesRead;
     case "stats":
       return missingStats ? { ok: false, status: 503 } : ok({ intents_by_state: {}, media_by_state: {}, posts_by_day: [], accounts: 0, sources: 0 });
     case "drive":
-      return ok({ drive: { status: "active", connected_at: null } });
+      return driveRead;
     case "category-mix":
       return mixRead;
   }
@@ -147,9 +150,13 @@ beforeEach(() => {
   mixRead = ok({ ...offMix, past_posts_available: true });
   viewer.role = "admin";
   viewer.hasMembership = true;
+  viewer.several = true;
   viewer.workspaceId = "ws-1";
   missingStats = false;
   matchingAccount = true;
+  credential = "active";
+  driveRead = ok({ drive: { status: "active", connected_at: null } });
+  sourcesRead = ok({ sources: [] });
   workspaceFetch.mockReset();
   workspaceFetch.mockImplementation(async (path: string) => answer(path));
 });
@@ -308,19 +315,79 @@ describe("passive Settings entry", () => {
   );
 
   it.each([
-    [{ connected: "instagram" }, "Instagram accounts", "accounts"],
-    [{ connected: "gdrive" }, "Google Drive", "drive"],
-    [{ connection: "../accounts" }, "Instagram accounts", "accounts"],
-    [{ task: "drive", connection: RESULT_ID }, "Instagram accounts", "accounts"],
-    [{ tab: "general", connection: RESULT_ID }, "Instagram accounts", "accounts"],
-    [{ connected: ["gdrive", "gdrive"] }, "Google Drive", "drive"],
-  ] satisfies Array<[SettingsSearch, string, string]>)("inspects saved provider status without claiming success from %j", async (input, label, path) => {
+    [{ connected: "instagram" }, "Instagram accounts", ["accounts"]],
+    [{ connected: "gdrive" }, "Google Drive", ["drive", "sources"]],
+    [{ connection: "../accounts" }, "Instagram accounts", ["accounts"]],
+    [{ task: "drive", connection: RESULT_ID }, "Instagram accounts", ["accounts"]],
+    [{ tab: "general", connection: RESULT_ID }, "Instagram accounts", ["accounts"]],
+    [{ connected: ["gdrive", "gdrive"] }, "Google Drive", ["drive", "sources"]],
+  ] satisfies Array<[SettingsSearch, string, string[]]>)("inspects saved provider status without claiming success from %j", async (input, label, paths) => {
+    credential = "none";
+    driveRead = ok({ drive: { status: "none", connected_at: null } });
     const markup = (await page(input)).markup();
     expect(markup).toContain(label);
     expect(markup).toContain("The earlier connection result is unavailable.");
     expect(markup).toContain("Retry status");
-    expect(markup).not.toMatch(/access was granted|Instagram connected|Connect Instagram|Reconnect Google Drive|<form|\/auth\//);
-    expect(workspaceFetch.mock.calls).toEqual([[path, "ws-1"]]);
+    expect(markup).not.toMatch(/access was granted|is connected|Instagram connected|Connect Instagram|Reconnect Google Drive|<form|\/auth\//);
+    expect(workspaceFetch.mock.calls).toEqual(paths.map((path) => [path, "ws-1"]));
+  });
+
+  const folder = { id: "f1", provider: "gdrive", folder_name: "Trips", folder_ref: "r1", state: "active", last_sync_success_at: null, next_sync_at: null };
+  /** What a page that confirms nothing says. */
+  const UNCONFIRMED = /Read-only connection status|earlier connection result|Retry status/;
+
+  it.each([
+    ["admin", [], "Google Drive is connected to this workspace. Next, add the folder with your photos and videos.", "Add a Drive folder"],
+    ["owner", [], "Google Drive is connected to this workspace. Next, add the folder with your photos and videos.", "Add a Drive folder"],
+    ["member", [], "Google Drive is connected to this workspace. An owner or admin can add a folder.", "Open Connections"],
+    // After a reconnect the folders are there already.
+    ["admin", [folder], "Google Drive is connected to this workspace.", "Open Connections"],
+    // A folder somebody removed is none.
+    ["admin", [{ ...folder, removed: true }], "Google Drive is connected to this workspace. Next, add the folder with your photos and videos.", "Add a Drive folder"],
+    ["admin", null, "Google Drive is connected to this workspace.", "Open Connections"],
+  ] as const)("says that Drive is connected, and what is left, from the saved status (%s, %j)", async (role, rows, said, button) => {
+    viewer.role = role;
+    sourcesRead = rows ? ok({ sources: rows }) : { ok: false, status: 503 };
+    const markup = (await page({ connected: "gdrive" })).markup();
+    expect(markup).toContain(`>${said}</p>`);
+    expect(markup).toContain(`>${button}</button>`);
+    expect(markup).not.toMatch(UNCONFIRMED);
+  });
+
+  it.each(["expired", "revoked", "none"])("keeps the words for a return whose saved status is %s", async (status) => {
+    driveRead = ok({ drive: { status, connected_at: null } });
+    const markup = (await page({ connected: "gdrive" })).markup();
+    expect(markup).not.toContain("is connected");
+    expect(markup).toMatch(UNCONFIRMED);
+  });
+
+  it.each(["instagram", "gdrive"])("keeps the words for a return from %s whose status can't be read", async (connected) => {
+    driveRead = { ok: false, status: 503 };
+    matchingAccount = false;
+    const markup = (await page({ connected })).markup();
+    expect(markup).not.toContain("is connected");
+    expect(markup).toContain("The earlier connection result is unavailable.");
+  });
+
+  it("says that Instagram is connected where the return brought no result, and names the account", async () => {
+    const markup = (await page({ connected: "instagram" })).markup();
+    expect(markup).toContain(">Instagram is connected to this workspace.</p>");
+    expect(markup).toContain("Example creator · ");
+    expect(markup).not.toMatch(UNCONFIRMED);
+    credential = "expired";
+    const broken = (await page({ connected: "instagram" })).markup();
+    expect(broken).not.toContain("is connected to");
+    expect(broken).toContain("Current access needs reconnecting");
+  });
+
+  // Every tab shows the workspace that was chosen last, in whichever tab.
+  it.each([
+    ["gdrive", true], ["instagram", true], ["gdrive", false], ["instagram", false],
+  ])("says which workspace to choose after a return from %s that worked, to somebody with several (%s)", async (connected, several) => {
+    viewer.several = several;
+    const markup = (await page({ connected })).markup();
+    expect(markup).toContain("is connected to this workspace.");
+    expect(markup.includes("If you started in a different workspace, choose it")).toBe(several);
   });
 
   it.each([
@@ -336,9 +403,9 @@ describe("passive Settings entry", () => {
   });
 
   it.each([
-    ["drive", "Google Drive", "Current Google Drive status · Connected", "drive"],
-    ["instagram", "Instagram", "Example creator · Current access is active", "accounts"],
-  ] as const)("offers read-only access to an active %s grant after an unavailable return", async (flow, label, current, resource) => {
+    ["drive", "Google Drive", "Google Drive is connected to this workspace.", ["drive", "sources"]],
+    ["instagram", "Instagram", "Example creator · Current access is active", ["accounts"]],
+  ] as const)("offers read-only access to an active %s grant after an unavailable return", async (flow, label, current, reads) => {
     const error = renderToStaticMarkup(await AuthErrorPage({
       searchParams: Promise.resolve({ flow, reason: "unavailable" }),
     }));
@@ -349,8 +416,9 @@ describe("passive Settings entry", () => {
 
     const inspection = (await page({ task: flow })).markup();
     expect(inspection).toContain(current);
+    expect(inspection).toContain("is connected to this workspace.");
     expect(inspection).not.toMatch(/Earlier result|access was granted|Reconnect Google Drive|Connect Instagram/);
-    expect(workspaceFetch.mock.calls).toEqual([[resource, "ws-1"]]);
+    expect(workspaceFetch.mock.calls).toEqual(reads.map((read) => [read, "ws-1"]));
   });
 
   it("shows the service-token role restriction without reading tokens", async () => {

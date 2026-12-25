@@ -45,6 +45,7 @@ import { PassiveSettingsTask } from "@/components/dashboard/settings/passive-tas
 import { ProviderInspection } from "@/components/dashboard/settings/provider-inspection";
 import { ConnectionResultBanner } from "@/components/dashboard/settings/connection-result-banner";
 import { parseConnectionResult } from "@/lib/connection-result";
+import { listedDriveSources } from "@/lib/drive";
 import { settingsAccounts, settingsBindings, settingsDrive, settingsLegacyMix, settingsMembers, settingsSources, settingsStats, settingsWorkspace } from "@/lib/settings-reads";
 
 export const metadata = { title: "Settings" };
@@ -76,13 +77,19 @@ export default async function SettingsPage({
   async function inspectProvider(provider: ConnectionProvider | null, fromReturn: boolean) {
     // A flag can identify the task, never the origin workspace or a grant.
     const resource = provider === "instagram" ? "accounts" : provider === "drive" ? "drive" : null;
-    const read = resource ? await workspaceFetch(resource, workspaceId) : null;
+    const [read, sourcesRead] = await Promise.all([
+      resource ? workspaceFetch(resource, workspaceId) : null,
+      // Whether a folder is still to be added.
+      provider === "drive" ? workspaceFetch("sources", workspaceId) : null,
+    ]);
     const data = read?.ok ? read.data : null;
+    const sources = sourcesRead?.ok ? settingsSources(sourcesRead.data) : null;
     return (
       <WorkspacePageScope scope={context}>
-        <ProviderInspection workspaceId={workspaceId} fromReturn={fromReturn} status={
+        <ProviderInspection workspaceId={workspaceId} fromReturn={fromReturn} several={session.workspaces?.length !== 1}
+          isAdmin={membership?.role === "owner" || membership?.role === "admin"} status={
           provider === "instagram" ? { provider, accounts: settingsAccounts(data) }
-            : provider === "drive" ? { provider, drive: settingsDrive(data) }
+            : provider === "drive" ? { provider, drive: settingsDrive(data), folders: sources && listedDriveSources(sources).length }
             : { provider }
         } />
       </WorkspacePageScope>

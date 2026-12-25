@@ -1,0 +1,7 @@
+### Fixed
+
+- **After you connect Google Drive, the page says that it is connected, and what comes next (#155).** Until now you came back to "The earlier connection result is unavailable", even when everything had worked. Now it says that Google Drive is connected to this workspace, and, while there is no folder, has a button for an owner or admin to add one. If you came back from Instagram without a result, it says that Instagram is connected and names the account. The page reads what is saved, so it still doesn't take your return for a success. If the saved status can't be read or shows no connection, the old words stay. Somebody with several workspaces still reads to choose the one they started in.
+- **An empty Library no longer offers a Google Drive folder to somebody who has just added one (#155).** While a folder hasn't synced yet and past posts aren't on, it says that the photos and videos appear after the first sync.
+- **Recent activity says what it lists (#155).** It lists Stories that were posted, skipped or rejected, and pointed to the schedule in **Settings** even while one was waiting. While it has nothing to list yet, it now points to the **Queue** if a Story waits there.
+- **The starting tip in Settings names the checks a new workspace really has: 10 AM, 2 PM and 6 PM (#155).** It suggested one check a day beside them.
+- **The Telegram message about a failed Drive sync names a button that is there: Sync Now (#155).** It asked you to pick the folder again, which a connected folder doesn't offer.
