@@ -700,16 +700,15 @@ it("previews once across views and swaps, dismisses and resets without any write
   expect(picture).toBeTruthy();
   await press("Show shortlist");
   expect(names()).toEqual(["Schedule Instagram post", "Schedule B", "Schedule C"]);
-  expect(host.textContent).toContain("from this page only");
+  expect(host.textContent).toContain("Up to three picks from this page that can be scheduled now.");
   expect(host.querySelector("img")).toBe(picture);
   // Whole on every width while comparing.
   expect(picture!.className).toBe("absolute inset-0 h-full w-full object-contain");
   expect(picks()[1].closest('[data-slot="card"]')!.textContent).toContain("Preview unavailable");
   for (const button of picks()) {
     const card = button.closest('[data-slot="card"]')!;
-    expect(card.textContent).toContain("Workspace rotation · None recorded");
-    expect(card.textContent).toContain("Can be scheduled on Second account.");
-    expect(card.textContent).not.toMatch(/Never|Auto-approve|Link…/);
+    // The record says nothing here, so the card gives no reason and makes none up.
+    expect(card.textContent).not.toMatch(/Never|Last used|Around|Can be scheduled|Workspace rotation|Added|Auto-approve|Link…/);
   }
   await click("Swap B");
   expect(names()).toEqual(["Schedule Instagram post", "Schedule D", "Schedule C"]);
@@ -731,6 +730,29 @@ it("previews once across views and swaps, dismisses and resets without any write
   expect(loadLibraryPreview).toHaveBeenCalledTimes(1);
   expect(contextRead).not.toHaveBeenCalled();
   expect(refresh).not.toHaveBeenCalled();
+});
+
+it("starts each pick with one line about it, for the account that was checked", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-24T15:00:00Z") });
+  try {
+    const old = { ...item, provenance: { ...item.provenance!, original_at: "2024-12-26T09:00:00Z" } };
+    const usable = {
+      item: { ...answer, last_used_at: "2026-04-12T09:00:00Z" },
+      B: { ...answer, last_used_at: "2026-11-20T09:00:00Z" },
+      C: { ...answer, never_used: true },
+    };
+    await show("visible", [old, drive("B"), drive("C")], choices, usableOnly, { accounts, usable });
+    const starts = () => [...host.querySelectorAll('[data-slot="card"]:not([hidden]) [data-slot="card-content"]')]
+      .map((card) => card.firstElementChild!.textContent);
+    // Among the results a card says what it is, and counts for the whole workspace.
+    expect(starts()).toEqual(["Instagram post", "B", "C"]);
+    expect(host.textContent).toContain("Workspace rotation · None recorded");
+    await press("Show shortlist");
+    expect(host.textContent).toContain("Shortlist for Second account");
+    expect(starts()).toEqual(["Around this day, 2 years ago", "Last used here on Nov 20", "Never used here"]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("ranks swaps against the retained picks and leaves the whole outgoing carousel out", async () => {
@@ -779,6 +801,7 @@ it("withdraws picks while refreshing and never suggests an override, a missing i
   await show("visible", items, choices, checking, { accounts, check: next.promise });
   expect(picks()).toHaveLength(0);
   expect(host.textContent).toContain("Checking suggestions");
+  expect(host.textContent).not.toContain("can be scheduled now");
   await act(async () => next.resolve({ item: asks }));
   expect(picks()).toHaveLength(0);
   await press("Back to results");

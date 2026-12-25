@@ -56,7 +56,8 @@ import { thumbnailFor } from "@/lib/thumbnails";
  * where it came from, and that its media is checked when it is used. It does
  * not say the item matches: the library lists items whatever a source's
  * settings leave out of the pool. Only `check` says whether one can be
- * scheduled, for the account a person chose.
+ * scheduled, for the account a person chose. On the shortlist every one can, and
+ * `reason` is one line about its history.
  */
 
 function formatBytes(bytes: number | null): string {
@@ -89,6 +90,7 @@ export function MediaCard({
   onSchedule,
   previewBudget,
   check,
+  reason,
   hidden,
   suggestionActions,
 }: {
@@ -103,6 +105,8 @@ export function MediaCard({
   previewBudget: LibraryPreviewBudget;
   /** What the account the page is checked for can do with the item, as a sentence. */
   check?: string | null;
+  /** On the shortlist: what speaks for the item, above everything the card says of it. */
+  reason?: string | null;
   hidden?: boolean;
   /** On the shortlist, only local edits and opening Schedule are available. */
   suggestionActions?: ReactNode;
@@ -187,7 +191,8 @@ export function MediaCard({
         </span>
       </div>
       <CardContent className={pick ? "flex flex-1 flex-col gap-2 p-4" : "space-y-2 p-3"}>
-        <p className="truncate text-sm font-medium" title={item.file_name}>
+        {reason && <p className="break-words font-semibold leading-snug">{reason}</p>}
+        <p className={`truncate text-sm ${reason ? "text-muted-foreground" : "font-medium"}`} title={item.file_name}>
           {item.file_name}
         </p>
         {origin?.slide && !pick && <p className="text-xs font-medium">{slideLabel(origin.slide)}</p>}
@@ -211,13 +216,14 @@ export function MediaCard({
                 <span className="sr-only">{`${RULE_LABELS.item} is on`}</span>
               </Badge>
             )}
-            {postingBadge(item.times_posted)}
+            {/* The count is the whole workspace's, and a pick's reason is one account's. */}
+            {!pick && postingBadge(item.times_posted)}
           </div>
         </div>
-        <div className="flex items-center justify-between text-xs text-muted-foreground">
+        {!pick && <div className="flex items-center justify-between text-xs text-muted-foreground">
           <span>{formatBytes(item.file_size)}</span>
           <span>Added · {formatDate(item.created_at, tz)}</span>
-        </div>
+        </div>}
         {/* Three actions wrap on a narrow card rather than overflow it. */}
         <div className="mt-auto flex flex-wrap justify-end gap-2">
           {suggestionActions || <LinkDialog item={item} onSubmit={saveLink} />}

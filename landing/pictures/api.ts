@@ -24,7 +24,7 @@ const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0
 
 export const WORKSPACE = uuid(1);
 const OWNER = uuid(2);
-const ACCOUNT = uuid(3);
+export const ACCOUNT = uuid(3);
 const POST = uuid(4);
 export const POST_NAME = "studio-desk.jpg";
 /** Folder names wider than a phone, in words and in one piece. */
@@ -36,8 +36,10 @@ const PAST_POSTS = "instagram_past_posts";
 const CANDIDATES = 260;
 const VERIFIED = 42;
 
-/** The sample's first photo, for the one post that has a picture. */
-const [photo] = readdirSync("public/examples").filter((name) => name.endsWith(".webp")).sort();
+/** The sample's photos: the one post has the first, the shortlist's file and its other post have the next. */
+const photos = readdirSync("public/examples").filter((name) => /^[a-z]+\.webp$/.test(name)).sort();
+const PICTURED = [POST, uuid(5), uuid(6)];
+export const FILE_NAME = photos[1].replace(".webp", ".jpg");
 
 function answers(query: URLSearchParams): Record<string, unknown> {
   const now = new Date();
@@ -51,6 +53,29 @@ function answers(query: URLSearchParams): Record<string, unknown> {
     provenance: { provider: PAST_POSTS, origin_handle: handle, original_at: created },
   };
   const state = query.get("state") ?? "";
+  const libraryPage = { next: null, first: "1", as_of: now.toISOString(), workspace_tz: SAMPLE_TZ };
+  const file = {
+    source_id: null, mime_type: null, file_size: null, has_thumbnail: false, thumbnail_version: null,
+    link_url: null, auto_approve: false, state: "available", times_posted: 0, created_at: created,
+  };
+  // What the shortlist picks from for one account: an old post whose day comes
+  // round, a file that was used there long ago and a post Storydump never used.
+  const twoYearsAgo = new Date(now);
+  twoYearsAgo.setUTCFullYear(now.getUTCFullYear() - 2);
+  const yes = { eligible: true, reason: null, in_the_way: [], overridable: false };
+  const forOneAccount = {
+    ...libraryPage,
+    items: PICTURED.map((id, n) => ({
+      ...file, id, file_name: n === 1 ? FILE_NAME : POST_NAME, media_kind: "image", category: sample.queue[n].category,
+      has_thumbnail: true, thumbnail_version: "1",
+      provenance: [{ ...post.provenance, original_at: twoYearsAgo.toISOString() }, null, post.provenance][n],
+    })),
+    eligibility: [
+      { ...yes, id: PICTURED[0], last_used_at: null, never_used: true },
+      { ...yes, id: PICTURED[1], last_used_at: new Date(now.getTime() - 200 * 86_400_000).toISOString(), never_used: false },
+      { ...yes, id: PICTURED[2], last_used_at: null, never_used: true },
+    ],
+  } satisfies LibraryPage;
 
   return {
     me: {
@@ -119,13 +144,11 @@ function answers(query: URLSearchParams): Record<string, unknown> {
       }],
       guidance: { active: 1, ready: 1, intentional: null, incomplete: [] },
     },
-    "workspace/library": {
+    "workspace/library": query.has("usable_on") ? forOneAccount : {
+      ...libraryPage,
       items: sample.queue.map((story, n) => ({
-        id: uuid(10 + n), source_id: null, file_name: story.file_name, media_kind: story.media_kind, mime_type: null,
-        file_size: null, category: story.category, has_thumbnail: false, thumbnail_version: null, link_url: null,
-        auto_approve: false, state: "available", times_posted: 0, created_at: created,
+        ...file, id: uuid(10 + n), file_name: story.file_name, media_kind: story.media_kind, category: story.category,
       })),
-      next: null, first: "1", as_of: now.toISOString(), workspace_tz: SAMPLE_TZ,
     } satisfies LibraryPage,
     "workspace/library/options": {
       sources: sample.sources.sources.map(({ id, folder_name }) => ({
@@ -164,8 +187,9 @@ export default async function start() {
   const server = createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://localhost");
     const resource = pathname.replace("/api/v1/", "").replace(`workspaces/${WORKSPACE}`, "workspace");
-    if (resource === `workspace/media/${POST}/thumbnail`) {
-      response.writeHead(200, { "Content-Type": "image/webp" }).end(readFileSync(`public/examples/${photo}`));
+    const pictured = PICTURED.findIndex((id) => resource === `workspace/media/${id}/thumbnail`);
+    if (pictured >= 0) {
+      response.writeHead(200, { "Content-Type": "image/webp" }).end(readFileSync(`public/examples/${photos[pictured]}`));
       return;
     }
     const answer = answers(searchParams)[resource];

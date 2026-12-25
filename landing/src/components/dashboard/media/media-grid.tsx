@@ -7,7 +7,7 @@ import { LibrarySelection } from "./library-selection";
 import { readScheduleTargets, type ScheduleTargets } from "@/lib/library-schedule";
 import { ScheduleDialog } from "@/components/dashboard/media/schedule-dialog";
 import { Button } from "@/components/ui/button";
-import { pickDetail, shortlist, shortlistGroup, slideGroup, type Shortlist } from "@/lib/library-shortlist";
+import { pickReason, shortlist, shortlistGroup, slideGroup, type Shortlist } from "@/lib/library-shortlist";
 import { pastPostsProvenance, withPastPostsName } from "@/lib/past-posts-media";
 import type { LibraryItem } from "@/lib/dashboard-payloads";
 import { itemCheckCopy, type AccountCheck } from "@/lib/library-eligibility";
@@ -21,7 +21,7 @@ export function MediaGridView({ items, workspaceId, tz, budget, answers, onSched
   budget: LibraryPreviewBudget;
   answers?: AccountCheck | null;
   onSchedule: (item: LibraryItem, opener: HTMLButtonElement) => void;
-  suggestions?: { picks: string[]; account: string; controls: (item: LibraryItem) => ReactNode };
+  suggestions?: { picks: string[]; controls: (item: LibraryItem) => ReactNode };
 }) {
   // A group takes the place of its first visible slide. Group only inside the
   // server page and by both source and parent, without implying completeness.
@@ -47,11 +47,13 @@ export function MediaGridView({ items, workspaceId, tz, budget, answers, onSched
   const selected = items.filter((item) => suggestions?.picks.includes(item.id));
   const cards = (item: LibraryItem) => {
     const picked = suggestions && selected.includes(item);
-    const check = picked ? [`Can be scheduled on ${suggestions.account}.`, pickDetail(item, selected)].filter(Boolean).join(" ")
-      : answers && itemCheckCopy(answers, item.id);
+    const answer = answers && typeof answers === "object" ? answers[item.id] : undefined;
+    // Every pick can be scheduled, and the line above them says so once. Its card starts with one line about it.
     return <MediaCard key={item.id} {...{ item, workspaceId, tz, onSchedule, previewBudget: budget }}
       apiPublishing={null} hidden={!!suggestions && !picked}
-      suggestionActions={picked && suggestions.controls(item)} check={check} />;
+      suggestionActions={picked && suggestions.controls(item)}
+      check={picked ? null : answers && itemCheckCopy(answers, item.id)}
+      reason={picked ? pickReason(item, selected, answer, tz, new Date()) : null} />;
   };
   if (suggestions) {
     const position = (group: (typeof groups)[number]) =>
@@ -193,7 +195,7 @@ export function MediaGrid({ items, workspaceId, tz, accountId, answers, shortlis
     {shortlistAccount && <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="min-w-0 flex-1 basis-64 space-y-1">
         <h3 className="break-words font-semibold">Shortlist for {shortlistAccount}</h3>
-        <p className="text-sm text-muted-foreground">Up to three picks from this page only. We favor variety in source, category and format, then fewer uses in workspace rotation.</p>
+        <p className="text-sm text-muted-foreground">Up to three picks from this page{current && " that can be scheduled now"}. We favor variety in source, category and format, then fewer uses in workspace rotation.</p>
         {showing && <p className="text-sm">Swap or dismiss without changing your Library. Schedule adds one extra Story at a time.</p>}
         {status && <p role="status" className="text-sm">{status}</p>}
       </div>
@@ -207,7 +209,7 @@ export function MediaGrid({ items, workspaceId, tz, accountId, answers, shortlis
     </div>}
     <div ref={grid}>
       <MediaGridView items={items.map(withPastPostsName)} workspaceId={workspaceId} tz={tz} budget={budget}
-        answers={answers} onSchedule={open} suggestions={showing ? { picks, account: shortlistAccount, controls } : undefined} />
+        answers={answers} onSchedule={open} suggestions={showing ? { picks, controls } : undefined} />
     </div>
     <ScheduleDialog workspaceId={workspaceId} item={item} targets={targets} checkedAccountId={accountId}
       suggestion={suggestion}

@@ -881,8 +881,9 @@ async def get_library_eligibility(
     ),
 ):
     """Whether each of a page's items can be scheduled on the account now, as the
-    schedule command would answer (`library_eligibility.for_account`). An account
-    no story can be planned onto is the 404 an unknown one gets."""
+    schedule command would answer, and what is recorded of its use there
+    (`library_eligibility.for_account`). An account no story can be planned onto is
+    the 404 an unknown one gets."""
     async with _library_session(request, ws, principal) as session:
         answers = await library_eligibility.for_account(
             session,
