@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { ListChecks, Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -202,6 +202,29 @@ function askFirst(
  */
 export type RowNote = { text: string; tone: "alert" | "status" };
 
+/** Where a row stood: whose it was, and the rows it stood below, in their order. */
+export type RowPlace = { subject: string; below: string[] };
+/** What became of a Story whose row is gone, in the row's place. */
+export type RowLine = RowPlace & { text: string };
+
+/** Into sight, where the row's place lies outside it: the row can be taller than what a phone shows of it. */
+const showLine = (node: HTMLElement | null) => node?.scrollIntoView({ block: "nearest" });
+
+export function rowLine({ subject, text }: RowLine) {
+  return (
+    <p ref={showLine} className="scroll-my-4 p-4 text-sm wrap-anywhere">
+      <strong>{subject}</strong> {text}
+    </p>
+  );
+}
+
+/** The rows with the line under the last of those it stands below, or on top when all of them are gone. */
+function withLine(rows: ReactElement[], line?: RowLine | null) {
+  if (!line) return rows;
+  const at = rows.findLastIndex(({ key }) => line.below.includes(String(key))) + 1;
+  return [...rows.slice(0, at), <li key="line">{rowLine(line)}</li>, ...rows.slice(at)];
+}
+
 /** How long the list takes no tap once a row's buttons are gone, in milliseconds. */
 const SETTLE_MS = 500;
 
@@ -329,6 +352,7 @@ function ReviewPreview({ intent, workspaceId, toSave, photo, children }: {
 
 export function QueueView({
   intents,
+  line,
   workspaceId,
   tz,
   truncatedAt,
@@ -340,6 +364,8 @@ export function QueueView({
   reviewSettings,
 }: {
   intents: Intent[];
+  /** What became of a Story that has left the list. */
+  line?: RowLine | null;
   /**
    * The workspace the rows belong to, for their thumbnails; null where there
    * is no media, as in the sample workspace, and every row draws its glyph.
@@ -365,7 +391,7 @@ export function QueueView({
   /** Guide new approvals and confirm decisions in both the live and sample queues. */
   reviewSettings?: ReviewSettings;
 }) {
-  if (intents.length === 0) {
+  if (intents.length === 0 && !line) {
     return (
       <EmptyState
         icon={ListChecks}
@@ -388,7 +414,7 @@ export function QueueView({
       >
         {/* A past-posts item goes by its own name; the API sends it, and this is the
             guard for a row that arrives without it. */}
-        {intents.map(withPastPostsName).map((intent) => {
+        {withLine(intents.map(withPastPostsName).map((intent) => {
           const actions = actionsOf(intent);
           const note = noteFor(intent);
           const byline = approvedBy(intent);
@@ -567,7 +593,7 @@ export function QueueView({
               )}
             </li>
           );
-        })}
+        }), line)}
       </SettlingList>
 
       {truncatedAt !== null && (
