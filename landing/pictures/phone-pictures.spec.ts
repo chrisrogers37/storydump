@@ -77,7 +77,9 @@ test.describe("signed in", () => {
   test("queue and photo dialog", async ({ page }) => {
     await open(page, "/dashboard/queue");
     const view = page.getByRole("button", { name: "View Instagram post" });
-    await expect(view).toBeVisible();
+    // The page asks for this photo only once its row is near the window.
+    await view.scrollIntoViewIfNeeded();
+    await page.getByRole("img", { name: "Instagram post" }).evaluate((photo: HTMLImageElement) => photo.decode());
     await take(page, "queue");
     await view.click();
     await page.getByRole("dialog").getByRole("img").evaluate((photo: HTMLImageElement) => photo.decode());
