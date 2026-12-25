@@ -19,6 +19,7 @@ import { LIVE_ACCOUNT_STATES } from "./destination";
 import { addFolderRefusalCopy, driveFoldersRefusalCopy } from "./drive";
 import { DELIVERY_STATES, OVER_BUDGET_REASONS } from "./invitations";
 import { SOURCE_COVERAGE } from "./library-coverage";
+import { readAccountCheck } from "./library-eligibility";
 import { LIBRARY_CURSOR_REFUSED, LIBRARY_READ_TIMEOUT } from "./library-query";
 import { ADMIT_OUTCOMES, MAX_EMAIL_CHARS } from "./ops-waitlist";
 import { readinessStateLabel, readinessTone, sourceStatusBadges } from "./readiness";
@@ -191,6 +192,15 @@ describe("the wire spellings are the vocabulary's", () => {
     expect(Object.keys(LOCK_CLAUSES).sort()).toEqual(
       [...tuple("BLOCKING_LOCKS"), ...tuple("WARNING_LOCKS")].sort(),
     );
+  });
+  it("what an item's use on an account is called", () => {
+    // A rename on either side would leave every suggestion without its reason, with no error.
+    const named = apiFile("services/target/library_eligibility.py").match(/^USE_FIELDS = \("(\w+)", "(\w+)"\)$/m);
+    if (!named) throw new Error("no USE_FIELDS in library_eligibility.py: the contract is unverified");
+    const item = { id: "item", eligible: true, reason: null, in_the_way: [], overridable: false };
+    const sent = { ...item, [named[1]]: "2026-04-12T09:00:00+00:00", [named[2]]: true };
+    expect(readAccountCheck({ ok: true, data: { items: [sent] } }))
+      .toMatchObject({ item: { last_used_at: "2026-04-12T09:00:00+00:00", never_used: true } });
   });
   it("the image types a thumbnail may be", () => {
     // A type the API serves that is missing here would reach the page as a

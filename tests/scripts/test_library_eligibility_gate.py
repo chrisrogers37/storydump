@@ -125,13 +125,59 @@ async def _ask(client, workspace, account, items):
     )
 
 
-async def _answers(client, chain, account, items):
-    """The read's answers by item name, in the order it gave them."""
+async def _read(client, chain, account, items):
+    """The read's rows by item name, in the order it gave them."""
     response = await _ask(client, chain["ws"], account, items.values())
     assert response.status_code == 200, response.json()
     assert response.headers["Cache-Control"] == "private, no-store"
     names = {item: name for name, item in items.items()}
     return {names[row.pop("id")]: row for row in response.json()["items"]}
+
+
+async def _answers(client, chain, account, items):
+    """Each item's answer by name: its row without its use (:func:`_uses`)."""
+    rows = await _read(client, chain, account, items)
+    return {
+        name: {k: v for k, v in row.items() if k not in library_eligibility.USE_FIELDS}
+        for name, row in rows.items()
+    }
+
+
+async def _uses(client, chain, account, items):
+    """By item name: when the read says the account last used it, and whether it
+    says the account never did."""
+    rows = await _read(client, chain, account, items)
+    return {
+        name: (
+            row["last_used_at"] and datetime.fromisoformat(row["last_used_at"]),
+            row["never_used"],
+        )
+        for name, row in rows.items()
+    }
+
+
+def _story(cur, item, account, at, *, state="posted", via="api", refunded=False):
+    """A story of *item* that ended at *at* on the account row *account*, counted
+    on the item if it was posted, as a post is. The row has what `posted` asks of
+    any route (`ck_posted_complete`), its debit included. Only the migration actor,
+    which `seed_workspace_chain` leaves set, may insert a story that is not
+    scheduled."""
+    debited = None if state in ("skipped", "rejected") else at.date()
+    cur.execute(
+        "INSERT INTO post_intents (workspace_id, ig_account_id, media_item_id,"
+        " provider_account_ref, approval_mode, schedule_slot_at, origin, state,"
+        " entered_state_at, published_via, publish_step, ig_container_id,"
+        " cap_consumed_on, cap_refunded_at)"
+        " SELECT workspace_id, id, %s, provider_account_ref, 'manual',"
+        " %s, 'planned', %s, %s, %s, 'effect_confirmed', 'synthetic', %s, %s"
+        " FROM ig_accounts WHERE id = %s",
+        (item, at, state, at, via, debited, at if refunded else None, account),
+    )
+    if state == "posted":
+        cur.execute(
+            "UPDATE media_items SET times_posted = times_posted + 1 WHERE id = %s",
+            (item,),
+        )
 
 
 async def _schedule(engine, chain, item, **args):
@@ -221,6 +267,70 @@ async def test_each_account_has_its_own_history_plans_and_past_posts(
     assert shown["post"] == no("destination_not_allowed")
 
 
+async def test_each_account_is_told_its_last_use_and_never_only_without_a_gap(
+    origin, library, web, sync_conn
+):
+    _, second, items = library
+    first = origin["iga"]
+    april = datetime(2026, 4, 12, 15, tzinfo=timezone.utc)
+    may = april + timedelta(days=30)
+    with sync_conn, sync_conn.cursor() as cur:
+        made = {
+            name: _insert_drive(cur, origin, name, "2026-01-01")
+            for name in (
+                "once",
+                "by_hand_later",
+                "dry_run_only",
+                "count_unexplained",
+                "never_sent",
+                "given_up_unclear",
+            )
+        }
+
+        _story(cur, made["once"], first, april)
+        _story(cur, made["by_hand_later"], first, april)
+        _story(cur, made["by_hand_later"], first, may, via="manual")
+        _story(cur, made["dry_run_only"], first, april, via="dry_run")
+        _story(cur, made["count_unexplained"], second, april)
+        cur.execute(
+            "UPDATE media_items SET times_posted = times_posted + 1 WHERE id = %s",
+            (made["count_unexplained"],),
+        )
+        _story(cur, made["never_sent"], first, april, state="skipped")
+        _story(cur, made["never_sent"], first, april, state="rejected")
+        _story(cur, made["never_sent"], first, april, state="failed", refunded=True)
+        _story(cur, made["given_up_unclear"], first, april, state="cancelled")
+    asked = {"fresh": items["fresh"], "planned": items["planned"], **made}
+
+    assert await _uses(web, origin, first, asked) == {
+        "fresh": (None, True),
+        "planned": (None, True),
+        "once": (april, False),
+        "by_hand_later": (may, False),
+        "dry_run_only": (None, False),
+        "count_unexplained": (None, False),
+        "never_sent": (None, True),
+        "given_up_unclear": (None, False),
+    }
+    assert await _uses(web, origin, second, asked) == {
+        "fresh": (None, True),
+        "planned": (None, True),
+        "once": (None, True),
+        "by_hand_later": (None, True),
+        "dry_run_only": (None, True),
+        "count_unexplained": (april, False),
+        "never_sent": (None, True),
+        "given_up_unclear": (None, True),
+    }
+
+    for account in (first, second):
+        page = await _get(web, origin, usable_on=account)
+        assert set(made.values()) <= set(_items(page))
+        assert not page["items"][0].keys() & set(library_eligibility.USE_FIELDS)
+        said = await _ask(web, origin["ws"], account, _items(page))
+        assert page["eligibility"] == said.json()["items"]
+
+
 async def test_a_source_that_changes_after_the_page_was_read_is_explained(
     ingress, origin, library, web, sync_conn
 ):
@@ -253,6 +363,10 @@ async def test_nothing_outside_the_workspace_and_its_live_accounts_is_answered(
     strangers = {"foreign": str(other["media"]), "unknown": str(uuid4())}
     shown = await _answers(web, origin, origin["iga"], strangers)
     assert shown == {"foreign": no("not_found"), "unknown": no("not_found")}
+    assert await _uses(web, origin, origin["iga"], strangers) == {
+        "foreign": (None, False),
+        "unknown": (None, False),
+    }
 
     with sync_conn, sync_conn.cursor() as cur:
         cur.execute(

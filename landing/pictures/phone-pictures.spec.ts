@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { SESSION_COOKIE } from "@/lib/browser-auth";
 import { WORKSPACE_COOKIE } from "@/lib/workspace-selection";
-import { LONG_FOLDER, POST_NAME, WORKSPACE } from "./api";
+import { ACCOUNT, FILE_NAME, LONG_FOLDER, POST_NAME, WORKSPACE } from "./api";
 
 /**
  * Pictures of the homepage, the sample workspace and pages behind the sign-in,
@@ -23,6 +23,13 @@ async function open(page: Page, path: string) {
   });
 }
 
+/** The app scrolls inside its window, so the window grows until all of it shows. */
+async function showAll(page: Page) {
+  const { width, height } = page.viewportSize()!;
+  const below = await page.locator("main").evaluate((main) => main.scrollHeight - main.clientHeight);
+  await page.setViewportSize({ width, height: height + below });
+}
+
 /** Named after the page and the window's width: `homepage-375.png`. */
 async function take(page: Page, name: string, fullPage = false) {
   const { width } = page.viewportSize()!;
@@ -40,10 +47,7 @@ test("homepage", async ({ page }) => {
 for (const [name, path] of [["overview", "/demo"], ["queue", "/demo/queue"], ["calendar", "/demo/calendar"]]) {
   test(`sample ${name}`, async ({ page }) => {
     await open(page, path);
-    // The sample scrolls inside its window, so the window grows until all of it shows.
-    const { width, height } = page.viewportSize()!;
-    const below = await page.locator("main").evaluate((main) => main.scrollHeight - main.clientHeight);
-    await page.setViewportSize({ width, height: height + below });
+    await showAll(page);
     await take(page, `sample-${name}`);
   });
 }
@@ -88,6 +92,29 @@ test.describe("signed in", () => {
     await view.click();
     await page.getByRole("dialog").getByRole("img").evaluate((photo: HTMLImageElement) => photo.decode());
     await take(page, "photo-dialog");
+  });
+
+  test("shortlist", async ({ page }) => {
+    await open(page, `/dashboard/media?account=${ACCOUNT}&show=usable`);
+    // A photo is asked for only where it shows, and an old post's waits for a tap as well.
+    await showAll(page);
+    const waiting = page.getByRole("button", { name: "Show preview of Instagram post" });
+    await expect(waiting).toHaveCount(2);
+    await waiting.last().click();
+    await waiting.first().click();
+    const photos = page.getByRole("img", { name: new RegExp(`^(Instagram post|${FILE_NAME})$`) });
+    await expect(photos).toHaveCount(3);
+    await page.getByRole("button", { name: "Show shortlist" }).click();
+    for (const reason of ["Around this day, 2 years ago", /^Last used here on /, "Not used by Storydump yet"]) {
+      await expect(page.getByText(reason)).toBeVisible();
+    }
+    for (const photo of await photos.all()) {
+      await photo.evaluate((shown: HTMLImageElement) => shown.decode());
+    }
+    // From its heading on, tall enough for three picks one below the other.
+    await page.setViewportSize({ width: page.viewportSize()!.width, height: 1_800 });
+    await page.getByRole("heading", { name: /^Shortlist for/ }).evaluate((heading) => heading.scrollIntoView());
+    await take(page, "shortlist");
   });
 
   test("schedule dialog", async ({ page }) => {
