@@ -1,6 +1,6 @@
 "use client";
 
-import { useOptimistic, useState, useTransition, type ReactNode } from "react";
+import { useEffect, useOptimistic, useRef, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { ItemLink } from "@/components/dashboard/item-link";
 import { LinkDialog } from "@/components/dashboard/media/link-dialog";
 import { LibraryPreview } from "./library-preview";
+import { MarkLine } from "./mark-line";
 import { PhotoViewer } from "./photo-viewer";
 import { TONE_CLASS } from "@/components/dashboard/tone";
 import { RULE_LABELS, autoApproveHint } from "@/lib/approvals";
@@ -18,8 +19,10 @@ import {
   slideLabel,
 } from "@/lib/past-posts-media";
 import {
+  allowItemRefusalCopy,
   autoApproveRefusalCopy,
   linkRefusalCopy,
+  submitAllowItem,
   submitSetItemAutoApprove,
   submitSetItemLink,
 } from "@/lib/command-client";
@@ -33,6 +36,10 @@ import { cn } from "@/lib/utils";
  * One item in the library: its picture, which opens when tapped (`PhotoViewer`),
  * its name, link and badges, and its three actions, Link…, Schedule… and
  * Auto-approve.
+ *
+ * A rejected item says so under its name, beside the button that allows it
+ * again. It can't be scheduled, so it has no Schedule… until then. That button
+ * takes the focus, where the one that was pressed goes with its line.
  *
  * ── Auto-approve (#1477), and why the card is its own component ──────────
  *
@@ -121,6 +128,14 @@ export function MediaCard({
   // A toggle's command and the re-read after it, as one transition.
   const [pending, startTransition] = useTransition();
   const [notice, setNotice] = useState<string | null>(null);
+  const rejected = !!item.marks?.some(({ kind }) => kind === "reject");
+  const schedule = useRef<HTMLButtonElement>(null);
+  const allowing = useRef(false);
+  useEffect(() => {
+    if (rejected || !allowing.current) return;
+    allowing.current = false;
+    if (document.activeElement === document.body) schedule.current?.focus({ preventScroll: true });
+  }, [rejected]);
 
   // Sets or clears an item's link; answers the refusal's sentence, or null once saved.
   async function saveLink(target: Pick<LibraryItem, "id">, link: string | null): Promise<string | null> {
@@ -133,24 +148,33 @@ export function MediaCard({
     return linkRefusalCopy(result.error, result.status);
   }
 
-  function toggleAutoApprove() {
+  function submit(
+    send: () => ReturnType<typeof submitAllowItem>,
+    refusalCopy: (reason: unknown, status?: number) => string,
+  ) {
     // One at a time: a tap while the last, or its re-read, is awaited does nothing.
     if (pending) return;
-    const next = !autoApprove;
     setNotice(null);
     startTransition(async () => {
-      setAutoApprove(next);
-      const result = await submitSetItemAutoApprove(workspaceId, item.id, next);
+      const result = await send();
       if (result.ok) {
-        // Inside the transition, so the toggle holds, and shows `next`, until
-        // the re-read lands with the server's flag.
+        // Inside the transition, so the buttons wait, and the toggle shows what
+        // it sent, until the re-read lands with the server's answer.
         router.refresh();
         return;
       }
-      setNotice(autoApproveRefusalCopy(result.error, result.status));
+      setNotice(refusalCopy(result.error, result.status));
       // A refusal about the item (gone, or removed) means the library is stale.
       if (result.status === 404 || result.status === 409) router.refresh();
     });
+  }
+
+  function toggleAutoApprove() {
+    const next = !autoApprove;
+    submit(() => {
+      setAutoApprove(next);
+      return submitSetItemAutoApprove(workspaceId, item.id, next);
+    }, autoApproveRefusalCopy);
   }
 
   const origin = pastPostsProvenance(item);
@@ -197,6 +221,16 @@ export function MediaCard({
         <p className={`truncate text-sm ${reason ? "text-muted-foreground" : "font-medium"}`} title={item.file_name}>
           {item.file_name}
         </p>
+        {rejected && <MarkLine
+          text="Rejected"
+          action="Allow again"
+          label={`Allow ${item.file_name} again`}
+          pending={pending}
+          onAction={() => submit(() => {
+            allowing.current = true;
+            return submitAllowItem(workspaceId, item.id);
+          }, allowItemRefusalCopy)}
+        />}
         {origin?.slide && !pick && <p className="text-xs font-medium">{slideLabel(origin.slide)}</p>}
         {origin && (
           <div className="space-y-0.5 text-xs text-muted-foreground">
@@ -229,7 +263,8 @@ export function MediaCard({
         {/* Three actions wrap on a narrow card rather than overflow it. */}
         <div className="mt-auto flex flex-wrap justify-end gap-2">
           {suggestionActions || <LinkDialog item={item} onSubmit={saveLink} />}
-          <Button
+          {!rejected && <Button
+            ref={schedule}
             variant={pick ? "default" : "outline"}
             data-pick={pick ? "" : undefined}
             size="sm"
@@ -237,7 +272,7 @@ export function MediaCard({
             onClick={(event) => onSchedule(item, event.currentTarget)}
           >
             Schedule…
-          </Button>
+          </Button>}
           {!pick && <Button
             variant={autoApprove ? "default" : "outline"}
             size="sm"

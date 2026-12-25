@@ -1015,12 +1015,27 @@ async def list_media(
     return [_past_posts_row(row) for row in rows]
 
 
+_MARK_KINDS = ", ".join(f"'{kind}'" for kind in vocabulary.MARK_LOCKS)
+_MARKS = (
+    " FROM post_locks l WHERE l.workspace_id = m.workspace_id"
+    " AND l.media_item_id = m.id AND (l.expires_at IS NULL OR l.expires_at > now())"
+)
+#: What a person has set on the item that keeps it back (`vocabulary.MARK_LOCKS`),
+#: each with its end, or null for one that lasts until it is taken off.
+_MARKS_SQL = (
+    "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind', l.kind, 'until', l.expires_at)"
+    f" ORDER BY l.kind), '[]'){_MARKS}"
+    f" AND l.kind IN ({_MARK_KINDS}))"
+)
+_REJECTED_SQL = f"EXISTS (SELECT 1{_MARKS} AND l.kind = 'reject')"
+
 # The Library projects only fields needed for a card, scoped thumbnail and its
 # existing actions. In particular, link_url is the item's user-entered Story
 # link. No provider file reference, thumbnail URL, caption or raw post ID.
 _LIBRARY_COLUMNS = (
     "m.id, m.source_id, m.file_name, m.media_kind, m.mime_type, m.file_size,"
     " m.category, m.link_url, m.state, m.times_posted, m.created_at, m.auto_approve,"
+    f" {_MARKS_SQL} AS marks,"
     f" {_picture_sql('m.')}"
 )
 _LIBRARY_CONTEXT = (
@@ -1195,6 +1210,8 @@ async def library_page(
         filters.append("m.times_posted = 0")
     elif use == "workspace_used":
         filters.append("m.times_posted > 0")
+    elif use == "workspace_rejected":
+        filters.append(_REJECTED_SQL)
     if boundary is not None:
         filters.append(
             "(m.created_at < :before OR (m.created_at = :before AND m.id > :item))"

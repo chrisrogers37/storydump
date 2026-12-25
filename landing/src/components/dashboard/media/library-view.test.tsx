@@ -471,6 +471,21 @@ it("opens every dialog on the checked account, whatever the last one was changed
   expect(await plannedOnto()).toBe(second.id);
 });
 
+it("gives an item allowed again its Schedule… back, which takes the focus of the button that went", async () => {
+  contextRead.mockImplementation(async () => Response.json({ outcome: "executed" }));
+  await show("visible", [{ ...item, marks: [{ kind: "reject", until: null }] }]);
+  const allow = host.querySelector<HTMLButtonElement>('button[aria-label^="Allow "]')!;
+  expect(allow.parentElement!.textContent).toBe("RejectedAllow again");
+  allow.focus();
+  await act(async () => allow.click());
+  expect(contextRead.mock.calls.map(([url]) => url)).toEqual(["/api/workspaces/A/commands/allow_item"]);
+  expect(refresh).toHaveBeenCalledTimes(1);
+
+  await show("visible", [{ ...item, marks: [] }]);
+  expect(allow.isConnected).toBe(false);
+  expect(document.activeElement?.textContent).toBe("Schedule…");
+});
+
 const usableOnly = { filters: { kind: "image", account: second.id, show: "usable" } };
 const asks = { eligible: false, reason: "locked", in_the_way: ["recent"], overridable: true };
 const link = (text: string) => [...host.querySelectorAll("a")].find(({ textContent }) => textContent === text);
@@ -529,6 +544,7 @@ it.each<[string, LibraryQuery["filters"], string[]]>([
     ["Original post · From Oct 1, 2026 · Before Oct 8, 2026"]],
   ["a date that is unknown", { date: "unknown" }, ["Original date unavailable (Instagram)"]],
   ["a rotation use", { use: "workspace_unused" }, ["Workspace rotation · None recorded"]],
+  ["the rejected items", { use: "workspace_rejected" }, ["Workspace rotation · Rejected"]],
   ["the checked account", { account: second.id }, ["Second account"]],
   ["an account it can't name", { account: folder.id }, ["Selected account (details unavailable)"]],
   ["an account that takes no Stories any more", { account: moved.id }, ["Old account \u2014 Moved"]],

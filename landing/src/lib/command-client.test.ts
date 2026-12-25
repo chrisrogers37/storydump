@@ -50,6 +50,8 @@ import {
   LINK_URL_MAX,
   submitSetItemAutoApprove,
   autoApproveRefusalCopy,
+  submitAllowItem,
+  allowItemRefusalCopy,
   submitSetSourceApproval,
   sourceApprovalRefusalCopy,
 } from "./command-client";
@@ -904,6 +906,32 @@ describe("autoApproveRefusalCopy (#1477)", () => {
     expect(autoApproveRefusalCopy("unreachable", 0)).toMatch(/auto-approve did not change/i);
     expect(autoApproveRefusalCopy(REPLAYED_ERROR, 200)).toBe(replayedCopy());
     expect(autoApproveRefusalCopy("something_new", 500)).toMatch(/nothing changed/i);
+  });
+});
+
+describe("a Reject taken back: allow_item", () => {
+  const ITEM = "77777777-7777-4777-8777-777777777777";
+
+  it("sends the item to the port's door, each tap as an act of its own", async () => {
+    stubFetch({ outcome: "executed" }, 200);
+    expect((await submitAllowItem(WS, ITEM)).ok).toBe(true);
+    await submitAllowItem(WS, ITEM);
+    expect(captured[0].url).toBe(`/api/workspaces/${WS}/commands/allow_item`);
+    const { submission_id, ...args } = sentBody(0);
+    expect(typeof submission_id).toBe("string");
+    expect(args).toEqual({ media_item_id: ITEM });
+    expect(portKey(0, "allow_item")).not.toBe(portKey(1, "allow_item"));
+  });
+
+  it("says in the card's words what a refusal left as it was", () => {
+    expect(allowItemRefusalCopy("locked", 409)).toBe(autoApproveRefusalCopy("not_found", 404));
+    expect(allowItemRefusalCopy("insufficient_role", 403)).toBe(
+      "You need to be a member of this workspace to allow this item again.",
+    );
+    expect(allowItemRefusalCopy("unreachable", 0)).toMatch(/still rejected/i);
+    expect(allowItemRefusalCopy("something_new", 500)).toBe(
+      "Could not allow this item again. Nothing changed. Try again shortly.",
+    );
   });
 });
 

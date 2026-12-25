@@ -398,6 +398,15 @@ class TestSetItemAutoApproveIsInThePort:
         assert "set_item_auto_approve" not in port.UNBUILT
 
 
+class TestAllowItemIsInThePort:
+    def test_whoever_may_reject_may_take_it_back(self):
+        from src.services.target import command_executors
+
+        assert port.ROLE_FLOOR["allow_item"] == port.ROLE_FLOOR["reject"] == "member"
+        assert port.REGISTRY["allow_item"] is command_executors.allow_item
+        assert "allow_item" not in port.UNBUILT
+
+
 class TestSetSourceApprovalIsInThePort:
     """A folder's approval position, set from the web's Approvals
     card. Admin, like every position, with an executor, and no CLI verb."""

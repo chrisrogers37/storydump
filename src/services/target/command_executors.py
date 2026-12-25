@@ -27,7 +27,7 @@ Every intent edge's side effects:
   `ig_accounts.last_posted_at`. Mirrors `publish_pipeline._confirm`'s
   post-publish effects deliberately — one shape, two entry points.
 - `awaiting_approval → rejected`: terminal; upserts a workspace-scoped
-  permanent `reject` lock. `→ skipped`: terminal; a workspace-scoped `skip`
+  `reject` lock with no end, which only `allow_item` ends. `→ skipped`: terminal; a workspace-scoped `skip`
   lock with the workspace's skip TTL (the selection rule reads both).
 - `awaiting_approval → approved` (`approve`): in a workspace with
   `api_publishing_enabled`, the approval flip PRODUCES the `publish_pipeline`
@@ -1529,6 +1529,18 @@ async def set_item_link(session, command: Command) -> CommandResult:
     return CommandResult("executed", {"media_item_id": media_id, "link_url": link})
 
 
+def _item_removed(media_id: str) -> CommandRefused:
+    """The refusal for an item that is out of the library until its folder is
+    picked again; its card offers no Configure. The closed reasons have no
+    `item_removed`, so it is refused as `schedule_item` refuses the same item:
+    `locked`, with the item's own state in the way."""
+    return CommandRefused(
+        "locked",
+        f"item {media_id}: item_removed",
+        facts={"in_the_way": ["item_removed"], "overridable": False},
+    )
+
+
 async def set_item_auto_approve(session, command: Command) -> CommandResult:
     """The item's Auto-approve flag: a member's standing Approve.
     While it is on, a story of the item is approved when it is served, unless
@@ -1570,16 +1582,8 @@ async def set_item_auto_approve(session, command: Command) -> CommandResult:
             )
         # Found, so the UPDATE skipped it as removed; its state is not checked
         # again (a revive committed since is the one race that could show it
-        # live, and it is answered as if the toggle came first). Out of the
-        # library until its folder is picked again, and its card offers no
-        # Configure. The closed reasons hold no `item_removed`, so it is
-        # refused as `schedule_item` refuses the same item: `locked`, with the
-        # item's own state in the way.
-        raise CommandRefused(
-            "locked",
-            f"item {media_id}: item_removed",
-            facts={"in_the_way": ["item_removed"], "overridable": False},
-        )
+        # live, and it is answered as if the toggle came first).
+        raise _item_removed(media_id)
     await _audit_same_state(
         session,
         command,
@@ -1590,6 +1594,55 @@ async def set_item_auto_approve(session, command: Command) -> CommandResult:
         item=media_id,
     )
     return CommandResult("executed", {"media_item_id": media_id, "auto_approve": on})
+
+
+async def allow_item(session, command: Command) -> CommandResult:
+    """A Reject taken back: the item is in rotation again, in the place it had.
+    A Reject moves neither its count nor the day it was last posted.
+
+    It ends the item's `reject` lock and nothing else. An item kept out for
+    another reason too (a Skip, its rest, media Instagram can't take) stays out
+    for that one, and a removed item is refused. The story that was rejected
+    stays rejected, and a series that ended with it stays ended.
+
+    The lock is ended, not deleted: this login may not delete one
+    (`09_grants.sql`), the reaper does. A Reject after it takes the same row.
+    An item nobody rejected is answered alike and writes nothing, so the second
+    of two taps is no error."""
+    media_id = _id_arg(command, "media_item_id")
+    item = await readers.row(
+        session,
+        "SELECT state FROM media_items WHERE id = :m AND workspace_id = :ws",
+        m=media_id,
+        ws=command.workspace_id,
+    )
+    if item is None:
+        raise CommandRefused("not_found", f"item {media_id}", facts={"missing": "item"})
+    if item["state"] == "removed":
+        raise _item_removed(media_id)
+    ended = await session.execute(
+        text(
+            "UPDATE post_locks SET expires_at = now()"
+            " WHERE workspace_id = :ws AND media_item_id = :m AND kind = 'reject'"
+            "   AND (expires_at IS NULL OR expires_at > now())"
+            " RETURNING id"
+        ),
+        {"m": media_id, "ws": command.workspace_id},
+    )
+    rejected = ended.first() is not None
+    if rejected:
+        await _audit_same_state(
+            session,
+            command,
+            entity_kind="media_item",
+            entity_id_sql="CAST(:item AS uuid)",
+            state=item["state"],
+            detail={"v": 1, "event": "allowed_again"},
+            item=media_id,
+        )
+    return CommandResult(
+        "executed", {"media_item_id": media_id, "was_rejected": rejected}
+    )
 
 
 async def set_source_approval(session, command: Command) -> CommandResult:

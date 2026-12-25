@@ -788,7 +788,9 @@ async def library_page(
     ),
     from_: Optional[str] = Query(None, alias="from", pattern=_LIBRARY_DATE_PATTERN),
     to: Optional[str] = Query(None, pattern=_LIBRARY_DATE_PATTERN),
-    use: Optional[Literal["workspace_unused", "workspace_used"]] = Query(None),
+    use: Optional[
+        Literal["workspace_unused", "workspace_used", "workspace_rejected"]
+    ] = Query(None),
     usable_on: Optional[uuid.UUID] = Query(
         None,
         description="An account. Lists only what can be scheduled on it now, each item with its"

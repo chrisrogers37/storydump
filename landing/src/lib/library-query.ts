@@ -15,7 +15,7 @@ const options = {
   provider: ["gdrive", "instagram_past_posts"],
   kind: ["image", "video"],
   date: ["original", "added", "unknown"],
-  use: ["workspace_unused", "workspace_used"],
+  use: ["workspace_unused", "workspace_used", "workspace_rejected"],
   // Only what the chosen account can use.
   show: ["usable"],
 };
