@@ -96,10 +96,11 @@ test.describe("signed in", () => {
 
   test("shortlist", async ({ page }) => {
     await open(page, `/dashboard/media?account=${ACCOUNT}&show=usable`);
+    const waiting = page.getByRole("button", { name: "Show preview of Instagram post" });
+    // The list, not the placeholder with the same heading.
+    await expect(waiting).toHaveCount(2);
     // A photo is asked for only where it shows, and an old post's waits for a tap as well.
     await showAll(page);
-    const waiting = page.getByRole("button", { name: "Show preview of Instagram post" });
-    await expect(waiting).toHaveCount(2);
     await waiting.last().click();
     await waiting.first().click();
     const photos = page.getByRole("img", { name: new RegExp(`^(Instagram post|${FILE_NAME})$`) });
