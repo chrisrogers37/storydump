@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ListChecks, Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -202,6 +202,41 @@ function askFirst(
  */
 export type RowNote = { text: string; tone: "alert" | "status" };
 
+/** How long the list takes no tap once a row's buttons are gone, in milliseconds. */
+const SETTLE_MS = 500;
+
+/**
+ * The list of rows. When a row leaves, or loses its buttons, the next Story's come
+ * up in their place, and a second tap meant for the first would decide that one. So
+ * for a moment the list takes no tap. Its buttons are not disabled for it, which
+ * would take the focus from one of them. A dialog lies over the list, and is not in it.
+ */
+function SettlingList({ rows, children }: {
+  /** What stands in the list: each row, and the row with its buttons where it has some. */
+  rows: string[];
+  children: ReactNode;
+}) {
+  const before = useRef(rows);
+  const wentAt = useRef(-Infinity);
+  useLayoutEffect(() => {
+    if (before.current.some((row) => !rows.includes(row))) wentAt.current = performance.now();
+    before.current = rows;
+  });
+  return (
+    <ul
+      className="divide-y rounded-lg border bg-card"
+      onClickCapture={(event) => {
+        if (performance.now() - wentAt.current >= SETTLE_MS) return;
+        if (!event.currentTarget.contains(event.target as Node)) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
+      {children}
+    </ul>
+  );
+}
+
 type ReviewSettings = {
   apiPublishingEnabled: boolean | null;
   dryRun: boolean | null;
@@ -347,7 +382,10 @@ export function QueueView({
 
   return (
     <div className="space-y-3">
-      <ul className="divide-y rounded-lg border bg-card">
+      <SettlingList
+        rows={intents.flatMap((intent) => actionsOf(intent).length > 0
+          ? [intent.id, `${intent.id} ${intent.entered_state_at}`] : [intent.id])}
+      >
         {/* A past-posts item goes by its own name; the API sends it, and this is the
             guard for a row that arrives without it. */}
         {intents.map(withPastPostsName).map((intent) => {
@@ -530,7 +568,7 @@ export function QueueView({
             </li>
           );
         })}
-      </ul>
+      </SettlingList>
 
       {truncatedAt !== null && (
         <p className="text-xs text-muted-foreground">
