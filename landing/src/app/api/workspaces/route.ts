@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { idempotencyKeyFor } from "@/lib/commands";
 import {
@@ -68,14 +69,17 @@ export async function POST(request: NextRequest) {
   //
   // Identity is the trimmed NAME, which is the only thing stable across a retry
   // of this submission — the workspace id is minted server-side per request, so
-  // it cannot serve. Dedup is scoped `(channel, principal, external_ref)`, so the
+  // it cannot serve. Hashed, because a header takes no character above U+00FF:
+  // not the apostrophe a phone types in "Maya’s Coffee". Dedup is scoped `(channel, principal, external_ref)`, so the
   // name never collides across users, and `principal` is the SESSION: a
   // double-click replays, while a deliberate second workspace of the same name
   // later is a new session and is created.
   const result = await targetFetch<Workspace>("/workspaces", token, {
     method: "POST",
     body: JSON.stringify({ name: trimmed }),
-    headers: { "Idempotency-Key": idempotencyKeyFor("create_workspace", trimmed) },
+    headers: {
+      "Idempotency-Key": idempotencyKeyFor("create_workspace", createHash("sha256").update(trimmed).digest("hex")),
+    },
   });
 
   if (!result.ok) return passThrough(result);

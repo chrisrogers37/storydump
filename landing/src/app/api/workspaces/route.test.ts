@@ -10,6 +10,7 @@
  * assertion is that the header is SENT, not that the code looks a certain way.
  */
 
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { callBff, postJson } from "@/lib/bff";
@@ -65,9 +66,10 @@ describe("POST /api/workspaces", () => {
     await POST(req({ name: "  Northside  " }));
     const headers = (captured[0].init!.headers ?? {}) as Record<string, string>;
     // `idempotencyKeyFor` is `${command}:${identity}`; the identity must be the
-    // TRIMMED name, or the same submission retried with stray whitespace would
+    // TRIMMED name's, or the same submission retried with stray whitespace would
     // key differently and create a second workspace.
-    expect(headers["Idempotency-Key"]).toBe("create_workspace:Northside");
+    const hash = createHash("sha256").update("Northside").digest("hex");
+    expect(headers["Idempotency-Key"]).toBe(`create_workspace:${hash}`);
   });
 
   it("keys differently for a different workspace, so distinct creates are not deduped", async () => {
