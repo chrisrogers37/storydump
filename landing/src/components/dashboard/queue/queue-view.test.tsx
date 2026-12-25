@@ -145,7 +145,7 @@ describe("QueueView", () => {
     for (const copy of [guidance, confirmation]) {
       expect(copy).toContain("rotation across this workspace");
       if (repeating) {
-        expect(copy).toContain("Reject ends this series");
+        expect(copy).toContain("Reject ends this series, and the item stays out of rotation across this workspace until someone allows it again in the Library.");
         expect(copy).toContain("Skip allows the series to continue");
       } else {
         expect(copy).not.toMatch(/series|next occurrence/);
