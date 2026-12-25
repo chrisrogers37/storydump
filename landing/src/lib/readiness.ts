@@ -344,9 +344,14 @@ function longDate(iso: string): string | null {
 }
 
 /** The oldest indexed post, as coverage evidence and nothing more. */
-export function coverageLine(d: ReadinessDestination): string | null {
-  const date = d.oldestObservedAt ? longDate(d.oldestObservedAt) : null;
+export function coverageLine({ oldestObservedAt }: Pick<ReadinessDestination, "oldestObservedAt">): string | null {
+  const date = oldestObservedAt ? longDate(oldestObservedAt) : null;
   return date ? `Oldest post indexed so far: ${date}.` : null;
+}
+
+/** The same on Overview, where the line stands from the start of indexing, so that its first date moves nothing. */
+export function overviewCoverage(d: ReadinessDestination): string | null {
+  return coverageLine(d) ?? (d.state === "indexing" ? "Oldest post indexed so far: none yet." : null);
 }
 
 // ── One source's own status, on the Posting mix card ───────────────────────
@@ -513,7 +518,7 @@ function lineFor(d: ReadinessDestination, isAdmin: boolean): ReadinessLine {
       ...(d.partialCoverage ? [PARTIAL_COVERAGE_BADGE] : []),
     ],
     detail: readinessDetail(d),
-    coverage: coverageLine(d),
+    coverage: overviewCoverage(d),
     action: (isAdmin ? remedyLink(d) : null) ?? exclusionLink(d),
     ask: isAdmin ? null : remedyAsk(d),
   };
