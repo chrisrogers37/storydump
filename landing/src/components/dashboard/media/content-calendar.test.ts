@@ -480,7 +480,7 @@ describe("a past-posts story on the calendar (#1644)", () => {
 
 describe("the calendar's links", () => {
   /** An empty October, rendered to a string: the links are all there is to read. */
-  const draw = (props: { navigable?: boolean; monthLinks?: boolean; selected?: string }) =>
+  const draw = (props: Partial<Parameters<typeof ContentCalendar>[0]>) =>
     renderToString(
       createElement(ContentCalendar, {
         month: { year: 2026, month: 10 },
@@ -504,6 +504,15 @@ describe("the calendar's links", () => {
     expect(html).toContain(DAY);
     expect(html).not.toContain("Previous month");
     expect(html).not.toContain("Next month");
+  });
+
+  it("keeps the chosen account on every link, and names it when its month is empty", () => {
+    const html = draw({ navigable: true, account: { id: "a2", name: "Example Co" } });
+    expect(html).toContain('href="?month=2026-10&amp;account=a2&amp;day=2026-10-10"');
+    expect(html).toContain('href="?month=2026-09&amp;account=a2"');
+    expect(html).toContain('href="?month=2026-11&amp;account=a2"');
+    expect(html).toContain("Nothing on the calendar for Example Co this month.");
+    expect(draw({ navigable: true })).toContain("Nothing on the calendar this month.");
   });
 
   it("links nothing when it cannot be navigated", () => {

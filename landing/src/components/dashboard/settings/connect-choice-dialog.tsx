@@ -155,10 +155,7 @@ export function ConnectChoiceView({
               aria-describedby={`${ids}-history-detail`}
             />
           </div>
-          <p id={`${ids}-history-detail`} className="text-muted-foreground">
-            {HISTORY_INDEXING_COPY}
-          </p>
-          {!useHistory && <p className="text-muted-foreground">{PUBLISHING_ONLY_COPY}</p>}
+          {/* Right under the switch: a long dialog's buttons are in view before its text has ended. */}
           {reset && (
             <div className="space-y-2 rounded-md border p-3">
               <p id={`${ids}-reset`} className="font-medium">
@@ -179,6 +176,10 @@ export function ConnectChoiceView({
               </ul>
             </div>
           )}
+          <p id={`${ids}-history-detail`} className="text-muted-foreground">
+            {HISTORY_INDEXING_COPY}
+          </p>
+          {!useHistory && <p className="text-muted-foreground">{PUBLISHING_ONLY_COPY}</p>}
         </div>
       ) : null}
       {preview.entry === "add" && (

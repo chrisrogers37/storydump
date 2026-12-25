@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ReactElement, ReactNode } from "react";
+import { createElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/setup/copy-button";
 import type { PendingInvitation } from "@/lib/invitations";
-import { InviteLinkBlock, InviteLinkSlot, PendingInvitations } from "./invite-member";
+import { InviteLinkBlock, InviteLinkSlot, InviteMember, PendingInvitations } from "./invite-member";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
 /**
  * The render contract of inviting a person (#1563, #1564): THE JOIN LINK IS ON
@@ -177,4 +180,11 @@ describe("an admin resends or revokes a pending invitation from its row", () => 
       expect(labelled(tree, "Revoke"), busy.action).toHaveLength(2);
     }
   });
+});
+
+it("has fields as high as the button beside them for a finger", () => {
+  const form = renderToStaticMarkup(createElement(InviteMember, { workspaceId: "w", invitations: [], tz: "UTC" }));
+  const row = [...form.matchAll(/<(?:input|button)[^>]*? class="([^"]*)"/g)].map((match) => match[1].split(" "));
+  expect(row).toHaveLength(3);
+  for (const names of row) expect(names).toContain("pointer-coarse:min-h-11");
 });

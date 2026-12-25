@@ -157,6 +157,7 @@ async def test_filters_reach_both_photos_and_preserve_legacy_read(
                 "link_url",
                 "state",
                 "times_posted",
+                "marks",
                 "created_at",
                 "auto_approve",
                 "has_thumbnail",

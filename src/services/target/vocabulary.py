@@ -36,6 +36,7 @@ COMMANDS: tuple[str, ...] = (
     "reschedule_item",
     "set_item_link",
     "set_item_auto_approve",
+    "allow_item",
     "autopost_now",
     "sync_now",
     "settings_change",
@@ -309,6 +310,9 @@ WAITLIST_REF_HEX = 32
 #: schedule only until the person overrides it, and never causes a miss.
 BLOCKING_LOCKS: tuple[str, ...] = ("reject", "unsupported", "hold", "seasonal")
 WARNING_LOCKS: tuple[str, ...] = ("skip", "recent")
+#: The kinds a person sets on an item and takes off again on its card in the
+#: Library, which names them there (`marks`).
+MARK_LOCKS: tuple[str, ...] = ("reject",)
 
 #: `media_items.state` (``ck_media_state``). Only `available` is drawn.
 #: `unsupported` is the sync's judgment that the publish could never fetch the

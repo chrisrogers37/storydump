@@ -129,6 +129,12 @@ describe("the header's Add", () => {
     expect(text(html)).not.toContain(PUBLISHING_ONLY_COPY);
   });
 
+  it("says what turning past posts on resets right under the switch, before the details", () => {
+    expect(text(html)).toMatch(
+      /Use my past posts as a content source Turning past posts on resets every share to equal.+We index your past posts' details/,
+    );
+  });
+
   it("with the switch off, connects for publishing only and shows no reset", () => {
     const off = draw({ preview: preview(), useHistory: false });
     expect(off).toContain('aria-checked="false"');

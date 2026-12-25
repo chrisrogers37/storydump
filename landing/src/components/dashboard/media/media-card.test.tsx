@@ -75,7 +75,8 @@ vi.mock("react", async (importOriginal) => {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { parseCommand } from "@/lib/commands";
-import type { MediaRow } from "@/lib/dashboard-payloads";
+import type { LibraryItem, MediaRow } from "@/lib/dashboard-payloads";
+import { MarkLine } from "./mark-line";
 import { MediaCard } from "./media-card";
 import { createLibraryPreviewBudget } from "@/lib/library-previews";
 import { MediaGrid, MediaGridView } from "./media-grid";
@@ -137,7 +138,7 @@ type ToggleProps = {
   onClick: () => void;
 };
 
-const card = (row: MediaRow = item(), apiPublishing: boolean | null = true) =>
+const card = (row: LibraryItem = item(), apiPublishing: boolean | null = true) =>
   MediaCard({
     item: row,
     workspaceId: WS,
@@ -292,6 +293,55 @@ describe("Auto-approve: the toggle sends the flag", () => {
     toggle(card()).props.onClick();
     await Promise.resolve();
     expect(hoisted.transitions).toEqual([]);
+    expect(captured).toEqual([]);
+  });
+});
+
+describe("a rejected item", () => {
+  const buttons = (tree: ReactElement) => [...walk(tree)].filter((el) => el.type === Button).map(text);
+  const line = (tree: ReactElement) =>
+    [...walk(tree)].find((el) => el.type === MarkLine) as ReactElement<Parameters<typeof MarkLine>[0]> | undefined;
+  const rejected: LibraryItem = { ...item(), marks: [{ kind: "reject", until: null }] };
+
+  it("says so under its name with the button that allows it again, and has no Schedule… until then", () => {
+    const tree = card(rejected);
+    expect(line(tree)!.props).toMatchObject({ text: "Rejected", action: "Allow again", label: "Allow sample.jpg again", pending: false });
+    expect(buttons(tree)).toEqual(["Auto-approve"]);
+  });
+
+  it.each([[[]], [undefined]])("is none where the API answers %o", (marks) => {
+    const tree = card({ ...item(), marks });
+    expect(line(tree)).toBeUndefined();
+    expect(buttons(tree)).toEqual(["Schedule…", "Auto-approve"]);
+  });
+
+  it("is allowed again with one tap, and re-read inside the same transition", async () => {
+    line(card(rejected))!.props.onAction();
+
+    const [{ refreshedInside }] = await Promise.all(hoisted.transitions);
+    expect(refreshedInside).toBe(true);
+    expect(captured.map((c) => c.url)).toEqual([`/api/workspaces/${WS}/commands/allow_item`]);
+    const sent = JSON.parse(String(captured[0].init.body));
+    expect(sent).toEqual({ media_item_id: ITEM_ID, submission_id: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    expect(parseCommand("allow_item", sent).ok).toBe(true);
+    // The toggle is not touched: Auto-approve stays as it was set.
+    expect(hoisted.showers[0]).not.toHaveBeenCalled();
+  });
+
+  it("stays rejected when refused, and says why", async () => {
+    stubFetch({ error: "unreachable" }, 503);
+    line(card(rejected))!.props.onAction();
+
+    await Promise.all(hoisted.transitions);
+    expect(setNotice()).toHaveBeenLastCalledWith(expect.stringMatching(/still rejected/i));
+    expect(hoisted.refresh).not.toHaveBeenCalled();
+  });
+
+  it("takes no second tap while the first, or its re-read, is awaited", () => {
+    hoisted.pending.push(true);
+    const { props } = line(card(rejected))!;
+    expect(props.pending).toBe(true);
+    props.onAction();
     expect(captured).toEqual([]);
   });
 });

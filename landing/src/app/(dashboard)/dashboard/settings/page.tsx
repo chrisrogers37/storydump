@@ -333,6 +333,7 @@ export default async function SettingsPage({
             <IntegrationsTab
               settings={settings}
               sources={sources ?? []}
+              tz={config?.tz ?? "UTC"}
               drive={drive}
               mix={sourceMix}
               mixEstablished={sourceMix !== null || legacyMix !== null}

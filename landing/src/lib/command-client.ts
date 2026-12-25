@@ -538,14 +538,20 @@ export function submitSetItemAutoApprove(
   });
 }
 
+/** Take a Reject back: the item is in rotation again, in the place it had. */
+export function submitAllowItem(workspaceId: string, mediaItemId: string) {
+  return submitCommand(workspaceId, "allow_item", { media_item_id: mediaItemId });
+}
+
 /**
- * A sentence for a `set_item_auto_approve` refusal. The port refuses a
- * removed item as `locked`, with `item_removed` in the way, as `schedule_item`
- * refuses the same item: gone from the library either way.
+ * A sentence for the refusal of a command about one item: what it was *to* do,
+ * and what is *still* so. The port refuses a removed item as `locked`, with
+ * `item_removed` in the way, as `schedule_item` refuses the same item: gone
+ * from the library either way.
  */
-export function autoApproveRefusalCopy(reason: unknown, status?: number): string {
+function itemRefusalCopy(to: string, still: string, reason: unknown, status?: number): string {
   if (status === 403 || reason === "insufficient_role") {
-    return "You need to be a member of this workspace to change Auto-approve.";
+    return `You need to be a member of this workspace to ${to}.`;
   }
   switch (reason) {
     case "not_found":
@@ -558,10 +564,16 @@ export function autoApproveRefusalCopy(reason: unknown, status?: number): string
       return notAuthenticatedCopy("Nothing changed.");
     case "unreachable":
     case "target_router_unreachable":
-      return unreachableCopy("Auto-approve did not change");
+      return unreachableCopy(still);
   }
-  return "Could not change Auto-approve. Nothing changed — try again shortly.";
+  return `Could not ${to}. Nothing changed. Try again shortly.`;
 }
+
+export const autoApproveRefusalCopy = (reason: unknown, status?: number) =>
+  itemRefusalCopy("change Auto-approve", "Auto-approve did not change", reason, status);
+
+export const allowItemRefusalCopy = (reason: unknown, status?: number) =>
+  itemRefusalCopy("allow this item again", "The item is still rejected", reason, status);
 
 /**
  * Give one folder its own approval position, or `null` to follow the

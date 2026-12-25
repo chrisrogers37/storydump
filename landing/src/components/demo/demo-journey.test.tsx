@@ -48,9 +48,13 @@ function buttons(label: string, within: ParentNode = host) {
   );
 }
 
+/** The page's clock: a second for each press, since the Queue takes no tap right after a row's buttons went. */
+let clock = 0;
+
 async function press(label: string, within?: ParentNode) {
   const button = buttons(label, within)[0];
   expect(button, label).toBeDefined();
+  vi.spyOn(performance, "now").mockReturnValue(clock += 1_000);
   await act(async () => button.click());
 }
 

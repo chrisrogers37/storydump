@@ -318,7 +318,7 @@ export function DriveFolderPickerDialog({
               >
                 <button
                   type="button"
-                  className="flex min-w-0 flex-1 items-center gap-1 text-left text-sm hover:underline"
+                  className="flex min-w-0 flex-1 items-center gap-1 text-left text-sm hover:underline pointer-coarse:min-h-11"
                   onClick={() => enterFolder(f)}
                   aria-label={`Open ${f.name}`}
                   title="Open this folder"
@@ -351,13 +351,16 @@ export function DriveFolderPickerDialog({
         <DialogFooter>
           {current && folders !== null && !loading && !folderAlreadyConnected(connectedRefs, current) && (
             <Button
+              className="min-w-0 shrink"
               onClick={() => pickFolder(current)}
               disabled={pickingId !== null}
               aria-describedby={resetNote ? resetId : undefined}
             >
-              {pickingId === current.id
-                ? "Adding..."
-                : `Use "${current.name}"`}
+              <span className="truncate">
+                {pickingId === current.id
+                  ? "Adding..."
+                  : `Use "${current.name}"`}
+              </span>
             </Button>
           )}
           <Button variant="ghost" onClick={closePicker}>

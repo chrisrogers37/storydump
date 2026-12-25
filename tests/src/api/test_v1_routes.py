@@ -186,6 +186,7 @@ class TestWorkspaceReads:
             limit=50,
             from_date=None,
             to_date=None,
+            ig_account_id=None,
         ):
             seen.update(states=list(states), limit=limit)
             return []
@@ -225,6 +226,7 @@ class TestWorkspaceReads:
             limit=50,
             from_date=None,
             to_date=None,
+            ig_account_id=None,
         ):
             seen.update(states=list(states), origin=origin, newest_first=newest_first)
             return []
@@ -315,6 +317,35 @@ class TestWorkspaceReads:
         )
         assert seen["per_day"] == 3
 
+    @pytest.mark.parametrize(
+        ("read", "path", "answer"),
+        [
+            ("list_intents", "intents?", []),
+            (
+                "intent_days",
+                "intents/days?state=posted&from=2026-09-28&to=2026-11-02&",
+                [],
+            ),
+            ("stats", "stats?", {}),
+        ],
+    )
+    def test_the_calendars_reads_take_one_account(
+        self, client, signed_in, tenant, monkeypatch, read, path, answer
+    ):
+        seen = []
+
+        async def one(session, **kwargs):
+            seen.append(kwargs["ig_account_id"])
+            return answer
+
+        monkeypatch.setattr(workspaces, read, one)
+        url = f"/api/v1/workspaces/{WS}/{path}"
+        assert client.get(f"{url}account=example.brand").status_code == 422
+        assert seen == []
+        assert client.get(f"{url}account={INTENT}").status_code == 200
+        assert client.get(url).status_code == 200
+        assert seen == [INTENT, None]
+
     def test_media_reads_pass_the_gate_and_validate_the_state(
         self, client, signed_in, tenant, monkeypatch
     ):
@@ -349,7 +380,7 @@ class TestWorkspaceReads:
     def test_stats_is_served_under_the_gate(
         self, client, signed_in, tenant, monkeypatch
     ):
-        async def stats(session, *, workspace_id):
+        async def stats(session, *, workspace_id, ig_account_id=None):
             return {"intents_by_state": {"posted": 2}, "accounts": 1}
 
         monkeypatch.setattr(workspaces, "stats", stats)

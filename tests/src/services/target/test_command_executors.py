@@ -976,6 +976,75 @@ class TestTheItemsAutoApproveFlag:
         assert ex.statements == []
 
 
+def _allow(media_item_id=ITEM) -> Command:
+    """`allow_item`, as a tap in the Library sends it."""
+    return Command(
+        kind="allow_item",
+        workspace_id="ws",
+        actor_user_id="u1",
+        channel="web",
+        args={"media_item_id": media_item_id},
+    )
+
+
+class TestARejectTakenBack:
+    """At the SQL seam: the item is read, its `reject` lock ended, one audit row
+    says so. What only PostgreSQL can say is the gate's:
+    `tests/scripts/test_allow_item_gate.py`."""
+
+    async def test_ends_the_reject_lock_alone_with_an_audit_row(self):
+        ex = _ScriptedExecutor(
+            (1, {"state": "available"}), (1, {"id": "lock"}), (1, None)
+        )
+        result = await command_executors.allow_item(ex, _allow())
+
+        assert result.outcome == "executed"
+        assert result.data == {"media_item_id": ITEM, "was_rejected": True}
+        _, (sql, params), (audit_sql, audit) = ex.statements
+        assert "UPDATE post_locks SET expires_at = now()" in sql
+        assert "workspace_id = :ws AND media_item_id = :m AND kind = 'reject'" in sql
+        assert params == {"m": ITEM, "ws": "ws"}
+        assert "INSERT INTO audit_events" in audit_sql
+        assert audit["from_state"] == audit["to_state"] == "available"
+        assert json.loads(audit["detail"]) == {"v": 1, "event": "allowed_again"}
+
+    async def test_an_item_nobody_rejected_is_answered_alike_and_not_audited(self):
+        ex = _ScriptedExecutor((1, {"state": "available"}), (0, None))
+        result = await command_executors.allow_item(ex, _allow())
+        assert result.outcome == "executed"
+        assert result.data == {"media_item_id": ITEM, "was_rejected": False}
+        assert len(ex.statements) == 2, "the read and the write: no audit row"
+
+    @pytest.mark.parametrize(
+        "found, reason, facts",
+        [
+            ((0, None), "not_found", {"missing": "item"}),
+            (
+                (1, {"state": "removed"}),
+                "locked",
+                {"in_the_way": ["item_removed"], "overridable": False},
+            ),
+        ],
+        ids=["another workspace's", "removed"],
+    )
+    async def test_an_item_out_of_the_library_is_refused_before_any_write(
+        self, found, reason, facts
+    ):
+        ex = _ScriptedExecutor(found)
+        with pytest.raises(commands.CommandRefused) as refused:
+            await command_executors.allow_item(ex, _allow())
+        assert refused.value.reason == reason
+        assert refused.value.facts == facts
+        assert len(ex.statements) == 1
+
+    async def test_an_item_id_that_is_not_one_is_refused_by_name(self):
+        ex = _ScriptedExecutor()
+        with pytest.raises(commands.CommandRefused) as refused:
+            await command_executors.allow_item(ex, _allow("not-an-id"))
+        assert refused.value.reason == "invalid_args"
+        assert ex.statements == []
+
+
 SOURCE = "7a1c3d5e-0000-4000-8000-00000000000c"
 
 

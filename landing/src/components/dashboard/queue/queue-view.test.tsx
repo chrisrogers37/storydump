@@ -130,7 +130,7 @@ describe("QueueView", () => {
     const tree = view({ actionsOf: () => ["reject"] });
     const description = [...walk(tree)].find((el) => el.type === DialogDescription);
     expect(text(description)).toBe(
-      "sample.jpg will never be offered again for example.brand. Skip instead if it should come back later.",
+      "sample.jpg will be excluded from rotation across this workspace until someone allows it again in the Library. Skip instead if it should come back by itself.",
     );
   });
 
@@ -456,7 +456,7 @@ describe("a past-posts item's row (#1644)", () => {
       .filter((el) => el.type === DialogDescription)
       .map((el) => text(el));
     expect(bodies).toEqual([
-      "Instagram post will never be offered again for example.brand. Skip instead if it should come back later.",
+      "Instagram post will be excluded from rotation across this workspace until someone allows it again in the Library. Skip instead if it should come back by itself.",
       "Instagram post won't post to example.brand. The item stays in your Library.",
     ]);
   });

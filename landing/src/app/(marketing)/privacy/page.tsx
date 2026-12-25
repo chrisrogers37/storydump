@@ -4,7 +4,7 @@ import { pageMetadata } from "@/lib/seo"
 import Link from "next/link"
 import { siteConfig } from "@/config/site"
 
-const LAST_UPDATED = "December 24, 2026"
+const LAST_UPDATED = "December 25, 2026"
 
 const linkClass = "underline underline-offset-4 hover:text-foreground"
 const email = siteConfig.contact.email
@@ -184,7 +184,8 @@ export default function PrivacyPolicy() {
               workspaces; who belongs to each, in what role, and who added or
               removed them; invitations, including the invitee&apos;s email
               address or Telegram ID; who approved, scheduled or cancelled each
-              Story; and a log of those actions with who took them and when.
+              Story; and a log of those actions with who took them and when. A
+              new workspace takes its time zone from your browser.
               <p className="mt-2">
                 If you have linked Telegram and you speak in, or are added to, a
                 Telegram group linked to a workspace, we add you to that

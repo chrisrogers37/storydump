@@ -645,14 +645,16 @@ async def list_intents(
     limit: int = Query(LIST_LIMIT_DEFAULT, ge=1, le=LIST_LIMIT_MAX),
     from_: Optional[date] = Query(None, alias="from"),
     to: Optional[date] = Query(None),
+    account: Optional[uuid.UUID] = Query(None),
 ):
     """The ledger read model — reading pending approvals from the ledger
     is ``?state=awaiting_approval``; a history tab is
     ``?state=posted,skipped,rejected`` (one call, several states); what is
     coming is ``?origin=planned&state=scheduled``, and the latest misses
     ``?origin=planned&state=expired&order=desc``; one day of the calendar is
-    ``?from=2026-10-03&to=2026-10-04``, local days in the workspace's zone. A
-    token reads it too (the CLI's ``planned``), as it reads the ops views."""
+    ``?from=2026-10-03&to=2026-10-04``, local days in the workspace's zone; one
+    account's stories are ``?account=<id>``. A token reads it too (the CLI's
+    ``planned``), as it reads the ops views."""
     states = _states(state)
     if origin is not None and origin not in workspaces.INTENT_ORIGINS:
         raise HTTPException(status_code=422, detail=f"unknown origin: {origin!r}")
@@ -669,6 +671,7 @@ async def list_intents(
             limit=limit,
             from_date=from_,
             to_date=to,
+            ig_account_id=account and str(account),
         )
     return {"intents": rows, "limit": limit}
 
@@ -682,13 +685,14 @@ async def intent_days(
     from_: date = Query(..., alias="from"),
     to: date = Query(...),
     per_day: int = Query(3, ge=1, le=PER_DAY_MAX),
+    account: Optional[uuid.UUID] = Query(None),
 ):
     """The calendar's month: for each local day in ``[from, to)`` that
     holds an intent in ``state``, how many it holds and its ``per_day`` newest
     — ``?state=posted&from=2026-09-29&to=2026-11-02``. ``state`` is required: a
-    count of every state at once is not a question the calendar asks. The
-    web's read alone: a token is refused, as on every route outside its
-    allowlist."""
+    count of every state at once is not a question the calendar asks.
+    ``account`` counts and names one account's stories alone. The web's read
+    alone: a token is refused, as on every route outside its allowlist."""
     states = _states(state)
     if not states:
         raise HTTPException(status_code=422, detail="state is required")
@@ -701,6 +705,7 @@ async def intent_days(
             from_date=from_,
             to_date=to,
             per_day=per_day,
+            ig_account_id=account and str(account),
         )
     return {"days": days, "per_day": per_day}
 
@@ -783,7 +788,9 @@ async def library_page(
     ),
     from_: Optional[str] = Query(None, alias="from", pattern=_LIBRARY_DATE_PATTERN),
     to: Optional[str] = Query(None, pattern=_LIBRARY_DATE_PATTERN),
-    use: Optional[Literal["workspace_unused", "workspace_used"]] = Query(None),
+    use: Optional[
+        Literal["workspace_unused", "workspace_used", "workspace_rejected"]
+    ] = Query(None),
     usable_on: Optional[uuid.UUID] = Query(
         None,
         description="An account. Lists only what can be scheduled on it now, each item with its"
@@ -876,8 +883,9 @@ async def get_library_eligibility(
     ),
 ):
     """Whether each of a page's items can be scheduled on the account now, as the
-    schedule command would answer (`library_eligibility.for_account`). An account
-    no story can be planned onto is the 404 an unknown one gets."""
+    schedule command would answer, and what is recorded of its use there
+    (`library_eligibility.for_account`). An account no story can be planned onto is
+    the 404 an unknown one gets."""
     async with _library_session(request, ws, principal) as session:
         answers = await library_eligibility.for_account(
             session,
@@ -987,12 +995,19 @@ async def _past_posts_thumbnail(
 
 @router.get("/workspaces/{ws}/stats")
 async def get_stats(
-    ws: uuid.UUID, request: Request, principal: Principal = Depends(require_session)
+    ws: uuid.UUID,
+    request: Request,
+    principal: Principal = Depends(require_session),
+    account: Optional[uuid.UUID] = Query(None),
 ):
     """Server-side aggregates. A bounded list cannot answer an
-    aggregate question, so these are counted where the rows are."""
+    aggregate question, so these are counted where the rows are. With
+    ``account`` the figures about stories are that account's
+    (`workspaces.stats`)."""
     async with principal_mod.member_session(request, str(ws), principal) as session:
-        return await workspaces.stats(session, workspace_id=str(ws))
+        return await workspaces.stats(
+            session, workspace_id=str(ws), ig_account_id=account and str(account)
+        )
 
 
 @router.get("/workspaces/{ws}/runway")

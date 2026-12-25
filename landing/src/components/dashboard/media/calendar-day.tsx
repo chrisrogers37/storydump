@@ -62,6 +62,7 @@ export function CalendarDay({
   repeating,
   tz,
   workspaceId,
+  accountName,
   closeHref,
   truncatedAt,
   predictedCut,
@@ -79,6 +80,8 @@ export function CalendarDay({
    * none, so its rows draw the glyph.
    */
   workspaceId: string | null;
+  /** The one account the day is of. Without one it is every account's. */
+  accountName?: string;
   /** Back to the month, with no day open. */
   closeHref: string;
   /** The read's limit when the day reached it, so a page is not read as the whole. */
@@ -172,7 +175,9 @@ export function CalendarDay({
       </CardHeader>
       <CardContent>
         {rows.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No stories on this day.</p>
+          <p className="text-sm text-muted-foreground">
+            {`No stories${accountName ? ` for ${accountName}` : ""} on this day.`}
+          </p>
         ) : (
           <ul className="divide-y">{rows.map(([, row]) => row)}</ul>
         )}
