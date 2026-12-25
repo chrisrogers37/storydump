@@ -77,7 +77,7 @@ it("opens whole, with the picture its card has, and asks for no other", async ()
   expect([photo.src, photo.alt]).toEqual([LOADED, "beach.jpg"]);
   expect(photo.closest('[class*="object-contain"]')).not.toBeNull();
   expect(loadLibraryPreview).toHaveBeenCalledTimes(1);
-  expect([...viewer.querySelectorAll("button")].map(nameOf)).toEqual(["Close"]);
+  expect([...viewer.querySelectorAll("button")].map(nameOf)).toEqual(["Save", "Close"]);
 });
 
 it("says what it is when it isn't the photo itself, and where an old post is from", async () => {

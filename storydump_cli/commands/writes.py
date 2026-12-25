@@ -647,6 +647,16 @@ def _repeat_body(
     return rule
 
 
+def _date_refused(exc: ApiError) -> Optional[tuple[str, str]]:
+    """The day an item is not to run before, for a time that is earlier."""
+    if exc.reason != "locked" or not exc.facts.get("not_before"):
+        return None
+    return (
+        f"this item is not to run before {exc.facts['not_before']}",
+        "pick that day or a later one, or remove the date in the Library",
+    )
+
+
 def _schedule_refused(exc: ApiError) -> Optional[tuple[str, str]]:
     if exc.reason == "locked":
         in_the_way = "; ".join(
@@ -658,7 +668,7 @@ def _schedule_refused(exc: ApiError) -> Optional[tuple[str, str]]:
                 f"this item is held back: {in_the_way}",
                 "run it again with --override-locks to schedule it anyway",
             )
-        return (
+        return _date_refused(exc) or (
             f"this item cannot be scheduled: {in_the_way}",
             "pick another item — --override-locks does not get past this",
         )
@@ -702,7 +712,7 @@ def _reschedule_refused(exc: ApiError) -> Optional[tuple[str, str]]:
             " repeat, and only one not yet ended can stop repeating",
             "storydump story <story> shows where the story is",
         )
-    return _repeat_refused(exc) or _time_refused(exc)
+    return _date_refused(exc) or _repeat_refused(exc) or _time_refused(exc)
 
 
 def _account_id(client: Client, ws: str, key: str) -> str:

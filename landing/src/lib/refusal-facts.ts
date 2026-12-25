@@ -8,12 +8,12 @@
  * careless, and that value reaches logs and error pages. `detail` is a sentence
  * and stays behind. `facts` is what a person needs to act on a refusal: whether
  * a lock can be overridden and what is in the way, which rule a planned time
- * broke, that a repeat rule was refused, which of two things was not found, why
- * an item can't be chosen, and the time of the story already holding an item, or
- * that it was cancelled a moment ago.
+ * broke, the day an item is not to run before, that a repeat rule was refused,
+ * which of two things was not found, why an item can't be chosen, and the time of
+ * the story already holding an item, or that it was cancelled a moment ago.
  *
  * So facts cross as an ALLOW-LIST, never as a filter over whatever arrived: the
- * seven keys below, each with its one type, and nothing else. The one nested
+ * eight keys below, each with its one type, and nothing else. The one nested
  * object is `existing`, with its own four keys. An unlisted key is dropped, and
  * so is a listed one whose value has the wrong type; `in_the_way` is all codes
  * or none, at most `IN_THE_WAY_MAX` of them; facts with nothing left are none.
@@ -21,8 +21,9 @@
  * What this guarantees about a string is its shape, the one `readError` admits
  * for a reason: 1 to 64 lowercase letters, digits or underscores. So no
  * whitespace, markup, URL character or hyphenated id passes, but a lowercase hex
- * string of the right length would. The one exception is a story's time, which
- * must be a timestamp with its offset. What bounds a fact's CONTENT is the port:
+ * string of the right length would. The two exceptions are a story's time, which
+ * must be a timestamp with its offset, and an item's day, which must be
+ * `YYYY-MM-DD`. What bounds a fact's CONTENT is the port:
  * every other value at these keys comes from a closed set of codes (the lock
  * kinds, origins and intent states in `src/services/target/vocabulary.py`, the
  * media item states behind `item_<state>`, `schedule_item`'s `at_rule` and
@@ -46,7 +47,9 @@ export type RefusalFacts = {
   overridable?: boolean;
   /** `locked`: the lock kinds in the way, or `item_<state>` for the item itself. */
   in_the_way?: string[];
-  /** `invalid_args` on a planned time: the rule it broke. */
+  /** `locked`: the day the item may run again, `YYYY-MM-DD`, when only that is in the way. */
+  not_before?: string;
+  /** `invalid_args` on a planned time or an item's day: the rule it broke. */
   at_rule?: string;
   /** `invalid_args` on a repeat rule (#485): its CHECKs refused it, or its days leave out the story's. */
   repeat?: string;
@@ -95,6 +98,9 @@ export function refusalFacts(value: unknown): RefusalFacts | null {
     inTheWay.every(isPlainCode)
   ) {
     facts.in_the_way = [...inTheWay];
+  }
+  if (typeof value.not_before === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.not_before)) {
+    facts.not_before = value.not_before;
   }
   if (isPlainCode(value.at_rule)) facts.at_rule = value.at_rule;
   if (isPlainCode(value.repeat)) facts.repeat = value.repeat;

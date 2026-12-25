@@ -231,6 +231,28 @@ def test_a_blocked_item_says_the_override_does_not_help(tmp_path):
     assert "does not get past" in error["fix"]
 
 
+@pytest.mark.parametrize("verb", ["schedule", "reschedule"])
+def test_an_item_with_a_date_names_it_and_the_ways_on(tmp_path, verb):
+    result, error = refused(
+        tmp_path,
+        {
+            "reason": "locked",
+            "detail": "command refused: locked",
+            "facts": {
+                "in_the_way": ["seasonal"],
+                "overridable": False,
+                "not_before": "2027-12-01",
+            },
+        },
+        verb=verb,
+    )
+    assert result.exit_code == EXIT_REFUSED
+    assert error["detail"] == "this item is not to run before 2027-12-01"
+    assert error["fix"] == (
+        "pick that day or a later one, or remove the date in the Library"
+    )
+
+
 @pytest.mark.parametrize("missing", sorted(MISSING_SENTENCES))
 def test_a_not_found_names_what_is_missing(tmp_path, missing):
     result, error = refused(

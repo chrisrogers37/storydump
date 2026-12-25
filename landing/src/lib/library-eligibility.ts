@@ -1,4 +1,4 @@
-import { LOCK_CLAUSES, REASON_CLAUSES } from "./command-client";
+import { LOCK_CLAUSES, REASON_CLAUSES, WARNING_LOCKS } from "./command-client";
 import { isPlainCode } from "./refusal-facts";
 import type { LibraryPage } from "./dashboard-payloads";
 import type { TargetResult } from "./target-api";
@@ -34,6 +34,9 @@ export type AccountCheck = Record<string, ItemEligibility> | "pending" | "accoun
 /** A card's sentence. A code with no words leaves the verdict to stand alone. */
 export function eligibilityCopy({ eligible, reason, in_the_way, overridable }: ItemEligibility): string {
   if (eligible) return "Can be scheduled.";
+  // From its date on Schedule takes it, and at most asks about what else is there.
+  const stops = in_the_way.filter((kind) => !WARNING_LOCKS.includes(kind));
+  if (reason === "locked" && stops.join() === "seasonal") return "Can be scheduled from its Not before date on.";
   const [clauses, codes] = reason === "locked" ? [LOCK_CLAUSES, in_the_way] : [REASON_CLAUSES, [reason ?? ""]];
   const why = codes.filter((code) => Object.hasOwn(clauses, code)).map((code) => clauses[code]).join(" and ");
   const verdict = overridable ? "Schedule will ask first" : "Can't be scheduled";

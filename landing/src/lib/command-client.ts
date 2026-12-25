@@ -1,8 +1,10 @@
 import type { ApprovalPosition } from "./approvals";
 import { callBff, postJson } from "./bff";
+import { dayLabel } from "./not-before";
 import { refusalFacts, type RefusalFacts } from "./refusal-facts";
 import { notAuthenticatedCopy, replayedCopy, unreachableCopy } from "./refusal-copy";
 import type { RepeatRequest } from "./repeat";
+import { dateInZone } from "./zoned-dates";
 /**
  * The browser's one door to the command route (#1057/#1063).
  *
@@ -235,8 +237,8 @@ export function submitScheduleItem(workspaceId: string, plan: SchedulePlan): Pro
  * vocabulary's `BLOCKING_LOCKS` and `WARNING_LOCKS` (`wire-contract.test.ts`
  * holds the keys equal). `skip` and `reject` are a person's answers to an
  * approval card and `recent` is the repost lock an account gets when the item
- * posts there. Nothing writes the other three, so they say only what the
- * item is marked.
+ * posts there. `seasonal` is the day a person set in the Library. Nothing
+ * writes the other two, so they say only what the item is marked.
  */
 export const LOCK_CLAUSES: Record<string, string> = {
   skip: "it was skipped recently",
@@ -244,8 +246,11 @@ export const LOCK_CLAUSES: Record<string, string> = {
   reject: "it was rejected",
   unsupported: "it is marked unsupported",
   hold: "it is on hold",
-  seasonal: "it is marked seasonal",
+  seasonal: "it has a Not before date",
 };
+
+/** The kinds Schedule asks about and can go past. Every other one stops it. */
+export const WARNING_LOCKS = ["skip", "recent"];
 
 /** `item_<state>`: the item itself is what is in the way. */
 const ITEM_GONE_CLAUSE = "it is no longer available";
@@ -359,6 +364,11 @@ export function scheduleOverrideCopy(facts: RefusalFacts | undefined): string {
     : "This item has a lock on it. Schedule it anyway?";
 }
 
+/** A Story planned for a day before the item's own: the day, and both ways on. */
+function tooEarlyCopy(day: string, remove: string): string {
+  return `Not before ${dayLabel(day)}. Choose a day from then on, or ${remove} first.`;
+}
+
 const UNCONFIRMED = "We couldn't confirm whether this Story was planned. Try again: it won't be planned twice.";
 
 /**
@@ -379,6 +389,7 @@ export function scheduleRefusalCopy(
   if (unanswered(status)) return UNCONFIRMED;
   switch (reason) {
     case "locked": {
+      if (facts?.not_before) return tooEarlyCopy(facts.not_before, "remove the date");
       const clauses = lockClauses(facts?.in_the_way);
       return clauses.length > 0
         ? `This item can't be scheduled: ${clauses.join(" and ")}. Choose another item.`
@@ -463,6 +474,9 @@ export function rescheduleRefusalCopy(
       return "This story has moved on and can't be rescheduled now. Reload the page to see where it is.";
     case "cancelling":
       return "This story is being cancelled, so it can't be moved.";
+    case "locked":
+      if (facts?.not_before) return tooEarlyCopy(facts.not_before, "remove the date in the Library");
+      break;
     case "not_found":
       return "This story is no longer in the queue. Reload the page.";
     case REPLAYED_ERROR:
@@ -574,6 +588,40 @@ export const autoApproveRefusalCopy = (reason: unknown, status?: number) =>
 
 export const allowItemRefusalCopy = (reason: unknown, status?: number) =>
   itemRefusalCopy("allow this item again", "The item is still rejected", reason, status);
+
+/** Set the day an item may run again, `YYYY-MM-DD`, or remove it with `null`, which rides explicitly. */
+export function submitSetItemNotBefore(workspaceId: string, mediaItemId: string, day: string | null) {
+  return submitCommand(workspaceId, "set_item_not_before", { media_item_id: mediaItemId, not_before: day });
+}
+
+/**
+ * A sentence for a `set_item_not_before` refusal: which days there are, or the
+ * Story that waits for an earlier one, with what the Queue can do about it
+ * (`actionsFor`). *tz* is the workspace's, in which the Story's day is named.
+ */
+export function notBeforeRefusalCopy(
+  reason: unknown,
+  status: number | undefined,
+  facts: RefusalFacts | undefined,
+  tz: string,
+): string {
+  if (reason === "invalid_args") {
+    if (facts?.at_rule === "past") return "Pick a day from tomorrow on.";
+    if (facts?.at_rule === "horizon") {
+      return `That is more than ${PLAN_HORIZON_DAYS} days ahead. Pick a sooner day.`;
+    }
+    return "Enter a day.";
+  }
+  if (reason === "illegal_transition") {
+    const { state, origin, cancel_requested, schedule_slot_at } = facts?.existing ?? {};
+    if (!cancel_requested && state === "awaiting_approval") return "It's in the Queue now. Skip it there first.";
+    if (!cancel_requested && state === "scheduled" && origin === "planned" && schedule_slot_at) {
+      return `A Story with it is planned for ${dayLabel(dateInZone(schedule_slot_at, tz))}. Move or cancel it first.`;
+    }
+    return "A Story with it is still open in the Queue. Try again once it is done.";
+  }
+  return itemRefusalCopy("change the date", "The date did not change", reason, status);
+}
 
 /**
  * Give one folder its own approval position, or `null` to follow the

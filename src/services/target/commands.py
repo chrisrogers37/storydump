@@ -107,6 +107,9 @@ ROLE_FLOOR: dict[str, str] = {
     "set_item_auto_approve": "member",
     # A Reject taken back: the floor of `reject` itself.
     "allow_item": "member",
+    # The day an item may run again: as Skip and Reject, which keep an item
+    # back too, and one tap takes it away.
+    "set_item_not_before": "member",
     "autopost_now": "member",
     "sync_now": "member",
     "settings_change": "admin",
@@ -292,6 +295,8 @@ def _build_registry() -> dict[str, Optional[Executor]]:
             "set_item_auto_approve": ex.set_item_auto_approve,
             # a rejected item, back in rotation.
             "allow_item": ex.allow_item,
+            # the day an item may run again.
+            "set_item_not_before": ex.set_item_not_before,
             # a folder's approval position.
             "set_source_approval": ex.set_source_approval,
             "sync_now": ex.sync_now,
