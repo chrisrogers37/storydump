@@ -131,7 +131,7 @@ describe("the header's Add", () => {
 
   it("says what turning past posts on resets right under the switch, before the details", () => {
     expect(text(html)).toMatch(
-      /Use my past posts as a content source Turning past posts on resets every share to equal.+We index your past posts' details/,
+      new RegExp(`Use my past posts as a content source Turning past posts on resets every share to equal.+${HISTORY_INDEXING_COPY}`),
     );
   });
 
