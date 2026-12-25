@@ -74,6 +74,16 @@ test.describe("signed in", () => {
     await take(page, "overview");
   });
 
+  test("queue and photo dialog", async ({ page }) => {
+    await open(page, "/dashboard/queue");
+    const view = page.getByRole("button", { name: "View Instagram post" });
+    await expect(view).toBeVisible();
+    await take(page, "queue");
+    await view.click();
+    await page.getByRole("dialog").getByRole("img").evaluate((photo: HTMLImageElement) => photo.decode());
+    await take(page, "photo-dialog");
+  });
+
   test("schedule dialog", async ({ page }) => {
     await open(page, "/dashboard/media");
     await page.getByRole("button", { name: /^Schedule / }).first().click();

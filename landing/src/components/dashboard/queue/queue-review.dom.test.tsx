@@ -59,7 +59,8 @@ function render(row: Intent, api: boolean | null = false, dryRun: boolean | null
   ));
 }
 
-const buttonNames = () => [...host.querySelectorAll("button")].map((button) => button.textContent);
+/** The Story's buttons by their words. The one on the photo has none. */
+const buttonNames = () => [...host.querySelectorAll("button")].map((button) => button.textContent).filter(Boolean);
 const buttonNamed = (name: string, scope: ParentNode = host) =>
   [...scope.querySelectorAll("button")].find((button) => button.textContent === name)!;
 
