@@ -38,6 +38,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   refresh.mockReset();
   send.mockReset();
+  HTMLElement.prototype.scrollIntoView = vi.fn();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -46,6 +47,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -161,8 +163,11 @@ it.each([
     const statuses = [...host.querySelectorAll("li [role=status]")].map((node) => node.textContent);
     expect(statuses).toContainEqual(expect.stringContaining(confirmation));
     await drawQueue([other], before);
-    expect(host.querySelector("li")).toBe(otherRow);
-    expect(host.querySelector("li")?.textContent).not.toContain(confirmation);
+    // The line stands where the Story stood, and the other row stays the one it was.
+    const [line, row] = host.querySelectorAll("li");
+    expect(line.textContent).toContain(confirmation);
+    expect(row).toBe(otherRow);
+    expect(row.textContent).not.toContain(confirmation);
     expect(host.querySelector("[role=status]")?.textContent).toContain(confirmation);
     await drawQueue([], before);
     expect(host.textContent).toContain("Nothing to review is visible here");
