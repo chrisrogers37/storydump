@@ -8,6 +8,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { ItemLink } from "@/components/dashboard/item-link";
 import { LinkDialog } from "@/components/dashboard/media/link-dialog";
 import { LibraryPreview } from "./library-preview";
+import { PhotoViewer } from "./photo-viewer";
 import { TONE_CLASS } from "@/components/dashboard/tone";
 import { RULE_LABELS, autoApproveHint } from "@/lib/approvals";
 import {
@@ -28,8 +29,9 @@ import { formatInZone, instant } from "@/lib/zoned-dates";
 import { thumbnailFor } from "@/lib/thumbnails";
 
 /**
- * One item in the library: its picture, name, link and badges, and its three
- * actions, Link…, Schedule… and Auto-approve.
+ * One item in the library: its picture, which opens when tapped (`PhotoViewer`),
+ * its name, link and badges, and its three actions, Link…, Schedule… and
+ * Auto-approve.
  *
  * ── Auto-approve (#1477), and why the card is its own component ──────────
  *
@@ -145,17 +147,15 @@ export function MediaCard({
   }
 
   const origin = pastPostsProvenance(item);
-  const picture = thumbnailFor(
-    {
-      file_name: item.file_name,
-      media_kind: item.media_kind,
-      media_item_id: item.id,
-      has_thumbnail: item.has_thumbnail,
-      thumbnail_version: item.thumbnail_version,
-      provenance: item.provenance,
-    },
-    workspaceId,
-  );
+  const media = {
+    file_name: item.file_name,
+    media_kind: item.media_kind,
+    media_item_id: item.id,
+    has_thumbnail: item.has_thumbnail,
+    thumbnail_version: item.thumbnail_version,
+    provenance: item.provenance,
+  };
+  const picture = thumbnailFor(media, workspaceId);
   const pick = !!suggestionActions;
   // As high before a picture loads as after. A phone has the room to show it whole.
   const box = pick ? "h-64 shrink-0" : picture ? "h-64 sm:h-32" : "h-32";
@@ -171,6 +171,15 @@ export function MediaCard({
             kind={origin ? "instagram" : "drive"}
             budget={previewBudget}
             whole={pick}
+            viewer={(src) => (
+              <PhotoViewer
+                media={media}
+                workspaceId={workspaceId}
+                src={src}
+                by={origin ? provenanceLabel(origin, tz) : item.category ?? "Uncategorised"}
+                buttonClass="focus-visible:ring-inset"
+              />
+            )}
           />
         ) : pick ? <span className="text-sm">Preview unavailable</span> : null}
         <span className="pointer-events-none absolute bottom-2 right-2 rounded bg-background/90 px-1 text-xs uppercase tracking-wider">

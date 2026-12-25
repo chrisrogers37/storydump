@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { LibrarySelection } from "./library-selection";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,13 +14,15 @@ import { cn } from "@/lib/utils";
 
 type State = "idle" | "waiting" | "ready" | "failed" | "limit";
 
-export function LibraryPreview({ url, kind, alt, budget, whole }: {
+export function LibraryPreview({ url, kind, alt, budget, whole, viewer }: {
   url: string;
   kind: PreviewKind;
   alt: string;
   budget: LibraryPreviewBudget;
   /** Show the full thumbnail on a wide screen too, while comparing Story ideas. A phone always does. */
   whole?: boolean;
+  /** What lies over the picture once it is there, given the picture: the button that opens it. */
+  viewer?: (picture: string) => ReactNode;
 }) {
   const verifySelection = useContext(LibrarySelection);
   const box = useRef<HTMLDivElement>(null);
@@ -108,11 +110,14 @@ export function LibraryPreview({ url, kind, alt, budget, whole }: {
   return (
     <div ref={box} tabIndex={-1} className="absolute inset-0 grid place-items-center p-2 text-center" aria-label={`Preview of ${alt}`}>
       {state === "ready" && picture ? (
-        // Raster bytes already came through the existing thumbnail proxy.
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={picture} alt={alt}
-          className={cn("absolute inset-0 h-full w-full object-contain", !whole && "sm:static sm:object-cover")}
-          onError={() => { setPicture(undefined); setState("failed"); }} />
+        <>
+          {/* Raster bytes already came through the existing thumbnail proxy. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={picture} alt={alt}
+            className={cn("absolute inset-0 h-full w-full object-contain", !whole && "sm:static sm:object-cover")}
+            onError={() => { setPicture(undefined); setState("failed"); }} />
+          {viewer?.(picture)}
+        </>
       ) : atLimit ? (
         <p className="relative z-10 rounded bg-muted px-2 text-xs">Preview limit reached. Use Next or refresh this page to preview more items.</p>
       ) : state === "waiting" ? (
