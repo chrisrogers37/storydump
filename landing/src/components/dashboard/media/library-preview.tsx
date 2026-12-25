@@ -10,17 +10,15 @@ import {
   type PreviewKind,
 } from "@/lib/library-previews";
 import { scrollParent, watchProximity } from "@/lib/preview-loader";
-import { cn } from "@/lib/utils";
 
 type State = "idle" | "waiting" | "ready" | "failed" | "limit";
 
-export function LibraryPreview({ url, kind, alt, budget, whole, viewer }: {
+/** A Library card's picture, whole on the box it is given. */
+export function LibraryPreview({ url, kind, alt, budget, viewer }: {
   url: string;
   kind: PreviewKind;
   alt: string;
   budget: LibraryPreviewBudget;
-  /** Show the full thumbnail on a wide screen too, while comparing Story ideas. A phone always does. */
-  whole?: boolean;
   /** What lies over the picture once it is there, given the picture: the button that opens it. */
   viewer?: (picture: string) => ReactNode;
 }) {
@@ -114,7 +112,7 @@ export function LibraryPreview({ url, kind, alt, budget, whole, viewer }: {
           {/* Raster bytes already came through the existing thumbnail proxy. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={picture} alt={alt}
-            className={cn("absolute inset-0 h-full w-full object-contain", !whole && "sm:static sm:object-cover")}
+            className="absolute inset-0 h-full w-full object-contain"
             onError={() => { setPicture(undefined); setState("failed"); }} />
           {viewer?.(picture)}
         </>
