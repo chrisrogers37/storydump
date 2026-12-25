@@ -34,7 +34,7 @@ const CHOICES = {
   provider: { instagram_past_posts: "Instagram past posts", gdrive: "Google Drive" },
   kind: { image: "Photo", video: "Video" },
   date: { original: "Original post", added: "Added to Library", unknown: "Original date unavailable (Instagram)" },
-  use: { workspace_unused: "None recorded", workspace_used: "Used in rotation" },
+  use: { workspace_unused: "None recorded", workspace_used: "Used in rotation", workspace_rejected: "Rejected" },
 };
 const UNKNOWN_SOURCE = "Selected source (details unavailable)";
 const UNKNOWN_ACCOUNT = "Selected account (details unavailable)";

@@ -105,6 +105,8 @@ ROLE_FLOOR: dict[str, str] = {
     # It applies from the item's next serve and decides no card already
     # waiting.
     "set_item_auto_approve": "member",
+    # A Reject taken back: the floor of `reject` itself.
+    "allow_item": "member",
     "autopost_now": "member",
     "sync_now": "member",
     "settings_change": "admin",
@@ -288,6 +290,8 @@ def _build_registry() -> dict[str, Optional[Executor]]:
             "set_item_link": ex.set_item_link,
             # the item's Auto-approve flag.
             "set_item_auto_approve": ex.set_item_auto_approve,
+            # a rejected item, back in rotation.
+            "allow_item": ex.allow_item,
             # a folder's approval position.
             "set_source_approval": ex.set_source_approval,
             "sync_now": ex.sync_now,

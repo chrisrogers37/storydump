@@ -508,6 +508,16 @@ export const COMMAND_SPECS: Record<string, CommandSpec> = {
       body: { media_item_id: raw.media_item_id, auto_approve: raw.auto_approve },
     };
   }),
+
+  /**
+   * A Reject taken back, from the item's card in the Library. Any member's, as
+   * Reject is. Keyed per submission: an item allowed, rejected and allowed
+   * again was allowed twice.
+   */
+  allow_item: submissionCommand((raw) =>
+    isUuid(raw.media_item_id)
+      ? { ok: true, body: { media_item_id: raw.media_item_id } }
+      : { ok: false, error: "invalid_media_item_id" }),
 };
 
 export function isOfferedCommand(value: unknown): value is string {

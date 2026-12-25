@@ -52,9 +52,9 @@ import { cn } from "@/lib/utils";
  * A tap on a row's picture opens it whole, with the Story's buttons under it too
  * (`StoryViewer`).
  *
- * Reject asks first. It is the one action whose lock is permanent — the
- * story is never offered again — and the button sits beside Skip, whose
- * lock expires. Give up asks too: it ends a review for good, and the person
+ * Reject asks first. Its lock has no end: the item stays out until a person
+ * allows it again in the Library, and the button sits beside Skip, whose lock
+ * expires. Give up asks too: it ends a review for good, and the person
  * who can see the story on Instagram should choose It posted instead. Post
  * again asks the review's own question — is it on your story? — because the
  * answer travels with the command as the member's verdict. A story that was
@@ -62,8 +62,8 @@ import { cn } from "@/lib/utils";
  * reads I posted it myself.
  *
  * A planned story (#1413) says who planned it, and while it waits in
- * `scheduled` it can be rescheduled or cancelled. Cancel asks first; it is not
- * permanent, as Reject is, so its button is not red.
+ * `scheduled` it can be rescheduled or cancelled. Cancel asks first; it keeps
+ * the item in rotation, as Reject does not, so its button is not red.
  *
  * A story a rule approved (#1477) says which, beside its badge: "Approved by
  * Approve everything". It adds no lever; the item's Auto-approve is set in
@@ -110,7 +110,7 @@ type Question = { title: string; body: string; answers: Answer[] };
 const ASK: Partial<Record<RowAction, (intent: Intent, repeats: string | null) => Question | undefined>> = {
   reject: (intent) => ({
     title: "Reject this post?",
-    body: `${intent.file_name} will never be offered again for ${accountLabel(intent)}. Skip instead if it should come back later.`,
+    body: `${intent.file_name} will be excluded from rotation across this workspace until someone allows it again in the Library. Skip instead if it should come back by itself.`,
     answers: [{ text: "Reject", variant: "destructive", action: "reject" }],
   }),
   resolve_cancel: (intent) => ({
@@ -426,7 +426,7 @@ export function QueueView({
                   title: "Reject this Story?",
                   body: repeats
                     ? `${intent.file_name} repeats ${repeats}. ${SERIES_REJECT} ${SERIES_SKIP}`
-                    : `${intent.file_name} will be excluded from rotation across this workspace. Choose Skip to hold it temporarily.`,
+                    : `${intent.file_name} will be excluded from rotation across this workspace until someone allows it again in the Library. Choose Skip to hold it temporarily.`,
                   answers: [{ text: "Reject", variant: "destructive", action: "reject" }],
                 }
               : ASK[action]?.(intent, repeats);
