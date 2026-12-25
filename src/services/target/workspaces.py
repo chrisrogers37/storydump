@@ -843,6 +843,18 @@ def _slot_range(
     return sql
 
 
+def _on_account(
+    params: dict[str, Any],
+    ig_account_id: Optional[str],
+    column: str = "i.ig_account_id",
+) -> str:
+    """The `AND` clause keeping one account's rows; nothing without an account."""
+    if ig_account_id is None:
+        return ""
+    params["acct"] = str(ig_account_id)
+    return f" AND {column} = :acct"
+
+
 async def list_intents(
     executor,
     *,
@@ -853,6 +865,7 @@ async def list_intents(
     limit: int = 50,
     from_date: Optional[date] = None,
     to_date: Optional[date] = None,
+    ig_account_id: Optional[str] = None,
 ) -> list[dict]:
     """The ledger read model ("reads pending approvals from the ledger").
     *states* narrows to any of several states — a history tab is one call —
@@ -860,9 +873,10 @@ async def list_intents(
     (one of :data:`INTENT_ORIGINS`) to the planned stories or the cadence's —
     "what is coming" is the planned ones still `scheduled`. *from_date* and
     *to_date* bound the slot to the workspace's local days ``[from_date,
-    to_date)``: the calendar's day view. Soonest first, or
-    *newest_first* for a history (the latest misses, not the oldest). Bounded
-    — *limit* is applied after the caller's clamp."""
+    to_date)``: the calendar's day view. *ig_account_id* keeps one account's
+    stories. Soonest first, or *newest_first* for a history (the latest
+    misses, not the oldest). Bounded: *limit* is applied after the caller's
+    clamp."""
     params: dict[str, Any] = {"ws": str(workspace_id), "lim": int(limit)}
     where = "i.workspace_id = :ws"
     if states:
@@ -871,6 +885,7 @@ async def list_intents(
     if origin is not None:
         where += " AND i.origin = :origin"
         params["origin"] = origin
+    where += _on_account(params, ig_account_id)
     where += _slot_range(params, from_date, to_date)
     order = "DESC" if newest_first else "ASC"
     rows = await readers.rows(
@@ -910,11 +925,13 @@ async def intent_days(
     from_date: date,
     to_date: date,
     per_day: int,
+    ig_account_id: Optional[str] = None,
 ) -> list[dict]:
     """The calendar's month: for each of the workspace's local days in
     ``[from_date, to_date)`` that holds an intent in *states*, how many it
     holds and its *per_day* newest. The count is a COUNT, never re-summed
-    from a bounded list; a day with none is absent.
+    from a bounded list; a day with none is absent. *ig_account_id* counts and
+    names one account's stories alone.
 
     *states* must be named, and validated against :data:`INTENT_STATES` as
     :func:`list_intents`'s are."""
@@ -926,6 +943,7 @@ async def intent_days(
         "states": list(states),
     }
     where = "i.workspace_id = :ws AND i.state = ANY(CAST(:states AS text[]))"
+    where += _on_account(params, ig_account_id)
     where += _slot_range(params, from_date, to_date)
     rows = await readers.rows(
         executor,
@@ -1427,7 +1445,9 @@ async def thumbnail_link(
 STATS_DAYS = 30
 
 
-async def stats(executor, *, workspace_id: str) -> dict[str, Any]:
+async def stats(
+    executor, *, workspace_id: str, ig_account_id: Optional[str] = None
+) -> dict[str, Any]:
     """Server-side aggregates for the dashboard headline.
 
     Every figure is a `count(*)`/`sum` over target tables under the claimed
@@ -1436,8 +1456,15 @@ async def stats(executor, *, workspace_id: str) -> dict[str, Any]:
     truncated set is a confident wrong number. `posts_by_day` reads the cap
     ledger (`daily_post_counts`) itself; `cap` is that day's capacity summed
     across the workspace's accounts.
+
+    With *ig_account_id* the figures about stories are that account's:
+    `intents_by_state`, `posted_by_source` and `posts_by_day`. The library's
+    stay the workspace's, whose accounts share it.
     """
     ws = str(workspace_id)
+    account: dict[str, Any] = {}
+    on_account = _on_account(account, ig_account_id, "ig_account_id")
+    on_story = _on_account(account, ig_account_id)
 
     async def by(sql: str, **params: Any) -> dict[str, int]:
         return {
@@ -1446,7 +1473,9 @@ async def stats(executor, *, workspace_id: str) -> dict[str, Any]:
         }
 
     intents_by_state = await by(
-        "SELECT state AS k, count(*) AS n FROM post_intents WHERE workspace_id = :ws GROUP BY 1"
+        "SELECT state AS k, count(*) AS n FROM post_intents WHERE workspace_id = :ws"
+        f"{on_account} GROUP BY 1",
+        **account,
     )
     media_by_state = await by(
         "SELECT state AS k, count(*) AS n FROM media_items WHERE workspace_id = :ws GROUP BY 1"
@@ -1471,8 +1500,9 @@ async def stats(executor, *, workspace_id: str) -> dict[str, Any]:
         " WHERE i.workspace_id = :ws AND i.state = 'posted'"
         "   AND i.published_via <> 'dry_run'"
         "   AND i.cap_consumed_on >= current_date - make_interval(days => :days)"
-        "   AND " + _SPENDS_CAP_SQL + " GROUP BY 1",
+        "   AND " + _SPENDS_CAP_SQL + on_story + " GROUP BY 1",
         days=STATS_DAYS,
+        **account,
     )
     counts = await readers.row(
         executor,
@@ -1489,9 +1519,10 @@ async def stats(executor, *, workspace_id: str) -> dict[str, Any]:
         "  FROM daily_post_counts"
         " WHERE workspace_id = :ws"
         "   AND local_date >= current_date - make_interval(days => :days)"
-        " GROUP BY 1 ORDER BY 1",
+        f"{on_account} GROUP BY 1 ORDER BY 1",
         ws=ws,
         days=STATS_DAYS,
+        **account,
     )
     return {
         "intents_by_state": intents_by_state,
