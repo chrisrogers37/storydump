@@ -184,6 +184,37 @@ describe("an empty Queue's next check", () => {
     expect(html).toContain("Open Overview");
   });
 
+  const matching = {
+    runway: ok({ accounts: [{ id: account.id, state: "active", posting: true, candidates: 3 }] }),
+    "category-mix": readiness("ready", { candidates: 3 }),
+  };
+
+  it("says when to come back while something matches, and leads to the Library instead of back to Overview", async () => {
+    answer({ ...matching, "": ok({ ...config, api_publishing_enabled: false }) });
+    const html = await settled();
+    expect(html).toContain("Nothing is waiting");
+    expect(html).toContain("The next check is Wednesday, Dec 16, 2026 at 9:00 AM EST (UTC-05:00).");
+    expect(html).toContain("If it finds something, your Story waits here. Storydump sends no email when a Story arrives.");
+    expect(html).toMatch(/href="\/dashboard\/media\?account=account&amp;show=usable"[^>]*>Choose one yourself</);
+    // What the page shows until its reads answer is drawn first, and hidden then.
+    expect(html.slice(html.indexOf("Nothing is waiting"))).not.toMatch(/Open Overview|Nothing to review is visible here/);
+  });
+
+  it("speaks of a decision where a rule may approve", async () => {
+    answer({ ...matching, "": ok({ ...config, api_publishing_enabled: true }) });
+    const html = await settled();
+    expect(html).toContain("If a Story needs your decision, it waits here. Storydump sends no email when a Story arrives.");
+    expect(html).not.toContain("your Story waits here");
+  });
+
+  it("keeps the way to Overview while its two counts disagree", async () => {
+    answer({ ...matching, runway: ok({ accounts: [{ id: account.id, state: "active", posting: true, candidates: 0 }] }) });
+    const html = await settled();
+    expect(html).toContain(CHECK);
+    expect(html).toContain("Open Overview");
+    expect(html).not.toContain("Choose one yourself");
+  });
+
   it("shows a confirmed zero and its reason beside the check, then clears them on a fresh read", async () => {
     const empty = readiness("zero_eligible", { candidates: 0, leading_exclusion: { reason: "too_recent", count: 2 } });
     answer({

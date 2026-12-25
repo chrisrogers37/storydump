@@ -17,8 +17,8 @@ import { EmptyState } from "@/components/dashboard/empty-state";
 import { QueueFilter } from "@/components/dashboard/queue/queue-filter";
 import { QueueList, RefreshQueue } from "@/components/dashboard/queue/queue-list";
 import { QueueHeader } from "@/components/dashboard/page-headers";
-import { nextCheckTime } from "@/lib/next-check";
-import { parseReadiness, readinessDetail } from "@/lib/readiness";
+import { afterTheCheck, chooseOneYourself, nextCheckTime } from "@/lib/next-check";
+import { count, parseReadiness, readinessDetail } from "@/lib/readiness";
 import type { RunwayResponse } from "@/lib/runway";
 import { PAUSED_CHECKS_COPY } from "@/lib/schedule";
 import { knownTimeZone } from "@/lib/zoned-dates";
@@ -31,8 +31,9 @@ import { knownTimeZone } from "@/lib/zoned-dates";
 const QUEUE_LIMIT = LIST_LIMIT_MAX;
 
 /**
- * A single account's next regular check and any confirmed reason it has
- * no matches. A failed or slow read leaves the pointer to Overview in place.
+ * A single account's next regular check, and either what it can draw on or any
+ * confirmed reason it has no matches. A failed or slow read leaves the pointer to
+ * Overview in place.
  */
 async function readNextCheck(workspaceId: string, config: WorkspaceConfig) {
   // The first view doesn't wait for these reads, but a refresh does.
@@ -54,17 +55,37 @@ async function readNextCheck(workspaceId: string, config: WorkspaceConfig) {
       readiness.candidates === 0 && supply?.candidates === 0 &&
       ["zero_eligible", "indexing", "sources_off", "no_assignable_source"].includes(readiness.state)
       ? readinessDetail(readiness) : null;
-    return { check, reason };
+    // Overview's own condition for sending someone to the Library.
+    const matches = readiness.state === "ready" && count(readiness.candidates) === count(supply?.candidates) &&
+      Number(readiness.candidates) > 0;
+    return { check, reason, comesBack: check && matches
+      ? { text: afterTheCheck(config, "queue"), action: chooseOneYourself(account.id) } : null };
   } catch {
     // An answer in a shape this page doesn't know confirms nothing.
     return null;
   }
 }
 
-/** When timing is unknown, point to account and source status on Overview. */
+/**
+ * While something matches, when to come back. When there is no match or timing is
+ * unknown, point to account and source status on Overview.
+ */
 function NothingToReview({ nextCheck }: { nextCheck?: ReturnType<typeof readNextCheck> }) {
   const status = nextCheck ? use(nextCheck) : null;
   const check = status?.check;
+  if (check && status.comesBack) {
+    return (
+      <EmptyState
+        icon={ListChecks}
+        title="Nothing is waiting"
+        description={`The next check is ${check.when}.`}
+        action={status.comesBack.action}
+      >
+        <DeviceCheckTime instant={check.instant} zone={check.zone} />
+        <p>{status.comesBack.text}</p>
+      </EmptyState>
+    );
+  }
   return (
     <EmptyState
       icon={ListChecks}

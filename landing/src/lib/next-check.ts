@@ -2,6 +2,7 @@ import { RESOLVED_IN, type Condition } from "./conditions";
 import type { SourceRow, WorkspaceConfig } from "./dashboard-payloads";
 import { folderLine, sourceFolderName } from "./drive";
 import { NON_TERMINAL_STATES } from "./intents";
+import { libraryHref } from "./library-query";
 import { PAST_POSTS_PROVIDER, provenanceLabel } from "./past-posts-media";
 import {
   count,
@@ -54,8 +55,34 @@ export function nextCheckTime(
   const at = scheduleInstant(account.next_slot_at);
   const zone = accountScheduleZone(account, config);
   if (!at || !zone || at <= now) return null;
-  const text = `Next scheduled check is ${formatScheduleTime(at, zone, CHECK_DATE_OPTIONS)}. A check may find nothing to review.`;
-  return { text, zone, instant: at.toISOString() };
+  const when = formatScheduleTime(at, zone, CHECK_DATE_OPTIONS);
+  const text = `Next scheduled check is ${when}. A check may find nothing to review.`;
+  return { when, text, zone, instant: at.toISOString() };
+}
+
+/** The Library with only what this account can use, each with its Schedule…. */
+export function chooseOneYourself(accountId: string): ReadinessLink {
+  return { href: libraryHref({ account: accountId, show: "usable" }), label: "Choose one yourself" };
+}
+
+/** The page that sends one first changes this line. */
+const NO_EMAIL = "Storydump sends no email when a Story arrives";
+
+/** What the next check brings, on each page that says nothing is waiting. */
+const AFTER_THE_CHECK = {
+  overview: {
+    byHand: `If the check finds something, your Story waits in the Queue. ${NO_EMAIL}, so come back then.`,
+    // A rule may approve, and then nobody has to come back.
+    direct: `If a Story needs your decision, it waits in the Queue. ${NO_EMAIL}.`,
+  },
+  queue: {
+    byHand: `If it finds something, your Story waits here. ${NO_EMAIL}.`,
+    direct: `If a Story needs your decision, it waits here. ${NO_EMAIL}.`,
+  },
+};
+
+export function afterTheCheck(config: WorkspaceConfig, page: keyof typeof AFTER_THE_CHECK): string {
+  return AFTER_THE_CHECK[page][config.api_publishing_enabled === false ? "byHand" : "direct"];
 }
 
 function publishingCopy(config: WorkspaceConfig, hasOpenWork: boolean) {
@@ -188,11 +215,20 @@ export function describeNextCheck({
     }
   }
 
+  const time = nextCheckTime(config, account, runway, destination?.state, now);
+  const leads = time !== null && !hasOpenWork && conditions.length === 0 && supplyKnown && candidates > 0;
+  if (leads) {
+    details.unshift(`Nothing is waiting. The next check is ${time.when}.`, afterTheCheck(config, "overview"));
+    actions.unshift(chooseOneYourself(account.id));
+  } else if (actions.length === 0) {
+    // No page leads to one where nothing is, and the Queue is empty here.
+    actions.push(REFRESH);
+  }
+
   const configured = accountScheduleSummary(account, config);
   if (configured) details.push(`${configured.label}’s saved schedule · ${configured.details}.`);
-  const time = nextCheckTime(config, account, runway, destination?.state, now);
   if (time) {
-    details.push(time.text);
+    if (!leads) details.push(time.text);
   } else if (config.is_paused !== true) {
     details.push("We can’t confirm the next scheduled check.");
   }
