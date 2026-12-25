@@ -39,12 +39,13 @@ export function LibraryHeader() {
   );
 }
 
-export function CalendarHeader() {
+export function CalendarHeader({ action }: { action?: React.ReactNode }) {
   return (
     <>
       <title>Calendar</title>
       <PageHeader
         title="Calendar"
+        action={action}
         description="See planned Stories, repeats, and regular times."
       />
     </>

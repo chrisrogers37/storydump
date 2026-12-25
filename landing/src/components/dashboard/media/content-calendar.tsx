@@ -12,6 +12,7 @@ import {
 import { cn } from "@/lib/utils";
 import { dateInZone, formatCalendarDate } from "@/lib/zoned-dates";
 import {
+  calendarHref,
   monthGrid,
   monthParam,
   shiftMonth,
@@ -20,6 +21,7 @@ import {
   type PredictedDay,
 } from "@/lib/calendar-month";
 import { TONE_CLASS, TONE_DOT, type BadgeTone } from "@/components/dashboard/tone";
+import type { CalendarAccount } from "@/components/dashboard/media/calendar-account-select";
 import { mediaTile } from "@/components/dashboard/media/media-tile";
 import { RepeatMark } from "@/components/dashboard/repeat-mark";
 import { withPastPostsName } from "@/lib/past-posts-media";
@@ -198,12 +200,12 @@ function chipClass(type: PostType): string {
   return TONE_CLASS[typeTone[type]];
 }
 
-function MonthLink({ month, direction }: { month: Month; direction: -1 | 1 }) {
+function MonthLink({ month, direction, account }: { month: Month; direction: -1 | 1; account?: string }) {
   const target = shiftMonth(month, direction);
   const Icon = direction < 0 ? ChevronLeft : ChevronRight;
   return (
     <Link
-      href={`?month=${monthParam(target)}`}
+      href={calendarHref(target, account)}
       scroll={false}
       className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
       aria-label={direction < 0 ? "Previous month" : "Next month"}
@@ -353,7 +355,8 @@ export function ContentCalendar({
   tz = "UTC",
   navigable = false,
   monthLinks = true,
-  monthHref = `?month=${monthParam(month)}`,
+  account = null,
+  monthHref = calendarHref(month, account?.id),
   selected = null,
   workspaceId = null,
 }: {
@@ -393,6 +396,8 @@ export function ContentCalendar({
    * workspace opens its days and draws one month, so it turns them off.
    */
   monthLinks?: boolean;
+  /** The one account the month is of, or null for every account's. */
+  account?: CalendarAccount | null;
   /** The open month's query, retained when a day opens. */
   monthHref?: string;
   /** The day whose list is open, marked on the grid. */
@@ -424,9 +429,9 @@ export function ContentCalendar({
     <Card>
       <CardHeader className="pb-3">
         <div className="flex items-center gap-2">
-          {navigable && monthLinks && <MonthLink month={month} direction={-1} />}
+          {navigable && monthLinks && <MonthLink month={month} direction={-1} account={account?.id} />}
           <CardTitle>{monthName}</CardTitle>
-          {navigable && monthLinks && <MonthLink month={month} direction={1} />}
+          {navigable && monthLinks && <MonthLink month={month} direction={1} account={account?.id} />}
         </div>
         {/* Five entries pass a phone's width, so the legend wraps. */}
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -442,7 +447,7 @@ export function ContentCalendar({
         <div className="sm:hidden">
           {listed.length === 0 ? (
             <p className="py-2 text-sm text-muted-foreground">
-              Nothing on the calendar this month.
+              {`Nothing on the calendar${account ? ` for ${account.name}` : ""} this month.`}
             </p>
           ) : (
             <ol className="divide-y">
