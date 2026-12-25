@@ -64,7 +64,10 @@
   border-radius: 0;
 }
 .pair figcaption {
-  margin-top: 6px;
+  /* Over the frame's shadow. Wider than the frame, which can get narrower than
+     the words. */
+  position: relative;
+  margin: 6px -0.5rem 0;
   font-size: clamp(0.8125rem, 2.6 * var(--u), 0.9375rem);
   line-height: 1.3;
 }

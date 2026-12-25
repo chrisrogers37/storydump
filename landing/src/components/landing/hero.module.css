@@ -7,10 +7,10 @@
   display: none;
 }
 /* The pair takes what the window leaves it, so that the pill under it ends
-   inside the first screen: 10.4rem for all the lines around it, 28cqw for the
-   headline, and the pair is 116 units high. */
+   inside the first screen, down to a window of 375 x 553: 10.4rem for all the
+   lines around it, 28cqw for the headline, and the pair is 116 units high. */
 .hero > div {
-  --pair-unit: min(1cqw, max(0.18rem, (100svh - 10.4rem - 28cqw) / 116));
+  --pair-unit: min(1cqw, max(0.155rem, (100svh - 10.4rem - 28cqw) / 116));
 }
 /* One quiet line. Each name is 44px high to tap and reaches over the empty
    wall above and below it, so that the line itself takes 26px. */
@@ -34,13 +34,12 @@
 .name:is(:hover, :has(:focus-visible), :has(:checked)) {
   opacity: 1;
 }
-/* The line under the chosen name. */
+/* The line under the chosen name. A border, since a contrast theme drops a
+   background. */
 .name:has(:checked)::before {
   position: absolute;
   inset: auto 0 0.625rem;
-  height: 2px;
-  border-radius: 1px;
-  background: currentColor;
+  border-bottom: 2px solid;
   content: "";
 }
 /* 44px wide too, for the short names. The outer two grow into the margin. */

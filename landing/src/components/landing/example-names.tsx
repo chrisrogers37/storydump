@@ -31,6 +31,8 @@ export function ExampleNames() {
             value={item.id}
             // A reload starts with the first photo, so no browser may bring back an older choice.
             autoComplete="off"
+            // Safari resets the field to this attribute when it brings the page back.
+            ref={(input) => { if (input) input.defaultChecked = item === example }}
             checked={item === example}
             onChange={() => {
               select(item)

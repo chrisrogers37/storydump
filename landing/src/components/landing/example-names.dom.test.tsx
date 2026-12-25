@@ -85,3 +85,10 @@ it("changes nothing by itself", () => {
   act(() => { vi.advanceTimersByTime(60_000) })
   expect(shown()).toEqual(all(examples[2]))
 })
+
+it("keeps the choice when Safari brings the page back and resets its fields", () => {
+  const dj = examples[4]
+  tap(dj)
+  for (const name of names()) name.checked = name.defaultChecked
+  expect(shown()).toEqual(all(dj))
+})
