@@ -15,9 +15,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-const { workspaceFetch, viewer } = vi.hoisted(() => ({
+const { workspaceFetch, viewer, resolveEntrySession } = vi.hoisted(() => ({
   workspaceFetch: vi.fn(),
   viewer: { role: "admin" },
+  resolveEntrySession: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
@@ -28,12 +29,14 @@ vi.mock("@/lib/page-guards", () => ({
     session: { workspaces: [{ id: "ws-1", name: "WS", role: viewer.role, state: "active" }] },
   }),
 }));
+vi.mock("@/lib/entry-session", () => ({ resolveEntrySession }));
 vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
 
 import DashboardPage from "./page";
 import { WorkspaceContextBoundary, WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { AnalyticsCards } from "@/components/dashboard/analytics-cards";
 import { ConditionsPanel } from "@/components/dashboard/conditions-panel";
+import { LiveOverview } from "@/components/dashboard/live-overview";
 import { PostingMixCard, SourcePostingMixCard } from "@/components/dashboard/posting-mix-card";
 import { RecentActivity } from "@/components/dashboard/recent-activity";
 import { RunwayCard } from "@/components/dashboard/runway-card";
@@ -918,4 +921,93 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(await rendered()).not.toContain("Next step for Example studio");
   });
 
+  describe("while past posts are being indexed", () => {
+    const UPDATES = "This page updates itself while past posts are being indexed.";
+    const being = (view: Record<string, unknown> = {}, more: Parameters<typeof scheduledOwner>[0] = {}) => scheduledOwner({
+      destinations: {
+        state: "indexing", candidates: 0, possible_match: null,
+        sources: [{ source_id: IG, assignable: true, candidates: 0, indexing: true, ...view }],
+      },
+      runway: { candidates: 0 },
+      sources: [{ id: IG, provider: "instagram_past_posts", policy: { effective: { minimum_age_days: 90 } } }],
+      ...more,
+    });
+    const live = async () => {
+      const element = [...walk(await DashboardPage())].find((el) => el.type === LiveOverview)!;
+      return element.props as ComponentProps<typeof LiveOverview>;
+    };
+    const person = (activeWorkspaceId = "ws-1") => ({ kind: "session", session: {
+      userId: "person", activeWorkspaceId,
+      workspaces: [
+        { id: "ws-1", name: "WS", role: "owner", state: "active" }, { id: "ws-2", name: "Other", role: "owner", state: "active" },
+      ],
+    } });
+
+    it("says that the page updates itself, and has the line for the oldest post from the start", async () => {
+      being();
+      const html = await rendered();
+      expect(html).toContain("Indexing @example_handle's past posts.");
+      expect(html).toContain("Oldest post indexed so far: none yet.");
+      expect(html).toContain(UPDATES);
+      expect((await live()).reading).toMatchObject([{ sourceId: IG, accountId: "a1", oldest: null }]);
+    });
+
+    it.each(["admin", "member"])("does so in the %s's list of accounts too", async (role) => {
+      being({ oldest_observed_at: "2026-11-01T00:00:00Z" });
+      viewer.role = role;
+      const html = await rendered();
+      expect(html).toContain("Oldest post indexed so far: November 1, 2026.");
+      expect(html).toContain(UPDATES);
+    });
+
+    it("says nothing of it once indexing has ended", async () => {
+      being({ indexing: false });
+      expect(await rendered()).not.toContain(UPDATES);
+    });
+
+    it("reads the same page again for the workspace that is selected", async () => {
+      being();
+      const { refresh } = await live();
+      resolveEntrySession.mockResolvedValue(person());
+      scheduledOwner();
+      const again = await refresh("ws-1");
+      expect(renderToStaticMarkup(<>{again!.content}</>)).toContain("1 possible match from past posts.");
+      expect(again!.reading).toEqual([]);
+      expect(again!.heard.a1.text).toContain("1 matching post.");
+    });
+
+    it.each([
+      ["another workspace is selected by now", person("ws-2")],
+      ["nobody is signed in", { kind: "signed_out" }],
+      ["the session can't be read", { kind: "unavailable", status: 503 }],
+    ])("reads nothing when %s", async (_, entry) => {
+      being();
+      const { refresh } = await live();
+      resolveEntrySession.mockResolvedValue(entry);
+      workspaceFetch.mockClear();
+      expect(await refresh("ws-1")).toBeNull();
+      expect(workspaceFetch).not.toHaveBeenCalled();
+    });
+
+    it("reads nothing for a page that an older build drew", async () => {
+      vi.stubEnv("VERCEL_DEPLOYMENT_ID", "older");
+      being();
+      const { refresh } = await live();
+      resolveEntrySession.mockResolvedValue(person());
+      expect(await refresh("ws-1")).not.toBeNull();
+      vi.stubEnv("VERCEL_DEPLOYMENT_ID", "newer");
+      workspaceFetch.mockClear();
+      expect(await refresh("ws-1")).toBeNull();
+      expect(workspaceFetch).not.toHaveBeenCalled();
+      vi.unstubAllEnvs();
+    });
+
+    it.each(READS)("has no page to give when its %s read fails", async (read) => {
+      being();
+      const { refresh } = await live();
+      resolveEntrySession.mockResolvedValue(person());
+      being({}, { reads: { [read]: DOWN } });
+      expect(await refresh("ws-1")).toBeNull();
+    });
+  });
 });

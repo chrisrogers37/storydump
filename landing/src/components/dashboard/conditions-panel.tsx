@@ -4,6 +4,7 @@ import { AlertTriangle, CheckCircle2, Circle, CircleDashed } from "lucide-react"
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { OldestIndexed } from "@/components/dashboard/live-overview";
 import { mediaTile } from "@/components/dashboard/media/media-tile";
 import { TONE_CLASS } from "@/components/dashboard/tone";
 import {
@@ -65,7 +66,11 @@ export function ConditionsPanel({
             }
           >
             <div className="space-y-1 text-sm text-muted-foreground">
-              {rest.map((detail) => <p key={detail}>{detail}</p>)}
+              {rest.map((detail) => (
+                <p key={detail}>
+                  {detail === nextCheck.coverage?.line ? <OldestIndexed {...nextCheck.coverage} /> : detail}
+                </p>
+              ))}
               {nextCheck.checkClock && <DeviceCheckTime {...nextCheck.checkClock} />}
             </div>
             {nextCheck.possibleMatch && possibleMatch(nextCheck.possibleMatch, nextCheck.workspaceId)}
@@ -228,7 +233,9 @@ function readinessCard(view: ReadinessView) {
                     ))}
                   </div>
                   <p className="break-words text-muted-foreground">{line.detail}</p>
-                  {line.coverage && <p className="text-xs text-muted-foreground">{line.coverage}</p>}
+                  {line.coverage && (
+                    <p className="text-xs text-muted-foreground"><OldestIndexed accountId={line.key} line={line.coverage} /></p>
+                  )}
                   {line.ask && <p className="text-xs text-muted-foreground">{line.ask}</p>}
                 </div>
                 {line.action && (

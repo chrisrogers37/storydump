@@ -6,8 +6,8 @@ import { libraryHref } from "./library-query";
 import { PAST_POSTS_PROVIDER, provenanceLabel } from "./past-posts-media";
 import {
   count,
-  coverageLine,
   exclusionLink,
+  overviewCoverage,
   readinessDetail,
   readinessView,
   remedyLink,
@@ -35,6 +35,8 @@ export type NextCheck = {
   checkClock?: { instant: string; zone: string };
   /** One of the posts counted, and where it came from. An example: nothing has chosen it. */
   possibleMatch?: { post: PossibleMatch; from: string };
+  /** Which of the details says how far back the account's posts are indexed: it moves while they are. */
+  coverage?: { accountId: string; line: string };
 };
 
 /** One account's next regular check, in the words Overview and an empty Queue share. Null when the reads can't confirm it. */
@@ -160,6 +162,7 @@ export function describeNextCheck({
 
   const candidates = count(destination?.candidates);
   let possibleMatch: NextCheck["possibleMatch"];
+  let coverage: NextCheck["coverage"];
   const supplyKnown = mix !== null && destination !== null && candidates !== null &&
     candidates === count(runway?.candidates) && (destination.state === "ready" ? candidates > 0 : candidates === 0);
   if (!supplyKnown) {
@@ -198,8 +201,11 @@ export function describeNextCheck({
       actions.push({ href: RESOLVED_IN.integrations.href, label: "Add a Drive folder" });
     }
     if (destination.partialCoverage) details.push("Past-post coverage is partial.");
-    const coverage = coverageLine(destination);
-    if (coverage) details.push(coverage);
+    const line = overviewCoverage(destination);
+    if (line) {
+      details.push(line);
+      coverage = { accountId: account.id, line };
+    }
   }
 
   if (supplyKnown) {
@@ -243,6 +249,7 @@ export function describeNextCheck({
     details,
     ...(time && { checkClock: { instant: time.instant, zone: time.zone } }),
     ...(possibleMatch && { possibleMatch }),
+    ...(coverage && { coverage }),
     actions: actions.filter((action, index) => actions.findIndex(({ href }) => href === action.href) === index),
   };
 }
