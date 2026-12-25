@@ -27,6 +27,7 @@ import type { LibraryItem } from "@/lib/dashboard-payloads";
 import type { LibraryPreviewBudget } from "@/lib/library-previews";
 import { formatInZone, instant } from "@/lib/zoned-dates";
 import { thumbnailFor } from "@/lib/thumbnails";
+import { cn } from "@/lib/utils";
 
 /**
  * One item in the library: its picture, which opens when tapped (`PhotoViewer`),
@@ -76,9 +77,11 @@ function formatDate(iso: string, tz: string): string {
   });
 }
 
+/** On a narrow card it takes two lines rather than run out of it, and the dot never starts one. */
 function postingBadge(times: number) {
-  return <Badge variant={times ? "secondary" : "outline"} className={`text-xs ${times ? TONE_CLASS.active : ""}`}>
-    {times ? `Workspace rotation · ${times} ${times === 1 ? "use" : "uses"}` : "Workspace rotation · None recorded"}
+  return <Badge variant={times ? "secondary" : "outline"}
+    className={cn("min-w-0 shrink rounded-lg text-center text-balance whitespace-normal", times > 0 && TONE_CLASS.active)}>
+    <span>Workspace <span className="whitespace-nowrap">rotation ·</span> {times ? `${times} ${times === 1 ? "use" : "uses"}` : "None recorded"}</span>
   </Badge>;
 }
 
@@ -161,12 +164,12 @@ export function MediaCard({
   };
   const picture = thumbnailFor(media, workspaceId);
   const pick = !!suggestionActions;
-  // As high before a picture loads as after. A phone has the room to show it whole.
-  const box = pick ? "h-64 shrink-0" : picture ? "h-64 sm:h-32" : "h-32";
+  // As high before a picture loads as after. Without one it keeps the height only beside other cards.
+  const box = pick || picture ? "h-64" : "h-32 sm:h-64";
 
   return (
-    <Card hidden={hidden} className={pick ? "min-w-0 gap-0 overflow-hidden py-0" : "overflow-hidden"}>
-      <div className={`relative flex items-center justify-center overflow-hidden bg-muted text-muted-foreground ${box}`}>
+    <Card hidden={hidden} className="gap-0 overflow-hidden py-0">
+      <div className={`relative flex shrink-0 items-center justify-center overflow-hidden bg-muted text-muted-foreground ${box}`}>
         {picture ? (
           <LibraryPreview
             key={picture}
@@ -174,7 +177,6 @@ export function MediaCard({
             alt={item.file_name}
             kind={origin ? "instagram" : "drive"}
             budget={previewBudget}
-            whole={pick}
             viewer={(src) => (
               <PhotoViewer
                 media={media}
@@ -209,7 +211,7 @@ export function MediaCard({
           <Badge variant="outline" className="text-xs">
             <span className="min-w-0 break-all whitespace-normal">{item.category ?? "Uncategorised"}</span>
           </Badge>
-          <div className="flex items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1">
             {autoApprove && (
               <Badge variant="outline" className="text-xs" title={`${RULE_LABELS.item} is on`}>
                 <span aria-hidden>🔁</span>

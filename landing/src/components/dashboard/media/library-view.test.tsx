@@ -611,16 +611,29 @@ it("gives every filter 44 px and 16 px text on a phone", async () => {
   for (const button of buttons) expect(button.classList.contains("pointer-coarse:min-h-11")).toBe(true);
 });
 
-it("shows a photo whole on a phone, in a box that is as high before it loads", async () => {
+it("shows a photo whole at every width, in a box that is as high before it loads and starts the card", async () => {
   await show("visible", [item, { ...item, id: "bare", file_name: "Bare", has_thumbnail: false }]);
-  const [box, bare] = [...host.querySelectorAll('[data-slot="card"]')].map((card) => card.firstElementChild!);
-  expect(box.className).toContain("h-64 sm:h-32");
-  expect(bare.classList.contains("h-32")).toBe(true);
-  expect(bare.className).not.toContain("h-64");
+  const cards = [...host.querySelectorAll('[data-slot="card"]')];
+  const [box, bare] = cards.map((card) => card.firstElementChild!);
+  const height = (of: Element) => [...of.classList].filter((name) => /(^|:)h-/.test(name));
+  expect(height(box)).toEqual(["h-64"]);
+  // Beside others it keeps their height, and alone in a row on a phone it takes less.
+  expect(height(bare)).toEqual(["h-32", "sm:h-64"]);
+  for (const card of cards) expect([...card.classList]).toEqual(expect.arrayContaining(["gap-0", "py-0", "overflow-hidden"]));
   vi.mocked(loadLibraryPreview).mockResolvedValueOnce("data:image/jpeg;base64,YQ==");
   await click("Show preview");
-  expect([...host.querySelector("img")!.classList]).toEqual(["absolute", "inset-0", "h-full", "w-full", "object-contain", "sm:static", "sm:object-cover"]);
-  expect(box.className).toContain("h-64 sm:h-32");
+  expect([...host.querySelector("img")!.classList]).toEqual(["absolute", "inset-0", "h-full", "w-full", "object-contain"]);
+  expect(height(box)).toEqual(["h-64"]);
+});
+
+it("lets the rotation badge take two lines on a narrow card rather than run out of it", async () => {
+  await show("visible", [{ ...item, auto_approve: true }]);
+  const badge = [...host.querySelectorAll('[data-slot="badge"]')].find((each) => each.textContent!.startsWith("Workspace rotation"))!;
+  expect([...badge.classList]).toEqual(expect.arrayContaining(["min-w-0", "shrink", "whitespace-normal"]));
+  expect([...badge.classList].filter((name) => ["shrink-0", "whitespace-nowrap"].includes(name))).toEqual([]);
+  expect(badge.parentElement!.classList.contains("min-w-0")).toBe(true);
+  // The dot stays with the word before it, so the second line starts with what it says.
+  expect(badge.querySelector(".whitespace-nowrap")!.textContent).toBe("rotation ·");
 });
 
 it("lists what the account can use, each item with its answer from the start", async () => {

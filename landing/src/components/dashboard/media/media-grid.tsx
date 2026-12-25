@@ -3,6 +3,7 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { MediaCard } from "@/components/dashboard/media/media-card";
+import { LIBRARY_COLUMNS } from "./library-columns";
 import { LibrarySelection } from "./library-selection";
 import { readScheduleTargets, type ScheduleTargets } from "@/lib/library-schedule";
 import { ScheduleDialog } from "@/components/dashboard/media/schedule-dialog";
@@ -60,8 +61,7 @@ export function MediaGridView({ items, workspaceId, tz, budget, answers, onSched
       suggestions.picks.findIndex((id) => group.slides.some((slide) => slide.id === id));
     groups.sort((a, b) => position(a) - position(b));
   }
-  const columns = "grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
-  return <div className={suggestions ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-3" : columns}>
+  return <div className={suggestions ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-3" : LIBRARY_COLUMNS}>
     {groups.map(({ key, slides, carousel }) => {
       if (!carousel) return cards(slides[0]);
       const original = pastPostsProvenance(slides[0])?.original_at;
@@ -70,7 +70,7 @@ export function MediaGridView({ items, workspaceId, tz, budget, answers, onSched
       return <section key={key} className={suggestions ? "contents" : "col-span-full space-y-2"}
         aria-label={suggestions ? undefined : "Instagram post slides"}>
         <h3 hidden={!!suggestions} className="text-sm font-semibold">Instagram post slides on this page{day ? ` · ${day}` : ""}</h3>
-        <div className={suggestions ? "contents" : columns}>{slides.map(cards)}</div>
+        <div className={suggestions ? "contents" : LIBRARY_COLUMNS}>{slides.map(cards)}</div>
       </section>;
     })}
   </div>;
