@@ -18,7 +18,8 @@ import { EmptyState } from "@/components/dashboard/empty-state";
 import { ItemLink } from "@/components/dashboard/item-link";
 import { mediaTile } from "@/components/dashboard/media/media-tile";
 import { RescheduleDialog } from "@/components/dashboard/queue/reschedule-dialog";
-import { StoryViewer, isPhotoToSave } from "@/components/dashboard/queue/story-viewer";
+import { SharePhoto } from "@/components/dashboard/queue/share-photo";
+import { StoryViewer, postedByHand } from "@/components/dashboard/queue/story-viewer";
 import { INTENT_STATE_TONE, TONE_CLASS } from "@/components/dashboard/tone";
 import { pastPostsProvenance, provenanceLabel, withPastPostsName } from "@/lib/past-posts-media";
 import type { RescheduleChange } from "@/lib/command-client";
@@ -318,11 +319,11 @@ const identityClass = "min-w-0 grow basis-56";
 const tileSize = { box: "h-10 w-10 rounded-md", glyph: "h-5 w-5" };
 
 /** Scope the lines about a picture to an actual actionable row and its current image. */
-function ReviewPreview({ intent, workspaceId, toSave, photo, children }: {
+function ReviewPreview({ intent, workspaceId, posted, photo, children }: {
   intent: Intent;
   workspaceId: string | null;
-  /** Whether a person saves this photo to post it. */
-  toSave: boolean;
+  /** The button that says it was posted, where a person takes this photo to post it (`postedByHand`). */
+  posted: string | null;
   /** Draws the row's picture. */
   photo: (onUnavailableChange: (unavailable: boolean) => void) => ReactNode;
   children: ReactNode;
@@ -342,8 +343,10 @@ function ReviewPreview({ intent, workspaceId, toSave, photo, children }: {
               : "Preview unavailable. Check the original before posting, or come back to this Story."}
           </p>
         )}
-        {toSave && !missing && (
-          <p className="mt-1 text-xs text-muted-foreground">Open the photo to save it.</p>
+        {posted !== null && !missing && (
+          <SharePhoto posted={posted}>
+            <p className="mt-1 text-xs text-muted-foreground">Open the photo to save it.</p>
+          </SharePhoto>
         )}
       </div>
     </>
@@ -422,6 +425,7 @@ export function QueueView({
           const repeats = intent.repeat ? describeRepeat(intent.repeat) : null;
           const origin = pastPostsProvenance(intent);
           const review = reviewGuidance(intent, actions, reviewSettings);
+          const posted = postedByHand(intent, actions);
           const provenanceZone = tz ?? knownTimeZone(intent.tz);
           const identity = (
             <>
@@ -489,12 +493,12 @@ export function QueueView({
               className="scroll-mt-6 p-4"
             >
               <div className="flex flex-wrap items-center gap-4">
-                {review ? (
+                {review || posted !== null ? (
                   <ReviewPreview
                     key={thumbnailFor(intent, workspaceId) ?? "missing"}
                     intent={intent}
                     workspaceId={workspaceId}
-                    toSave={isPhotoToSave(intent, actions)}
+                    posted={posted}
                     photo={photo}
                   >
                     {identity}
