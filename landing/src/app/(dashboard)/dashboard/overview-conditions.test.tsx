@@ -578,7 +578,10 @@ describe("a converted workspace's overview (protocol 2)", () => {
     }
   }
 
-  const CHECK = "Next scheduled check is Wednesday, Dec 16, 2026 at 9:00 AM EST (UTC-05:00). A check may find nothing to review.";
+  const TIME = "Wednesday, Dec 16, 2026 at 9:00 AM EST (UTC-05:00)";
+  const CHECK = `Next scheduled check is ${TIME}. A check may find nothing to review.`;
+  /** The same time in the first line, while nothing waits and something matches. */
+  const LEAD = `Nothing is waiting. The next check is ${TIME}.`;
 
   it("routes the owner to the matching workspace controls", async () => {
     scheduledOwner({ destinations: { state: "needs_connection", remedy: "connect", candidates: 0 } });
@@ -601,9 +604,12 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(html).toContain("No files verified yet.");
     expect(html).toContain("Past-post coverage is partial.");
     expect(html).toContain("Oldest post indexed so far: October 1, 2020.");
-    expect(html).toContain(CHECK);
+    expect(html).toContain(LEAD);
+    expect(html).toContain("Storydump sends no email when a Story arrives, so come back then.");
     expect(html).toContain("Direct publishing is off for new approvals.");
-    expect(html).toContain(">Open Queue</button>");
+    // The main button stands right under the first line. The empty Queue is no way on.
+    expect([...html.matchAll(/<button[^>]*>([^<]+)</g)].map(([, label]) => label).slice(0, 3))
+      .toEqual(["Choose one yourself", "Open Queue", "Check schedule"]);
     expect(html).not.toMatch(/No content left|matching post|accounts? ready|Content left/);
     expect(workspaceFetch.mock.calls.map(([path, workspace]) =>
       [readOf(path), workspace],
@@ -654,7 +660,7 @@ describe("a converted workspace's overview (protocol 2)", () => {
     scheduledOwner({ destinations: { eligible: 1 }, runway: { eligible: 1, verified_ready: 1 } });
     const html = await rendered();
     expect(html).toContain("1 file verified for selection.");
-    expect(html).toContain(CHECK);
+    expect(html).toContain(LEAD);
     expect(html).not.toMatch(/About 4 days|No files verified yet/);
   });
 
@@ -738,7 +744,7 @@ describe("a converted workspace's overview (protocol 2)", () => {
     const html = await rendered();
     expect(html).toContain("1 possible match from past posts.");
     expect(html).toContain("We can’t confirm how many files are verified.");
-    expect(html).toContain(CHECK);
+    expect(html).toContain(LEAD);
     expect(html).not.toMatch(/No files verified yet|file verified for selection|No content left|About 4 days/);
   });
 
@@ -883,7 +889,8 @@ describe("a converted workspace's overview (protocol 2)", () => {
   it("keeps a corroborated schedule with unreadable mode and earlier failed work", async () => {
     scheduledOwner({ config: { api_publishing_enabled: null }, stats: { failed: 1 } });
     const html = await rendered();
-    expect(html).toContain(CHECK);
+    expect(html).toContain(LEAD);
+    expect(html).toContain("If a Story needs your decision, it waits in the Queue.");
     expect(html).toContain("We can’t confirm the publishing settings.");
     expect(html).not.toContain("Check current Story activity");
   });

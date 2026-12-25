@@ -7,7 +7,13 @@ const history = { source_id: "past", provider: "instagram_past_posts", enabled: 
 const drive = { ...history, source_id: "folder", provider: "gdrive" };
 const off = { ...history, enabled: false, ratio: "0", target_share: "0" };
 
-function next(state: string, remedy: string | null, rows: typeof history[], counts: number[], available = true) {
+type Read = Parameters<typeof describeNextCheck>[0];
+type Over = Partial<Omit<Read, "config" | "account">> & { config?: Partial<Read["config"]>; account?: Partial<Read["account"]> };
+
+function next(
+  state: string, remedy: string | null, rows: typeof history[], counts: number[], available = true,
+  { config, account, ...over }: Over = {},
+) {
   const candidates = counts.reduce((sum, n) => sum + n, 0);
   const data = {
     protocol_version: 2, mode: "equal", revision: 4, past_posts_available: available, rows,
@@ -25,16 +31,16 @@ function next(state: string, remedy: string | null, rows: typeof history[], coun
       posts_per_day: 1, posting_hours_start: 12, posting_hours_end: 14, api_publishing_enabled: false,
       approval_mode: "manual", approval_ttl_minutes: null, dry_run_mode: false, repost_ttl_days: null,
       skip_ttl_days: null, caption_style: null, enable_ai_captions: null, offboarding_at: null, restorable_until: null,
-      defaults: { repost_ttl_days: 1, skip_ttl_days: 1 }, created_at: "2027-01-01T12:00:00Z", updated_at: null,
+      defaults: { repost_ttl_days: 1, skip_ttl_days: 1 }, created_at: "2027-01-01T12:00:00Z", updated_at: null, ...config,
     },
     account: { id: "account", state: "active", credential_status: "active", tz: null, handle: null, display_name: null,
       provider_account_ref: "example", last_posted_at: null, credential_connected_at: "2027-01-01T12:00:00Z",
-      next_slot_at: "2027-01-02T12:00:00Z" },
+      next_slot_at: "2027-01-02T12:00:00Z", ...account },
     runway: { id: "account", handle: null, display_name: null, state: "active", posting: true, candidates, eligible: 0, verified_ready: 0,
       days_left: 0, posts_per_day: 1, low: true },
     sourceRows: [],
     mix: parseSourceMix(data), readiness: parseReadiness(data), conditions: [], intentsByState: {},
-    now: new Date("2027-01-01T12:00:00Z"),
+    now: new Date("2027-01-01T12:00:00Z"), ...over,
   });
 }
 
@@ -61,9 +67,60 @@ describe("where a first Story can come from", () => {
   });
 
   it("allows an Instagram-only path while indexing and after a match", () => {
-    for (const view of [next("indexing", null, [history], [0]), next("ready", null, [history], [1])]) {
-      expect(view.actions.map(({ label }) => label)).toEqual(["Open Queue", "Check schedule"]);
+    for (const [view, main] of [
+      [next("indexing", null, [history], [0]), "Refresh status"],
+      [next("ready", null, [history], [1]), "Choose one yourself"],
+    ] as const) {
+      expect(view.actions.map(({ label }) => label)).toEqual([main, "Open Queue", "Check schedule"]);
       expect(view.details.join(" ")).not.toMatch(/Google Drive|Telegram/);
     }
+  });
+});
+
+describe("while nothing waits", () => {
+  const LEAD = "Nothing is waiting. The next check is Saturday, Jan 2, 2027 at 12:00 PM UTC.";
+  const ready = (over?: Over) => next("ready", null, [history], [3], true, over);
+
+  it("says when to come back, and offers the Library with what this account can use", () => {
+    const view = ready();
+    expect(view.details.slice(0, 3)).toEqual([
+      LEAD,
+      "If the check finds something, your Story waits in the Queue. Storydump sends no email when a Story arrives, so come back then.",
+      "3 possible matches from past posts.",
+    ]);
+    expect(view.actions[0]).toEqual({ href: "/dashboard/media?account=account&show=usable", label: "Choose one yourself" });
+    // The time stands in the first line, once.
+    expect(view.details.join(" ").match(/Jan 2, 2027/g)).toHaveLength(1);
+    expect(view.checkClock?.instant).toBe("2027-01-02T12:00:00.000Z");
+  });
+
+  it.each([true, null])("doesn't call back someone whose rule may approve: direct publishing %j", (api_publishing_enabled) => {
+    const { details } = ready({ config: { api_publishing_enabled } });
+    expect(details.slice(0, 2)).toEqual([
+      LEAD,
+      "If a Story needs your decision, it waits in the Queue. Storydump sends no email when a Story arrives.",
+    ]);
+  });
+
+  it.each<[string, () => ReturnType<typeof next>, string]>([
+    ["a Story waits", () => ready({ intentsByState: { awaiting_approval: 1 } }), "Open Queue"],
+    ["something needs attention", () => ready({ conditions: [{ key: "c", text: "Broken.", href: "/fix", action: "Fix it" }] }), "Fix it"],
+    ["the workspace is paused", () => ready({ config: { is_paused: true } }), "Check schedule"],
+    ["the time is not known", () => ready({ account: { next_slot_at: null } }), "Refresh status"],
+    ["nothing matches", () => next("zero_eligible", "review_policy", [history], [0]), "Review This account's past-posts settings"],
+  ])("leaves the first words to the rest when %s", (_case, view, main) => {
+    const { details, actions } = view();
+    expect(details.join(" ")).not.toMatch(/Nothing is waiting|Storydump sends no email/);
+    expect(actions[0].label).toBe(main);
+  });
+
+  // The Queue is empty then.
+  it.each([
+    "ready", "indexing", "stalled", "zero_eligible", "sources_off", "no_assignable_source", "needs_connection",
+    "needs_reconnect", "inactive", "error",
+  ])("never leads to the Queue from %s", (state) => {
+    const { actions } = next(state, null, [history], [state === "ready" ? 1 : 0]);
+    expect(actions[0].href).not.toBe("/dashboard/queue");
+    expect(actions.map(({ href }) => href)).toContain("/dashboard/queue");
   });
 });
