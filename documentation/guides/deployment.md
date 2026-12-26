@@ -255,9 +255,10 @@ storydump jobs --since 3h                     # the queue, by kind, lane and sta
   admitted address needs no link until the spot is used.
   `storydump admit <email> --resend`, or Send again on `/ops/waitlist`, sends
   the email again, and its new link replaces the last
-- [ ] Add them to the workspace's Telegram group. Anyone with a linked Telegram
-  who posts in — or is added to — a bound group becomes a member of that
-  workspace, at the member role
+- [ ] Add them to the workspace's Telegram group, and ask them to write
+  something there. Anyone with a linked Telegram who writes in a bound group
+  becomes a member of that workspace, at the member role. A reply to one of the
+  bot's messages always reaches it, whatever its privacy mode
   (`src/services/target/membership_sync.py`)
 - [ ] Or invite them from the Members card under Settings › Team. Where
   the API has `RESEND_API_KEY` and `EMAIL_FROM`, the invitation is emailed to

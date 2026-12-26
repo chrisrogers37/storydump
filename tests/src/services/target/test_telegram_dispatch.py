@@ -172,7 +172,7 @@ class TestTheCompositionRoot:
 
 class _Savepoints:
     """A connection that opens savepoints and nothing else: the membership
-    step observes each person in one of their own (`conn.begin_nested()`)."""
+    step observes the writer in one (`conn.begin_nested()`)."""
 
     def __init__(self):
         self.opened = 0
@@ -357,7 +357,9 @@ class TestABareStartInAGroupIsSpeechNotAGreeting:
         assert seen == ["7"] and r.reply is None
 
     @pytest.mark.asyncio
-    async def test_people_added_by_a_service_message_are_observed(self, monkeypatch):
+    async def test_people_added_to_the_group_are_observed_once_they_write(
+        self, monkeypatch
+    ):
         seen = []
 
         async def observe(conn, **kw):
@@ -368,22 +370,12 @@ class TestABareStartInAGroupIsSpeechNotAGreeting:
 
         monkeypatch.setattr(telegram_dispatch.membership_sync, "observe", observe)
         d, conn = telegram_dispatch.TelegramDispatcher(), _Savepoints()
-        r = await d(
-            conn,
-            {
-                "message": {
-                    "from": {"id": 1},
-                    "chat": {"id": -5, "type": "supergroup"},
-                    "new_chat_members": [
-                        {"id": 2},
-                        {"id": 3, "is_bot": True},
-                        {"id": 4},
-                    ],
-                }
-            },
-        )
-        assert seen == ["1", "2", "4"] and r.outcome == "joined"
-        assert conn.opened == 3, "one savepoint per person"
+        chat = {"id": -5, "type": "supergroup"}
+        added = {"from": {"id": 1}, "chat": chat, "new_chat_members": [{"id": 2}]}
+        r = await d(conn, {"message": added})
+        assert (seen, r.outcome) == ([], telegram_dispatch.NOT_A_START)
+        r = await d(conn, {"message": {"text": "hi", "from": {"id": 2}, "chat": chat}})
+        assert (seen, r.outcome, conn.opened) == (["2"], "joined", 1)
 
     @pytest.mark.asyncio
     async def test_a_sync_error_is_named_and_never_raised(self, monkeypatch):
@@ -402,35 +394,6 @@ class TestABareStartInAGroupIsSpeechNotAGreeting:
                 }
             },
         )
-        assert r.outcome == telegram_dispatch.MEMBERSHIP_SYNC_FAILED and not r.handled
-
-    @pytest.mark.asyncio
-    async def test_a_failed_join_does_not_stop_the_people_after_it(self, monkeypatch):
-        """Each person rolls back alone, so the people listed after a failed
-        one are still observed; the failure is still the message's outcome."""
-        seen = []
-
-        async def observe(conn, **kw):
-            seen.append(kw["telegram_user_id"])
-            if kw["telegram_user_id"] == "1":
-                raise RuntimeError("refused")
-            from src.services.target.start_router import StartResult
-
-            return StartResult(outcome="joined", handled=True)
-
-        monkeypatch.setattr(telegram_dispatch.membership_sync, "observe", observe)
-        d, conn = telegram_dispatch.TelegramDispatcher(), _Savepoints()
-        r = await d(
-            conn,
-            {
-                "message": {
-                    "from": {"id": 1},
-                    "chat": {"id": -5, "type": "supergroup"},
-                    "new_chat_members": [{"id": 2}],
-                }
-            },
-        )
-        assert seen == ["1", "2"] and conn.opened == 2
         assert r.outcome == telegram_dispatch.MEMBERSHIP_SYNC_FAILED and not r.handled
 
 
@@ -1241,6 +1204,14 @@ class TestEveryReasonHasAnAnswer:
     def test_every_resolver_refusal_has_an_entry(self, reason):
         text, _ = telegram_dispatch.ANSWERS[reason]
         assert text
+
+    def test_a_tap_by_somebody_outside_the_workspace_says_how_to_join(self):
+        text, alert = telegram_dispatch.ANSWERS["not_a_member"]
+        assert text == (
+            "You're not in this workspace yet. Reply to this card, then tap again."
+            " Still not in? Ask a workspace admin."
+        )
+        assert alert and len(text) <= 200, "the Bot API's cap on a tap's answer"
 
     @pytest.mark.parametrize("outcome", telegram_dispatch.TAP_OUTCOMES)
     def test_every_tap_outcome_has_an_entry(self, outcome):

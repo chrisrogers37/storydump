@@ -7,7 +7,7 @@ The half that lets one Telegram identity manage both workspaces. The flow:
    that user, and renders ``t.me/<bot>?start=link-<state>``.
 2. The user opens it. `handle_link` links NOTHING: it peeks the state and
    answers in the private chat with whose Storydump account the link belongs
-   to — a masked email — and two buttons, Confirm and Cancel.
+   to, by its whole address, and two buttons, Confirm and Cancel.
 3. The same Telegram user taps Confirm. `handle_tap` consumes the state
    one-shot and attaches that Telegram account to the pinned user. Cancel
    consumes it and links nothing; so does the state's expiry, by lapse.
@@ -83,8 +83,9 @@ async def issue_link_state(conn, *, user_id: str, bot_username: str) -> str:
     return deep_link(bot_username, state)
 
 
-#: The account a link belongs to, when it has neither an email nor a name.
-UNNAMED_ACCOUNT = "an unnamed Storydump account"
+#: How an account is named whose address was never proven, or has changed since
+#: (`identity.EMAIL_CONFIRMED_SQL`).
+UNCONFIRMED_ACCOUNT = "an account without a confirmed address"
 
 CONFIRM_LABEL = "✅ Confirm"
 CANCEL_LABEL = "✖️ Cancel"
@@ -103,47 +104,30 @@ ALREADY_LINKED_ELSEWHERE = (
 CANCELLED = "Cancelled — nothing was linked."
 
 
-def mask_email(email: Optional[str]) -> Optional[str]:
-    """``ada@example.com`` → ``a•••@example.com``; None for anything that is
-    not an address. The full address is never rendered: the confirmation is
-    read by whoever opened the link, who is exactly the person who must be
-    able to tell "that is not my account" without learning whose it is."""
-    if not email:
-        return None
-    local, at, domain = str(email).strip().rpartition("@")
-    if not at or not local or not domain:
-        return None
-    return f"{local[0]}•••@{domain}"
-
-
 async def account_label(conn, *, user_id: str) -> str:
-    """How the confirmation names the Storydump account a link belongs to:
-    the masked email, else the account's display name, else
-    :data:`UNNAMED_ACCOUNT`. User-plane reads, row-open to the ingress role."""
+    """How the private chat names the Storydump account a link belongs to: its
+    whole address once that was proven for this account, else
+    :data:`UNCONFIRMED_ACCOUNT`, and never its display name. Only for the
+    opener's own private chat: :func:`handle_link` and :func:`handle_tap`
+    refuse every other chat before they ask. A user-plane read, row-open to
+    the ingress role."""
     found = await readers.row(
         conn,
-        "SELECT u.primary_email,"
-        "       (SELECT ui.display_name FROM user_identities ui"
-        "         WHERE ui.user_id = u.id"
-        "           AND ui.display_name IS NOT NULL AND ui.display_name <> ''"
-        "         ORDER BY ui.created_at LIMIT 1) AS display_name"
-        "  FROM users u WHERE u.id = :u",
+        "SELECT primary_email FROM users"
+        f" WHERE id = :u AND {identity.EMAIL_CONFIRMED_SQL}",
         u=str(user_id),
     )
     if found is None:
-        return UNNAMED_ACCOUNT
-    return (
-        mask_email(found.get("primary_email"))
-        or found.get("display_name")
-        or UNNAMED_ACCOUNT
-    )
+        return UNCONFIRMED_ACCOUNT
+    return f"the Storydump account {found['primary_email']}"
 
 
 def confirmation_text(label: str) -> str:
     return (
-        f"Link this Telegram account to the Storydump account {label}?\n\n"
-        "Only confirm if that account is yours. If someone sent you this link,"
-        " tap Cancel — confirming would let them act as you in your groups."
+        f"This link belongs to {label}.\n\n"
+        "Confirm only if this is your own Storydump account. It will then be able"
+        " to join the workspaces of the groups you write in.\n\n"
+        "If someone sent you this link, tap Cancel."
     )
 
 
@@ -173,7 +157,7 @@ def confirmation_keyboard(state: str, telegram_user_id: str) -> dict:
 async def handle_link(conn, ctx: StartContext) -> StartResult:
     """Step one of a `link-` payload: ASK, link nothing.
 
-    The opener is shown whose account the link belongs to (a masked email)
+    The opener is shown whose account the link belongs to (its whole address)
     with Confirm and Cancel, and only :func:`handle_tap`'s Confirm, by the
     same Telegram user, links.
 
@@ -308,7 +292,7 @@ async def handle_tap(
         )
 
     label = await account_label(conn, user_id=str(user_id))
-    done = f"✅ This Telegram account is now linked to the Storydump account {label}."
+    done = f"✅ This Telegram account is now linked to {label}."
     return LinkTapOutcome(
         "linked" if created else "already_linked", "Linked.", edit_text=done
     )
