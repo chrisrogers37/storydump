@@ -185,7 +185,7 @@ export function disableAccountRefusalCopy(reason: unknown, status?: number): str
   return "Could not remove that destination. Nothing changed — try again shortly.";
 }
 
-/** The warning a planned story's answer carries when no chat is bound (the vocabulary's `NO_PUSH_BINDING`). */
+/** The warning a planned story's answer carries when no chat can receive notifications (the vocabulary's `NO_PUSH_BINDING`). */
 export const NO_PUSH_BINDING = "no_push_binding";
 
 /** How far ahead a story may be planned, in days (the vocabulary's `PLAN_HORIZON_DAYS`). */

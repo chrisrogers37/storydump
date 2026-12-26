@@ -178,9 +178,9 @@ describe("the wire spellings are the vocabulary's", () => {
     expect([...DELIVERY_STATES]).toEqual(tuple("INVITATION_DELIVERY_STATES"));
     expect([...OVER_BUDGET_REASONS]).toEqual(tuple("EMAIL_BUDGET_REASONS"));
   });
-  it("the planned story's warning that no chat is bound", () => {
+  it("the planned story's warning that Telegram notifications are unavailable", () => {
     // A drift here would not fail a request: the warning would simply stop
-    // being shown, and a person would not be told that nothing is asked.
+    // being shown, hiding the reminder to check the web Queue.
     expect(NO_PUSH_BINDING).toBe(scalar("NO_PUSH_BINDING"));
   });
   it("how far ahead a story may be planned", () => {

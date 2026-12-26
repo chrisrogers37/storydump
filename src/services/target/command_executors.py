@@ -1440,7 +1440,7 @@ async def schedule_item(session, command: Command) -> CommandResult:
         local_at=local_at,
         repeat=born["repeat"],
         overridden=warnings,
-        # Nothing is served where no chat is bound: said, not refused.
+        # A missing Telegram delivery route leaves web review available.
         warnings=[] if bound else [vocabulary.NO_PUSH_BINDING],
     )
 

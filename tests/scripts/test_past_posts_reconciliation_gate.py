@@ -863,3 +863,61 @@ async def test_a_deployment_that_names_no_instagram_app_reads_and_writes_nothing
     assert outcomes(caplog) == [(a["account"], "identity_unreadable")]
     assert meta.calls == []
     assert mappings(db, w.ws) == [] and sources(db, w.ws) == []
+
+
+async def test_deletion_hold_skips_one_grant_without_blocking_the_batch(
+    db, worker, meta, tmp_path, caplog
+):
+    w = await build(db, worker, meta, tmp_path, accounts=2)
+    a, b = w.accounts
+    receipts.map_identity(
+        db,
+        dict(
+            ws=w.ws,
+            iga=a["account"],
+            credential=a["credential"],
+            authorization=str(uuid.uuid4()),
+        ),
+        scoped(a["n"]),
+        app=APP,
+    )
+    receipt = receipts.receive(db, scoped(a["n"]), [receipts.fingerprint()], app=APP)
+    job = mint(db, w.ws)
+    assert await execute(worker, caplog, job) == "done"
+    assert sorted(outcomes(caplog)) == sorted(
+        [
+            (a["account"], "mapped"),
+            (b["account"], "source_created_off"),
+        ]
+    )
+    assert len(generations(db, w.ws)) == 1
+
+    # No provider call is authorized by the exclusion itself. The normal
+    # next release retries missing sources once and leaves them Off.
+    [(target,)] = owner(
+        db,
+        "SELECT target_id FROM fn_meta_review_queue() WHERE receipt_id=%s",
+        (receipt["id"],),
+    )
+    owner(
+        db,
+        "UPDATE jobs SET state='succeeded',locked_by=NULL,locked_until=NULL,lease_token=NULL WHERE id=%s",
+        (job["id"],),
+    )
+    owner(
+        db,
+        "SELECT fn_meta_review(%s,%s,'exclude_newer',%s)",
+        (receipt["id"], target, str(uuid.uuid4())),
+    )
+    assert len(sources(db, w.ws)) == 1
+    assert run(
+        db["worker"],
+        "SELECT fn_past_posts_reconcile_jobs(10,'gate-run',%s)",
+        (RUN_DIGEST,),
+    ) == [(0,)]
+    caplog.clear()
+    assert await execute(worker, caplog, mint(db, w.ws, digest="e" * 64)) == "done"
+    assert outcomes(caplog) == [(a["account"], "source_created_off")]
+    assert {s["origin"] for s in sources(db, w.ws)} == {a["account"], b["account"]}
+    ratios = mix(db, w.ws)[2]
+    assert all(ratios[s["id"]] == 0 for s in sources(db, w.ws))

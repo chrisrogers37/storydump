@@ -524,3 +524,10 @@ GRANT EXECUTE ON FUNCTION fn_enrollment_view() TO svc_ingress;
 GRANT EXECUTE ON FUNCTION fn_enrollment_change(uuid, text, uuid, integer, text, text, text, integer, timestamptz)
   TO svc_ingress;
 GRANT EXECUTE ON FUNCTION fn_signup_admit(text, boolean, integer) TO svc_ingress;
+
+REVOKE ALL ON FUNCTION trg_meta_undated_hold() FROM PUBLIC;
+REVOKE ALL ON FUNCTION trg_meta_generation_guard() FROM PUBLIC;
+REVOKE ALL ON FUNCTION fn_meta_review_queue(uuid, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION fn_meta_finish_review(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION fn_meta_review(uuid, uuid, text, uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION fn_meta_erase(uuid, uuid, uuid, uuid[]) FROM PUBLIC;

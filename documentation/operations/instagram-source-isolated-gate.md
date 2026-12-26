@@ -248,17 +248,18 @@ with an Off Drive folder beside the past-posts source. After the story posts, th
 index rows, one intent provenance, two operation provenance, one artifact, five live
 items and no tombstone.
 
-- **Episode one.** A signed deletion request is a durable receipt (`pending`, status
-  `in_progress`) that freezes the one generation and deletes nothing. The first cleanup
+- **Episode one.** An undated request freezes the generation for review.
+  The fixture explicitly includes it. Public status stays `in_progress`.
+  The first cleanup
   pass fences it (`deletion_pending`, reads refused with `generation_unavailable`, scope
   `cleaning`) and stops: a queued card edit still needs its routing. After the sender
-  delivers it, the next pass redacts and the receipt is `completed`. Residue: no index,
+  delivers it, the next pass finishes import cleanup. This leaves no index,
   provenance or artifact rows, five items kept as redacted rows, five tombstones, the
   generation `deleted`. Nothing was read from Instagram to delete.
 - **What survives**: the posted story and its `recent` lock, each item's identity (as a
   tombstone), the Drive item and the account's grant.
-- **An exact retry** is the same receipt behind a second capability, already complete,
-  with no new cleanup.
+- **An exact retry** issues a second status link to the same receipt.
+  Both links say `in_progress` pending retained-data review.
 - **Reconnect** gives a new generation and keeps the saved choice
   (`reconnected_preserved`). Re-indexing restores each post's item from its tombstone,
   and the repost lock still holds the 2022 post (`locked` exclusion 1).
@@ -266,7 +267,9 @@ items and no tombstone.
   receipt is `completed` with no scope.
 - **Episode two** (a request ordered after the reconnect) is a new receipt that freezes
   the new generation alone and cleans it. Both generations end `deleted`, and the
-  first receipt stays complete.
+  first receipt's import work remains complete. This scene stops before
+  owner erasure. The separate [deletion flow](meta-deletion-review.md)
+  exercises that step and a fresh connection afterward.
 
 ### 7. Two accounts and two workspaces never see each other's past-posts sources
 

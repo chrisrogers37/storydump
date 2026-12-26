@@ -52,7 +52,7 @@ export function ProviderInspection({ workspaceId, status, fromReturn, resumeSett
               const action = connectControlFor(account.credential_status);
               return (
                 <li key={account.id} className="wrap-anywhere">
-                  {destinationName(account)} · {action === null ? "Current access is active"
+                  {destinationName(account)} · {action === null ? "Saved connection is active"
                     : action.kind === "reconnect" ? "Current access needs reconnecting" : "No active access"}
                 </li>
               );

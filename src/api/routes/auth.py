@@ -52,7 +52,8 @@ or the claim page posted no token of a claim's shape) — those two land on
 `/login?error=…`, beside the waitlist, rather than on this page ·
 ``grant_incomplete`` (Drive: Google answered
 with a grant the leg will not keep; `google_drive_oauth.REDIRECT_REASON` maps
-each refusal) · ``already_connected`` (Instagram: the real account is already
+each refusal) · ``permissions_unconfirmed`` (Instagram could not confirm both
+requested permissions) · ``already_connected`` (Instagram: the real account is already
 another destination in this workspace) · ``history_setup_failed`` (Instagram,
 where the past-posts source is live: the history choice could not be applied, and
 nothing the callback wrote landed). A Drive failure also carries
@@ -873,9 +874,12 @@ async def instagram_login_callback(
                 client_secret=app_secret,
             )
     except StorydumpError as exc:
-        # Which of the three provider calls failed is in the log line; to the
-        # person every one of them is "the last step did not complete".
         logger.warning("instagram connect: exchange refused: %s", exc)
+        if (
+            isinstance(exc, ig_login_oauth.IgOAuthRefused)
+            and exc.reason == ig_login_oauth.PERMISSIONS_UNCONFIRMED
+        ):
+            return _fail(exc.reason, flow=INSTAGRAM_FLOW)
         return _fail("exchange_failed", flow=INSTAGRAM_FLOW)
 
     workspace_id = str(row["workspace_id"])
@@ -915,8 +919,11 @@ async def instagram_login_callback(
                 )
                 is not None
             )
-            if target is not None and not await connect_state_current(
-                session, state=row["state"], workspace_id=workspace_id
+            if not await connect_state_current(
+                session,
+                state=row["state"],
+                workspace_id=workspace_id,
+                ig_account_ref=grant.ig_user_id,
             ):
                 return _fail("state_refused", flow=INSTAGRAM_FLOW)
             account_id, _ = await provisioning.connect_destination(

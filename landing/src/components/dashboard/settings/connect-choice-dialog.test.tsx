@@ -113,9 +113,8 @@ describe("the header's Add", () => {
 
   it("says when media is downloaded: a post that is picked or previewed", () => {
     // Fetch fresh bytes only for a selected post or an explicit preview.
-    expect(HISTORY_INDEXING_COPY).toBe(
-      "We index your past posts' details — no media is downloaded until a post is picked or previewed. Media is checked when used.",
-    );
+    expect(text(html)).toContain("like and comment counts");
+    expect(html).toContain('href="/privacy#instagram-history"');
     expect(text(html)).toContain("until a post is picked or previewed");
   });
 
@@ -132,7 +131,7 @@ describe("the header's Add", () => {
 
   it("says what turning past posts on resets right under the switch, before the details", () => {
     expect(text(html)).toMatch(
-      /Use my past posts as a content source Turning past posts on resets every share to equal.+We index your past posts' details/,
+      new RegExp(`Use my past posts as a content source Turning past posts on resets every share to equal.+${HISTORY_INDEXING_COPY}`),
     );
   });
 
@@ -234,7 +233,9 @@ describe("what the dialog says while it works", () => {
 it("discloses both permissions, mode, and the schedule route when history is unavailable", () => {
   const html = draw({ preview: preview({ past_posts_available: false }), current: { mode: "simulation" } });
   const prose = text(html);
-  expect(prose).toMatch(/account access and content publishing permissions.+New API approvals simulate publishing.+Past-posts reuse is unavailable.+Continue to Instagram/);
+  expect(prose).toMatch(
+    /requires both account access and content publishing permissions, even when past posts or direct publishing are off.+New API approvals simulate publishing.+Past-posts reuse is unavailable.+Continue to Instagram/,
+  );
   expect(html).not.toContain('role="switch"');
   expect(prose).not.toContain("A new account uses this choice.");
   expect(html).toContain('href="/dashboard/settings?tab=general"');

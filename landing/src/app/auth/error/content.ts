@@ -42,14 +42,14 @@ export type SigninReason = SharedReason | "identity_collision" | "mailbox_unavai
  *  `no_refresh_token` and `scope_not_granted` onto it. */
 export type DriveReason = SharedReason | "grant_incomplete" | "unavailable";
 
-/** Instagram only: the real account is already another destination here;
- *  and, where past posts are a choice, `history_setup_failed` (#1644). */
+/** Instagram-specific permission, destination and history outcomes. */
 export type InstagramReason =
   | SharedReason
   | "already_connected"
   | "wrong_account"
   | "destination_gone"
   | "workspace_closing"
+  | "permissions_unconfirmed"
   | "history_setup_failed"
   | "unavailable";
 
@@ -237,18 +237,24 @@ export const INSTAGRAM: Record<InstagramReason | "generic", Content> = {
     ...instagramStatus,
   },
   state_refused: {
-    heading: "That Instagram connection attempt has expired.",
-    body: "A workspace admin has to finish connecting in the browser that started it. Check Instagram accounts under Settings › Connections in that workspace.",
+    heading: "This Instagram connection attempt is no longer valid.",
+    body: "Instagram may have granted access. Check the saved account under Settings › Connections first. If you still want to connect, a workspace admin can start a new attempt and finish it in the same browser.",
     ...instagramStatus,
   },
   exchange_failed: {
     heading: "We could not finish connecting Instagram.",
-    body: "Instagram accepted the request but the last step did not complete. Nothing was connected. This one is on us — try again in a moment.",
+    body: "Storydump couldn’t complete this connection. Check the saved account in your workspace before trying again.",
     ...instagramStatus,
+  },
+  permissions_unconfirmed: {
+    heading: "We couldn’t confirm both Instagram permissions.",
+    body: "Storydump didn’t save this connection. Instagram may have granted access, and an earlier connection may no longer work. Check Instagram accounts under Settings › Connections first. If you reconnect, review both account access and content publishing permissions.",
+    ...instagramStatus,
+    secondary: "Contact us for help with Instagram access",
   },
   already_connected: {
     heading: "That Instagram account is already a destination here.",
-    body: "The account you signed in with is already connected to another destination in this workspace, so it was not attached a second time. Nothing changed. Remove the duplicate destination, or connect a different account.",
+    body: "This workspace already has a destination for that Instagram account. Storydump didn’t save a second connection. Check Instagram accounts under Settings › Connections. To renew or restore the existing destination, choose Connect Instagram at the top of the section. If you’re unsure, contact us before making changes.",
     ...instagramStatus,
   },
   wrong_account: {
@@ -269,7 +275,7 @@ export const INSTAGRAM: Record<InstagramReason | "generic", Content> = {
     // destination, credential or source from this connect landed. So it never
     // says the account was connected, though Instagram did grant access.
     heading: "Setting up your past posts failed.",
-    body: "Instagram granted access, but your past posts could not be set up as a content source, so the account was not connected. Nothing was changed — try connecting again.",
+    body: "Instagram granted access, but Storydump couldn’t set up your past posts. Storydump didn’t save this connection. Check your saved account before trying again.",
     ...instagramStatus,
     secondary: "Contact us if this keeps happening",
   },
