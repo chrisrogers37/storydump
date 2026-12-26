@@ -201,7 +201,7 @@ def _conversion_evidence(env):
     `compose`, which reads it itself when it is handed none."""
     from src.services.target import mix_conversion
 
-    return mix_conversion.release_evidence(env.get(past_posts_composition.RELEASE_VAR))
+    return mix_conversion.release_evidence(env.get(release.COMMIT_VAR))
 
 
 def _publish_media_fetch(adapters: media_adapters.MediaAdapters):
@@ -444,7 +444,7 @@ def compose(
     meta = meta if meta is not None else _meta_from_env(engine, env)
     if conversion_evidence is None:
         conversion_evidence = _conversion_evidence(env)
-    mix_capability = mix_conversion.capability(env, "worker", conversion_evidence)
+    mix_capability = mix_conversion.capability(env, conversion_evidence)
     deps = WorkerDeps(
         meta=meta,
         transit=transit if transit is not None else _transit_from_env(env),

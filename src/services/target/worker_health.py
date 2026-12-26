@@ -47,6 +47,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from contextlib import suppress
 from time import monotonic
 
 from src.utils.logger import logger
@@ -54,6 +55,9 @@ from src.utils.logger import logger
 #: Multiple of the clock interval after which a non-advancing clock is stale:
 #: twice the expected interval (#1216).
 STALE_INTERVAL_MULTIPLE = 2.0
+
+HEALTH_READ_TIMEOUT_SECONDS = 3.0
+MAX_HEALTH_CONNECTIONS = 32
 
 
 class HealthState:
@@ -153,16 +157,34 @@ async def serve_health(app) -> asyncio.AbstractServer:
     state = HealthState(app)
     port = int(os.environ.get("PORT", 8080))
 
+    host = os.environ.get("WORKER_HEALTH_HOST") or "0.0.0.0"
+    active = 0
+
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        nonlocal active
+        # Check and reserve without yielding. Excess probes never queue for a slot.
+        admitted = active < MAX_HEALTH_CONNECTIONS
+        if admitted:
+            active += 1
         try:
-            await reader.readline()  # consume the request line; path is ignored
-            writer.write(state.response())
-            await writer.drain()
+            if not admitted:
+                return
+            async with asyncio.timeout(HEALTH_READ_TIMEOUT_SECONDS):
+                if not await reader.readline():
+                    return
+                writer.write(state.response())
+                await writer.drain()
+        except TimeoutError:
+            return
         except Exception as exc:  # noqa: BLE001 — a probe must never kill the worker
             logger.warning("health probe failed: %s", exc)
         finally:
+            if admitted:
+                active -= 1
             writer.close()
+            with suppress(OSError):
+                await writer.wait_closed()
 
-    server = await asyncio.start_server(handle, "0.0.0.0", port)
+    server = await asyncio.start_server(handle, host, port)
     logger.info("health endpoint listening on :%s", port)
     return server
