@@ -63,6 +63,14 @@ describe("deriveRunway", () => {
     expect(row.low).toBe(false);
   });
 
+  it("counts the files that match, as the days do, before each is checked", () => {
+    const [row] = deriveRunway({
+      below_days: 7,
+      accounts: [account({ eligible: 0, candidates: 22, verified_ready: 0, days_left: 7, low: false })],
+    });
+    expect([row.headline, row.detail]).toEqual(["About 7 days", "22 files at 3 a day"]);
+  });
+
   it("says a posting account with no file at all has no content left", () => {
     const rows = deriveRunway({
       below_days: 7,

@@ -12,7 +12,7 @@ import type { RunwayRow } from "@/lib/runway";
  * An account below the warning level is marked, and the sentence under the
  * list says who is told and when, so the mark is never the only place the
  * rule lives. It names this workspace's Telegram chats, where the notice goes,
- * rather than the reader: a workspace with none bound is told nothing. The
+ * rather than the reader, and is left out where there is none. The
  * empty card has no list and so no sentence, and no call to action: the
  * Overview's setup step, which knows the reader's role, is the one. The
  * figure is a floor: a posted file comes back once its repost window
@@ -24,9 +24,12 @@ import type { RunwayRow } from "@/lib/runway";
 export function RunwayCard({
   rows,
   belowDays,
+  told,
 }: {
   rows: RunwayRow[];
   belowDays: number;
+  /** A chat gets this workspace's notices. */
+  told: boolean;
 }) {
   return (
     <Card>
@@ -65,9 +68,11 @@ export function RunwayCard({
                 </li>
               ))}
             </ul>
-            <p className="mt-3 text-xs text-muted-foreground">
-              {`This workspace's Telegram chats are told once when an account drops below ${belowDays} days of content.`}
-            </p>
+            {told && (
+              <p className="mt-3 text-xs text-muted-foreground">
+                {`This workspace's Telegram chats are told once when an account drops below ${belowDays} days of content.`}
+              </p>
+            )}
           </>
         )}
       </CardContent>

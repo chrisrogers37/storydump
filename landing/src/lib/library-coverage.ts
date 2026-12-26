@@ -25,7 +25,7 @@ function account(source: LibrarySource): ReadinessDestination {
     accountId: source.id, handle: bareHandle(source.handle), displayName: source.display_name || null,
     state: source.coverage ?? "", oldestObservedAt: source.oldest_observed_at ?? null,
     tone: "attention", remedy: null, partialCoverage: false, candidates: null, possibleMatch: null,
-    leadingExclusion: null, firstOldEnoughOn: null, drive: false, driveError: false, hasFolder: false,
+    leadingExclusion: null, firstOldEnoughOn: null, nextFreeOn: null, drive: false, driveError: false, hasFolder: false,
   };
 }
 

@@ -47,7 +47,7 @@ export function ConditionsPanel({
   conditions: Condition[];
   setupStep?: SetupStep | null;
   readiness?: ReadinessView | null;
-  nextCheck?: (NextCheck & { workspaceId: string }) | null;
+  nextCheck?: (Omit<NextCheck, "supplyKnown"> & { workspaceId: string }) | null;
 }) {
   if (nextCheck) {
     // `details` and `actions` each start with the one that matters most.

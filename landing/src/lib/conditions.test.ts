@@ -226,6 +226,7 @@ describe("stoppedConditions: a workspace whose Stories no longer go out", () => 
     // Friday evening on the workspace's clock, Saturday already in UTC: three days ago.
     history: [{ state: "posted", published_via: "api", entered_state_at: "2026-12-19T02:59:59.123456+00:00" }],
     expired: [ended("expired", 1.99)],
+    unanswered: { count: 12, since: daysAgo(2) },
     bindings: [{ channel: "telegram_group", state: "revoked" }],
     sources: [{ ...source(), last_sync_success_at: daysAgo(2), next_sync_at: daysAgo(-0.5) }],
     isAdmin: true,
@@ -237,7 +238,7 @@ describe("stoppedConditions: a workspace whose Stories no longer go out", () => 
     expect(stoppedConditions(STOPPED)).toEqual([
       {
         key: "posting_stopped",
-        text: "Nothing has posted since Friday, Dec 18, 2026. Stories wait in the Queue for an answer, then expire.",
+        text: "12 Stories expired since Saturday, none was posted. Stories wait in the Queue for an answer, then expire.",
         ...RESOLVED_IN.queue,
       },
       {
@@ -253,14 +254,26 @@ describe("stoppedConditions: a workspace whose Stories no longer go out", () => 
     const [line] = stoppedConditions({
       ...STOPPED, config: { dry_run_mode: false, api_publishing_enabled: false, tz: null },
     });
-    expect(line.text).toMatch(/^Nothing has been marked as posted since Saturday, Dec 19, 2026\./);
+    expect(line.text).toMatch(/^12 Stories expired since Sunday, none was marked as posted\./);
+  });
+
+  it.each<[string, Partial<Inputs>, string]>([
+    ["one Story", { unanswered: { count: 1, since: daysAgo(2) } }, "1 Story expired since Saturday and wasn't posted."],
+    ["a week or more", { unanswered: { count: 1200, since: daysAgo(6) } }, "1,200 Stories expired since Tuesday, Dec 15, 2026, none was posted."],
+    ["just under six days", { unanswered: { count: 18, since: daysAgo(5.99) } }, "18 Stories expired since Tuesday, none was posted."],
+  ])("counts what expired and says since when: %s", (_, over, said) => {
+    expect(stoppedConditions({ ...STOPPED, ...over })[0].text).toBe(`${said} Stories wait in the Queue for an answer, then expire.`);
+  });
+
+  it("tells somebody who has never answered a Story too, from the second day on", () => {
+    const never = { history: [], bindings: [] };
+    expect(keys(never)).toEqual(["posting_stopped"]);
+    expect(keys({ ...never, unanswered: { count: 3, since: daysAgo(1.99) } })).toEqual([]);
   });
 
   it.each<[string, Partial<Inputs>]>([
     ["no account is posted for, as in a paused workspace", { runway: [{ posting: false }] }],
     ["approvals simulate", { config: { ...STOPPED.config, dry_run_mode: true } }],
-    ["nothing has ever posted", { history: [] }],
-    ["the only post was a simulation", { history: [ended("posted", 5, "dry_run")] }],
   ])("says nothing while %s", (_, over) => {
     expect(stoppedConditions({ ...STOPPED, ...over })).toEqual([]);
   });
@@ -268,7 +281,8 @@ describe("stoppedConditions: a workspace whose Stories no longer go out", () => 
   it.each<[string, Partial<Inputs>]>([
     ["the last post is under three days old", { history: [ended("posted", 2.99)] }],
     ["a Story has been skipped or rejected since", { history: [ended("rejected", 1), ended("posted", 5)] }],
-    ["no Story has expired", { expired: [] }],
+    ["no Story has expired", { expired: [], unanswered: { count: 0, since: null } }],
+    ["the server doesn't count them", { unanswered: undefined }],
     ["nothing has expired in the last two days", { expired: [ended("expired", 2)] }],
   ])("doesn't say that posting has stopped while %s", (_, over) => {
     expect(keys(over)).toEqual(["source:src-1"]);

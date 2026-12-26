@@ -6,14 +6,16 @@ import { libraryHref } from "./library-query";
 import { PAST_POSTS_PROVIDER, provenanceLabel } from "./past-posts-media";
 import {
   ADD_FOLDER,
-  SOONER_COPY,
   count,
   exclusionLink,
+  exclusionSentence,
+  nextFreeLine,
   noPastPosts,
   overviewCoverage,
   readinessDetail,
   readinessView,
   remedyLink,
+  soonerLine,
   sourceStatusBadges,
   zeroReason,
   type PossibleMatch,
@@ -37,6 +39,8 @@ const ADD_A_CHAT = "To get a message when a Story waits, add a Telegram group.";
 
 export type NextCheck = {
   title: string;
+  /** The reads agree on how much matches, so a count of it may stand beside this. */
+  supplyKnown: boolean;
   details: string[];
   actions: ReadinessLink[];
   checkClock?: { instant: string; zone: string };
@@ -143,7 +147,7 @@ export function describeNextCheck({
   now: Date;
 }): NextCheck {
   if (config.id !== workspaceId) {
-    return { title: "Next step", details: ["We can’t confirm this workspace’s status."], actions: [REFRESH] };
+    return { title: "Next step", supplyKnown: false, details: ["We can’t confirm this workspace’s status."], actions: [REFRESH] };
   }
 
   const destination = readiness?.destinations.length === 1 && readiness.destinations[0].accountId === account.id
@@ -172,7 +176,7 @@ export function describeNextCheck({
     candidates === count(runway?.candidates) && (destination.state === "ready" ? candidates > 0 : candidates === 0);
   // None at all: one that is Off can be revisited in Posting mix.
   const noFolder = supplyKnown && !mix.rows.some((row) => row.provider === "gdrive");
-  const tooRecent = destination?.state === "zero_eligible" && destination.leadingExclusion?.reason === "too_recent";
+  const sooner = noFolder && destination ? soonerLine(destination) : null;
   if (!supplyKnown) {
     details.push("We can’t confirm your matches right now.");
     actions.push(REFRESH);
@@ -189,10 +193,16 @@ export function describeNextCheck({
   } else if (noFolder && noPastPosts(destination) && mix.rows.every((row) => !row.enabled || row.mediaCount === 0)) {
     details.push(`${readinessDetail(destination)} To get Stories, add a Google Drive folder with photos or videos.`);
   } else if (destination.state === "zero_eligible") {
-    details.push("No matches found so far.");
-    const why = zeroReason(destination) || emptyReason(mix, account.id, sourceRows);
-    if (why) details.push(why);
-    if (noFolder && tooRecent) details.push(SOONER_COPY);
+    const nextFree = nextFreeLine(destination);
+    if (nextFree) {
+      details.push(`Nothing is free to post right now. ${nextFree}`);
+      if (destination.leadingExclusion) details.push(exclusionSentence(destination.leadingExclusion));
+    } else {
+      details.push("No matches found so far.");
+      const why = zeroReason(destination) || emptyReason(mix, account.id, sourceRows);
+      if (why) details.push(why);
+    }
+    if (sooner) details.push(sooner);
   }
   if (destination && destination.state !== "ready" && destination.state !== "zero_eligible") {
     details.push(readinessDetail(destination));
@@ -210,7 +220,7 @@ export function describeNextCheck({
     if (noFolder && keepsOff) {
       details.push("To keep past posts Off, you can use a Google Drive folder with eligible photos or videos.");
     }
-    if (noFolder && (keepsOff || tooRecent)) actions.push(ADD_FOLDER);
+    if (sooner || (noFolder && keepsOff)) actions.push(ADD_FOLDER);
     if (destination.partialCoverage) details.push("Past-post coverage is partial.");
     const line = overviewCoverage(destination);
     if (line) {
@@ -259,6 +269,7 @@ export function describeNextCheck({
 
   return {
     title: config.name?.trim() ? `Next step for ${config.name}` : "Next step",
+    supplyKnown,
     details,
     ...(time && { checkClock: { instant: time.instant, zone: time.zone } }),
     ...(possibleMatch && { possibleMatch }),

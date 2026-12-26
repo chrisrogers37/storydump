@@ -56,7 +56,7 @@ const ROWS: RunwayRow[] = [
 
 describe("RunwayCard", () => {
   it("gives every account its line, with the days and the arithmetic", () => {
-    const items = [...walk(RunwayCard({ rows: ROWS, belowDays: BELOW_DAYS }))].filter(
+    const items = [...walk(RunwayCard({ rows: ROWS, belowDays: BELOW_DAYS, told: true }))].filter(
       (el) => el.type === "li",
     );
     expect(items.map(textOf)).toEqual([
@@ -66,7 +66,7 @@ describe("RunwayCard", () => {
   });
 
   it("marks only the accounts below the warning level", () => {
-    const items = [...walk(RunwayCard({ rows: ROWS, belowDays: BELOW_DAYS }))].filter(
+    const items = [...walk(RunwayCard({ rows: ROWS, belowDays: BELOW_DAYS, told: true }))].filter(
       (el) => el.type === "li",
     );
     const marked = items.map((item) =>
@@ -80,25 +80,27 @@ describe("RunwayCard", () => {
   });
 
   it("says who is told and when, in the server's own number", () => {
-    const text = textOf(RunwayCard({ rows: ROWS, belowDays: BELOW_DAYS }));
+    const text = textOf(RunwayCard({ rows: ROWS, belowDays: BELOW_DAYS, told: true }));
     expect(text).toContain(
       "This workspace's Telegram chats are told once when an account drops below 5 days of content.",
     );
+    // Nobody is told where no chat gets the Stories.
+    expect(textOf(RunwayCard({ rows: ROWS, belowDays: BELOW_DAYS, told: false }))).not.toContain("Telegram");
   });
 
   it("says there is nothing to count rather than rendering an empty list", () => {
-    const tree = RunwayCard({ rows: [], belowDays: BELOW_DAYS });
+    const tree = RunwayCard({ rows: [], belowDays: BELOW_DAYS, told: true });
     expect([...walk(tree)].some((el) => el.type === EmptyState)).toBe(true);
     expect([...walk(tree)].some((el) => el.type === "ul" || el.type === "li")).toBe(false);
   });
 
   it("promises no notice on a card with no account to be told about", () => {
-    const text = textOf(RunwayCard({ rows: [], belowDays: BELOW_DAYS }));
+    const text = textOf(RunwayCard({ rows: [], belowDays: BELOW_DAYS, told: true }));
     expect(text).not.toContain("told once");
   });
 
   it("leaves an empty card's call to action to the Overview's setup step", () => {
-    const empty = [...walk(RunwayCard({ rows: [], belowDays: BELOW_DAYS }))].find(
+    const empty = [...walk(RunwayCard({ rows: [], belowDays: BELOW_DAYS, told: true }))].find(
       (el) => el.type === EmptyState,
     );
     expect(empty, "the empty card renders no EmptyState").toBeDefined();

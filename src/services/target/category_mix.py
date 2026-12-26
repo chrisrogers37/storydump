@@ -615,6 +615,57 @@ async def _first_old_enough_on(executor, *, context, account_id, source_id):
     return row["day"]
 
 
+async def _next_free_on(executor, *, context, account_id, sources):
+    """The day the first item of *sources* that is locked for the account is
+    free again, on the account's own clock. None when no day is known.
+
+    An item is free once the last lock the relation sees on it ends, and a past
+    post not before it is old enough, so one that is only too young counts too.
+    A lock without an end never frees its item. While a Story of one of them is
+    live, or one waits to be indexed or checked, that one may be free sooner:
+    then no day is named."""
+    from src.services.target import source_policy
+
+    row = await readers.row(
+        executor,
+        f"SELECT {LOCAL_DAY_SQL.format(slot='f.at', tz='COALESCE(d.tz, w.tz)')}"
+        "  FROM (SELECT CASE WHEN NOT bool_or(v.live_intent_conflict"
+        "                 OR v.reason IN ('validation_pending','awaiting_reobservation'))"
+        "               THEN min(greatest(l.ends, CASE WHEN v.reason = 'too_recent'"
+        "                 THEN i.original_at"
+        "                    + v.effective_minimum_age_days * interval '24 hours' END))"
+        "               FILTER (WHERE NOT l.endless AND (v.reason = 'locked'"
+        "                 OR (v.reason = 'too_recent'"
+        "                   AND (i.attribution <> 'credited' OR p.include_credited)"
+        "                   AND (i.attribution <> 'unknown' OR p.include_unknown))))"
+        "               END AS at"
+        f"          FROM ({source_policy.CANDIDATE_SQL}) v"
+        "         CROSS JOIN LATERAL (SELECT max(k.expires_at) AS ends,"
+        "                 COALESCE(bool_or(k.expires_at IS NULL), false) AS endless"
+        "            FROM post_locks k WHERE k.workspace_id = CAST(:ws AS uuid)"
+        "             AND k.media_item_id = v.media_item_id"
+        "             AND (k.ig_account_id IS NULL OR k.ig_account_id = CAST(:acct AS uuid))"
+        "             AND (k.expires_at IS NULL OR k.expires_at > CAST(:at AS timestamptz))) l"
+        "          LEFT JOIN instagram_media_assets a ON a.workspace_id = CAST(:ws AS uuid)"
+        "           AND a.source_id = v.source_id AND a.media_item_id = v.media_item_id"
+        "          LEFT JOIN instagram_media_index i ON i.workspace_id = a.workspace_id"
+        "           AND i.source_id = a.source_id AND i.parent_media_id = a.parent_media_id"
+        "          LEFT JOIN instagram_source_policies p ON p.workspace_id = a.workspace_id"
+        "           AND p.source_id = a.source_id"
+        "         WHERE v.source_id = ANY(CAST(:drawn AS uuid[]))) f"
+        "  JOIN ig_accounts d ON d.workspace_id = CAST(:ws AS uuid)"
+        "   AND d.id = CAST(:acct AS uuid)"
+        "  JOIN workspaces w ON w.id = d.workspace_id",
+        **context.binds(),
+        acct=str(account_id),
+        drawn=sources,
+        sid=None,
+        media=None,
+        intent=None,
+    )
+    return row["day"]
+
+
 async def _described(executor, *, workspace_id, items) -> dict[str, dict]:
     """Each past post of *items*, by id, as the Queue's rows describe one: its
     name and kind, its picture's version, and where it came from."""
@@ -652,6 +703,9 @@ async def destination_projection(executor, *, workspace_id, rows):
     nothing for the destination because its posts are too recent, one more read
     names the day the first is old enough, but only once its whole history is
     indexed: until then an older post may still turn up.
+
+    A destination with nothing left because items are locked names the day the
+    first is free again, `next_free_on` (:func:`_next_free_on`), one more read.
 
     A destination that past posts match names one of them, `possible_match`, as
     an example. It is one of those counted (:attr:`Pool.example`), and one read
@@ -692,6 +746,7 @@ async def destination_projection(executor, *, workspace_id, rows):
             past_posts_sources[r["source_id"]] = {"stalled": True, "partial": True}
     # The planner's own list, never *rows*, which name folders it leaves out.
     folders = await pool_folders(executor, workspace_id=ws)
+    active = {str(folder["source_id"]) for folder in folders}
     output = []
     for account in accounts:
         drawn = await pool(
@@ -740,6 +795,24 @@ async def destination_projection(executor, *, workspace_id, rows):
             and not source.partial
             and not drawn.counts.get(r["source_id"])
         }
+        partial = destination_readiness.partial_coverage(facts)
+        usable = {
+            r["source_id"]: source.exclusions
+            for r, source in zip(rows, facts.sources)
+            if source.drawing and r["source_id"] in active
+        }
+        next_free_on = None
+        if (
+            state == "zero_eligible"
+            and not partial
+            and any(reasons.get("locked") for reasons in usable.values())
+        ):
+            next_free_on = await _next_free_on(
+                executor,
+                context=context,
+                account_id=account["account_id"],
+                sources=list(usable),
+            )
         output.append(
             {
                 "account_id": account["account_id"],
@@ -747,11 +820,12 @@ async def destination_projection(executor, *, workspace_id, rows):
                 "display_name": account["display_name"],
                 "state": state,
                 "tone": tone,
-                "partial_coverage": destination_readiness.partial_coverage(facts),
+                "partial_coverage": partial,
                 "candidates": drawn.candidates if shown else 0,
                 "eligible": drawn.eligible if shown else 0,
                 "possible_match": drawn.example if shown else None,
                 "leading_exclusion": destination_readiness.leading_exclusion(facts),
+                "next_free_on": next_free_on,
                 "remedy": remedy,
                 "sources": [
                     {

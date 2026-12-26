@@ -244,10 +244,12 @@ describe("a workspace whose Stories no longer go out", () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-23T14:00:00Z") }); });
   afterEach(() => { vi.useRealTimers(); });
 
+  const MISSED = { count: 4, since: "2026-12-19T14:00:00Z" };
+
   /** Posted on December 18, expired since, the group gone and the folder late. Nothing it holds is broken. */
   function stopped(overrides: Parameters<typeof answer>[0] = {}) {
     answer({
-      stats: ok({ ...STATS, intents_by_state: { posted: 9, expired: 4, awaiting_approval: 1 } }),
+      stats: ok({ ...STATS, intents_by_state: { posted: 9, expired: 4, awaiting_approval: 1 }, expired_unanswered: MISSED }),
       runway: ok(RUNWAY),
       accounts: ok({ accounts: [{ id: "a1", handle: "storyco", display_name: null, state: "active", credential_status: "active" }] }),
       intents: ok({ intents: [{ id: "i1", state: "posted", published_via: "api", file_name: "Example photo", entered_state_at: "2026-12-18T14:00:00Z" }] }),
@@ -267,7 +269,7 @@ describe("a workspace whose Stories no longer go out", () => {
       stopped();
       const html = await drawn();
       expect(html).not.toContain("Nothing needs your attention");
-      expect(html).toMatch(/Nothing has posted since Friday, Dec 18, 2026\..+href="\/dashboard\/queue"/);
+      expect(html).toMatch(/4 Stories expired since Saturday, none was posted\..+href="\/dashboard\/queue"/);
       expect(html).toMatch(/Event photos hasn't synced since Sunday, Dec 20, 2026\..+href="\/dashboard\/settings\?tab=integrations"/);
       expect(html.includes("No Telegram group any more.")).toBe(mayAddGroup);
       expect(html.includes('href="/dashboard/settings?tab=connections#telegram"')).toBe(mayAddGroup);
@@ -275,7 +277,7 @@ describe("a workspace whose Stories no longer go out", () => {
   );
 
   it("says it before what is broken", async () => {
-    stopped({ stats: ok(STATS) });
+    stopped({ stats: ok({ ...STATS, expired_unanswered: MISSED }) });
     expect((await panelOf()).conditions.map(({ key }) => key))
       .toEqual(["posting_stopped", "telegram_group", "source:s1", "review_required"]);
   });
@@ -648,7 +650,11 @@ describe("a converted workspace's overview (protocol 2)", () => {
       .toEqual(["Choose one yourself", "Open Telegram settings", "Open Queue", "Check schedule"]);
     // No chat is linked to this workspace.
     expect(html).toContain("To get a message when a Story waits, add a Telegram group.");
-    expect(html).not.toMatch(/No content left|matching post|accounts? ready|Content left/);
+    expect(html).not.toMatch(/No content left|matching post|accounts? ready/);
+    // The days that is good for, with the same count. No chat is there to be told.
+    expect(html).toContain("Content left");
+    expect(html).toContain("1 file at 3 a day");
+    expect(html).not.toContain("are told once");
     expect(workspaceFetch.mock.calls.map(([path, workspace]) =>
       [readOf(path), workspace],
     ).sort()).toEqual(READS.map((path) => [path, "ws-1"]).sort());
@@ -658,11 +664,12 @@ describe("a converted workspace's overview (protocol 2)", () => {
     scheduledOwner({ reads: {
       intents: ok({ intents: [{ id: "i1", state: "posted", published_via: "manual", file_name: "Example photo", entered_state_at: "2026-12-10T14:00:00Z" }] }),
       expired: ok({ intents: [{ id: "i2", state: "expired", published_via: "api", entered_state_at: "2026-12-14T14:00:00Z" }] }),
+      stats: ok({ ...STATS, intents_by_state: {}, expired_unanswered: { count: 9, since: "2026-12-11T20:00:00Z" } }),
       bindings: ok({ bindings: [{ id: "b1", channel: "telegram_group", state: "revoked" }] }),
     } });
     const html = await rendered();
     // Direct publishing is off here, so what is known is what was marked.
-    expect(html).toContain("Nothing has been marked as posted since Thursday, Dec 10, 2026. Stories wait in the Queue for an answer, then expire.");
+    expect(html).toContain("9 Stories expired since Friday, none was marked as posted. Stories wait in the Queue for an answer, then expire.");
     expect(html).toContain("No Telegram group any more. Nobody is told when a Story waits.");
     expect(html).toContain(">Open Queue</button>");
     expect(html).toContain(">Open Telegram settings</button>");
@@ -699,7 +706,7 @@ describe("a converted workspace's overview (protocol 2)", () => {
     const html = await rendered();
     expect(html).toContain("1 file verified for selection.");
     expect(html).toContain(LEAD);
-    expect(html).not.toMatch(/About 4 days|No files verified yet/);
+    expect(html).not.toContain("No files verified yet");
   });
 
   it.each([["no Drive folder", 1], ["a Drive folder", 0]])("shows timing and the remedy while zero candidates qualify, with %s", async (_, offered) => {
@@ -752,6 +759,25 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(nextCheck!.details[0]).toBe("No matches found so far.");
   });
 
+  it.each([["no Drive folder", 1], ["a Drive folder", 0]])("says the day it goes on once everything was used, with %s", async (_, offered) => {
+    scheduledOwner({
+      destinations: { state: "zero_eligible", candidates: 0, partial_coverage: false, possible_match: null, remedy: null,
+        leading_exclusion: { reason: "locked", count: 22 }, next_free_on: "2027-01-25",
+        sources: [{ source_id: IG, assignable: true, candidates: 0 }] },
+      runway: { candidates: 0, days_left: 0 },
+      mix: { rows: CONVERTED.rows.filter((row) => !offered || row.source_id !== DRIVE) },
+    });
+    const html = await rendered();
+    expect(html).toContain("Nothing is free to post right now. The next one is free on January 25, 2027.");
+    expect(html).toContain("22 items are left out because they were posted recently");
+    expect(html).not.toContain("No matches found so far.");
+    expect(html.split("To go on sooner, add a Google Drive folder.")).toHaveLength(offered + 1);
+    expect(html.split(">Add a Drive folder</button>")).toHaveLength(offered + 1);
+    expect(html).toContain("No content left · 3 a day");
+    // Once, in the next step: the card beside it has the figure alone.
+    expect(html.split("January 25, 2027")).toHaveLength(2);
+  });
+
   it("opens the Library while nothing qualifies because it is locked", async () => {
     scheduledOwner({
       destinations: { state: "zero_eligible", candidates: 0, leading_exclusion: { reason: "locked", count: 3 } },
@@ -773,7 +799,7 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(html).toContain("We can’t confirm your matches right now.");
     expect(html).toContain(">Refresh status</button>");
     expect(html).toContain(CHECK);
-    expect(html).not.toMatch(/possible match|files verified|account ready|matching post|No content left|Connect Google Drive/);
+    expect(html).not.toMatch(/possible match|files verified|account ready|matching post|Content left|No content left|Connect Google Drive/);
   });
 
   it.each([
@@ -786,7 +812,8 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(html).toContain("1 possible match from past posts.");
     expect(html).toContain("We can’t confirm how many files are verified.");
     expect(html).toContain(LEAD);
-    expect(html).not.toMatch(/No files verified yet|file verified for selection|No content left|About 4 days/);
+    expect(html).not.toMatch(/No files verified yet|file verified for selection|No content left/);
+    expect(html).toContain("1 file at 3 a day");
   });
 
   it.each([
