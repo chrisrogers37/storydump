@@ -20,7 +20,7 @@ a fresh token for the same invitation, emailed to its address alone.
 page's form post and the callback, a new Google account with any address signs
 up once, and the spot is used up for the admitted address too.
 
-`trg_signup_admission_consume` makes an account created at an admitted address use the
+`trg_users_consume_admission` makes an account created at an admitted address use the
 admission up as it is created, so the spot stays used when the person's
 verified email later moves: neither the old link nor the freed address opens a
 second account. Two sign-ins of one admission at once are characterized, the
@@ -781,7 +781,7 @@ class TestTheClaimLink:
         assert _users_with(world, "c5-held@example.com") == 1
 
 
-# --- `trg_signup_admission_consume`: an account's creation uses its admission up ---------------
+# --- `trg_users_consume_admission`: an account's creation uses its admission up ---------------
 
 
 def _welcomed(response):
@@ -858,7 +858,7 @@ def signin_budget(world):
 
 @pytest.mark.usefixtures("signin_budget")
 class TestADirectSignUpUsesItsAdmission:
-    """`trg_signup_admission_consume`: an account created at an admitted address
+    """`trg_users_consume_admission`: an account created at an admitted address
     uses the admission up in the transaction that creates it, so the spot stays
     used when the person's verified email later moves.
 
@@ -992,7 +992,7 @@ class TestADirectSignUpUsesItsAdmission:
 
 @pytest.mark.usefixtures("signin_budget")
 class TestWhatAnAccountsCreationLeavesAlone:
-    """`trg_signup_admission_consume` touches one row: the unconsumed admission at the address an account
+    """`trg_users_consume_admission` touches one row: the unconsumed admission at the address an account
     is created with. A claim the sign-up never asked, an account's later move
     to an admitted address, a refresh, a collision, invitations and open
     sign-up are left alone. The link-first sign-up, the link's reuse, the
@@ -1065,7 +1065,7 @@ class TestWhatAnAccountsCreationLeavesAlone:
     def test_an_account_moving_to_an_admitted_address_uses_nothing(
         self, world, google_configured, monkeypatch
     ):
-        """`trg_signup_admission_consume` runs when an account is created, never when one changes. An
+        """`trg_users_consume_admission` runs when an account is created, never when one changes. An
         existing account whose verified email moves to an admitted address
         holds it, so signup admission functions' doors refuse that admission's link and a new
         account at it, but the admission was used to create no one and is

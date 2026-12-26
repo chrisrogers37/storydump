@@ -90,14 +90,12 @@ required → skip; no server where `REQUIRE_TEST_DATABASE` is set → fail. A
 database that answered and then failed propagates; nothing after the probe is
 swallowed.
 
-`MAX_EXPECTED_SKIPS = 1` (`:92`) is the backstop, enforced at session finish
-only where a database is required (`:150`) and pinned by
-`tests/test_integration_coverage_policy.py:284`. The one legitimate skip is the
-live-drift audit, which runs only where `SCHEMA_DRIFT_DSN` is supplied
-(`tests/scripts/test_schema_drift_live.py:71`). So:
+`tests/conftest.py` enforces the skip policy in `pytest_sessionfinish`
+when a database is required. `TestTheSkipCeiling` in
+`tests/test_integration_coverage_policy.py` pins it. The live schema audit
+skips when `SCHEMA_DRIFT_DSN` is absent (`test_schema_drift_live.drift_dsn`).
 
-- A new `pytest.skip` breaches the ceiling in CI. If the skip is legitimate,
-  raise the number AND its pin in the same PR, with the reason in both.
+- Investigate any other skip before changing the policy or its tests.
 - An opt-in suite DESELECTS instead of skipping — the load harness drops its
   `load` items at collection unless `RUN_LOAD_HARNESS=1`
   (`tests/scripts/load/conftest.py:14`), and the 10,000-post onboarding

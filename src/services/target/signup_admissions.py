@@ -27,7 +27,7 @@ last link working.
 
 The first account through an admission, by its link or as its address, uses it
 up. That rule is the database's: the doors, and the trigger that stamps an
-admission used when an account is created at its address (`trg_signup_admission_consume`). So
+admission used when an account is created at its address (`trg_users_consume_admission`). So
 is the table's CHECK on what an address is: this module keeps no Python copy
 of either beyond the length bound, and routes on the doors' answers.
 

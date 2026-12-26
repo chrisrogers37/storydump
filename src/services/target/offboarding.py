@@ -316,8 +316,8 @@ async def reap_transit(session, workspace_id: str, *, transit) -> dict[str, Any]
     and `ck_media_kind` is closed; a ref without it cannot be addressed.
 
     **The ref column is not cleared, and cannot be.** Leg 1 has already
-    terminalized every intent and `trg_intent_terminal_freeze` makes a terminal
-    row immutable, so a successful destroy leaves the ref in place.
+    terminalized every intent and `trg_intent_guard` prevents clearing the ref
+    on a terminal row, so a successful destroy leaves the ref in place.
     Nor does it need clearing: the row dies at leg 5 either way. The
     cost is that a re-run re-attempts a destroy the provider has already done,
     which is one no-op call per asset on the normal two-run path — and is why

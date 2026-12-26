@@ -770,7 +770,7 @@ async def disable_destination(
     cancel leg (`fn_reaper_sweep` cancel leg) ends the waiting states); and any grant issued for
     the row before the removal is retired, so it cannot land afterwards. A
     planned story it flags before its time is served is told about in this
-    transaction (`fn_planned_serve` / `fn_planned_misses`, `account_removed`): flagged, it will never reach the
+    transaction (`fn_prompts_due` / `fn_planned_misses`, `account_removed`): flagged, it will never reach the
     miss door, which lists no flagged row, so this is its one notice.
 
     The row stays. `oauth_credentials` and the intent history hang off it, and
