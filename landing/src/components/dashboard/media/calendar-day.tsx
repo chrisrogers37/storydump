@@ -6,7 +6,7 @@ import { OpenedDayTitle } from "@/components/dashboard/media/opened-day";
 import { RepeatMark } from "@/components/dashboard/repeat-mark";
 import { withPastPostsName } from "@/lib/past-posts-media";
 import type { PredictedSlot, RepeatOccurrence } from "@/lib/calendar-month";
-import { isLive, plannedStoryHref, type Intent } from "@/lib/intents";
+import { isLive, liveStoryHref, plannedStoryHref, type Intent } from "@/lib/intents";
 import type { RepeatRule } from "@/lib/repeat";
 import type { ThumbnailMedia } from "@/lib/thumbnails";
 import { cn } from "@/lib/utils";
@@ -27,7 +27,7 @@ function accountOf(slot: PredictedSlot): string {
  * same view.
  */
 export type DayStory = Pick<Intent, "id" | "state" | "schedule_slot_at" | "file_name"> &
-  Partial<Pick<Intent, "repeat" | "tz">> &
+  Partial<Pick<Intent, "repeat" | "tz" | "ig_account_id">> &
   ThumbnailMedia;
 
 /**
@@ -45,7 +45,8 @@ const BADGE = "shrink-0 rounded px-1.5 py-0.5 text-xs";
 /**
  * One day of the calendar, opened from its cell (#1634): every story the day
  * holds and every slot the cadence will open on it, in time order, each time
- * in the workspace's zone. A story shows its picture and its state. A
+ * in the workspace's zone. A story shows its picture and its state, and while
+ * it lives its name opens it in the Queue, where it is decided. A
  * predicted slot shows neither and says it is predicted: it is a place the
  * cadence will look for a story, not a story. A repeating series' later
  * occurrence (#485) is a place too: it shows its picture, lighter, and says it
@@ -104,9 +105,20 @@ export function CalendarDay({
     <li key={row.id} className={ROW}>
       {mediaTile({ media: row, workspaceId, box: "h-10 w-10 rounded-md", glyph: "h-5 w-5" })}
       {when(row.schedule_slot_at)}
-      <span className={NAME} title={row.file_name}>
-        {row.file_name}
-      </span>
+      {workspaceId !== null && isLive(row.state) && row.media_item_id && row.ig_account_id ? (
+        <Link
+          href={liveStoryHref(row.media_item_id, row.ig_account_id)}
+          className={cn(NAME, "underline underline-offset-2 pointer-coarse:py-3")}
+          title={row.file_name}
+        >
+          {row.file_name}
+          <span className="sr-only">: open it in the Queue</span>
+        </Link>
+      ) : (
+        <span className={NAME} title={row.file_name}>
+          {row.file_name}
+        </span>
+      )}
       {row.repeat && isLive(row.state) && mark(row.repeat, row.tz)}
       <span className={cn(BADGE, TONE_CLASS[INTENT_STATE_TONE[row.state]])}>
         {row.state.replaceAll("_", " ")}
