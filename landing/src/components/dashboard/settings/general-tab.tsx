@@ -426,7 +426,7 @@ export function GeneralTab({
                   Starting out?<ChevronDown aria-hidden className="size-4 group-open/tip:rotate-180" />
                 </summary>
                 <p className="mt-2 text-muted-foreground">
-                  Try one daily check at 10 AM in your time zone, with a 10 AM–6 PM window.
+                  A new workspace checks at 10 AM, 2 PM and 6 PM.
                   With direct publishing off, review Stories in Queue and post them yourself in Instagram.
                 </p>
               </details>

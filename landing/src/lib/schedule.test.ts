@@ -1,3 +1,6 @@
+import { readFileSync } from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 import { describe, expect, it } from "vitest";
 import {
   postingIntervalMinutes,
@@ -96,5 +99,21 @@ describe("timeZoneOptions — every zone the browser knows, and the saved one", 
   });
   it("carries the browser's list when it has one", () => {
     expect(timeZoneOptions("UTC")).toContain("America/New_York");
+  });
+});
+
+describe("the starting tip names the checks a new workspace gets", () => {
+  // AN UNREADABLE SOURCE IS A FAILURE, NEVER A SKIP (the `wire-contract` rule).
+  const read = (file: string) =>
+    readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), file), "utf8");
+
+  it("as the statement that creates one sets them", () => {
+    const created = read("../../../src/services/target/workspaces.py")
+      .match(/VALUES \(:id, :name, COALESCE\(:tz, 'UTC'\), (\d+), (\d+), (\d+)\)/);
+    if (!created) throw new Error("the statement that creates a workspace was not found");
+    const [perDay, start, end] = created.slice(1).map(Number);
+    const hours = slotLabels(start, end, perDay).map((label) => label.replace(":00", ""));
+    const said = `${hours.slice(0, -1).join(", ")} and ${hours.at(-1)}`;
+    expect(read("../components/dashboard/settings/general-tab.tsx")).toContain(`A new workspace checks at ${said}.`);
   });
 });

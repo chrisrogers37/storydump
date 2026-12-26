@@ -233,6 +233,20 @@ describe("emptyLibrary", () => {
     });
   });
 
+  it("does not offer a Drive folder to somebody who has one", () => {
+    const { description, action } = emptyLibrary("off", true);
+    expect(description).toBe("Your past posts are Off in Posting mix. An owner or admin can turn them on if eligible posts are available.");
+    expect(action.label).toBe("Open Posting mix");
+  });
+
+  it("says when the photos of a folder come that has not synced yet", () => {
+    expect(emptyLibrary("drive-waiting")).toEqual({
+      title: "No media items found",
+      description: "Photos and videos from Google Drive appear here after a folder’s first sync.",
+      action: { href: "/dashboard/settings?tab=integrations", label: "Open Connections" },
+    });
+  });
+
   it("never calls Drive a requirement to a workspace that has past posts, nor claims they are verified or ready", () => {
     for (const pastPosts of ["on", "off"] as const) {
       const { description, action } = emptyLibrary(pastPosts);

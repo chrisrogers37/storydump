@@ -345,6 +345,17 @@ describe("the overview's recent activity", () => {
     expect(paths).toHaveLength(1);
     expect(new URLSearchParams(paths[0].split("?")[1]).get("order")).toBe("desc");
   });
+
+  it.each([
+    [{ awaiting_approval: 1 }, true],
+    [{ review_required: 1 }, true],
+    [{ awaiting_approval: 0, scheduled: 3, publishing: 1 }, false],
+    [{}, false],
+  ])("knows whether a Story waits for somebody, from %j", async (intents_by_state, waiting) => {
+    answer({ stats: ok({ ...STATS, intents_by_state }) });
+    const list = [...walk(await DashboardPage())].find((el) => el.type === RecentActivity);
+    expect((list!.props as { waiting: boolean }).waiting).toBe(waiting);
+  });
 });
 
 describe("the overview's runway card", () => {

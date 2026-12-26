@@ -50,9 +50,12 @@ function when(iso: string, tz: string | undefined): string {
 
 export function RecentActivity({
   items,
+  waiting = false,
   tz,
 }: {
   items: ActivityItem[];
+  /** Whether a Story waits in the Queue for somebody to decide. */
+  waiting?: boolean;
   /** The workspace's zone, which every time in the list is read in (see `when`). */
   tz?: string;
 }) {
@@ -66,8 +69,9 @@ export function RecentActivity({
           <EmptyState
             icon={Clock}
             title="Quiet so far"
-            description="Your Stories show up here once your schedule starts running."
-            action={{ label: "Go to Settings", href: "/dashboard/settings" }}
+            description={`Posted, skipped and rejected Stories show up here.${waiting ? " A Story is waiting for you in the Queue." : ""}`}
+            action={waiting ? { label: "Open Queue", href: "/dashboard/queue" }
+              : { label: "Go to Settings", href: "/dashboard/settings" }}
           />
         ) : (
           <div className="space-y-3">
