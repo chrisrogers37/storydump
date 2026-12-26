@@ -185,6 +185,7 @@ class TestOneAccount:
         "k": "posted",
         "n": 1,
         "waits_until": None,
+        "since": None,
         "media_never_posted": 0,
         "accounts": 2,
         "sources": 1,
@@ -228,7 +229,7 @@ class TestOneAccount:
             for sql, params in statements
             if "FROM post_intents" in sql or "FROM daily_post_counts" in sql
         ]
-        assert len(stories) == 4
+        assert len(stories) == 5
         for sql, params in stories:
             assert self.CLAUSE in sql, sql
             assert (params["ws"], params["acct"]) == (WS, self.ACCOUNT)
