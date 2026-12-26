@@ -81,6 +81,7 @@ class _Story:
                 "media_kind": "image",
                 "repost_ttl_days": None,
                 "cancel_requested": False,
+                "has_link": False,
                 "attempts_by_step": self.counters,
                 **intent,
             },
@@ -250,12 +251,21 @@ async def test_a_cancel_meanwhile_keeps_the_day_s_debit(story):
     assert story.calls[0]["response_ref"]["verdict"] == "cancelled"
 
 
-async def test_publishing_switched_off_meanwhile_asks_as_well(story):
-    """A story that only the switch stopped is offered no "It posted". This one
-    may be out, so it parks with the question, not with the switch's words."""
+@pytest.mark.parametrize(
+    "meanwhile",
+    [
+        {"api_publishing_enabled": False},
+        {"api_publishing_enabled": True, "has_link": True},
+    ],
+    ids=["switched-off", "a-link-to-add"],
+)
+async def test_what_leaves_it_to_a_person_meanwhile_asks_as_well(story, meanwhile):
+    """A story that only the switch stopped is offered no "It posted", and one
+    that got a link is told as not posted. This one may be out, so it parks
+    with the question, not with their words."""
     story.meta = _Meta(publish_outcomes=["unclear"])
     assert await story.run(1) == RETRY_SCHEDULED
-    outcome = await story.run(2, state="approved", api_publishing_enabled=False)
+    outcome = await story.run(2, state="approved", **meanwhile)
     assert outcome == PARKED_MANUAL
     assert story.records == ["ambiguous"]
     assert story.reason["refusal"]["kind"] == "publish_unclear"

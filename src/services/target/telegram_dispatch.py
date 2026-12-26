@@ -174,6 +174,13 @@ ANSWERS: dict[str, tuple[str, bool]] = {
         " Connections, or post by hand and tap ✅ Posted myself.",
         True,
     ),
+    # Post now is on no card drawn since its item got a link, so the card the tap
+    # came from does not show the link either.
+    "has_link": (
+        "This Story has a link to add, and Storydump can't add links. Post it in"
+        " Instagram with the link, which is in the Queue, then tap ✅ Posted myself.",
+        True,
+    ),
     "may_have_posted": (
         "Instagram may have posted this one. Check your story: tap ✅ It posted"
         " if it's there, or 🔁 Not there — post again if it isn't.",
@@ -254,6 +261,21 @@ def answer_for(
         return _executed_text(action, result), False
     if key == "answered" and result is not None:
         return _answered_text(result), False
+    if key == "has_link" and action == "again":
+        return (
+            "This Story has a link to add, and Storydump can't add links. Post it in"
+            " Instagram with the link, which is in the Queue, then tap ✅ I posted it"
+            " myself.",
+            True,
+        )
+    if key == "has_link" and action in RESOLUTION_OF:
+        # Whether it posted is still open, so its card records no post by hand.
+        return (
+            "This Story has a link to add, and Storydump can't add links. Check"
+            " Instagram first. If it isn't there, choose Give up, then post it"
+            " yourself with the link.",
+            True,
+        )
     if key in ("manual_mode", "not_connected") and action in RESOLUTION_OF:
         # Only an approval card can offer Posted myself.
         cause = (

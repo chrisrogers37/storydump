@@ -657,6 +657,7 @@ class TestCommands:
             ("not_found", 404),
             ("illegal_transition", 409),
             ("manual_mode", 409),
+            ("has_link", 409),
             ("locked", 409),
         ],
     )

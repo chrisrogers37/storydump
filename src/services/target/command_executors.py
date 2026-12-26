@@ -34,7 +34,8 @@ Every intent edge's side effects:
   job (its registered producer is "approval flip"). In a manual-mode
   workspace there is nothing to approve INTO — the card offers Posted / Skip
   / Reject — so `approve` is refused as `manual_mode` and the
-  adapter says which command to use instead.
+  adapter says which command to use instead. A story whose item has a link to
+  add is refused the same way, as `has_link`: a person posts it with the link.
 - `cancel`: the user never writes a terminal state. `cancel_requested` is set
   and the worker terminalizes at its next checkpoint (every
   `→ cancelled` edge's actor is the worker; pre-publish it is always
@@ -73,6 +74,7 @@ from src.services.target import (
     oauth_states,
     past_posts_lifecycle,
     audit,
+    auto_approval,
     google_drive_oauth,
     identity,
     ig_credentials,
@@ -137,6 +139,7 @@ async def _intent_row(session, command: Command) -> dict[str, Any]:
         "       w.dry_run_mode, w.is_paused,"
         "       COALESCE(a.posts_per_day, w.posts_per_day) AS eff_ppd,"
         "       COALESCE(a.tz, w.tz) AS eff_tz, a.handle,"
+        "       m.link_url IS NOT NULL AS has_link,"
         # The publish precondition, read with the row rather than after it
         # a usable Instagram Login token for this account.
         "       "
@@ -147,6 +150,8 @@ async def _intent_row(session, command: Command) -> dict[str, Any]:
         "  FROM post_intents i"
         "  JOIN workspaces w ON w.id = i.workspace_id"
         "  JOIN ig_accounts a ON a.id = i.ig_account_id"
+        "  JOIN media_items m ON m.id = i.media_item_id"
+        "   AND m.workspace_id = i.workspace_id"
         " WHERE i.id = :id AND i.workspace_id = :ws"
         " FOR UPDATE OF i",
         id=intent_id,
@@ -434,29 +439,69 @@ def _result(intent: dict[str, Any], state: str, **extra: Any) -> CommandResult:
     )
 
 
+#: What refuses an approval Storydump cannot carry out itself, by the block
+#: `auto_approval.blocked_by` names: the reason and its detail.
+_APPROVE_REFUSALS = {
+    "api_off": (
+        "manual_mode",
+        "this workspace publishes manually; use mark_posted after posting by hand",
+    ),
+    # Said at the tap, not an hour later: without a token the publish leg
+    # cannot post, and a job minted anyway would only burn its ladder and
+    # land on a human.
+    "no_login": (
+        "not_connected",
+        "Instagram is not connected for this account — connect it in"
+        " Settings › Connections, or post by hand and use mark_posted",
+    ),
+    "link": (
+        "has_link",
+        "the item has a link to add, which a person adds in Instagram; post it"
+        " by hand and use mark_posted",
+    ),
+}
+#: The same for a review's retry, where the way out is another one.
+_RETRY_REFUSALS = {
+    "api_off": (
+        "manual_mode",
+        "this workspace publishes manually; give up here and post by hand",
+    ),
+    "no_login": (
+        "not_connected",
+        "Instagram is not connected for this account — connect it in"
+        " Settings › Connections, or post by hand",
+    ),
+    "link": (
+        "has_link",
+        "the item has a link to add, which a person adds in Instagram; post it"
+        " by hand and resolve this review",
+    ),
+}
+
+
+def _refuse_if_by_hand(
+    intent: dict[str, Any], refusals: Mapping[str, tuple[str, str]]
+) -> None:
+    """Refuse when Storydump cannot post this story itself, by the one rule the
+    automatic approval reads (`auto_approval.blocked_by`). Its facts were read
+    with the intent (`_intent_row`), under the lock on it."""
+    block = auto_approval.blocked_by(
+        api_publishing_enabled=bool(intent["api_publishing_enabled"]),
+        has_login=bool(intent.get("has_ig_credential")),
+        dry_run=bool(intent.get("dry_run_mode")),
+        has_link=bool(intent.get("has_link")),
+    )
+    if block is not None:
+        raise CommandRefused(*refusals[block])
+
+
 async def approve(session, command: Command) -> CommandResult:
     intent = await _intent_row(session, command)
     _refuse_if_cancelling(intent)
     settled = await _settle(session, intent, command)
     if settled is not None:
         return settled
-    if not intent["api_publishing_enabled"]:
-        raise CommandRefused(
-            "manual_mode",
-            "this workspace publishes manually; use mark_posted after posting by hand",
-        )
-    # A dry run posts nowhere, so it needs no token: the owner can rehearse
-    # the whole flow before Instagram is connected. The token's presence was
-    # read with the intent (`_intent_row`).
-    if not intent.get("dry_run_mode") and not intent.get("has_ig_credential"):
-        # Said at the tap, not an hour later: without a token the publish leg
-        # cannot post, and a job minted anyway would only burn its ladder and
-        # land on a human.
-        raise CommandRefused(
-            "not_connected",
-            "Instagram is not connected for this account — connect it in"
-            " Settings › Connections, or post by hand and use mark_posted",
-        )
+    _refuse_if_by_hand(intent, _APPROVE_REFUSALS)
     await _admit_media(session, command, intent, require_validation=True)
     await _flip(session, str(intent["id"]), "approved")
     await jobs.mint_publish_job(
@@ -644,7 +689,7 @@ async def resolve_review(session, command: Command) -> CommandResult:
 
     - `retry`: `review_required → approved`, debit-neutral
       (`publish_cap.resolve_retry`), and the publish job is minted again
-      under `approve`'s own gates (manual mode, a usable token). When the
+      under `approve`'s own gate (`auto_approval.blocked_by`). When the
       intent's publish answer was LOST (the latest publish op is
       `ambiguous`), Instagram may have posted: a plain retry would re-permit
       a second call beside an unresolved one — the permit rail's one
@@ -711,25 +756,16 @@ async def resolve_review(session, command: Command) -> CommandResult:
             await _destroy_copy(session, intent, command)
         await _restate_outcome(session, intent, command, "posted")
         return _result(intent, "posted", published_via="manual" if by_hand else "api")
-    # retry: first whether it may have posted, then approve's gates again (the
-    # flag or the token may have gone since the card was approved).
+    # retry: first whether it may have posted, then approve's gate again (the
+    # flag or the token may have gone since the card was approved, or a link
+    # come).
     lost = op is not None and op["state"] in ("ambiguous", "permitted")
     if lost and command.args.get("verdict") != NOT_POSTED:
         raise CommandRefused(
             "may_have_posted",
             "Instagram may have posted this one — check the story first",
         )
-    if not intent["api_publishing_enabled"]:
-        raise CommandRefused(
-            "manual_mode",
-            "this workspace publishes manually; give up here and post by hand",
-        )
-    if not intent.get("dry_run_mode") and not intent.get("has_ig_credential"):
-        raise CommandRefused(
-            "not_connected",
-            "Instagram is not connected for this account — connect it in"
-            " Settings › Connections, or post by hand",
-        )
+    _refuse_if_by_hand(intent, _RETRY_REFUSALS)
     await _end_op_by_verdict(
         session, op, outcome="failed", verdict=NOT_POSTED, command=command
     )

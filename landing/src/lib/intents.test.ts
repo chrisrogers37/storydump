@@ -59,6 +59,16 @@ describe("which actions an intent offers", () => {
     ).toContain("approve");
   });
 
+  it("offers no Post again for a story whose item has a link to add by hand", () => {
+    const never = { state: "review_required", publish_step: "publish_called", not_posted_line: "Not posted." } as const;
+    expect(actionsFor({ ...never, link_url: LINK }, true)).toEqual(["resolve_posted", "resolve_cancel"]);
+    // It may be on Instagram, or the switch stopped it: the same button goes.
+    const lost = { state: "review_required", publish_step: "publish_called", link_url: LINK } as const;
+    expect(actionsFor(lost, true)).toEqual(["resolve_posted", "resolve_cancel"]);
+    expect(actionsFor({ ...lost, stopped_by_switch: true }, true)).toEqual(["resolve_cancel"]);
+    expect(actionsFor({ ...never, link_url: null }, true)).toContain("retry");
+  });
+
   it("offers nothing on a card whose cancellation is requested — its destination may be gone", () => {
     expect(actionsFor({ state: "awaiting_approval", cancel_requested: true }, true)).toEqual([]);
     expect(actionsFor({ state: "awaiting_approval", cancel_requested: true }, false)).toEqual([]);
@@ -272,6 +282,13 @@ describe("refusal copy", () => {
     // Integrations holds the Drive folders and the Telegram link.
     expect(refusalCopy("not_connected")).toMatch(/Settings › Connections/);
     expect(refusalCopy("not_connected")).not.toMatch(/Integrations/);
+  });
+
+  it("says how a story with a link is posted, and to look at Instagram first after a review", () => {
+    expect(refusalCopy("has_link", "approve")).toMatch(/with the link, then choose Posted myself/);
+    // A review has no Posted myself, and its story may be out already.
+    expect(refusalCopy("has_link", "retry")).toMatch(/Check Instagram first/);
+    expect(refusalCopy("has_link", "retry")).not.toMatch(/Posted myself/);
   });
 
   it("turns the matrix's normal 409 answers into a sentence, never a raw code", () => {

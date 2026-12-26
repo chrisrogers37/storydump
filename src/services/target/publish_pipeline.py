@@ -117,6 +117,7 @@ from sqlalchemy import text
 from src.exceptions.base import StorydumpError
 from src.services.target import (
     audit,
+    auto_approval,
     given_up,
     intent_ledger,
     jobs,
@@ -125,6 +126,7 @@ from src.services.target import (
     prompts,
     provider_ops,
     publish_cap,
+    readers,
     refusal_evidence,
 )
 from src.services.target.media_adapters import (
@@ -404,9 +406,10 @@ async def run_publish_pipeline(
     if state == "approved":
         if ctx.intent["cancel_requested"]:
             return await _honour_cancel(uow, ctx, transit)
-        if not ctx.dry_run and not ctx.intent["api_publishing_enabled"]:
+        if _by_hand(ctx, ctx.intent):
             # Go straight to review, before any capture or provider read.
-            # Admission honours this observation even if the switch flips back.
+            # Admission honours this observation even if the switch flips back
+            # or the link goes.
             return await _commit_admission(uow, ctx, backoff_seconds, now_fn, transit)
         # Preparing a past post can let go of its container, which an unclear
         # publish call still needs.
@@ -549,6 +552,7 @@ async def _load(uow, job: dict) -> Optional[_Ctx]:
                         "       a.provider_account_ref, i.workspace_id,"
                         "       w.is_paused, w.api_publishing_enabled,"
                         "       m.source_id, m.mime_type,"
+                        "       m.link_url IS NOT NULL AS has_link,"
                         "       s.provider, s.config AS source_config, s.state AS source_state,"
                         "       COALESCE(a.posts_per_day, w.posts_per_day) AS eff_ppd,"
                         "       COALESCE(a.tz, w.tz) AS eff_tz,"
@@ -727,19 +731,63 @@ async def _advisory_precheck(
     return None
 
 
-async def _park_if_manual(session, ctx: _Ctx) -> bool:
+def _by_hand(ctx: _Ctx, facts) -> Optional[str]:
+    """What leaves an approved story to a person after all, by the rule its
+    approval was given under (`auto_approval.blocked_by`): the publishing
+    switch went off, or its item got a link to add. None for neither, and for a
+    dry run, which keeps the mode it was approved in. A login that is gone is
+    met, and told, at the first call that needs it."""
+    if ctx.dry_run:
+        return None
+    return auto_approval.blocked_by(
+        api_publishing_enabled=bool(facts["api_publishing_enabled"]),
+        has_login=True,
+        dry_run=False,
+        has_link=bool(facts["has_link"]),
+    )
+
+
+#: How a story :func:`_by_hand` stops goes to review: its chats' notice, and the
+#: error it records (type, message, and the kind its card's reason is told by).
+_BY_HAND_REVIEWS = {
+    "api_off": (
+        "Direct publishing was off when this Story was ready. "
+        "To post it yourself, choose Give up in Queue, wait for confirmation "
+        "and check Instagram first. Give up stops only this attempt. "
+        "Storydump may pick the same file again in a later slot. "
+        "To retry, turn publishing back on and reopen Queue.",
+        ("PublishingDisabled", "direct publishing was off", "publishing_disabled"),
+    ),
+    "link": (
+        "This Story has a link to add, and Storydump can't add links, so it"
+        " wasn't posted. Post it in Instagram with the link, which is in the"
+        " Queue, then choose I posted it myself.",
+        ("LinkToAdd", "the item had a link to add", "link_to_add"),
+    ),
+}
+
+
+async def _park_if_by_hand(session, ctx: _Ctx) -> bool:
     """Stop a waiting approval before it spends a new debit or starts an attempt.
 
     The lease transaction already locks the workspace and intent. Read the
-    switch again here because preparation and the quota read ran outside it.
-    After the flip, a publishing intent owns its permits and recovery as usual.
+    switch and the item's link again here because preparation and the quota read
+    ran outside it. After the flip, a publishing intent owns its permits and
+    recovery as usual, and goes out as it was.
     """
-    if ctx.dry_run:
-        return False
-    if ctx.intent["api_publishing_enabled"] and await session.scalar(
-        text("SELECT api_publishing_enabled FROM workspaces WHERE id = :ws"),
-        {"ws": ctx.workspace_id},
-    ):
+    block = _by_hand(ctx, ctx.intent)
+    if block is None:
+        now = await readers.row(
+            session,
+            "SELECT w.api_publishing_enabled, m.link_url IS NOT NULL AS has_link"
+            "  FROM workspaces w"
+            "  JOIN media_items m ON m.workspace_id = w.id AND m.id = :media"
+            " WHERE w.id = :ws",
+            ws=ctx.workspace_id,
+            media=str(ctx.intent["media_item_id"]),
+        )
+        block = _by_hand(ctx, now)
+    if block is None:
         return False
     if await session.scalar(
         text("SELECT cancel_requested FROM post_intents WHERE id = :intent"),
@@ -747,6 +795,7 @@ async def _park_if_manual(session, ctx: _Ctx) -> bool:
     ):
         # Use the flip's existing late-cancel path, including refund and cleanup.
         raise IntentNotApproved("cancel requested before manual review")
+    notice, (error_type, message, kind) = _BY_HAND_REVIEWS[block]
     # A story the switch stopped is offered no "It posted"
     # (`intent_ledger.STOPPED_BY_SWITCH_SQL`). One with an unclear call may be
     # out, so it parks with that question instead.
@@ -757,19 +806,9 @@ async def _park_if_manual(session, ctx: _Ctx) -> bool:
         intent_id=ctx.intent_id,
         from_state="approved",
         tz=ctx.tz,
-        notice=UNCLEAR_NOTICE
-        if unclear
-        else (
-            "Direct publishing was off when this Story was ready. "
-            "To post it yourself, choose Give up in Queue, wait for confirmation "
-            "and check Instagram first. Give up stops only this attempt. "
-            "Storydump may pick the same file again in a later slot. "
-            "To retry, turn publishing back on and reopen Queue."
-        ),
+        notice=UNCLEAR_NOTICE if unclear else notice,
         error=_review_error(
-            "PublishingDisabled",
-            "direct publishing was off",
-            "publish_unclear" if unclear else "publishing_disabled",
+            error_type, message, "publish_unclear" if unclear else kind
         ),
     )
     if not parked:
@@ -820,7 +859,7 @@ async def _commit_admission(
     """
     try:
         async with _leased_tx(uow, ctx.job) as session:
-            if await _park_if_manual(session, ctx):
+            if await _park_if_by_hand(session, ctx):
                 return PARKED_MANUAL
             if await _park_if_stale(session, ctx):
                 return PARKED_STALE

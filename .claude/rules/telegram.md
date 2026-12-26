@@ -121,9 +121,11 @@ Rules the code keeps:
 
 ## The card (`prompts.py`, `prompt_rendering.py`)
 
-`prompt_rendering.render_card` (`prompt_rendering.py:375`) builds the approval card: **Post now** only when the
-workspace has `api_publishing_enabled`, **Posted myself**, **Skip**, **Reject**,
-and a link to Instagram. `prompts.prompt_intent` (`prompts.py:154`) flips `scheduled →
+`prompt_rendering.render_card` (`prompt_rendering.py:375`) builds the approval card: **Post now** unless the
+item has a link to add, **Posted myself**, **Skip**, **Reject**,
+and a link to Instagram. The card shows the link to add (`link_line`; for one of
+more than `CARD_LINK_BOUND` characters it points to the Queue), and is sent
+without Telegram's preview of that page. `prompts.prompt_intent` (`prompts.py:154`) flips `scheduled →
 prompt_pending` and writes one `approval_prompt` outbox row per binding a push
 may reach (`bindings.deliverable_binding_where`: active, Telegram, and a private
 chat only while its person belongs to the workspace) in the SAME transaction; the sweep advances to `awaiting_approval` in
@@ -163,6 +165,10 @@ card's whole life, except a rejected story's or a removed item's:
   removed has no retry, since the item cannot post again: ✅ I posted it myself,
   or ✅ It posted once a publish call was made (`publish_step`), over 🚫 Give up,
   and 🚫 Give up alone while a cancel is pending, as on the web;
+- a card whose item has a link to add offers nothing that posts by itself: no
+  🚀 Post now, no 🔁 Post again, no 🔁 Not there. A card out since before the link
+  keeps the button until it is drawn again, and the port refuses its tap
+  (`has_link`);
 - any other card shows Configure alone.
 
 Configure opens a menu one level down (`menu_keyboard`): 🔁 Auto-approve this

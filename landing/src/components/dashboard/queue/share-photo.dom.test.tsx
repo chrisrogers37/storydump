@@ -132,8 +132,8 @@ describe.each(["the row", "the opened photo"])("Share in %s", (where) => {
     expect(send.mock.calls).toEqual([[notPosted, "resolve_posted"]]);
   });
 
-  it("stands there for a Story whose link a person adds, with direct publishing on too", async () => {
-    const place = await look(where, { ...oldPhoto, link_url: "https://example.com/" }, true);
+  it.each([["waiting", oldPhoto], ["in review", notPosted]])("stands there for a Story %s whose link a person adds, with direct publishing on too", async (_, row) => {
+    const place = await look(where, { ...row, link_url: "https://example.com/" }, true);
     expect(button("Share", place)).toBeDefined();
   });
 

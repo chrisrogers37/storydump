@@ -369,6 +369,7 @@ _COMMAND_STATUS = {
     "illegal_transition": 409,
     "manual_mode": 409,
     "not_connected": 409,
+    "has_link": 409,
     "cancelling": 409,
     "may_have_posted": 409,
     "locked": 409,
