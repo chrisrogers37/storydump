@@ -94,7 +94,7 @@ def _sum_to_one(rows: list[tuple[str, float]]) -> None:
 
     positives = [r for _, r in rows if r > 0]
     total = round(sum(positives), 4)
-    if positives and round(abs(total - 1.0), 4) > float(versioned_mix.SUM_TOLERANCE):
+    if positives and versioned_mix.outside_sum_tolerance(Decimal(str(total))):
         raise MixInvalid("sum_not_one", f"sum is {total:.4f}")
 
 
