@@ -638,6 +638,36 @@ class TestAStrandedSourceKeepsSayingSo:
         assert _source_row(sync_conn, chain["src"])["alerted_at"] is not None
 
     @pytest.mark.asyncio
+    async def test_the_re_alert_names_the_way_that_ends_it(self, world_db, sync_conn):
+        """Removing the folder ends it. Off in the mix does not: the sweep reads
+        the folder's state, never its share."""
+        from src.services.target import provisioning
+
+        chain = seed_workspace_chain(sync_conn, "w6-ends")
+        binding = _bind(sync_conn, chain["ws"])
+        _strand(sync_conn, chain["src"], alerted="NULL")
+        with sync_conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO category_post_case_mix"
+                " (workspace_id, source_id, category, ratio)"
+                " VALUES (%s, %s, 'label', 0)",
+                (chain["ws"], chain["src"]),
+            )
+        sync_conn.commit()
+
+        assert await _sweep(world_db) == 1
+        (said,) = (row["text"] for row in _notifications(sync_conn, binding))
+        assert "or remove the folder under Settings › Connections" in said
+
+        async def remove(session):
+            return await provisioning.pause_media_source(
+                session, workspace_id=chain["ws"], source_id=chain["src"]
+            )
+
+        assert await _in_session(world_db, remove) is True
+        assert await _sweep(world_db) == 0
+
+    @pytest.mark.asyncio
     async def test_paused_is_the_acknowledgement_and_it_is_silent(
         self, world_db, sync_conn
     ):
