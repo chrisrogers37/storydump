@@ -24,8 +24,11 @@ vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
 
 import CalendarPage from "./page";
 import CalendarLoading from "./loading";
+import type { CalendarAccountSelect } from "@/components/dashboard/media/calendar-account-select";
 import { CalendarDay } from "@/components/dashboard/media/calendar-day";
 import { ContentCalendar } from "@/components/dashboard/media/content-calendar";
+import { CalendarHeader } from "@/components/dashboard/page-headers";
+import { StatCard } from "@/components/ui/card";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
 import {
@@ -36,6 +39,7 @@ import {
 } from "@/lib/calendar-month";
 import { QUEUE_STATES } from "@/lib/dashboard-payloads";
 import { LIST_LIMIT_MAX, type Intent } from "@/lib/intents";
+import type { Destination } from "@/lib/types";
 
 /** Depth-first walk of a returned tree, children flattened. */
 function* walk(node: ReactNode): Generator<ReactElement> {
@@ -135,13 +139,32 @@ const coming = (over: Partial<UpcomingResponse> = {}) =>
     ...over,
   });
 
-type Read = "month" | "day" | "queue" | "planned" | "upcoming" | "stats" | "config";
+/** One of the workspace's Instagram accounts, on the workspace's own schedule. */
+const account = (id: string, over: Partial<Destination> = {}): Destination => ({
+  id,
+  provider_account_ref: `ref-${id}`,
+  handle: `handle.${id}`,
+  display_name: `Name ${id}`,
+  state: "active",
+  next_slot_at: null,
+  last_posted_at: null,
+  credential_status: "active",
+  credential_connected_at: null,
+  tz: null,
+  posts_per_day: null,
+  posting_hours_start: null,
+  posting_hours_end: null,
+  ...over,
+});
+
+type Read = "month" | "day" | "queue" | "planned" | "upcoming" | "stats" | "config" | "accounts";
 
 /** Which read a path is. */
 function readOf(path: string): Read {
   const [head, query = ""] = path.split("?");
   if (head === "") return "config";
   if (head === "stats") return "stats";
+  if (head === "accounts") return "accounts";
   if (head === "intents/days") return "month";
   if (head === "upcoming") return "upcoming";
   if (head !== "intents") throw new Error(`unexpected read: ${path}`);
@@ -167,13 +190,14 @@ function answer(over: Partial<Record<Read, unknown>> = {}) {
       posting_hours_start: null,
       posting_hours_end: null,
     }),
+    accounts: ok({ accounts: [account("a1")] }),
     ...over,
   };
   workspaceFetch.mockImplementation(async (path: string) => table[readOf(path)]);
 }
 
-/** The page for these `?month=` and `?day=`. */
-async function page(params: { month?: string; day?: string } = {}) {
+/** The page for these `?month=`, `?day=` and `?account=`. */
+async function page(params: { month?: string; day?: string; account?: string } = {}) {
   return [...walk(await CalendarPage({ searchParams: Promise.resolve(params) }))];
 }
 
@@ -550,6 +574,136 @@ describe("what is coming on the month (#1634)", () => {
 
   it("renders the unavailable state, not a calendar, when the upcoming read fails", async () => {
     answer({ upcoming: DOWN });
+    const elements = await page();
+    expect(elements.some((el) => el.type === RouterUnavailable)).toBe(true);
+    expect(elements.some((el) => el.type === ContentCalendar)).toBe(false);
+  });
+});
+
+describe("the calendar of one account", () => {
+  const TWO = ok({ accounts: [account("a1"), account("a2")] });
+  type Chooser = ReactElement<Parameters<typeof CalendarAccountSelect>[0]>;
+  const chooserOf = (elements: ReactElement[]) =>
+    propsOf<{ action?: Chooser }>(elements, CalendarHeader).action?.props;
+  /** The account in every read the server narrows by one, with a day open. */
+  const accountsAskedFor = () =>
+    (["month", "day", "queue", "planned", "stats"] as const).map((read) => query(read).get("account"));
+
+  it("offers no choice with one account, and asks for every account's Stories, whatever the address says", async () => {
+    answer();
+    const elements = await page({ month: "2026-10", day: "2026-10-03", account: "a1" });
+    expect(chooserOf(elements)).toBeUndefined();
+    expect(accountsAskedFor()).toEqual([null, null, null, null, null]);
+    expect(propsOf<CalendarProps>(elements, ContentCalendar).account).toBeNull();
+    expect(propsOf<DayProps>(elements, CalendarDay).closeHref).toBe("?month=2026-10");
+  });
+
+  it("offers every account, and all of them until one is chosen", async () => {
+    answer({ accounts: TWO });
+    const elements = await page({ month: "2026-10", day: "2026-10-03" });
+    expect(chooserOf(elements)).toEqual({
+      accounts: [{ id: "a1", name: "Name a1" }, { id: "a2", name: "Name a2" }],
+      account: null,
+      month: { year: 2026, month: 10 },
+      day: "2026-10-03",
+    });
+    expect(accountsAskedFor()).toEqual([null, null, null, null, null]);
+  });
+
+  it("asks for the chosen account's Stories in every read that counts or lists them", async () => {
+    answer({ accounts: TWO });
+    const elements = await page({ month: "2026-10", day: "2026-10-03", account: "a2" });
+    expect(accountsAskedFor()).toEqual(["a2", "a2", "a2", "a2", "a2"]);
+    expect(chooserOf(elements)?.account).toBe("a2");
+    expect(propsOf<CalendarProps>(elements, ContentCalendar).account).toEqual({ id: "a2", name: "Name a2" });
+    const opened = propsOf<DayProps>(elements, CalendarDay);
+    expect(opened.accountName).toBe("Name a2");
+    expect(opened.closeHref).toBe("?month=2026-10&account=a2");
+  });
+
+  it("keeps the chosen account's rows of what is coming, in the month and in the day", async () => {
+    const other = { ig_account_id: "a2" };
+    answer({
+      accounts: TWO,
+      upcoming: coming({
+        planned: [
+          { ...story("mine", { origin: "planned" }), day: "2026-10-20" },
+          { ...story("theirs", { origin: "planned", ...other }), day: "2026-10-20" },
+        ],
+        predicted: [slot("2026-10-20", 13), slot("2026-10-20", 14, other), slot("2026-10-21", 13, other)],
+        repeating: [later("2026-10-20", 15, other), later("2026-10-20", 16, { file_name: "my-series.jpg" })],
+        repeating_truncated: false,
+      }),
+    });
+    const elements = await page({ month: "2026-10", day: "2026-10-20", account: "a1" });
+    const calendar = propsOf<CalendarProps>(elements, ContentCalendar);
+    expect(calendar.queue.map((item) => item.media_name)).toEqual(["mine.jpg", "my-series.jpg"]);
+    expect(calendar.predicted).toEqual([{ date: "2026-10-20", count: 1 }]);
+    expect(calendar.repeats).toEqual([{ date: "2026-10-20", count: 1 }]);
+    const opened = propsOf<DayProps>(elements, CalendarDay);
+    expect(opened.predicted).toHaveLength(1);
+    expect(opened.repeating).toHaveLength(1);
+  });
+
+  it("still says where a list was cut when none of the rows it brought are the account's", async () => {
+    answer({
+      accounts: TWO,
+      upcoming: coming({
+        predicted: [slot("2026-10-20", 13), slot("2026-10-22", 13)],
+        predicted_truncated: true,
+      }),
+    });
+    const elements = await page({ month: "2026-10", day: "2026-10-23", account: "a2" });
+    expect(propsOf<CalendarProps>(elements, ContentCalendar).incompleteFrom).toBe("2026-10-22");
+    expect(propsOf<DayProps>(elements, CalendarDay).predictedCut).toBe(true);
+  });
+
+  it("reads an account the workspace doesn't list as all of them", async () => {
+    answer({ accounts: TWO });
+    const elements = await page({ month: "2026-10", day: "2026-10-03", account: "gone" });
+    expect(accountsAskedFor()).toEqual([null, null, null, null, null]);
+    expect(chooserOf(elements)?.account).toBeNull();
+  });
+
+  it("gives the posting rate of the chosen account, and the workspace's where it has none of its own", async () => {
+    answer({
+      accounts: ok({ accounts: [account("a1"), account("a2", { posts_per_day: 6 })] }),
+      config: ok({ tz: "UTC", posts_per_day: 3, posting_hours_start: 9, posting_hours_end: 21 }),
+    });
+    const rate = async (id?: string) => {
+      const cards = (await page({ account: id })).filter((el) => el.type === StatCard);
+      const { value, detail } = cards.at(-1)!.props as { value: string; detail: string };
+      return [value, detail];
+    };
+    expect(await rate()).toEqual(["3/day", "Every 240 min"]);
+    expect(await rate("a1")).toEqual(["3/day", "Every 240 min"]);
+    expect(await rate("a2")).toEqual(["6/day", "Every 120 min"]);
+  });
+
+  it("counts today's posts on the chosen account's own date, and on the workspace's where it has no zone", async () => {
+    // 9:30 PM on Oct 1 for the workspace in New York, and Oct 2 in Tokyo.
+    answer({
+      accounts: ok({ accounts: [account("a1"), account("a2", { tz: "Asia/Tokyo" })] }),
+      stats: ok({
+        intents_by_state: {},
+        posts_by_day: [
+          { local_date: "2026-10-02", count: 2, cap: 3 },
+          { local_date: "2026-10-01", count: 5, cap: 6 },
+        ],
+      }),
+    });
+    const today = async (id?: string) => {
+      const cards = (await page({ account: id })).filter((el) => el.type === StatCard);
+      return cards.map((el) => el.props as { label: string; value: number })
+        .find(({ label }) => label === "Posts Today")!.value;
+    };
+    expect(await today("a2")).toBe(2);
+    expect(await today("a1")).toBe(5);
+    expect(await today()).toBe(5);
+  });
+
+  it("renders the unavailable state, not a calendar, when the accounts read fails", async () => {
+    answer({ accounts: DOWN });
     const elements = await page();
     expect(elements.some((el) => el.type === RouterUnavailable)).toBe(true);
     expect(elements.some((el) => el.type === ContentCalendar)).toBe(false);

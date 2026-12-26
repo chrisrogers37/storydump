@@ -179,6 +179,7 @@ def _tap_payload(
     tg_user=TAPPER_TG_ID,
     update_id=None,
 ):
+    data = f"v1:{action}:{intent_id}"
     return {
         "update_id": update_id or int(uuid.uuid4().int % 1_000_000_000),
         "callback_query": {
@@ -187,8 +188,11 @@ def _tap_payload(
             "message": {
                 "message_id": message_id,
                 "chat": {"id": int(chat), "type": "supergroup"},
+                "reply_markup": {
+                    "inline_keyboard": [[{"text": "Button", "callback_data": data}]]
+                },
             },
-            "data": f"v1:{action}:{intent_id}",
+            "data": data,
         },
     }
 

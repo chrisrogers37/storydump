@@ -264,7 +264,8 @@ storydump jobs --since 3h                     # the queue, by kind, lane and sta
   them. Either way the card shows its join link once, and says whether it was
   emailed; send the link yourself when it was not. They accept by signing in
   with Google as the invited address. A pending invitation can be resent or
-  revoked from its row
+  revoked from its row. A workspace has at most
+  `invitations.MAX_PENDING_PER_WORKSPACE` pending at a time
 - [ ] Removing a member is the Members card too; it also revokes the pending
   invitations that member sent or was sent. Changing a member's role is
   the `change_role` command — registered, not yet built
@@ -499,7 +500,9 @@ An attempt already in progress can finish. Dry runs keep their original mode.
 A posted story locks its media for that account for the workspace's
 repost period (30 days by default; `posted_effects`,
 `src/services/target/intent_ledger.py:184`), **Skip** locks it for the skip
-period (45 days by default), **Reject** locks it for good
+period (45 days by default), **Reject** locks it until
+someone chooses **Allow again** on it in the Library, and a **Not before**
+date set there keeps it out until that day
 (`src/services/target/command_executors.py:461-515`, `src/config/defaults.py:21-22`).
 
 ---

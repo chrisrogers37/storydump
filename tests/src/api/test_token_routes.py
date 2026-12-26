@@ -335,7 +335,6 @@ class TestTheCliCommandRow:
             actor_user_id=PRINCIPAL.user_id,
             channel="cli",
             args=args,
-            actor_label="report-script",
         )
 
     @pytest.mark.asyncio
@@ -440,8 +439,8 @@ class TestTheCommandRouteUnderAToken:
         assert (cmd.actor_user_id, cmd.channel, cmd.actor_label) == (
             PRINCIPAL.user_id,
             "cli",
-            "report-script",
-        )
+            None,
+        ), "a card names the person, and the audit row the token"
         assert tenant[0] == ("uow", WS, PRINCIPAL.user_id)
         (audit,) = port["audit"]
         assert audit["workspace_id"] == WS

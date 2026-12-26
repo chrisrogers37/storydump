@@ -11,6 +11,7 @@ sees none of A's rows.
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 
 import psycopg2
 import pytest
@@ -233,6 +234,63 @@ class TestMultiStateIntents:
         # the queue's account column: present on every row, NULL when
         # the seeded account carries no handle — never a missing key
         assert all("account_handle" in r and "account_display_name" in r for r in rows)
+
+
+class TestOneAccount:
+    """The calendar of one account. Every story in the world is on an account
+    of its own, so each account has its one."""
+
+    @staticmethod
+    def _month_around(story):
+        """What the month's read is asked for around *story*, whose slot is the
+        moment it was seeded."""
+        slot = story["schedule_slot_at"].date()
+        return {
+            "states": ["posted", "skipped"],
+            "from_date": slot - timedelta(days=2),
+            "to_date": slot + timedelta(days=3),
+            "per_day": 3,
+        }
+
+    def test_the_list_and_the_month_keep_its_stories_alone(self, world):
+        a = world["a"]
+        account = str(a["posted"]["iga"])
+        (row,) = _read(world, a, workspaces.list_intents, ig_account_id=account)
+        assert str(row["id"]) == str(a["posted"]["intent"])
+        month = self._month_around(row)
+        (both,) = _read(world, a, workspaces.intent_days, **month)
+        assert both["count"] == 2, "positive control: the day has two accounts' stories"
+        (one,) = _read(world, a, workspaces.intent_days, ig_account_id=account, **month)
+        assert one["count"] == 1
+        assert [str(n["id"]) for n in one["newest"]] == [str(a["posted"]["intent"])]
+
+    def test_the_stats_count_its_stories_and_the_library_of_all(self, world):
+        a = world["a"]
+        whole = _read(world, a, workspaces.stats)
+        for chain, by_state, by_source, by_day in (
+            ("posted", {"posted": 1}, {str(a["posted"]["src"]): 1}, [(2, 3)]),
+            ("skipped", {"skipped": 1}, {}, []),
+        ):
+            s = _read(world, a, workspaces.stats, ig_account_id=str(a[chain]["iga"]))
+            assert s["intents_by_state"] == by_state
+            assert s["posted_by_source"] == by_source
+            assert [(d["count"], d["cap"]) for d in s["posts_by_day"]] == by_day
+            stories = {"intents_by_state", "posted_by_source", "posts_by_day"}
+            assert {k: v for k, v in s.items() if k not in stories} == {
+                k: v for k, v in whole.items() if k not in stories
+            }
+
+    def test_another_workspaces_account_has_nothing_here(self, world):
+        a, b = world["a"], world["b"]
+        account = str(a["posted"]["iga"])
+        (row,) = _read(world, a, workspaces.list_intents, ig_account_id=account)
+        month = {"ig_account_id": account, **self._month_around(row)}
+        assert _read(world, a, workspaces.intent_days, **month), "positive control"
+        assert _read(world, b, workspaces.list_intents, ig_account_id=account) == []
+        assert _read(world, b, workspaces.intent_days, **month) == []
+        s = _read(world, b, workspaces.stats, ig_account_id=account)
+        assert s["intents_by_state"] == {} and s["posts_by_day"] == []
+        assert s["posted_by_source"] == {}
 
 
 class TestTheItemsLink:

@@ -441,14 +441,19 @@ class TestABareStartInAGroupIsSpeechNotAGreeting:
 INTENT = str(uuid.uuid4())
 
 
+def _one_button(data):
+    return {"inline_keyboard": [[{"text": "Button", "callback_data": data}]]}
+
+
 def tap(action="skip", *, data=None, with_message=True, uid=7, cid=-100):
-    cq = {
-        "id": "q1",
-        "from": {"id": uid, "first_name": "Ada"},
-        "data": data or f"v1:{action}:{INTENT}",
-    }
+    data = data or f"v1:{action}:{INTENT}"
+    cq = {"id": "q1", "from": {"id": uid, "first_name": "Ada"}, "data": data}
     if with_message:
-        cq["message"] = {"message_id": 555, "chat": {"id": cid, "type": "supergroup"}}
+        cq["message"] = {
+            "message_id": 555,
+            "chat": {"id": cid, "type": "supergroup"},
+            "reply_markup": _one_button(data),
+        }
     return {"update_id": 1, "callback_query": cq}
 
 
@@ -741,6 +746,21 @@ class TestTheConfigureMenu:
             f"v1:giveup:{INTENT}",
         ]
         assert menu["log"]["executed"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("action", ["cfg", "back", "aa1", "aa0"])
+    @pytest.mark.parametrize("markup", [None, _one_button(f"v1:cfg:{uuid.uuid4()}")])
+    async def test_a_menu_tap_leaves_a_message_without_its_button_alone(
+        self, menu, action, markup
+    ):
+        """The edit goes to the message the tap names, so a tap whose button is
+        not on it changes neither the message nor the item."""
+        payload = tap(action)
+        payload["callback_query"]["message"]["reply_markup"] = markup
+        r = await telegram_dispatch.TelegramDispatcher()(None, payload)
+        assert r.outcome == "other_buttons" and r.edit_markup is None
+        assert "buttons have changed" in r.answer_text and r.show_alert is True
+        assert menu["log"]["executed"] == [] and menu["log"]["debits"] == []
 
     @pytest.mark.asyncio
     async def test_at_the_cap_a_menu_tap_is_told(self, menu):

@@ -83,6 +83,8 @@ describe("every offered command can produce an idempotency key", () => {
     set_item_link: { submission_id: UUID, media_item_id: UUID2, link_url: "https://example.com/menu" },
     set_source_approval: { submission_id: UUID, source_id: UUID2, approval_mode: "auto" },
     set_item_auto_approve: { submission_id: UUID, media_item_id: UUID2, auto_approve: true },
+    allow_item: { submission_id: UUID, media_item_id: UUID2 },
+    set_item_not_before: { submission_id: UUID, media_item_id: UUID2, not_before: "2027-12-01" },
   };
 
   it("covers the whole table, so a new spec cannot skip this check", () => {
@@ -734,6 +736,44 @@ describe("an item's Auto-approve flag — set_item_auto_approve (#1477)", () => 
     expect(
       parseCommand("set_item_auto_approve", { submission_id: UUID, media_item_id: "x", auto_approve: true }),
     ).toEqual({ ok: false, error: "invalid_media_item_id" });
+  });
+});
+
+describe("a Reject taken back: allow_item", () => {
+  it("forwards the item alone, keyed on the submission", () => {
+    expect(parseCommand("allow_item", { submission_id: UUID, media_item_id: UUID2, extra: "ignored" })).toEqual({
+      ok: true,
+      body: { media_item_id: UUID2 },
+      identity: UUID,
+    });
+  });
+
+  it("refuses a bad item by name", () => {
+    expect(parseCommand("allow_item", { submission_id: UUID, media_item_id: "x" })).toEqual({
+      ok: false,
+      error: "invalid_media_item_id",
+    });
+  });
+});
+
+describe("the day an item may run again: set_item_not_before", () => {
+  const parse = (raw: object) => parseCommand("set_item_not_before", { submission_id: UUID, media_item_id: UUID2, ...raw });
+
+  it("forwards the item and the day, or null to remove it, keyed on the submission", () => {
+    for (const not_before of ["2027-12-01", null]) {
+      expect(parse({ not_before, extra: "ignored" })).toEqual({
+        ok: true,
+        body: { media_item_id: UUID2, not_before },
+        identity: UUID,
+      });
+    }
+  });
+
+  it("refuses a day left out, which is no removal, and anything that is not one", () => {
+    for (const bad of [undefined, "", "Dec 1", "2027-12-01T00:00", 20271201, false]) {
+      expect(parse({ not_before: bad }), String(bad)).toEqual({ ok: false, error: "invalid_not_before" });
+    }
+    expect(parse({ media_item_id: "x", not_before: null })).toEqual({ ok: false, error: "invalid_media_item_id" });
   });
 });
 

@@ -12,14 +12,17 @@ import {
   NO_PUSH_BINDING,
   PLAN_HORIZON_DAYS,
   REPEAT_COPY,
+  WARNING_LOCKS,
 } from "./command-client";
 import { parseConnectPreview, startBody } from "./connect-choice";
 import { CONNECTION_OUTCOMES } from "./connection-result";
+import type { LibraryItem, LibraryMark } from "./dashboard-payloads";
 import { LIVE_ACCOUNT_STATES } from "./destination";
 import { addFolderRefusalCopy, driveFoldersRefusalCopy } from "./drive";
 import { DELIVERY_STATES, OVER_BUDGET_REASONS } from "./invitations";
 import { SOURCE_COVERAGE } from "./library-coverage";
-import { LIBRARY_CURSOR_REFUSED, LIBRARY_READ_TIMEOUT } from "./library-query";
+import { readAccountCheck } from "./library-eligibility";
+import { LIBRARY_CURSOR_REFUSED, LIBRARY_READ_TIMEOUT, readLibraryQuery } from "./library-query";
 import { ADMIT_OUTCOMES, MAX_EMAIL_CHARS } from "./ops-waitlist";
 import { readinessStateLabel, readinessTone, sourceStatusBadges } from "./readiness";
 import { IN_THE_WAY_MAX } from "./refusal-facts";
@@ -192,6 +195,16 @@ describe("the wire spellings are the vocabulary's", () => {
     expect(Object.keys(LOCK_CLAUSES).sort()).toEqual(
       [...tuple("BLOCKING_LOCKS"), ...tuple("WARNING_LOCKS")].sort(),
     );
+    expect(WARNING_LOCKS).toEqual(tuple("WARNING_LOCKS"));
+  });
+  it("what an item's use on an account is called", () => {
+    // A rename on either side would leave every suggestion without its reason, with no error.
+    const named = apiFile("services/target/library_eligibility.py").match(/^USE_FIELDS = \("(\w+)", "(\w+)"\)$/m);
+    if (!named) throw new Error("no USE_FIELDS in library_eligibility.py: the contract is unverified");
+    const item = { id: "item", eligible: true, reason: null, in_the_way: [], overridable: false };
+    const sent = { ...item, [named[1]]: "2026-04-12T09:00:00+00:00", [named[2]]: true };
+    expect(readAccountCheck({ ok: true, data: { items: [sent] } }))
+      .toMatchObject({ item: { last_used_at: "2026-04-12T09:00:00+00:00", never_used: true } });
   });
   it("the image types a thumbnail may be", () => {
     // A type the API serves that is missing here would reach the page as a
@@ -402,6 +415,15 @@ describe("the wire spellings are the vocabulary's", () => {
     for (const code of codes) {
       expect(copy(code), code).not.toBe(copy("something_unforeseen"));
     }
+  });
+  it("every rotation use the API's Library lists by is one the page can ask for, and an item's marks are the vocabulary's", () => {
+    const uses = apiFile("api/routes/v1.py").match(/use: Optional\[\s*Literal\[([^\]]+)\]/)?.[1];
+    expect(quoted(uses ?? "", '"')).toContain("workspace_rejected");
+    for (const use of quoted(uses ?? "", '"')) expect(readLibraryQuery({ use }).error, use).toBeUndefined();
+    const marks: keyof LibraryItem = "marks";
+    expect(apiFile("services/target/workspaces.py")).toContain(` AS ${marks},`);
+    const kinds: Record<LibraryMark["kind"], true> = { reject: true, seasonal: true };
+    expect(tuple("MARK_LOCKS")).toEqual(Object.keys(kinds));
   });
   it("the codes the Library page has a sentence for", () => {
     // The same: spelled differently, the page shows its general sentence.

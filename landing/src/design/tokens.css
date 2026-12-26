@@ -139,3 +139,18 @@
 @utility page-title {
   @apply font-display font-extrabold tracking-[-0.03em];
 }
+
+/* 44px to tap around a control that is smaller and stays so, such as a switch.
+   It shows nothing and takes no room. The control must be positioned. Set it
+   for a finger alone: `pointer-coarse:tap-area`. */
+@utility tap-area {
+  &::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 2.75rem;
+    height: 2.75rem;
+    translate: -50% -50%;
+  }
+}

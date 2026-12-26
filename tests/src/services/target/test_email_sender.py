@@ -128,6 +128,38 @@ class TestRender:
         )
         assert "\u202e" not in body
 
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "Acme https://example.com/a",
+            "Visit www.example.com",
+            "example.com",
+            "exam\u200bple.com",
+            "example\u3002com",
+            "Mail dana@example.com",
+        ],
+    )
+    def test_a_name_with_a_web_address_stays_out(self, name):
+        """A mail program makes a link of any address it finds, quoted or not,
+        and the only link here is the one to accept."""
+        _, body = render("invitation", {**INVITE, "workspace_name": name})
+        assert body.startswith(
+            "You have been invited to join a workspace on Storydump."
+        )
+        _, body = render("invitation", {**INVITE, "inviter_name": name})
+        assert body.startswith('You have been invited to join the workspace "Acme" on')
+
+    @pytest.mark.parametrize(
+        "name", ["J.R. Smith", "Acme Inc.", "St. Mary's 2.0", "@acme", "e.l.f. No. 7"]
+    )
+    def test_a_name_that_only_has_dots_stays(self, name):
+        _, body = render(
+            "invitation", {**INVITE, "workspace_name": name, "inviter_name": name}
+        )
+        assert body.startswith(
+            f'"{name}" has invited you to join the workspace "{name}" on Storydump.'
+        )
+
     @pytest.mark.parametrize("bad", ["nope", "", None, 7])
     def test_an_unknown_template_is_refused_by_name(self, bad):
         """A permissive renderer's failure mode is an email that goes out saying

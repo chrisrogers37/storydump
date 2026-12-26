@@ -114,7 +114,16 @@ export type MediaRow = {
 };
 
 /** The archive card read has no provider references, captions or tags. */
-export type LibraryItem = Omit<MediaRow, "provider_file_ref" | "title" | "caption" | "tags" | "last_posted_at">;
+export type LibraryItem = Omit<MediaRow, "provider_file_ref" | "title" | "caption" | "tags" | "last_posted_at"> & {
+  /** What a person has set on it that keeps it back. An API that does not send it yet leaves it out. */
+  marks?: LibraryMark[];
+};
+/**
+ * `reject`: until somebody allows it again. `seasonal`: not before a day, which
+ * begins at `until`, midnight in the workspace's zone. `until` is null for a
+ * mark that lasts until somebody takes it off.
+ */
+export type LibraryMark = { kind: "reject" | "seasonal"; until: string | null };
 export type LibraryPage = {
   items: LibraryItem[];
   next: string | null;

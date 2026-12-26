@@ -1,13 +1,15 @@
 "use client";
 
-import { useOptimistic, useState, useTransition, type ReactNode } from "react";
+import { useEffect, useOptimistic, useRef, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ItemLink } from "@/components/dashboard/item-link";
 import { LinkDialog } from "@/components/dashboard/media/link-dialog";
+import { LibraryPhoto } from "./library-photo";
 import { LibraryPreview } from "./library-preview";
+import { MarkLine } from "./mark-line";
 import { TONE_CLASS } from "@/components/dashboard/tone";
 import { RULE_LABELS, autoApproveHint } from "@/lib/approvals";
 import {
@@ -17,19 +19,34 @@ import {
   slideLabel,
 } from "@/lib/past-posts-media";
 import {
+  allowItemRefusalCopy,
   autoApproveRefusalCopy,
   linkRefusalCopy,
+  notBeforeRefusalCopy,
+  submitAllowItem,
   submitSetItemAutoApprove,
   submitSetItemLink,
+  submitSetItemNotBefore,
 } from "@/lib/command-client";
 import type { LibraryItem } from "@/lib/dashboard-payloads";
+import type { RefusalFacts } from "@/lib/refusal-facts";
 import type { LibraryPreviewBudget } from "@/lib/library-previews";
+import { dayLabel, notBeforeDay } from "@/lib/not-before";
 import { formatInZone, instant } from "@/lib/zoned-dates";
 import { thumbnailFor } from "@/lib/thumbnails";
+import { cn } from "@/lib/utils";
 
 /**
- * One item in the library: its picture, name, link and badges, and its three
- * actions, Link…, Schedule… and Auto-approve.
+ * One item in the library: its picture, which opens when tapped (`LibraryPhoto`),
+ * its name, link and badges, and its three actions, Link…, Schedule… and
+ * Auto-approve.
+ *
+ * A rejected item says so under its name, beside the button that allows it
+ * again. It can't be scheduled, so it has no Schedule… until then. An item that
+ * is not to run before a day names the day there, beside the button that removes
+ * it, and can be scheduled for a day from then on. Where the button that was
+ * pressed goes with its line, Schedule… takes the focus, or Allow again on an
+ * item that is still rejected.
  *
  * ── Auto-approve (#1477), and why the card is its own component ──────────
  *
@@ -54,7 +71,8 @@ import { thumbnailFor } from "@/lib/thumbnails";
  * where it came from, and that its media is checked when it is used. It does
  * not say the item matches: the library lists items whatever a source's
  * settings leave out of the pool. Only `check` says whether one can be
- * scheduled, for the account a person chose.
+ * scheduled, for the account a person chose. On the shortlist every one can, and
+ * `reason` is one line about its history.
  */
 
 function formatBytes(bytes: number | null): string {
@@ -73,9 +91,11 @@ function formatDate(iso: string, tz: string): string {
   });
 }
 
+/** On a narrow card it takes two lines rather than run out of it, and the dot never starts one. */
 function postingBadge(times: number) {
-  return <Badge variant={times ? "secondary" : "outline"} className={`text-xs ${times ? TONE_CLASS.active : ""}`}>
-    {times ? `Workspace rotation · ${times} ${times === 1 ? "use" : "uses"}` : "Workspace rotation · None recorded"}
+  return <Badge variant={times ? "secondary" : "outline"}
+    className={cn("min-w-0 shrink rounded-lg text-center text-balance whitespace-normal", times > 0 && TONE_CLASS.active)}>
+    <span>Workspace <span className="whitespace-nowrap">rotation ·</span> {times ? `${times} ${times === 1 ? "use" : "uses"}` : "None recorded"}</span>
   </Badge>;
 }
 
@@ -87,6 +107,7 @@ export function MediaCard({
   onSchedule,
   previewBudget,
   check,
+  reason,
   hidden,
   suggestionActions,
 }: {
@@ -101,6 +122,8 @@ export function MediaCard({
   previewBudget: LibraryPreviewBudget;
   /** What the account the page is checked for can do with the item, as a sentence. */
   check?: string | null;
+  /** On the shortlist: what speaks for the item, above everything the card says of it. */
+  reason?: string | null;
   hidden?: boolean;
   /** On the shortlist, only local edits and opening Schedule are available. */
   suggestionActions?: ReactNode;
@@ -111,6 +134,18 @@ export function MediaCard({
   // A toggle's command and the re-read after it, as one transition.
   const [pending, startTransition] = useTransition();
   const [notice, setNotice] = useState<string | null>(null);
+  const rejected = !!item.marks?.some(({ kind }) => kind === "reject");
+  const notBefore = notBeforeDay(item, tz);
+  const schedule = useRef<HTMLButtonElement>(null);
+  const allow = useRef<HTMLButtonElement>(null);
+  /** The marks when one was last taken off, until the re-read shows them without it. */
+  const takenOff = useRef<string | null>(null);
+  const marks = `${rejected} ${notBefore}`;
+  useEffect(() => {
+    if (takenOff.current === null || takenOff.current === marks) return;
+    takenOff.current = null;
+    if (document.activeElement === document.body) (schedule.current ?? allow.current)?.focus({ preventScroll: true });
+  }, [marks]);
 
   // Sets or clears an item's link; answers the refusal's sentence, or null once saved.
   async function saveLink(target: Pick<LibraryItem, "id">, link: string | null): Promise<string | null> {
@@ -123,45 +158,63 @@ export function MediaCard({
     return linkRefusalCopy(result.error, result.status);
   }
 
-  function toggleAutoApprove() {
+  // Sets or removes the day it may run again; answers as `saveLink` does.
+  async function saveNotBefore(day: string | null): Promise<string | null> {
+    const result = await submitSetItemNotBefore(workspaceId, item.id, day);
+    if (result.ok) {
+      router.refresh();
+      return null;
+    }
+    if (result.status === 404) router.refresh();
+    return notBeforeRefusalCopy(result.error, result.status, result.facts, tz);
+  }
+
+  function submit(
+    send: () => ReturnType<typeof submitAllowItem>,
+    refusalCopy: (reason: unknown, status?: number, facts?: RefusalFacts) => string,
+  ) {
     // One at a time: a tap while the last, or its re-read, is awaited does nothing.
     if (pending) return;
-    const next = !autoApprove;
     setNotice(null);
     startTransition(async () => {
-      setAutoApprove(next);
-      const result = await submitSetItemAutoApprove(workspaceId, item.id, next);
+      const result = await send();
       if (result.ok) {
-        // Inside the transition, so the toggle holds, and shows `next`, until
-        // the re-read lands with the server's flag.
+        // Inside the transition, so the buttons wait, and the toggle shows what
+        // it sent, until the re-read lands with the server's answer.
         router.refresh();
         return;
       }
-      setNotice(autoApproveRefusalCopy(result.error, result.status));
+      setNotice(refusalCopy(result.error, result.status, result.facts));
       // A refusal about the item (gone, or removed) means the library is stale.
       if (result.status === 404 || result.status === 409) router.refresh();
     });
   }
 
+  function toggleAutoApprove() {
+    const next = !autoApprove;
+    submit(() => {
+      setAutoApprove(next);
+      return submitSetItemAutoApprove(workspaceId, item.id, next);
+    }, autoApproveRefusalCopy);
+  }
+
   const origin = pastPostsProvenance(item);
-  const picture = thumbnailFor(
-    {
-      file_name: item.file_name,
-      media_kind: item.media_kind,
-      media_item_id: item.id,
-      has_thumbnail: item.has_thumbnail,
-      thumbnail_version: item.thumbnail_version,
-      provenance: item.provenance,
-    },
-    workspaceId,
-  );
+  const media = {
+    file_name: item.file_name,
+    media_kind: item.media_kind,
+    media_item_id: item.id,
+    has_thumbnail: item.has_thumbnail,
+    thumbnail_version: item.thumbnail_version,
+    provenance: item.provenance,
+  };
+  const picture = thumbnailFor(media, workspaceId);
   const pick = !!suggestionActions;
-  // As high before a picture loads as after. A phone has the room to show it whole.
-  const box = pick ? "h-64 shrink-0" : picture ? "h-64 sm:h-32" : "h-32";
+  // As high before a picture loads as after. Without one it keeps the height only beside other cards.
+  const box = pick || picture ? "h-64" : "h-32 sm:h-64";
 
   return (
-    <Card hidden={hidden} className={pick ? "min-w-0 gap-0 overflow-hidden py-0" : "overflow-hidden"}>
-      <div className={`relative flex items-center justify-center overflow-hidden bg-muted text-muted-foreground ${box}`}>
+    <Card hidden={hidden} className="gap-0 overflow-hidden py-0">
+      <div className={`relative flex shrink-0 items-center justify-center overflow-hidden bg-muted text-muted-foreground ${box}`}>
         {picture ? (
           <LibraryPreview
             key={picture}
@@ -169,7 +222,18 @@ export function MediaCard({
             alt={item.file_name}
             kind={origin ? "instagram" : "drive"}
             budget={previewBudget}
-            whole={pick}
+            viewer={(src) => (
+              <LibraryPhoto
+                media={media}
+                workspaceId={workspaceId}
+                src={src}
+                by={origin ? provenanceLabel(origin, tz) : item.category ?? "Uncategorised"}
+                tz={tz}
+                rejected={rejected}
+                notBefore={notBefore}
+                onNotBefore={pick ? undefined : saveNotBefore}
+              />
+            )}
           />
         ) : pick ? <span className="text-sm">Preview unavailable</span> : null}
         <span className="pointer-events-none absolute bottom-2 right-2 rounded bg-background/90 px-1 text-xs uppercase tracking-wider">
@@ -177,9 +241,31 @@ export function MediaCard({
         </span>
       </div>
       <CardContent className={pick ? "flex flex-1 flex-col gap-2 p-4" : "space-y-2 p-3"}>
-        <p className="truncate text-sm font-medium" title={item.file_name}>
+        {reason && <p className="break-words font-semibold leading-snug">{reason}</p>}
+        <p className={`truncate text-sm ${reason ? "text-muted-foreground" : "font-medium"}`} title={item.file_name}>
           {item.file_name}
         </p>
+        {rejected && <MarkLine
+          button={allow}
+          text="Rejected"
+          action="Allow again"
+          label={`Allow ${item.file_name} again`}
+          pending={pending}
+          onAction={() => submit(() => {
+            takenOff.current = marks;
+            return submitAllowItem(workspaceId, item.id);
+          }, allowItemRefusalCopy)}
+        />}
+        {notBefore && <MarkLine
+          text={`Not before ${dayLabel(notBefore)}`}
+          action="Remove date"
+          label={`Remove date from ${item.file_name}`}
+          pending={pending}
+          onAction={() => submit(() => {
+            takenOff.current = marks;
+            return submitSetItemNotBefore(workspaceId, item.id, null);
+          }, (reason, status, facts) => notBeforeRefusalCopy(reason, status, facts, tz))}
+        />}
         {origin?.slide && !pick && <p className="text-xs font-medium">{slideLabel(origin.slide)}</p>}
         {origin && (
           <div className="space-y-0.5 text-xs text-muted-foreground">
@@ -194,24 +280,26 @@ export function MediaCard({
           <Badge variant="outline" className="text-xs">
             <span className="min-w-0 break-all whitespace-normal">{item.category ?? "Uncategorised"}</span>
           </Badge>
-          <div className="flex items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1">
             {autoApprove && (
               <Badge variant="outline" className="text-xs" title={`${RULE_LABELS.item} is on`}>
                 <span aria-hidden>🔁</span>
                 <span className="sr-only">{`${RULE_LABELS.item} is on`}</span>
               </Badge>
             )}
-            {postingBadge(item.times_posted)}
+            {/* The count is the whole workspace's, and a pick's reason is one account's. */}
+            {!pick && postingBadge(item.times_posted)}
           </div>
         </div>
-        <div className="flex items-center justify-between text-xs text-muted-foreground">
+        {!pick && <div className="flex items-center justify-between text-xs text-muted-foreground">
           <span>{formatBytes(item.file_size)}</span>
           <span>Added · {formatDate(item.created_at, tz)}</span>
-        </div>
+        </div>}
         {/* Three actions wrap on a narrow card rather than overflow it. */}
         <div className="mt-auto flex flex-wrap justify-end gap-2">
           {suggestionActions || <LinkDialog item={item} onSubmit={saveLink} />}
-          <Button
+          {!rejected && <Button
+            ref={schedule}
             variant={pick ? "default" : "outline"}
             data-pick={pick ? "" : undefined}
             size="sm"
@@ -219,7 +307,7 @@ export function MediaCard({
             onClick={(event) => onSchedule(item, event.currentTarget)}
           >
             Schedule…
-          </Button>
+          </Button>}
           {!pick && <Button
             variant={autoApprove ? "default" : "outline"}
             size="sm"

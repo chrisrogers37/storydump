@@ -175,6 +175,74 @@ class TestTheMonthRead:
         assert "thumbnail_url" not in workspaces.INTENT_DAY_FIELDS
 
 
+class TestOneAccount:
+    """The calendar of one Instagram account: the same reads, on its Stories."""
+
+    ACCOUNT = "8d1d3a3e-0000-4000-8000-0000000000a1"
+    CLAUSE = "ig_account_id = :acct"
+    #: One row that answers every section of `stats`.
+    STATS_ROW = {
+        "k": "posted",
+        "n": 1,
+        "media_never_posted": 0,
+        "accounts": 2,
+        "sources": 1,
+        "local_date": date(2026, 10, 3),
+        "count": 1,
+        "cap": 3,
+    }
+
+    async def _statements(self, read, account):
+        ex = _Executor(*([self.STATS_ROW] if read is workspaces.stats else []))
+        kwargs = {}
+        if read is workspaces.intent_days:
+            kwargs = {
+                "states": ["posted"],
+                "from_date": date(2026, 9, 28),
+                "to_date": date(2026, 11, 2),
+                "per_day": 3,
+            }
+        if account is not None:
+            kwargs["ig_account_id"] = account
+        await read(ex, workspace_id=WS, **kwargs)
+        return ex.statements
+
+    @pytest.mark.parametrize("read", [workspaces.list_intents, workspaces.intent_days])
+    async def test_the_lists_keep_the_accounts_stories_in_its_workspace(self, read):
+        ((sql, params),) = await self._statements(read, self.ACCOUNT)
+        assert sql.count(f"i.{self.CLAUSE}") == 1
+        assert "i.workspace_id = :ws" in sql
+        assert (params["ws"], params["acct"]) == (WS, self.ACCOUNT)
+
+    async def test_the_month_counts_the_accounts_stories_alone(self):
+        """In the innermost select, under the count and the rank."""
+        ((sql, _),) = await self._statements(workspaces.intent_days, self.ACCOUNT)
+        ledger = sql[sql.index("FROM post_intents i") : sql.index(") d) r")]
+        assert self.CLAUSE in ledger
+
+    async def test_the_stats_count_its_stories_and_the_library_of_all(self):
+        statements = await self._statements(workspaces.stats, self.ACCOUNT)
+        stories = [
+            (sql, params)
+            for sql, params in statements
+            if "FROM post_intents" in sql or "FROM daily_post_counts" in sql
+        ]
+        assert len(stories) == 3
+        for sql, params in stories:
+            assert self.CLAUSE in sql, sql
+            assert (params["ws"], params["acct"]) == (WS, self.ACCOUNT)
+        for sql, params in statements:
+            if (sql, params) not in stories:
+                assert self.CLAUSE not in sql and "acct" not in params, sql
+
+    @pytest.mark.parametrize(
+        "read", [workspaces.list_intents, workspaces.intent_days, workspaces.stats]
+    )
+    async def test_without_an_account_no_read_asks_for_one(self, read):
+        for sql, params in await self._statements(read, None):
+            assert self.CLAUSE not in sql and "acct" not in params
+
+
 #: A past-posts item as it is stored (`instagram_catalog._project`): named
 #: `vocabulary.PAST_POSTS_ITEM_NAME`, with the Graph id for its provider reference.
 #: The id is distinctive, so a leak is found by a plain substring. A row whose

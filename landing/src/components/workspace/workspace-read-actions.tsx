@@ -19,10 +19,16 @@ const layouts = {
 } as const;
 
 export function WorkspaceReadActions({
-  workspaceId, actions, children, navigateInPlace, retry = false, resumeSettings, layout = "row",
+  workspaceId, actions, lead, children, navigateInPlace, retry = false, resumeSettings, layout = "row",
 }: {
   workspaceId: string;
   actions: readonly { href: string; label: string }[];
+  /**
+   * The first words of a panel longer than a phone's screen, with the main
+   * action right under them. From `lg` on that action stands with the others
+   * at the end.
+   */
+  lead?: ReactNode;
   children: ReactNode;
   navigateInPlace?: { href: string; open: () => void };
   retry?: boolean;
@@ -63,33 +69,50 @@ export function WorkspaceReadActions({
   }
 
   const look = layouts[layout];
+  // The main one comes first.
+  const buttons = [
+    resumeSettings && (
+      <ResumeSettings key="resume" scope={resumeSettings} check={checkSelection} onScopeChange={() => setStale(true)} />
+    ),
+    retry && <RetryRead key="retry" check={checkSelection} primary={!resumeSettings} />,
+    ...actions.map(({ href, label }, index) => (
+      <Button
+        key={href}
+        type="button"
+        size={look.size}
+        variant={index === 0 && !retry && !resumeSettings ? "default" : look.rest}
+        data-mix-leave={navigateInPlace?.href !== href || undefined}
+        // Same-tab activation checks the selection again, including after Back.
+        onClick={() => {
+          if (!checkSelection()) return;
+          if (navigateInPlace?.href === href) navigateInPlace.open();
+          else window.location.assign(href);
+        }}
+        className={look.button}
+      >
+        {label}
+      </Button>
+    )),
+  ].filter(Boolean);
+
+  if (lead) {
+    const [main, ...others] = buttons;
+    // Two texts among the buttons of one row: 12px between a text and a button,
+    // and from `lg` on 4px between the texts, which read as one there.
+    return (
+      <div className={look.actions}>
+        <div className="mb-1 w-full space-y-3 lg:-order-1">{lead}</div>
+        {main}
+        <div className="my-1 w-full space-y-3 lg:-order-1 lg:-mt-2">{children}</div>
+        {others}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-3">
       {children}
-      <div className={look.actions}>
-        {resumeSettings && (
-          <ResumeSettings scope={resumeSettings} check={checkSelection} onScopeChange={() => setStale(true)} />
-        )}
-        {retry && <RetryRead check={checkSelection} primary={!resumeSettings} />}
-        {actions.map(({ href, label }, index) => (
-          <Button
-            key={href}
-            type="button"
-            size={look.size}
-            variant={index === 0 && !retry && !resumeSettings ? "default" : look.rest}
-            data-mix-leave={navigateInPlace?.href !== href || undefined}
-            // Same-tab activation checks the selection again, including after Back.
-            onClick={() => {
-              if (!checkSelection()) return;
-              if (navigateInPlace?.href === href) navigateInPlace.open();
-              else window.location.assign(href);
-            }}
-            className={look.button}
-          >
-            {label}
-          </Button>
-        ))}
-      </div>
+      <div className={look.actions}>{buttons}</div>
     </div>
   );
 }

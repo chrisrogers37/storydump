@@ -105,6 +105,11 @@ ROLE_FLOOR: dict[str, str] = {
     # It applies from the item's next serve and decides no card already
     # waiting.
     "set_item_auto_approve": "member",
+    # A Reject taken back: the floor of `reject` itself.
+    "allow_item": "member",
+    # The day an item may run again: as Skip and Reject, which keep an item
+    # back too, and one tap takes it away.
+    "set_item_not_before": "member",
     "autopost_now": "member",
     "sync_now": "member",
     "settings_change": "admin",
@@ -192,10 +197,11 @@ class Command:
     actor_user_id: str
     channel: str
     args: Mapping[str, Any] = field(default_factory=dict)
-    #: The actor's display name as the ADAPTER resolved it (the tap reads it
-    #: with the tapper's identity), never from `args`: the web route
-    #: passes the request body into `args` verbatim, and a name there would
-    #: be a member's own choice of what the group reads after "by".
+    #: The person's display name, read by the adapter with their identity.
+    #: Only the tap sets it, so a token's name never stands here. Never from
+    #: `args`: the web route passes the request body into `args` verbatim, and
+    #: a name there would be a member's own choice of what the group reads
+    #: after "by".
     actor_label: Optional[str] = None
     #: The card the command came from, when the adapter knows it: the
     #: binding it was tapped in and the message ref Telegram named. A settled
@@ -288,6 +294,10 @@ def _build_registry() -> dict[str, Optional[Executor]]:
             "set_item_link": ex.set_item_link,
             # the item's Auto-approve flag.
             "set_item_auto_approve": ex.set_item_auto_approve,
+            # a rejected item, back in rotation.
+            "allow_item": ex.allow_item,
+            # the day an item may run again.
+            "set_item_not_before": ex.set_item_not_before,
             # a folder's approval position.
             "set_source_approval": ex.set_source_approval,
             "sync_now": ex.sync_now,

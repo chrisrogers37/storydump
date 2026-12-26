@@ -108,6 +108,8 @@ class Workspace(TargetBase):
     # is what fn_safe_tz's fallback exists for.
     tz = Column(Text, nullable=False, server_default=text("'UTC'"))
 
+    # A new workspace doesn't start on these three defaults: the INSERT in
+    # `workspaces._create_workspace` names its own numbers.
     posts_per_day = Column(Integer, nullable=False, server_default=text("3"))
     posting_hours_start = Column(Integer, nullable=False, server_default=text("14"))
     # start > end means the window wraps midnight.

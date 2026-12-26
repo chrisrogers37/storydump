@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { ListChecks, Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,8 @@ import { EmptyState } from "@/components/dashboard/empty-state";
 import { ItemLink } from "@/components/dashboard/item-link";
 import { mediaTile } from "@/components/dashboard/media/media-tile";
 import { RescheduleDialog } from "@/components/dashboard/queue/reschedule-dialog";
+import { SharePhoto } from "@/components/dashboard/queue/share-photo";
+import { StoryViewer, postedByHand } from "@/components/dashboard/queue/story-viewer";
 import { INTENT_STATE_TONE, TONE_CLASS } from "@/components/dashboard/tone";
 import { pastPostsProvenance, provenanceLabel, withPastPostsName } from "@/lib/past-posts-media";
 import type { RescheduleChange } from "@/lib/command-client";
@@ -48,9 +50,12 @@ import { cn } from "@/lib/utils";
  * answers in the browser. One row, two callers, so the sample cannot drift
  * from the screen it shows.
  *
- * Reject asks first. It is the one action whose lock is permanent — the
- * story is never offered again — and the button sits beside Skip, whose
- * lock expires. Give up asks too: it ends a review for good, and the person
+ * A tap on a row's picture opens it whole, with the Story's buttons under it too
+ * (`StoryViewer`).
+ *
+ * Reject asks first. Its lock has no end: the item stays out until a person
+ * allows it again in the Library, and the button sits beside Skip, whose lock
+ * expires. Give up asks too: it ends a review for good, and the person
  * who can see the story on Instagram should choose It posted instead. Post
  * again asks the review's own question — is it on your story? — because the
  * answer travels with the command as the member's verdict. A story that was
@@ -58,8 +63,8 @@ import { cn } from "@/lib/utils";
  * reads I posted it myself.
  *
  * A planned story (#1413) says who planned it, and while it waits in
- * `scheduled` it can be rescheduled or cancelled. Cancel asks first; it is not
- * permanent, as Reject is, so its button is not red.
+ * `scheduled` it can be rescheduled or cancelled. Cancel asks first; it keeps
+ * the item in rotation, as Reject does not, so its button is not red.
  *
  * A story a rule approved (#1477) says which, beside its badge: "Approved by
  * Approve everything". It adds no lever; the item's Auto-approve is set in
@@ -93,6 +98,8 @@ const ACTION_VARIANT: Record<RowAction, "default" | "outline" | "destructive"> =
   stop_repeating: "outline",
 };
 
+/** The buttons that act or ask first; the other two open the reschedule dialog. */
+type Lever = Exclude<RowAction, "reschedule" | "edit_series">;
 type Answer = { text: string; variant: "outline" | "destructive"; action: TapAction };
 type Question = { title: string; body: string; answers: Answer[] };
 
@@ -104,7 +111,7 @@ type Question = { title: string; body: string; answers: Answer[] };
 const ASK: Partial<Record<RowAction, (intent: Intent, repeats: string | null) => Question | undefined>> = {
   reject: (intent) => ({
     title: "Reject this post?",
-    body: `${intent.file_name} will never be offered again for ${accountLabel(intent)}. Skip instead if it should come back later.`,
+    body: `${intent.file_name} will be excluded from rotation across this workspace until someone allows it again in the Library. Skip instead if it should come back by itself.`,
     answers: [{ text: "Reject", variant: "destructive", action: "reject" }],
   }),
   resolve_cancel: (intent) => ({
@@ -196,13 +203,71 @@ function askFirst(
  */
 export type RowNote = { text: string; tone: "alert" | "status" };
 
+/** Where a row stood: whose it was, and the rows it stood below, in their order. */
+export type RowPlace = { subject: string; below: string[] };
+/** What became of a Story whose row is gone, in the row's place. */
+export type RowLine = RowPlace & { text: string };
+
+/** Into sight, where the row's place lies outside it: the row can be taller than what a phone shows of it. */
+const showLine = (node: HTMLElement | null) => node?.scrollIntoView({ block: "nearest" });
+
+export function rowLine({ subject, text }: RowLine) {
+  return (
+    <p ref={showLine} className="scroll-my-4 p-4 text-sm wrap-anywhere">
+      <strong>{subject}</strong> {text}
+    </p>
+  );
+}
+
+/** The rows with the line under the last of those it stands below, or on top when all of them are gone. */
+function withLine(rows: ReactElement[], line?: RowLine | null) {
+  if (!line) return rows;
+  const at = rows.findLastIndex(({ key }) => line.below.includes(String(key))) + 1;
+  return [...rows.slice(0, at), <li key="line">{rowLine(line)}</li>, ...rows.slice(at)];
+}
+
+/** How long the list takes no tap once a row's buttons are gone, in milliseconds. */
+const SETTLE_MS = 500;
+
+/**
+ * The list of rows. When a row leaves, or loses its buttons, the next Story's come
+ * up in their place, and a second tap meant for the first would decide that one. So
+ * for a moment the list takes no tap. Its buttons are not disabled for it, which
+ * would take the focus from one of them. A dialog lies over the list, and is not in it.
+ */
+function SettlingList({ rows, children }: {
+  /** What stands in the list: each row, and the row with its buttons where it has some. */
+  rows: string[];
+  children: ReactNode;
+}) {
+  const before = useRef(rows);
+  const wentAt = useRef(-Infinity);
+  useLayoutEffect(() => {
+    if (before.current.some((row) => !rows.includes(row))) wentAt.current = performance.now();
+    before.current = rows;
+  });
+  return (
+    <ul
+      className="divide-y rounded-lg border bg-card"
+      onClickCapture={(event) => {
+        if (performance.now() - wentAt.current >= SETTLE_MS) return;
+        if (!event.currentTarget.contains(event.target as Node)) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
+      {children}
+    </ul>
+  );
+}
+
 type ReviewSettings = {
   apiPublishingEnabled: boolean | null;
   dryRun: boolean | null;
 };
 
 const SERIES_SKIP = "Skip allows the series to continue and holds the item temporarily.";
-const SERIES_REJECT = "Reject ends this series and excludes the item from rotation across this workspace.";
+const SERIES_REJECT = "Reject ends this series, and the item stays out of rotation across this workspace until someone allows it again in the Library.";
 
 function reviewGuidance(intent: Intent, actions: RowAction[], settings?: ReviewSettings): string[] | null {
   if (intent.stopped_by_switch && actions.includes("resolve_cancel")) {
@@ -253,25 +318,35 @@ function RealSlot({ intent, workspaceZone }: { intent: Intent; workspaceZone: st
 const identityClass = "min-w-0 grow basis-56";
 const tileSize = { box: "h-10 w-10 rounded-md", glyph: "h-5 w-5" };
 
-/** Scope fallback guidance to an actual actionable row and its current image. */
-function ReviewPreview({ intent, workspaceId, children }: {
+/** Scope the lines about a picture to an actual actionable row and its current image. */
+function ReviewPreview({ intent, workspaceId, posted, photo, children }: {
   intent: Intent;
   workspaceId: string | null;
+  /** The button that says it was posted, where a person takes this photo to post it (`postedByHand`). */
+  posted: string | null;
+  /** Draws the row's picture. */
+  photo: (onUnavailableChange: (unavailable: boolean) => void) => ReactNode;
   children: ReactNode;
 }) {
   const [failed, setFailed] = useState(false);
   const pastPosts = pastPostsProvenance(intent);
+  const missing = failed || !thumbnailFor(intent, workspaceId);
   return (
     <>
-      {mediaTile({ media: intent, workspaceId, ...tileSize, onUnavailableChange: setFailed })}
+      {photo(setFailed)}
       <div className={identityClass}>
         {children}
-        {workspaceId !== null && (failed || !thumbnailFor(intent, workspaceId)) && (
+        {workspaceId !== null && missing && (
           <p role="status" className="mt-1 text-xs text-muted-foreground">
             {pastPosts
               ? "Preview unavailable. Find the original in Instagram before posting, or come back to this Story."
               : "Preview unavailable. Check the original before posting, or come back to this Story."}
           </p>
+        )}
+        {posted !== null && !missing && (
+          <SharePhoto posted={posted}>
+            <p className="mt-1 text-xs text-muted-foreground">Open the photo to save it.</p>
+          </SharePhoto>
         )}
       </div>
     </>
@@ -280,6 +355,7 @@ function ReviewPreview({ intent, workspaceId, children }: {
 
 export function QueueView({
   intents,
+  line,
   workspaceId,
   tz,
   truncatedAt,
@@ -291,6 +367,8 @@ export function QueueView({
   reviewSettings,
 }: {
   intents: Intent[];
+  /** What became of a Story that has left the list. */
+  line?: RowLine | null;
   /**
    * The workspace the rows belong to, for their thumbnails; null where there
    * is no media, as in the sample workspace, and every row draws its glyph.
@@ -316,7 +394,7 @@ export function QueueView({
   /** Guide new approvals and confirm decisions in both the live and sample queues. */
   reviewSettings?: ReviewSettings;
 }) {
-  if (intents.length === 0) {
+  if (intents.length === 0 && !line) {
     return (
       <EmptyState
         icon={ListChecks}
@@ -333,10 +411,13 @@ export function QueueView({
 
   return (
     <div className="space-y-3">
-      <ul className="divide-y rounded-lg border bg-card">
+      <SettlingList
+        rows={intents.flatMap((intent) => actionsOf(intent).length > 0
+          ? [intent.id, `${intent.id} ${intent.entered_state_at}`] : [intent.id])}
+      >
         {/* A past-posts item goes by its own name; the API sends it, and this is the
             guard for a row that arrives without it. */}
-        {intents.map(withPastPostsName).map((intent) => {
+        {withLine(intents.map(withPastPostsName).map((intent) => {
           const actions = actionsOf(intent);
           const note = noteFor(intent);
           const byline = approvedBy(intent);
@@ -344,6 +425,7 @@ export function QueueView({
           const repeats = intent.repeat ? describeRepeat(intent.repeat) : null;
           const origin = pastPostsProvenance(intent);
           const review = reviewGuidance(intent, actions, reviewSettings);
+          const posted = postedByHand(intent, actions);
           const provenanceZone = tz ?? knownTimeZone(intent.tz);
           const identity = (
             <>
@@ -365,6 +447,45 @@ export function QueueView({
               {intent.link_url && <ItemLink link={intent.link_url} className="mt-0.5" />}
             </>
           );
+          const act = (action: TapAction) => onAction(intent, action);
+          // One of the Story's buttons, for the row and for its opened photo. `answer` hears
+          // the tap, or what a person chose where the button asks first.
+          const lever = (action: Lever, answer: (action: TapAction) => void) => {
+            const question: Question | undefined = reviewSettings && action === "reject"
+              ? {
+                  title: "Reject this Story?",
+                  body: repeats
+                    ? `${intent.file_name} repeats ${repeats}. ${SERIES_REJECT} ${SERIES_SKIP}`
+                    : `${intent.file_name} will be excluded from rotation across this workspace until someone allows it again in the Library. Choose Skip to hold it temporarily.`,
+                  answers: [{ text: "Reject", variant: "destructive", action: "reject" }],
+                }
+              : ASK[action]?.(intent, repeats);
+            if (question) return askFirst(action, disabled, question, answer);
+            return (
+              <Button
+                key={action}
+                size="sm"
+                // Beside Approve, Posted myself is the other way and must not look like it.
+                variant={action === "mark_posted" && actions.includes("approve") ? "outline" : ACTION_VARIANT[action]}
+                disabled={disabled}
+                onClick={() => answer(action)}
+              >
+                {actionLabel(action, intent)}
+              </Button>
+            );
+          };
+          const photo = (onUnavailableChange?: (unavailable: boolean) => void) => (
+            <StoryViewer
+              key={thumbnailFor(intent, workspaceId)}
+              intent={intent}
+              workspaceId={workspaceId}
+              actions={actions}
+              lever={lever}
+              onAction={act}
+            >
+              {mediaTile({ media: intent, workspaceId, ...tileSize, onUnavailableChange })}
+            </StoryViewer>
+          );
           return (
             <li
               key={intent.id}
@@ -372,13 +493,19 @@ export function QueueView({
               className="scroll-mt-6 p-4"
             >
               <div className="flex flex-wrap items-center gap-4">
-                {review ? (
-                  <ReviewPreview key={thumbnailFor(intent, workspaceId) ?? "missing"} intent={intent} workspaceId={workspaceId}>
+                {review || posted !== null ? (
+                  <ReviewPreview
+                    key={thumbnailFor(intent, workspaceId) ?? "missing"}
+                    intent={intent}
+                    workspaceId={workspaceId}
+                    posted={posted}
+                    photo={photo}
+                  >
                     {identity}
                   </ReviewPreview>
                 ) : (
                   <>
-                    {mediaTile({ media: intent, workspaceId, ...tileSize })}
+                    {photo()}
                     <div className={identityClass}>{identity}</div>
                   </>
                 )}
@@ -438,30 +565,7 @@ export function QueueView({
                           />
                         ) : null;
                       }
-                      const question: Question | undefined = reviewSettings && action === "reject"
-                        ? {
-                            title: "Reject this Story?",
-                            body: repeats
-                              ? `${intent.file_name} repeats ${repeats}. ${SERIES_REJECT} ${SERIES_SKIP}`
-                              : `${intent.file_name} will be excluded from rotation across this workspace. Choose Skip to hold it temporarily.`,
-                            answers: [{ text: "Reject", variant: "destructive", action: "reject" }],
-                          }
-                        : ASK[action]?.(intent, repeats);
-                      return question ? (
-                        askFirst(action, disabled, question, (answer) =>
-                          onAction(intent, answer),
-                        )
-                      ) : (
-                        <Button
-                          key={action}
-                          size="sm"
-                          variant={ACTION_VARIANT[action]}
-                          disabled={disabled}
-                          onClick={() => onAction(intent, action)}
-                        >
-                          {actionLabel(action, intent)}
-                        </Button>
-                      );
+                      return lever(action, act);
                     })}
                   </div>
                 )}
@@ -493,8 +597,8 @@ export function QueueView({
               )}
             </li>
           );
-        })}
-      </ul>
+        }), line)}
+      </SettlingList>
 
       {truncatedAt !== null && (
         <p className="text-xs text-muted-foreground">

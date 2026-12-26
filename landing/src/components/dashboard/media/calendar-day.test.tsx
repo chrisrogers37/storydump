@@ -118,6 +118,15 @@ describe("the day view's pictures (#1634)", () => {
   });
 });
 
+describe("a day without a story", () => {
+  it("says so, and for which account when the calendar shows one", () => {
+    expect(textOf(day([]))).toContain("No stories on this day.");
+    expect(textOf(day([], [], false, { accountName: "Example Co" }))).toContain(
+      "No stories for Example Co on this day.",
+    );
+  });
+});
+
 describe("the day view's repeating stories (#485)", () => {
   const rule = { unit: "day" as const, every: 2, days: null, at: "09:00" };
 

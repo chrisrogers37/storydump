@@ -3,9 +3,9 @@ import { notAuthenticatedCopy, unreachableCopy } from "./refusal-copy";
 import { isHttpsUrlOnHost } from "./redirect-guard";
 import { requestGrant } from "./start-grant";
 import type { GrantResult } from "./start-grant";
-import type { DriveStatus } from "./dashboard-payloads";
 import { MODE_COPY, enabledSharesLine, parseSourceMix, versionFields } from "./source-mix";
 import type { SourceMix } from "./source-mix";
+import { formatScheduleTime, scheduleInstant } from "./zoned-dates";
 import type { BadgeTone } from "@/components/dashboard/tone";
 
 /**
@@ -508,9 +508,12 @@ export function folderRemoveOutcome(result: RemoveFolderResult): FolderWriteOutc
   return { kind: "done", message: removedFolderNotice(result.mix) };
 }
 
-/** "Connected since" for the card, from the grant's `connected_at`. */
-export function driveConnectedSince(drive: DriveStatus | null): string | null {
-  if (!drive?.connected_at) return null;
-  const at = new Date(drive.connected_at);
-  return Number.isNaN(at.getTime()) ? null : at.toLocaleDateString();
+/**
+ * When a folder last synced, as the Drive card writes it, or null for never. It is
+ * on the workspace's clock, never the machine's: the server draws the card first,
+ * and the browser has to write the same words.
+ */
+export function driveMoment(value: string | null | undefined, tz: string): string | null {
+  const at = scheduleInstant(value);
+  return at && formatScheduleTime(at, tz, { month: "short", day: "numeric", year: "numeric" });
 }

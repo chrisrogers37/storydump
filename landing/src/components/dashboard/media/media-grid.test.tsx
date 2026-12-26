@@ -47,7 +47,7 @@ it("labels the civil dates and the rotation count without implying a publication
   expect(markup).toContain("Added · Dec 3, 2026");
   expect(markup).toContain("Original post · Apr 18, 2026");
   expect(markup).toContain("Original date unavailable");
-  expect(markup).toContain("Workspace rotation · 2 uses");
+  expect(markup).toContain('Workspace <span class="whitespace-nowrap">rotation ·</span> 2 uses');
   expect(markup).not.toMatch(/Never posted|Posted once|whole library/);
   expect(markup).toContain("Show preview");
 });

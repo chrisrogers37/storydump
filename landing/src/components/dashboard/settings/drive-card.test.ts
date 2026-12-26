@@ -49,7 +49,7 @@ describe("Drive folders after disconnect", () => {
       workspaceId: "11111111-1111-4111-8111-111111111111",
       sources: [source, { ...source, id: "removed", folder_name: "Removed folder", state: "active", removed: true }],
       drive: { status: "revoked", connected_at: null },
-      mix: null, mixEstablished: true, isAdmin: true, canSync: true,
+      tz: "UTC", mix: null, mixEstablished: true, isAdmin: true, canSync: true,
       onError: vi.fn(), onNotice: vi.fn(),
     });
     expect(text(tree)).toContain("Tips");
@@ -70,7 +70,7 @@ it("keeps an eligible member's independent Sync and withholds grant or folder ch
       workspaceId: "11111111-1111-4111-8111-111111111111",
       sources: [{ ...source, state: "active" }],
       drive: { status: "active", connected_at: null },
-      mix: null, mixEstablished: false, isAdmin: false, canSync: true,
+      tz: "UTC", mix: null, mixEstablished: false, isAdmin: false, canSync: true,
       onError: vi.fn(), onNotice: vi.fn(),
     });
     const buttons = [...walk(tree)].filter((el) => el.type === Button);
@@ -88,17 +88,29 @@ it("keeps an eligible member's independent Sync and withholds grant or folder ch
   }
 });
 
+it("says when a folder last synced on the workspace's clock, not the machine's", () => {
+  const drawn = (synced: string) => text(DriveCard({
+    workspaceId: "workspace", tz: "Asia/Tokyo",
+    sources: [{ ...source, state: "active", last_sync_success_at: synced }],
+    drive: { status: "active", connected_at: null },
+    mix: null, mixEstablished: true, isAdmin: true, canSync: true, onError: vi.fn(), onNotice: vi.fn(),
+  }));
+  expect(drawn("2026-12-24T16:05:00.123456+00:00")).toContain("Last synced Dec 25, 2026 at 1:05 AM GMT+9 (UTC+09:00)");
+  // A time that can't be read is none.
+  expect(drawn("soon")).toContain("No sync has completed yet");
+});
+
 describe("Drive consent guidance", () => {
   it.each([
     ["none", true, true, "You can skip Drive", "Connect Google Drive, then choose Add folder."],
     ["none", false, true, "You can skip Drive", "An owner or admin can connect Drive"],
-    ["active", false, true, "Connected.", "An owner or admin can add a folder."],
+    ["active", false, true, "Connected. The folders below sync", "An owner or admin can add a folder."],
     ["active", true, false, "Check the posting mix", "No folder is picked yet."],
     ["revoked", false, true, "An owner or admin can reconnect", "Check the Drive connection"],
   ] as const)("explains the available next step for %s, admin=%s, mix known=%s", (status, isAdmin, mixEstablished, first, second) => {
     const copy = text(DriveCard({
-      workspaceId: "workspace", sources: [], drive: { status, connected_at: null },
-      mix: null, mixEstablished, isAdmin, canSync: true, onError: vi.fn(), onNotice: vi.fn(),
+      workspaceId: "workspace", sources: [], drive: { status, connected_at: "2026-12-01T12:00:00Z" },
+      tz: "UTC", mix: null, mixEstablished, isAdmin, canSync: true, onError: vi.fn(), onNotice: vi.fn(),
     }));
     expect(copy).toContain(first);
     expect(copy).toContain(second);
@@ -116,7 +128,7 @@ describe("Drive consent guidance", () => {
     const tree = DriveCard({
       workspaceId: "workspace", sources: [],
       drive: status === null ? null : { status, connected_at: null },
-      mix: null, mixEstablished: true, isAdmin, canSync: true,
+      tz: "UTC", mix: null, mixEstablished: true, isAdmin, canSync: true,
       onError: vi.fn(), onNotice: vi.fn(),
     });
     const links = [...walk(tree)].filter((el) => el.type === Button && /^(Connect|Reconnect) Google Drive$/.test(text(el)));
@@ -148,7 +160,7 @@ describe("Drive sync acknowledgment", () => {
       const tree = DriveCard({
         workspaceId: "workspace", sources: [{ ...source, state: "active" }],
         drive: { status: "active", connected_at: null },
-        mix: null, mixEstablished: true, isAdmin: false, canSync: true, onError, onNotice,
+        tz: "UTC", mix: null, mixEstablished: true, isAdmin: false, canSync: true, onError, onNotice,
       });
       const sync = [...walk(tree)].find((el) => el.type === Button && text(el) === "Sync Now")!;
       await (sync.props as { onClick: () => Promise<void> }).onClick();

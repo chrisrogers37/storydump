@@ -1,4 +1,6 @@
+import { resolveEntrySession } from "@/lib/entry-session";
 import { requireWorkspacePage } from "@/lib/page-guards";
+import { resolveWorkspaceContext } from "@/lib/workspace-context";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { workspaceFetch } from "@/lib/workspaces";
 import {
@@ -14,6 +16,7 @@ import {
 import type { CategoryMixResponse } from "@/lib/category-mix";
 import { deriveConditions, stoppedConditions } from "@/lib/conditions";
 import type { IntentsResponse } from "@/lib/intents";
+import { sourcesBeingRead, whatIsHeard } from "@/lib/overview-reading";
 import { overviewSetup, parseReadiness, runwayNotes } from "@/lib/readiness";
 import { deriveRunway, type RunwayResponse } from "@/lib/runway";
 import { parseSourceMix } from "@/lib/source-mix";
@@ -21,6 +24,7 @@ import { describeNextCheck } from "@/lib/next-check";
 import type { BindingsResponse } from "@/lib/types";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
 import { ConditionsPanel } from "@/components/dashboard/conditions-panel";
+import { LiveNotice, LiveOverview, type OverviewView } from "@/components/dashboard/live-overview";
 import { AnalyticsCards } from "@/components/dashboard/analytics-cards";
 import { PostingChart } from "@/components/dashboard/posting-chart";
 import { PostingMixCard, SourcePostingMixCard } from "@/components/dashboard/posting-mix-card";
@@ -38,9 +42,10 @@ import { PageHeader } from "@/design/page-header";
  */
 const HISTORY_LIMIT = 10;
 
-export default async function DashboardPage() {
-  const { session, workspaceId, context } = await requireWorkspacePage();
-
+/** Everything under the shell, or null when one of its reads failed. */
+async function readOverview(
+  { session, workspaceId, context }: Awaited<ReturnType<typeof requireWorkspacePage>>,
+): Promise<OverviewView | null> {
   // ONE CALL FOR THE COUNTS (#1044).
   //
   // The analytics, the categories and the media count are all one `stats`
@@ -103,15 +108,7 @@ export default async function DashboardPage() {
     !mixResult.ok ||
     !configResult.ok
   ) {
-    return (
-      <WorkspacePageScope scope={context}>
-        <RouterUnavailable
-          what="Your dashboard"
-          detail="We couldn’t load Overview. Try again."
-          retryHref="/dashboard"
-        />
-      </WorkspacePageScope>
-    );
+    return null;
   }
 
   const stats = statsResult.data;
@@ -180,6 +177,7 @@ export default async function DashboardPage() {
   // Nothing is left to fix, set up or fill in a workspace being deleted. The
   // notice above the page says so, and the history below it stays.
   const beingDeleted = context.state === "offboarding";
+  const reading = beingDeleted ? [] : sourcesBeingRead(sourceMix, readinessRead, sourcesResult.data.sources, new Date());
 
   const content = (
     <div className="space-y-6">
@@ -196,6 +194,7 @@ export default async function DashboardPage() {
           nextCheck={nextCheck ? { workspaceId, ...nextCheck } : null}
         />
       )}
+      <LiveNotice />
 
       <AnalyticsCards summary={summary} />
 
@@ -218,5 +217,45 @@ export default async function DashboardPage() {
       />
     </div>
   );
-  return <WorkspacePageScope scope={context}>{content}</WorkspacePageScope>;
+  return { content, reading, heard: whatIsHeard(readinessRead, reading) };
+}
+
+/** Which build draws the page. The page an older one drew may not have the code a newer page needs. */
+const build = () => process.env.VERCEL_DEPLOYMENT_ID ?? "";
+
+/**
+ * The page again, for `LiveOverview` to put in its own place. Null leaves what
+ * is there: a read failed, the session no longer has that workspace selected, or
+ * another build drew it.
+ */
+async function refreshOverview(drawnBy: string, shown: string): Promise<OverviewView | null> {
+  "use server";
+  if (drawnBy !== build()) return null;
+  const entry = await resolveEntrySession();
+  const selected = entry.kind === "session" ? resolveWorkspaceContext(entry.session) : null;
+  if (entry.kind !== "session" || selected?.kind !== "ready" || selected.context.workspaceId !== shown) return null;
+  return readOverview({ session: entry.session, workspaceId: selected.context.workspaceId, context: selected.context });
+}
+
+export default async function DashboardPage() {
+  const page = await requireWorkspacePage();
+  const overview = await readOverview(page);
+  return (
+    <WorkspacePageScope scope={page.context}>
+      {overview ? (
+        <LiveOverview
+          workspaceId={page.workspaceId} refresh={refreshOverview.bind(null, build())}
+          reading={overview.reading} heard={overview.heard}
+        >
+          {overview.content}
+        </LiveOverview>
+      ) : (
+        <RouterUnavailable
+          what="Your dashboard"
+          detail="We couldn’t load Overview. Try again."
+          retryHref="/dashboard"
+        />
+      )}
+    </WorkspacePageScope>
+  );
 }

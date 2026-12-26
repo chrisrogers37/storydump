@@ -77,6 +77,14 @@ export function monthParam({ year, month }: Month): string {
   return `${year}-${String(month).padStart(2, "0")}`;
 }
 
+/**
+ * The Calendar's query for a month, of one account when the visitor chose one.
+ * Every link on the page starts from it, so the choice goes with each of them.
+ */
+export function calendarHref(month: Month, account: string | null = null): string {
+  return `?month=${monthParam(month)}${account ? `&account=${account}` : ""}`;
+}
+
 /** The month *delta* months away: December and one is January. */
 export function shiftMonth({ year, month }: Month, delta: number): Month {
   const d = new Date(Date.UTC(year, month - 1 + delta, 1));

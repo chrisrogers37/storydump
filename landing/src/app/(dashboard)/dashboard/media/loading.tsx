@@ -1,3 +1,4 @@
+import { LIBRARY_COLUMNS } from "@/components/dashboard/media/library-columns";
 import { LibraryHeader } from "@/components/dashboard/page-headers";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -7,13 +8,13 @@ export default function MediaLoading() {
       <LibraryHeader />
       <div role="status" aria-label="Loading Library" className="space-y-5">
         {/* The page folds its filters into one button on a phone. */}
-        <Skeleton className="h-11 w-28 rounded-full sm:hidden" />
+        <Skeleton className="h-9 w-28 rounded-full pointer-coarse:h-11 sm:hidden" />
         <div aria-hidden className="hidden grid-cols-2 gap-3 sm:grid xl:grid-cols-4">
           {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-10 w-full" />)}
         </div>
         <p>Loading Library…</p>
-        <div aria-hidden className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-48 w-full" />)}
+        <div aria-hidden className={LIBRARY_COLUMNS}>
+          {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-112 w-full rounded-xl" />)}
         </div>
       </div>
     </div>

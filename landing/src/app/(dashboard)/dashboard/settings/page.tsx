@@ -143,7 +143,7 @@ export default async function SettingsPage({
     // Pending invitations carry the invitees' addresses, and only an
     // admin can invite, so a member's page never asks for them.
     isAdmin
-      ? readEditor<{ invitations?: unknown }>("invitations")
+      ? readEditor<{ invitations?: unknown; inviting_open?: unknown }>("invitations")
       : Promise.resolve(null),
   ]);
 
@@ -200,6 +200,8 @@ export default async function SettingsPage({
   const invitations = invitationsResult?.ok
     ? completeList(invitationsResult.data?.invitations, pendingInvitationsFrom)
     : null;
+  // Closed only when the read says so: a failed read leaves the form, and the API answers.
+  const invitingOpen = !(invitationsResult?.ok && invitationsResult.data?.inviting_open === false);
   // The read says which protocol the workspace's mix speaks; nothing here
   // guesses it from the rows. A protocol this page does not know gets neither
   // editor: the protocol-1 card with no rows says the mix could not be loaded,
@@ -333,6 +335,7 @@ export default async function SettingsPage({
             <IntegrationsTab
               settings={settings}
               sources={sources ?? []}
+              tz={config?.tz ?? "UTC"}
               drive={drive}
               mix={sourceMix}
               mixEstablished={sourceMix !== null || legacyMix !== null}
@@ -357,6 +360,7 @@ export default async function SettingsPage({
                 <InviteMember
                   workspaceId={workspaceId}
                   invitations={invitations}
+                  open={invitingOpen}
                   tz={config?.tz ?? "UTC"}
                 />
               )}

@@ -16,7 +16,7 @@ import {
   driveConnectControl,
   driveConnectRefusalCopy,
   driveConnectWarning,
-  driveConnectedSince,
+  driveMoment,
   driveStatusBadge,
   mixAfterWrite,
   removeFolderRefusalCopy,
@@ -48,6 +48,7 @@ import { SettingWriteStatus, useSettingsWrite } from "./editor-read-state";
  */
 export function DriveCard({
   sources,
+  tz,
   drive,
   mix,
   mixEstablished,
@@ -59,6 +60,8 @@ export function DriveCard({
 }: {
   /** The workspace's sources, unflattened — this card renders them per row. */
   sources: SourceRow[];
+  /** The workspace's clock, on which the card writes when a folder last synced. */
+  tz: string;
   /** The workspace's Google Drive grant; null = could not be loaded. */
   drive: DriveStatus | null;
   /**
@@ -124,6 +127,11 @@ export function DriveCard({
   /** What removing this folder does to the shares, said first; null where it changes none. */
   const removalWarning = (source: SourceRow) =>
     removeFolderWarning(mix, source.id, sourceFolderName(source));
+  /** What the card says of a folder's last sync. */
+  const syncedLine = (source: SourceRow) => {
+    const synced = driveMoment(source.last_sync_success_at, tz);
+    return synced ? `Last synced ${synced}` : NOT_SYNCED_COPY;
+  };
   /** Whether its removal is waiting on a Confirm. */
   const isConfirming = (source: SourceRow) =>
     confirmingId === source.id && removalWarning(source) !== null;
@@ -276,7 +284,7 @@ export function DriveCard({
                 </Badge>
                 <p className="text-sm text-muted-foreground">
                   {driveActive
-                    ? `Connected${driveConnectedSince(drive) ? ` since ${driveConnectedSince(drive)}` : ""}. The folders below sync from this Google account.`
+                    ? "Connected. The folders below sync from this Google account."
                     : drive.status === "none"
                       ? "You can skip Drive if you use eligible Instagram past posts. If past posts are off or unavailable, scheduled Stories need an enabled Drive folder with eligible media."
                       : isAdmin
@@ -375,9 +383,7 @@ export function DriveCard({
                       )}
                     </div>
                     <p className="text-sm text-muted-foreground">
-                      {source.last_sync_success_at
-                        ? `Last synced ${new Date(source.last_sync_success_at).toLocaleString()}`
-                        : NOT_SYNCED_COPY}
+                      {syncedLine(source)}
                       {source.folder_name === null && source.folder_ref
                         ? ` · folder ${source.folder_ref}`
                         : ""}
