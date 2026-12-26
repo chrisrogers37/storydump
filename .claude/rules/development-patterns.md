@@ -125,11 +125,13 @@ logger.exception("sender-job sweep failed; retrying on cadence")
 - A file's kind comes from its MIME type, not its name: `image/*` → `image`,
   `video/*` → `video` (`google_drive_adapter._kind_for`, `:315`). A Drive name
   need not carry an extension at all.
-- Byte caps are per use: a story on its way to Meta is 8 MiB for an image and
-  40 MB for a video (`vocabulary.PUBLISH_MAX_BYTES`; the video cap is Cloudinary's
-  synchronous-transform limit), a Telegram card's preview 10 MiB and 50 MiB
-  (`media_adapters.MEDIA_CARD_MAX_BYTES`). Oversize is refused from
-  metadata, before a download.
+- The transit store accepts source images up to 8 MiB and videos up to
+  40 MB (`vocabulary.PUBLISH_MAX_BYTES`). The video cap follows Cloudinary's
+  synchronous transform limit. Telegram previews have separate source caps of
+  10 MiB and 50 MiB (`media_adapters.MEDIA_CARD_MAX_BYTES`). Source metadata
+  is checked before download. On the delivered file, `media_validation.judge_derivation`
+  checks Meta's size limits when the probe reports a length. The image limit
+  is 8,000,000 bytes (`PROVIDER_IMAGE_BYTES`).
 - Framing is done at delivery, not on upload: `transit.story_transformation`
   scales to 1080 × 1920 and pads to 9:16 over a blurred copy, delivered as JPG or
   MP4. A video is also trimmed to the longest story and encoded to Instagram's
@@ -139,7 +141,7 @@ logger.exception("sender-job sweep failed; retrying on cadence")
 ## Security patterns
 
 - CORS admits ONE origin, `settings.web_app_origin`, with credentials; with no
-  origin configured none is admitted. Never `"*"` (`_cors_origins`, `src/api/app.py:803`).
+  origin configured none is admitted. Never `"*"` (`src.api.app._cors_origins`).
 - `TRUSTED_PROXY_HOSTS` is a network list and never `"*"`: the wildcard makes
   every IP-keyed control caller-partitionable (`src/config/settings.py:300`).
 - No existence oracle: a non-member's workspace is 404; a rejected webhook

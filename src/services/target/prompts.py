@@ -27,7 +27,7 @@ the web until a person acts or `approval_ttl` expires it. That edge stays
 seeded in `intent_ledger.py`; nothing drives it.
 
 A PLANNED story (`origin = 'planned'`: a person chose its time) ends
-unserved only out loud (`fn_planned_serve` / `fn_planned_misses`). The due door serves it while it can be served
+unserved only out loud (`fn_prompts_due` / `fn_planned_misses`). The due door serves it while it can be served
 and within the worker's late window, its card naming who scheduled it; the
 miss door (`fn_planned_misses`) lists the rest, and `sweep_planned_misses`
 expires each with its reason and tells the bound chats in the same
@@ -598,7 +598,7 @@ async def sweep_due_prompts(
     - ``prompted``: due `scheduled` intents (slot arrived, workspace active
       and unpaused, no cancel flag) gain their transition + cards via
       :func:`prompt_intent`. A planned one is due only while it can be served
-      and within *late_seconds* of its time (`fn_planned_serve` / `fn_planned_misses`); its card names who
+      and within *late_seconds* of its time (`fn_prompts_due` / `fn_planned_misses`); its card names who
       scheduled it.
       This is also the correctness backstop for the fast path in the
       `plan_slot` adapter — an intent whose prompt crashed mid-way is
@@ -787,7 +787,7 @@ async def say_not_served(
 
 #: The row a "not served" notice is written from, and the one spelling of it
 #: in Python. The removal's notice reads it directly; `fn_planned_misses`
-#: (`fn_planned_serve` / `fn_planned_misses`) spells the same columns and joins, a door being unable to call the
+#: (`fn_prompts_due` / `fn_planned_misses`) spells the same columns and joins, a door being unable to call the
 #: Python, and the pin in `test_prompts.py` holds the two together, as it
 #: holds `_CARD_SELECT` to `fn_prompts_due`.
 _NOTICE_SELECT = (
@@ -850,7 +850,7 @@ async def _next_waits(session, workspace_id: str, ended) -> bool:
 
 
 async def sweep_planned_misses(session, *, late_seconds: int, limit: int) -> dict:
-    """The miss leg (`fn_planned_serve` / `fn_planned_misses`), on the prompt sweep's cadence and in the CALLER's
+    """The miss leg (`fn_prompts_due` / `fn_planned_misses`), on the prompt sweep's cadence and in the CALLER's
     transaction: every planned story the miss door lists ends `expired`, with
     `last_error = {v: 1, class: planned_missed, message: <reason>}`, and its
     notice is queued in the SAME savepoint, so none ends unserved without

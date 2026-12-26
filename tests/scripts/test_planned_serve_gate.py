@@ -1,5 +1,4 @@
-"""Gate: a planned story is served on time or missed out loud (`fn_planned_serve` / `fn_planned_misses`;
-).
+"""Gate for planned stories served by `fn_prompts_due` or missed by `fn_planned_misses`.
 
 A planned story (`origin = 'planned'`) is served by the prompt sweep, not
 minted and prompted in one transaction as a cadence story is, so the only
