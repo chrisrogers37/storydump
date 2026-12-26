@@ -82,7 +82,7 @@ type Draft = Editor & {
 };
 
 type Read = Editor & {
-  editable: boolean | null;
+  editable: boolean;
   read: ScheduleRead | null;
 };
 
@@ -93,13 +93,13 @@ function useEditor({ actorId, workspaceId, editable, read }: Read) {
   // must hold the remounted controls for the whole transition.
   const [saving, startSave] = useTransition();
   const current = readFields(read);
-  const allowed = editable === true && typeof actorId === "string" && !!actorId.trim();
+  const allowed = editable && typeof actorId === "string" && !!actorId.trim();
   const sameEditor = (editor: Editor) =>
     editor.actorId === actorId && editor.workspaceId === workspaceId;
   // Reconcile during render, before the old fields or handlers can reach
-  // the screen. A missing role hides the draft; a known loss of access drops it.
-  if (attempt && (!sameEditor(attempt) || editable === false)) setAttempt(null);
-  if (draft && (!sameEditor(draft) || editable === false)) {
+  // the screen. Losing access drops the draft.
+  if (attempt && (!sameEditor(attempt) || !editable)) setAttempt(null);
+  if (draft && (!sameEditor(draft) || !editable)) {
     setDraft(null);
   } else if (draft?.basedOn && (!allowed || !current || !same(draft.basedOn, current))) {
     setDraft({ ...draft, basedOn: null });

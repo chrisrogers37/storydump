@@ -12,7 +12,12 @@ import {
   removeMemberRefusalCopy,
   submitRemoveMember,
 } from "@/lib/command-client";
-import { memberOrigin, stillInTelegramGroupCopy } from "@/lib/members";
+import {
+  CONNECTED_DRIVE_NOTE,
+  driveDisconnectedCopy,
+  memberOrigin,
+  stillInTelegramGroupCopy,
+} from "@/lib/members";
 import type { WorkspaceMember } from "@/lib/types";
 import { TONE_CLASS } from "@/components/dashboard/tone";
 
@@ -31,6 +36,9 @@ const ROLE_CLASS: Record<string, string> = {
  * Removing someone revokes their MEMBERSHIP only: they stay in any bound
  * Telegram group, and the bot does not kick. So when a group is bound, a
  * successful removal leaves a reminder to remove them in Telegram too.
+ *
+ * The Google Drive they connected is disconnected with them. Their row says so
+ * before, to whoever can remove them, and a notice says so afterwards.
  */
 export function MembersCard({
   workspaceId,
@@ -53,11 +61,11 @@ export function MembersCard({
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Client state, so it outlives `router.refresh()` dropping the removed row.
-  const [stillInGroup, setStillInGroup] = useState<string | null>(null);
+  const [afterRemoval, setAfterRemoval] = useState<string[]>([]);
 
   async function remove(member: WorkspaceMember) {
     setError(null);
-    setStillInGroup(null);
+    setAfterRemoval([]);
     setPending(member.user_id);
     try {
       const result = await submitRemoveMember(workspaceId, member.user_id);
@@ -65,9 +73,10 @@ export function MembersCard({
         setError(removeMemberRefusalCopy(result.error, result.status));
         return;
       }
-      if (telegramGroupLinked) {
-        setStillInGroup(stillInTelegramGroupCopy(member.primary_email));
-      }
+      setAfterRemoval([
+        ...(result.data.drive_disconnected === true ? [driveDisconnectedCopy(member.primary_email)] : []),
+        ...(telegramGroupLinked ? [stillInTelegramGroupCopy(member.primary_email)] : []),
+      ]);
       router.refresh();
     } finally {
       setPending(null);
@@ -83,7 +92,7 @@ export function MembersCard({
         {error && (
           <Notice tone="error">{error}</Notice>
         )}
-        {stillInGroup && <Notice>{stillInGroup}</Notice>}
+        {afterRemoval.map((line) => <Notice key={line}>{line}</Notice>)}
         {children}
         {members === null ? (
           <p className="text-sm text-muted-foreground">
@@ -93,6 +102,7 @@ export function MembersCard({
           <ul className="divide-y">
             {members.map((m) => {
               const isSelf = m.user_id === currentUserId;
+              const removable = canRemove && m.role !== "owner" && !isSelf;
               return (
                 <li
                   key={m.user_id}
@@ -106,6 +116,9 @@ export function MembersCard({
                     <p className="text-xs text-muted-foreground">
                       {memberOrigin(m)}
                     </p>
+                    {removable && m.connected_drive && (
+                      <p className="text-xs text-muted-foreground">{CONNECTED_DRIVE_NOTE}</p>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     <Badge
@@ -114,7 +127,7 @@ export function MembersCard({
                     >
                       {m.role}
                     </Badge>
-                    {canRemove && m.role !== "owner" && !isSelf && (
+                    {removable && (
                       <Button
                         variant="outline"
                         size="sm"

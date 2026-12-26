@@ -276,6 +276,7 @@ def card_keyboard(
     stopped_by_switch: bool = False,
     not_posted: bool = False,
     entered_state_at: Optional[datetime] = None,
+    has_link: bool = False,
 ) -> Optional[dict]:
     """The keyboard of an approval card for its story as it is now — the one
     spelling: the sender renders every card's keyboard with it
@@ -283,7 +284,9 @@ def card_keyboard(
     Back and its heal read it the same way (`keyboard_of`), so no caller picks
     one. ⚙️ Configure is on every card but a rejected story's or a removed
     item's. A rejected story's card carries no keyboard, and nor does a
-    removed item's, except while its story waits in review:
+    removed item's, except while its story waits in review. An item with a link
+    to add (*has_link*) is posted by hand, so its card has no 🚀 Post now, and in
+    review no button that posts again:
 
     - a waiting story: all four decisions and Configure beside 📱 Open Instagram
       — unless its cancel is pending (*cancelling*): it is on its way to
@@ -308,7 +311,7 @@ def card_keyboard(
             return None
         rows = [[_button("giveup", intent_id, entered_state_at)]]
         if item_state != "removed":
-            if api_publishing_enabled and not cancelling:
+            if api_publishing_enabled and not cancelling and not has_link:
                 rows.insert(0, [_button("notposted", intent_id, entered_state_at)])
             rows.append([_button("cfg", intent_id)])
         return {"inline_keyboard": rows}
@@ -324,19 +327,23 @@ def card_keyboard(
     if state in LIVE_FOR_A_CARD and not cancelling:
         # The renderer still accepts the api_publishing_enabled snapshot.
         # It can change while the card waits, so only approve checks it at tap time.
+        # A link is the item's own, no switch that may be turned on next, so its
+        # card does not offer what `approve` refuses.
         rows = [
-            [_button(a, intent_id) for a in APPROVAL_ACTIONS[:2]],
+            [
+                _button(a, intent_id)
+                for a in APPROVAL_ACTIONS[:2]
+                if a != "post" or not has_link
+            ],
             [_button(a, intent_id) for a in APPROVAL_ACTIONS[2:]],
             [{"text": "📱 Open Instagram", "url": INSTAGRAM_DEEPLINK_URL}, configure],
         ]
     elif state == "review_required":
         # The same order, whichever review it is.
-        rows = [
-            [posted],
-            [_button("again" if not_posted else "notposted", intent_id)],
-            [_button("giveup", intent_id)],
-            [configure],
-        ]
+        rows = [[posted], [_button("giveup", intent_id)], [configure]]
+        if not has_link:
+            retry = _button("again" if not_posted else "notposted", intent_id)
+            rows.insert(1, [retry])
     else:
         rows = [[configure]]
     return {"inline_keyboard": rows}
@@ -434,6 +441,19 @@ def block_note(decision, *, handle: Optional[str]) -> Optional[str]:
     )
 
 
+#: The longest link a card shows. A photo's caption takes 1,024 characters with
+#: everything else on the card, and a link cut short leads nowhere.
+CARD_LINK_BOUND = 200
+
+
+def link_line(link_url: str) -> str:
+    """The card's line for an item with a link to add, which a person adds when
+    they post the story: the link, or where it is when it is too long for a
+    card."""
+    shown = link_url if len(link_url) <= CARD_LINK_BOUND else "it is in the Queue."
+    return f"🔗 Link to add: {shown}"
+
+
 def render_card(
     intent: dict,
     *,
@@ -457,7 +477,8 @@ def render_card(
     against *now*, the render's own instant (the clock's, when omitted).
     *note* is a waiting card's block note (`block_note`), one line under the
     slot. ``trimmed_to_seconds`` adds the trim cutoff recorded in the selected
-    past-posts video's validation capture.
+    past-posts video's validation capture, and ``link_url`` the item's link to
+    add (`link_line`).
     """
     intent_id = str(intent["intent_id"])
     slot = intent.get("schedule_slot_at")
@@ -470,6 +491,8 @@ def render_card(
         slot_line += f"\n{planned}"
     if intent.get("trimmed_to_seconds"):
         slot_line += f"\n✂️ Trimmed to {intent['trimmed_to_seconds']} s"
+    if intent.get("link_url"):
+        slot_line += f"\n{link_line(intent['link_url'])}"
     if note:
         slot_line += f"\n{note}"
     file_name = intent.get("file_name") or "media"
@@ -526,6 +549,7 @@ def keyboard_of(intent_id: str, facts: Mapping) -> Optional[dict]:
         stopped_by_switch=bool(facts.get("stopped_by_switch")),
         not_posted=bool(facts.get("not_posted")),
         entered_state_at=facts.get("entered_state_at"),
+        has_link=bool(facts.get("has_link")),
     )
 
 

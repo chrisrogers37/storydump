@@ -1301,6 +1301,11 @@ REVIEW_SENTENCES = [
         id="publishing-disabled",
     ),
     pytest.param(
+        refusal_evidence.evidence("link_to_add"),
+        "it had a link to add, and Storydump can't add links",
+        id="link-to-add",
+    ),
+    pytest.param(
         refusal_evidence.evidence("publish_unclear"),
         "Instagram's answer did not say whether it posted this story",
         id="publish-unclear",

@@ -21,8 +21,8 @@ conflating them would destroy tenant data on a mere disconnect.
 | URL | `POST /webhooks/meta/deauthorize` | `POST /webhooks/meta/data-deletion` |
 | Fires when | a person removes the app | a person asks Meta to delete their data |
 | Effect | the matching accounts' current in-scope credentials are marked `revoked`, and a past-posts source's current generation is fenced | a **receipt** is recorded |
-| Revokes the publishing credential | **yes** | **no** |
-| Deletes data | **no** | **not synchronously.** With a durable receipt the worker deletes, afterwards, what the past-posts source imported for the receipt's frozen scope, and nothing else |
+| Stops local access | for a matched current grant | after owner review of a matched current grant |
+| Deletes data | **no** | the worker removes scoped imports and the schema owner minimizes retained records |
 | Response | `{"status": "ok"}` | `{"url": ..., "confirmation_code": ...}` |
 
 A third, read-only door backs the returned URL:
@@ -30,7 +30,11 @@ A third, read-only door backs the returned URL:
 caches (`Cache-Control: no-store`). It answers `in_progress` or `completed` for a
 durable receipt's code, `400` for a code of no known shape and `404` for a
 well-formed one nothing issued. A 16-hex code, which a deployment without the key ring
-hands out, is answered `received` without touching the database.
+hands out, is answered `received` without touching the database. This response
+directs the reader to email support through the privacy page because no
+automated cleanup is scheduled for that receipt.
+
+The callback only records a request. [Owner review](meta-deletion-review.md) can remove a matching local grant. Withdrawal at Instagram remains separate.
 
 ## Callback checklist
 
@@ -51,20 +55,25 @@ owner approval and a controlled, consenting account.
   delayed callback spares a newer grant.
 - [ ] **Deletion.** Use a case with imported content in scope. Observe the
   confirmation code and status URL privately without saving either. Follow the
-  durable receipt from `in_progress` through worker cleanup to `completed`.
+  durable receipt through worker cleanup. Check it stays `in_progress`
+  until [owner review](meta-deletion-review.md) resolves the final scope.
   An exact replay should return a fresh code for the same receipt with no new
   cleanup. An empty scope can complete immediately and proves no removal.
 - [ ] **Independent check.** Verify transit copies and derivatives are gone,
-  imported records and queued cards are redacted or removed, and a newer
-  generation and the publishing grant survive. Compare what remains with the
+  imported records and queued cards are redacted or removed and a newer
+  generation and its grant survive. When the current grant itself matches,
+  verify its local removal and check the withdrawal obligation separately.
+  Compare what remains with the
   [retention allowlist](#what-a-completed-deletion-leaves). Storydump cannot
   recall copies already delivered to browsers or Telegram.
 - [ ] **Unresolved cases.** Without a usable API key ring, `received` gives no
   durable progress. Both pending work and a held request show `in_progress`.
   Require a reviewed, tested way to resolve held scopes and privacy approval
-  for retention before external reuse. A support ticket cannot complete
-  deletion. If a resolution tool is needed, stop and scope a separate privacy
-  change with explicit authority, tests and rollback.
+  for retention before external reuse. A support ticket alone cannot
+  complete deletion. [Record it as a request](meta-deletion-review.md#record-a-request-that-came-by-email)
+  first. Rehearse verified inclusion and exclusion, unrecognized apps,
+  overlapping receipts, rollback and replay in the owner procedure. Any
+  unsupported case needs separate authority, tests and rollback planning.
 
 ## Why deletion is deferred-with-receipt
 
@@ -103,42 +112,37 @@ stays the owner's confirmed act through the existing door.
    the app identity.
 2. **No key ring** (`PAST_POSTS_HMAC_KEYS` unset or malformed): the plain receipt, kept
    on purpose. The code is 16 hex characters derived from the app
-   secret and the subject, logged and not stored, and the status page says only that
+   secret and the subject, returned without storage, and the status page says only that
    the request was received. Nothing else happens.
 3. **With the key ring**, the subject must be 1–64 digits (else `400`), and
    `fn_meta_deletion_receive` (Meta deletion receipt functions), a tenant-free SECURITY DEFINER door, takes over:
-   - **Fingerprint.** The receipt stores a keyed digest of the signed payload segment,
-     one per ring version, never the payload, the subject or a secret. An exact
-     retry matches it under any version and is the same receipt behind a new
-     capability, with no new cleanup.
+   - **Fingerprint.** The receipt stores one digest of the signed payload
+     segment under the current version. A retry compares candidates under all
+     available versions. A match issues a fresh status link without new cleanup.
    - **Scope.** A new request finds every workspace holding a verified mapping for the
      (app identity, subject), and in each, under the sources lock, classifies each
      mapping's authorization against the request's `issued_at` with a 300-second skew.
      It is `in_scope` when the authorization certainly predates the request, `excluded`
-     (never frozen) when it certainly follows, and `held` otherwise. With no usable
-     `issued_at`, a mapping is in scope only when it is its account's one mapping for
-     the subject and no earlier receipt scoped the account. An account with more than
-     one mapping (a reauthorization) holds every one, the older too, and a later episode
-     holds as well: nothing says which grant the request reached, and a boundary never
-     expands to a newer grant for want of evidence. Order evidence from beyond the skew,
-     judged by the database's clock, is no evidence.
+     (never frozen) when it certainly follows, and `held` otherwise. Every matching grant
+     waits for review if the time is missing or implausibly far in the future.
+     A sole remaining grant may follow a previously erased one.
    - **Freeze.** In-scope and held scopes freeze the non-deleted generations of that
      authorization on that origin's past-posts source. A grant made later never joins the
      scope, and a newer authorization is not deleted by an old callback.
    - **State.** The receipt is `pending`, or `completed` at once when nothing is in
      scope, or `needs_review` (below).
 4. **The answer** carries a fresh random 128-bit capability. The database keeps only
-   its SHA-256 digest, and the status URL is `…/status?code=<capability>`. A request
-   made after a reconnect is a new receipt, never a replay of the old.
+   its SHA-256 digest, and the status URL is `…/status?code=<capability>`. An exact retry
+   after reconnection still refers to the original request.
 5. **The cleanup is the worker's.** The clock's `past_posts_lifecycle_sweep` (every 60
    seconds, not gated on the past-posts source's activation, because a deletion closes things)
    marks scopes of removed workspaces `workspace_purged` and mints at most 25
    `meta_deletion_cleanup` jobs, one per receipt and workspace with due work. Each job
    runs four steps, each its own tenant transaction, never one across a provider call:
-   - **A. Fence.** The frozen generations go `deletion_pending` (a held scope's go
-     `review_hold`: unavailable, not destroyed), the live stories bound to them are
-     flagged `cancel_requested` and lose their card buttons, and a sync checkpoint
-     naming them is cleared. The publishing credential is not touched.
+   - **A. Fence.** Held generations enter `review_hold` and wait. Included
+     generations enter `deletion_pending`. For these, the worker flags bound live
+     stories `cancel_requested`, disables their card buttons and clears any
+     matching sync checkpoint. This step leaves the credential alone.
    - **B. Drain transit.** Every admitted upload is looked up, settled and destroyed,
      and a lookup must then answer absent before it is recorded destroyed. A run takes
      at most 50 uploads per source, those not yet past the hour below first and then
@@ -165,7 +169,8 @@ stays the owner's confirmed act through the existing door.
 |---|---|
 | `pending` | `in_progress` |
 | `needs_review` | `in_progress` |
-| `completed` | `completed` |
+| `completed` with scopes still present | `in_progress` |
+| `completed` without scopes | `completed` |
 
 The public status says nothing finer: a receipt held for review is
 still `in_progress`. A receipt is `needs_review` for one of these reasons:
@@ -176,12 +181,22 @@ still `in_progress`. A receipt is `needs_review` for one of these reasons:
   with the legacy Facebook secret is `facebook:legacy` and an unset app id is
   `instagram:unconfigured`; neither is ever mapped to an account.
 - `transit_unresolved`: an admitted upload stayed unsettled past the one-hour horizon.
-  The cleanup keeps retrying it hourly, and the receipt completes by itself once that
-  upload is settled and destroyed and every scope is done. No other reason does.
-- `mapping_incomplete` is in the schema's list and is not produced.
+  Cleanup retries hourly. The worker can finish import cleanup when the upload is
+  settled and destroyed. Retained records still require review.
+- `mapping_incomplete` is reserved and is never raised automatically. Check
+  [legacy mappings](meta-deletion-review.md#before-rollout) separately.
 
-**There is no operator action here to resolve a held scope.** Keep the affected
-offer closed while a case is unresolved. Leave cleanup running.
+After upgrade, the review queue also reports `ordering_ambiguous` for an
+undated scope whose imports were already cleaned up, even if its receipt
+was marked completed. Each such scope needs its own ordering decision
+before any remaining grant can be erased.
+
+The [owner procedure](meta-deletion-review.md) resolves uncertain ordering
+against independent evidence. It also covers unrecognized apps, missing
+identity evidence, workspace purges, and final erasure. It cannot bypass
+unsettled transfers. Operator functions use the caller's privileges and
+neither runtime login can execute them.
+Keep the affected offer closed while a case is unresolved. Leave cleanup running.
 
 A scope's own states are `pending`, `cleaning`, `held`, `completed` and
 `workspace_purged`.
@@ -242,45 +257,52 @@ without a digest or with a changed grant record `revoke_failed` with reason
 Deauthorization touches the mapped credential and its history generation. The
 account, its posting history, and its workspace stay in place.
 
-**Data deletion without the key ring** writes nothing. It logs the request and returns
+**Data deletion without the key ring** writes nothing. It logs only the event and returns
 the receipt.
 
-**Data deletion with the key ring** writes only the receipt: a fingerprint, the scopes
-and the frozen generation ids, and the capability digest. The deletion is the worker's,
-over the frozen generations alone: the past-posts source's observations and provider-derived item
-fields, its provenance and artifact records, its staged transit bytes, and the queued
-card payloads of its stories. **It never deletes a workspace, another origin's content,
-Drive content, or the account's grant**, and a newer authorization's generation is not
-in the frozen set, so a reconnect's data survives an old request.
+**Data deletion with the key ring** starts with a durable receipt. The worker
+removes imported observations, provider-derived item fields, provenance,
+artifact records, staged copies and bound card payloads. Owner review checks
+the exact authorization again, erases the verified mapping and replaces the
+generation's provider subject. For a current grant it also removes the local
+credential material and profile, retires the source and minimizes associated
+history. The workspace, other origins, Drive files and later grants survive.
+Retiring an enabled source resets remaining positive mix shares to equal.
 
-Media already delivered to a Telegram chat or a browser cannot be retracted by this
-system. The status page says so in both of its states (copies already delivered to a
-Telegram chat, such as approval cards, cannot be withdrawn by Storydump), and
-"completed" speaks only of what Storydump itself holds: content imported from the
-Instagram accounts the person authorized. A remote erasure is never counted as done.
-
-**The routes issue no SQL at all, and `meta_callbacks` issues no SQL `DELETE`.** AST
-tests (`tests/src/api/test_meta_callbacks.py`) pin both and keep account-reference
-hints read-only. The rows that are deleted are deleted in the
-worker, by the redaction door (past-posts lifecycle cleanup) and the catalog's redaction.
+Public status discloses no match information. A no-match and a successfully
+resolved request look the same. Only independent evidence proves which data
+was removed. The HTTP routes execute no direct SQL.
 
 ## What a completed deletion leaves
 
 Review this retention allowlist with the privacy owner before external reuse.
 
-| Kept | What it holds | Why |
-|---|---|---|
-| The receipt, its scopes, frozen generation ids and capability digests | app identity, a keyed fingerprint, `issued_at`, receive and completion times, state and reason; per scope the workspace, account, credential and authorization ids and a counts-only result of at most 4 KB; the SHA-256 of each capability | the proof a request was handled. No foreign key to `workspaces`: a receipt outlives the workspace it scoped |
-| Generation rows | ids, the source and origin account, `app_id`, `subject_id` (the account's own id), `authorized_at`, `lifecycle = deleted` | keep an old job from resurrecting a deleted generation, and order later requests |
-| Identity mappings | app identity, the app-scoped subject, the account id, method, times, `is_current` | evidence for ordering and for deauthorize; they go with the credential |
-| Redacted item rows | the item's id, source and ledger fields such as `last_posted_at`; every provider-derived field cleared or replaced by `redacted:<id>`; `state = removed` | the story's history and the repost locks point at the item |
-| Tombstones | the item id, the ring's key version, an HMAC of the parent media id, the observation revision | a later authorized read can restore the same item, so a deleted post cannot be reposted as new |
-| The story's own ledger | the intent, lock and audit rows and `provider_operations`, with the story's `ig_container_id` and `ig_media_id`; the bound outbox rows with their payloads replaced by `{"v": 1, "redacted": true, "kind": …}` | identifiers and states of Storydump's own posting, and the repost lock |
+| Record | Remaining fields and purpose |
+|---|---|
+| Receipt and review decisions | App identity, keyed request digest and version, timestamps, status and digests of status codes support retries and status lookup. Coded actions, opaque case and target references, actor and time document decisions. Detailed scopes, results and frozen links are removed. |
+| Connection and generation history | Internal IDs, timestamps and application ID preserve relationships. A removed current account has a placeholder reference and a revoked credential row with an empty payload. The authorization mapping is gone. A later grant retains its own details. |
+| Items and repost protection | Redacted item references, keyed media digests and revision numbers protect locks. A fresh connection has a new origin. Media already protected by a different origin stays excluded. |
+| Operational history | State, timing, counts, internal references, workflow outcomes, withdrawal audit including a grant digest and delivery references remain. For the erased current account the terminal story loses provider IDs, links and errors. A required container field uses a placeholder. Matched responses, job references, saved labels and attributable notices are minimized. |
+| Exceptions | A past grant does not own a later connection's shared ledger. Historical notices may contain handles without a reliable account link. Verify earlier templates, logs, backups, provider copies, delivered Telegram messages and browser copies separately. |
 
-Deleted: observations with their validation and eligibility caches, provenance and
-artifact records, staged transit bytes and the queued card payloads. Never stored: the
-raw signed payload, the subject (in a receipt) or any secret, and, anywhere, a caption,
-a credited handle, a media or thumbnail URL or a paging cursor.
+There is no scheduled expiry for this evidence. The privacy owner must
+document the purpose, basis, access, duration and disposition of every
+exception and confirm it against the running service. This inventory does
+not constitute approval.
+
+## Checking deletion locally
+
+`tests/scripts/test_meta_deletion_flow_gate.py` connects two accounts with
+synthetic providers and records an import for each on disposable PostgreSQL.
+It sends a signed request through the HTTP route and follows the exact returned
+URL without a login across fresh app instances. It checks the frozen scope,
+exercises a hold and its resolution, then runs the deletion job. The test
+checks a blocked erasure rolls back source retirement. It verifies an
+unrelated account, the minimized account, replay and reconnection. It also
+checks stale writes, previous media exclusion and a fresh import.
+The [owner procedure](meta-deletion-review.md) lists the other targeted gates.
+These are synthetic checks. They cannot verify Meta's real identity mapping
+or the removal of a copy at an external provider.
 
 ## Tenant-free lookup
 
@@ -299,7 +321,7 @@ answer instead:
 - **`fn_meta_receipt_scope` and `fn_meta_receipt_progress`**, for `svc_worker`: a
   claimed tenant's scopes of one receipt, and the report of one scope's progress.
 
-The four receipt tables grant the runtime roles nothing: only these doors reach them.
+The receipt and decision tables have no runtime grants. Owner decisions use the separate [review procedure](meta-deletion-review.md).
 Revocation runs per workspace with an explicit tenant and actor.
 
 ## The app secret is not one setting
@@ -360,15 +382,16 @@ provider nothing, so it completes only scopes that hold no unresolved upload.
 
 ## Known gaps
 
-1. **The route-level tests run no SQL.** `tests/src/api/test_meta_callbacks.py` builds
+1. **The isolated callback unit tests run no SQL.** `tests/src/api/test_meta_callbacks.py` builds
    an engine-less app, so statement bodies never run there. The receipt,
    mapping, deauthorize and cleanup SQL does run, under the runtime roles on a
-   throwaway database, in `tests/scripts/test_meta_deletion_receipts_gate.py`,
+   throwaway database, in `tests/scripts/test_meta_deletion_flow_gate.py`, `test_meta_deletion_receipts_gate.py`,
    `test_meta_identity_mapping_gate.py`, `test_meta_receipt_doors_gate.py`,
    `test_past_posts_lifecycle_gate.py`, `test_past_posts_deletion_cleanup_gate.py` and
    `test_instagram_source_gate.py` (scene 6).
-2. **Held scopes lack a resolution tool.** A retry can settle unresolved
-   transit. It cannot settle ambiguous ordering or an unrecognized app.
+2. **Owner decisions and exceptions require independent verification.**
+   Confirm the operator workflow, the basis for retained records and the
+   treatment of backups and legacy notices before sign-off.
 3. **Which identifier Meta's callbacks carry is assumed.** The code takes `/me`'s `id`
    to be the app-scoped id named as `user_id`. Confirming that against Meta's test
    callback, and which Meta app the URLs are registered under, are owed.

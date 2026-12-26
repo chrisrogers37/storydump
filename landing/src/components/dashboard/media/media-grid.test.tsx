@@ -10,7 +10,7 @@ const workspaceId = "11111111-1111-4111-8111-111111111111";
 const base: LibraryItem = {
   id: "fixture-drive", source_id: "source-drive", file_name: "Drive photo", media_kind: "image",
   mime_type: "image/jpeg", file_size: 2048, category: "Trips", has_thumbnail: true,
-  thumbnail_version: "driveversion", link_url: null, state: "available", times_posted: 2,
+  thumbnail_version: "driveversion", link_url: null, auto_approve: false, state: "available", times_posted: 2,
   created_at: "2026-12-04T00:30:00Z",
 };
 const origin = {

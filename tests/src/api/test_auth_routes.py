@@ -41,7 +41,11 @@ from src.services.target import (
     tenant_resolution,
 )
 from src.services.target.oauth_states import STATE_TTL_SECONDS, OAuthStateRefused, ring
-from tests.src.services.target.conftest import APPENDIX_B_VERIFIER, drive_grant
+from tests.src.services.target.conftest import (
+    APPENDIX_B_VERIFIER,
+    capture_egress,
+    drive_grant,
+)
 from tests.src.api.conftest import (
     FRONT,
     FakeSession,
@@ -1310,6 +1314,28 @@ class TestInstagramCallback:
             == f"{FRONT}/auth/error?reason=exchange_failed&flow=instagram"
         )
         assert writes["log"] == []
+
+    def test_unconfirmed_permissions_have_a_private_recovery_path(
+        self, client, instagram, state_row, browser, writes, monkeypatch, app_lines
+    ):
+        grant = {
+            "access_token": "synthetic-private-value",
+            "permissions": "instagram_business_basic,private_extra_name",
+        }
+        seen = capture_egress(monkeypatch, body={"data": [grant]})
+        resp = self._return(client)
+        assert seen["url"] == ig_login_oauth.TOKEN_URL
+        assert resp.status_code == 302
+        assert resp.headers["location"] == (
+            f"{FRONT}/auth/error?reason=permissions_unconfirmed&flow=instagram"
+        )
+        assert writes["log"] == []
+        assert any("permissions_unconfirmed" in line for line in app_lines)
+        missing = "came as str without instagram_business_content_publish"
+        assert any(missing in line for line in app_lines)
+        for private in ("synthetic-private-value", "private_extra_name"):
+            assert not any(private in line for line in app_lines)
+            assert private not in resp.text
 
     def test_connect_attaches_the_real_identity_stores_the_credential_and_returns_to_settings(
         self, client, instagram, state_row, browser, writes, grant

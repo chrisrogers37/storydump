@@ -404,3 +404,5 @@ CREATE POLICY p_enrollment_policy_member ON enrollment_policy TO svc_membership
   USING (true) WITH CHECK (true);
 CREATE POLICY p_enrollment_decisions_member ON enrollment_decisions TO svc_membership
   USING (true) WITH CHECK (true);
+
+ALTER TABLE meta_deletion_decisions ENABLE ROW LEVEL SECURITY;

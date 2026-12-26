@@ -440,23 +440,7 @@ export function GeneralTab({
 
       {categoryMix}
 
-      {/*
-        CaptionStyleCard is NOT rendered: the control does not work.
-        `caption_style` is read by no code in the tier — `prompts.render_card`
-        takes no style argument and always emits `📸 {who}` with separators,
-        which is exactly what the card's "Enhanced" option describes. So
-        "Enhanced" is honest and "Simple" is not: selecting it would save
-        successfully, the card would re-read and show "Simple", and every
-        approval card would stay emoji-formatted.
-
-        Left out rather than reduced to a one-option select or a disabled
-        control, and no flag gates it (#1344): a permanently-false affordance
-        has a longer half-life than the one being removed, because someone
-        eventually flips it to see what happens (#1070). The column, the CHECK
-        and the port's allowlist are in place; `render_card` is the piece that
-        does not honour the style (#1366, #1363: a control is a promise that
-        something happens).
-      */}
+      {/* No control for `caption_style`: no card reads it, so a choice here would change nothing. */}
 
       <RepostCadenceCard
         editable={isAdmin}

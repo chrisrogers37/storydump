@@ -59,15 +59,8 @@ export interface SessionUser {
    * `/workspaces` both render in it.
    */
   activeWorkspaceId: string | null;
-  /**
-   * The memberships, or NULL when the API could not read them.
-   *
-   * Null and `[]` are different answers with opposite remedies, which is why
-   * this is not narrowed to an array — see `MeResponse.workspaces`.
-   */
-  workspaces: Array<{ id: string; name: string; role: string; state: string }> | null;
-  /** Reasons the API named for anything it could not fully answer. */
-  degraded: string[];
+  /** The memberships. Empty until they create or join their first workspace. */
+  workspaces: Array<{ id: string; name: string; role: string; state: string }>;
   /** Null when /me did not return a readable identity list. */
   telegramLinked: boolean | null;
   /** That identity's display name, or null — linked-without-a-name is a real state. */
@@ -102,26 +95,18 @@ export const WORKSPACE_COOKIE_OPTIONS = {
 /** Cover 15 minutes at Google, 10 for mailbox proof, and the redirects between them. */
 export const INVITE_MAX_AGE_SECONDS = 60 * 30;
 
+/** `GET /api/v1/me`. `wire-contract.test.ts` reads these names back from the API's source. */
 type MeResponse = {
   user: {
     id: string;
-    primary_email?: string;
-    email_needs_verification?: boolean;
-    identities?: unknown;
+    primary_email: string | null;
+    email_needs_verification: boolean;
+    /** `identityFrom` checks the list and reads it. */
+    identities: unknown;
   } | null;
-  /**
-   * NULL IS NOT AN EMPTY LIST, and the API is explicit about the difference:
-   * when the membership list cannot be read it answers `null` with the reason
-   * in `degraded`, "so a front end can say 'cannot list your workspaces'
-   * instead of 'you have none'."
-   *
-   * It is honoured here rather than flattened — `?? []` on this field would
-   * undo the API's care at the last hop.
-   */
-  workspaces: Array<{ id: string; name: string; role: string; state: string }> | null;
-  degraded: string[];
+  workspaces: SessionUser["workspaces"];
   /** Whether the person is in the API's `OPS_USER_IDS`; only `true` counts. */
-  ops?: boolean;
+  ops: boolean;
 };
 
 /**
@@ -144,11 +129,10 @@ export async function resolveSessionToken(
     return {
       userId: user.id,
       displayName: identityFrom(user.identities, "google")?.displayName ?? "",
-      email: user.primary_email,
+      email: user.primary_email ?? undefined,
       emailNeedsVerification: user.email_needs_verification === true,
       activeWorkspaceId: null,
       workspaces: result.data.workspaces,
-      degraded: result.data.degraded ?? [],
       telegramLinked: telegram === undefined ? null : telegram !== null,
       telegramDisplayName: telegram?.displayName ?? null,
       isOps: result.data.ops === true,
@@ -228,14 +212,4 @@ export function isUuid(value: unknown): value is string {
     typeof value === "string" &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
   );
-}
-
-/**
- * Does this session have a workspace to act in?
- *
- * FALSE IS NOT AN ERROR. It is the state of every user between signing in and
- * creating their first workspace.
- */
-export function hasWorkspace(session: SessionUser | null): boolean {
-  return Boolean(session && session.activeWorkspaceId);
 }

@@ -62,7 +62,7 @@ export default async function SettingsPage({
   const { session, workspaceId, context } = await requireWorkspacePage();
 
   // Use the selected workspace from the same session read as the dashboard.
-  const membership = session.workspaces?.find((w) => w.id === workspaceId);
+  const membership = session.workspaces.find((w) => w.id === workspaceId);
   if (destination.kind === "passive") {
     return (
       <WorkspacePageScope scope={context}>
@@ -150,7 +150,7 @@ export default async function SettingsPage({
     // Pending invitations carry the invitees' addresses, and only an
     // admin can invite, so a member's page never asks for them.
     isAdmin
-      ? readEditor<{ invitations?: unknown }>("invitations")
+      ? readEditor<{ invitations?: unknown; inviting_open?: unknown }>("invitations")
       : Promise.resolve(null),
   ]);
 
@@ -161,7 +161,7 @@ export default async function SettingsPage({
       <ScheduleDraftProvider
         actorId={session.userId}
         workspaceId={workspaceId}
-        editable={session.workspaces == null ? null : isAdmin}
+        editable={isAdmin}
         read={config?.id === workspaceId ? {
           posts_per_day: config.posts_per_day,
           posting_hours_start: config.posting_hours_start,
@@ -207,6 +207,8 @@ export default async function SettingsPage({
   const invitations = invitationsResult?.ok
     ? completeList(invitationsResult.data?.invitations, pendingInvitationsFrom)
     : null;
+  // Closed only when the read says so: a failed read leaves the form, and the API answers.
+  const invitingOpen = !(invitationsResult?.ok && invitationsResult.data?.inviting_open === false);
   // The read says which protocol the workspace's mix speaks; nothing here
   // guesses it from the rows. A protocol this page does not know gets neither
   // editor: the protocol-1 card with no rows says the mix could not be loaded,
@@ -365,6 +367,7 @@ export default async function SettingsPage({
                 <InviteMember
                   workspaceId={workspaceId}
                   invitations={invitations}
+                  open={invitingOpen}
                   tz={config?.tz ?? "UTC"}
                 />
               )}

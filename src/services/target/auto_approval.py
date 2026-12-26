@@ -5,11 +5,19 @@ This is the one module that decides. :func:`decide` is pure, and two callers
 share it: the serve step (`prompts.sweep_due_prompts`' advance leg, through
 :func:`approve_if_due`) and a waiting card's block note
 (`prompts.rerender_prompt`). So a card never says something the sweep did not
-do. The order, where the first match wins:
+do.
 
-1. **Not eligible → none.** A cancel is pending, Post to Instagram for me is
-   off, there is no working login and dry run is off, or the item has a link to
-   add.
+What keeps Storydump from posting a story itself is one rule for every
+approval, :func:`blocked_by`: step 1 below reads it, a person's `approve` and a
+review's retry are refused by it (`command_executors`), and the publish pipeline
+asks it again right before an approved story starts
+(`publish_pipeline._park_if_by_hand`).
+
+The order, where the first match wins:
+
+1. **Not eligible → none.** A cancel is pending, or :func:`blocked_by` names a
+   block: Post to Instagram for me is off, there is no working login and dry run
+   is off, or the item has a link to add.
 2. **The item is flagged → ``item``.**
 3. **The position is ``auto`` → ``auto``.** The position is the folder's own
    when it has one, else the workspace's.
@@ -120,18 +128,39 @@ def _rule(f: Facts) -> Optional[str]:
     return None
 
 
+def blocked_by(
+    *,
+    api_publishing_enabled: bool,
+    has_login: bool,
+    dry_run: bool,
+    has_link: bool,
+) -> Optional[str]:
+    """What keeps Storydump from posting a story itself, whoever approves it,
+    or None: Post to Instagram for me is off (``api_off``); there is no working
+    login (``no_login``), which a dry run does not need, since it posts nowhere;
+    or the item has a link to add (``link``), which a person adds by hand, a
+    dry run included. The first match wins."""
+    if not api_publishing_enabled:
+        return "api_off"
+    if not has_login and not dry_run:
+        return "no_login"
+    if has_link:
+        return "link"
+    return None
+
+
 def decide(f: Facts) -> Decision:
     """The rule that approves the story, in the module's order."""
     rule = _rule(f)
     if rule is None or f.cancel_requested:
         return Decision(None)
-    if not f.api_publishing_enabled:
-        return Decision(None, "api_off", rule)
-    if not f.has_login and not f.dry_run:
-        return Decision(None, "no_login", rule)
-    if f.has_link:
-        return Decision(None, "link", rule)
-    return Decision(rule)
+    block = blocked_by(
+        api_publishing_enabled=f.api_publishing_enabled,
+        has_login=f.has_login,
+        dry_run=f.dry_run,
+        has_link=f.has_link,
+    )
+    return Decision(None, block, rule) if block else Decision(rule)
 
 
 async def approve_if_due(

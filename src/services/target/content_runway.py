@@ -291,6 +291,7 @@ async def after_mint(
         session,
         workspace_id=workspace_id,
         bindings=bindings,
+        ig_account_id=ig_account_id,
         text=notice_text(
             label=prompts.account_label(account["handle"]),
             days=days,

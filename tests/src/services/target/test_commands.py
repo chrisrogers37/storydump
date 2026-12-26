@@ -554,17 +554,59 @@ class TestRemoveMember:
             args={"user_id": user_id},
         )
 
-    async def test_removes_a_member_and_reports_the_role(self, monkeypatch):
+    @pytest.fixture
+    def done(self, monkeypatch):
+        """What the command asked for around the removal, in order."""
+        from src.services.target import command_executors, oauth_states, source_state
+
+        done = []
+
+        async def lock(session, *, workspace_id):
+            done.append(("lock", workspace_id))
+
+        async def retire(session, **selected):
+            done.append(("retire", selected))
+
+        async def end(session, workspace_id, *, granted_by):
+            done.append(("end", workspace_id, granted_by))
+            return True, 2
+
+        monkeypatch.setattr(source_state, "lock_workspace_sources", lock)
+        monkeypatch.setattr(oauth_states, "retire_live_states", retire)
+        monkeypatch.setattr(command_executors, "_end_drive_grant", end)
+        return done
+
+    async def test_removes_a_member_and_reports_the_role(self, monkeypatch, done):
         from src.services.target import command_executors, workspaces
 
         async def remove_member(session, *, workspace_id, user_id, by_user_id):
             assert (workspace_id, user_id, by_user_id) == ("ws", MEMBER, "u-1")
+            done.append(("remove",))
             return "member"
 
         monkeypatch.setattr(workspaces, "remove_member", remove_member)
         result = await command_executors.remove_member(object(), self._command())
         assert result.outcome == "executed"
-        assert result.data == {"user_id": MEMBER, "removed_role": "member"}
+        assert result.data == {
+            "user_id": MEMBER,
+            "removed_role": "member",
+            "drive_disconnected": True,
+        }
+        # The source lock comes before any other row, as for every other writer.
+        assert done == [
+            ("lock", "ws"),
+            ("remove",),
+            (
+                "retire",
+                {
+                    "provider": "gdrive",
+                    "user_id": MEMBER,
+                    "workspace_id": "ws",
+                    "reconnect_target": "ws",
+                },
+            ),
+            ("end", "ws", MEMBER),
+        ]
 
     @pytest.mark.parametrize(
         "raised, reason",
@@ -574,7 +616,7 @@ class TestRemoveMember:
             (ValueError("self"), "illegal_transition"),
         ],
     )
-    async def test_refusals_are_named(self, monkeypatch, raised, reason):
+    async def test_refusals_are_named(self, monkeypatch, done, raised, reason):
         from src.services.target import command_executors, workspaces
 
         async def remove_member(session, **kw):
@@ -584,6 +626,7 @@ class TestRemoveMember:
         with pytest.raises(port.CommandRefused) as info:
             await command_executors.remove_member(object(), self._command())
         assert info.value.reason == reason
+        assert done == [("lock", "ws")], "a refusal ends no connection"
 
     def test_it_is_built_at_the_admin_floor(self):
         assert port.REGISTRY["remove_member"] is not None

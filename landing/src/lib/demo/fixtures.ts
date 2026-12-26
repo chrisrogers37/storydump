@@ -268,7 +268,8 @@ function story(
     schedule_slot_at: new Date(slot).toISOString(),
     approval_mode: "manual",
     approval_rule: null,
-    published_via: state === "posted" ? "api" : null,
+    // Posted by hand: direct posting is off in the sample.
+    published_via: state === "posted" ? "manual" : "api",
     publish_step: null,
     cancel_requested: false,
     ig_permalink: null,
@@ -351,7 +352,7 @@ export function sampleWorkspace(now: Date): SampleWorkspace {
       api_publishing_enabled: SAMPLE_API_PUBLISHING,
       offboarding_at: null,
       restorable_until: null,
-      defaults: { repost_ttl_days: 30, skip_ttl_days: 7 },
+      defaults: { repost_ttl_days: 30, skip_ttl_days: 45 },
       created_at: longAgo,
       updated_at: null,
     },

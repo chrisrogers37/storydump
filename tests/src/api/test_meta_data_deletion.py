@@ -5,7 +5,7 @@ scope, the roles) is proven against PostgreSQL as the API's own login in
 `tests/scripts/test_meta_deletion_receipts_gate.py`.
 
 Without `app.state.past_posts_keys` nothing about the route changes: the receipt
-is the logged 16-hex one and the door is never called.
+is the non-durable 16-hex one and the door is never called.
 """
 
 from __future__ import annotations
@@ -93,13 +93,14 @@ def post(app, secret="ig-secret", **kw):
 
 
 class TestWithoutTheKeyRingNothingChanges:
-    def test_the_receipt_is_the_logged_16_hex_one_and_the_door_is_never_called(
-        self, app, door
+    def test_the_legacy_receipt_is_not_logged_and_the_door_is_never_called(
+        self, app, door, lines
     ):
         r = post(app, "fb-secret")
         assert r.status_code == 200, r.text
         code = meta_callbacks.confirmation_code(SUBJECT, "fb-secret")
         assert len(code) == 16
+        assert not any(code in line for line in lines)
         assert r.json() == {
             "url": f"http://testserver/webhooks/meta/data-deletion/status?code={code}",
             "confirmation_code": code,
@@ -337,14 +338,19 @@ class TestTheStatusPage:
             "code": CODE,
             "status": "in_progress",
             "detail": (
-                "Your deletion request was received and is being carried out:"
-                " content imported from the Instagram accounts you authorized is"
-                " removed from Storydump as that work finishes. Storydump cannot"
-                " withdraw copies that were already delivered to a Telegram chat,"
-                " such as approval cards. A workspace itself is removed only by"
-                " its owner, through a confirmed offboarding with a grace window."
+                "Your request is still open. We may need to verify the connection,"
+                " finish cleanup or review retained data. " + self.limits
             ),
         }
+
+    limits = (
+        "Cleanup can remove the matching local Instagram connection. A later"
+        " connection may remain active. To withdraw access at Instagram, remove"
+        " Storydump under Apps and websites. We keep limited records of requests"
+        " and posting history. We cannot withdraw copies already delivered to a"
+        " Telegram chat, including approval cards. For help, see"
+        " https://storydump.app/privacy#instagram-deletion."
+    )
 
     def test_a_completed_receipt_says_so_and_is_never_cached(self, app, states):
         states[CODE] = "completed"
@@ -355,12 +361,8 @@ class TestTheStatusPage:
             "code": CODE,
             "status": "completed",
             "detail": (
-                "Your deletion request was carried out: Storydump no longer holds"
-                " content imported from the Instagram accounts you authorized."
-                " Storydump cannot withdraw copies that were already delivered to"
-                " a Telegram chat, such as approval cards. A workspace itself is"
-                " removed only by its owner, through a confirmed offboarding with"
-                " a grace window."
+                "Storydump finished processing the Instagram data matched to this request."
+                " This status also applies when no records matched. " + self.limits
             ),
         }
 
@@ -372,20 +374,18 @@ class TestTheStatusPage:
         out: an approval card already in a chat is outside this system's reach."""
         states[CODE] = state
         detail = self.get(app, CODE).json()["detail"].lower()
+        assert "can remove the matching local instagram connection" in detail
+        assert "apps and websites" in detail and "privacy#instagram-deletion" in detail
         assert "cannot withdraw copies" in detail
         assert "telegram chat" in detail and "approval cards" in detail
 
-    def test_completed_speaks_only_of_what_storydump_holds(self, app, states):
-        """A remote erasure is never counted as done: "completed" says what
-        Storydump no longer holds, and never that nothing remains anywhere."""
+    def test_completion_is_scoped_even_when_there_were_no_matches(self, app, states):
         states[CODE] = "completed"
         detail = self.get(app, CODE).json()["detail"]
-        assert "Storydump no longer holds content imported" in detail
-        assert "remains" not in detail.lower()
+        assert "matched to this request" in detail and "no records matched" in detail
+        assert "no longer holds" not in detail
         states[CODE] = "in_progress"
-        assert "no longer holds" not in self.get(app, CODE).json()["detail"], (
-            "the same sentence before the work is done would be the overclaim"
-        )
+        assert "finished processing" not in self.get(app, CODE).json()["detail"]
 
     def test_a_code_nothing_issued_is_the_404_and_is_never_cached(self, app, states):
         r = self.get(app, CODE)
@@ -423,6 +423,7 @@ class TestTheStatusPage:
             400,
             {"detail": "malformed confirmation code"},
         )
+        assert r.headers["cache-control"] == "no-store"
         assert states["asked"] == []
 
     def test_a_status_the_door_never_reports_is_never_echoed(self, app, states):
@@ -435,8 +436,7 @@ class TestTheStatusPage:
         assert "needs_review" not in r.text
 
     def test_no_text_the_page_says_claims_a_credential_was_revoked(self, app, states):
-        """A deletion request does not revoke the publishing credential
-        (deauthorize does), so no page says it did."""
+        """Public status never confirms whether a particular grant existed."""
         details = []
         for state in ("in_progress", "completed"):
             states[CODE] = state
@@ -448,7 +448,7 @@ class TestTheStatusPage:
 
 class TestTheLegacyStatusPage:
     """A deployment without the key ring hands out 16-hex receipts that were
-    logged, never stored: the page answers them `received` and touches no database."""
+    returned without storage. The page answers them `received` and touches no database."""
 
     def get(self, client, code):
         return client.get("/webhooks/meta/data-deletion/status", params={"code": code})
@@ -465,10 +465,10 @@ class TestTheLegacyStatusPage:
             "code": code,
             "status": "received",
             "detail": (
-                "Your deletion request was received. Removing a workspace and its"
-                " contents is performed by that workspace's owner through a"
-                " confirmed offboarding with a grace window, and is not carried"
-                " out automatically from this request."
+                "Your deletion request was received. Automatic cleanup is unavailable"
+                " for this request. Please email us using the contact information at"
+                " https://storydump.app/privacy#instagram-deletion so we can follow up."
+                " This request does not remove a workspace."
             ),
         }
         assert r.headers["cache-control"] == "no-store"

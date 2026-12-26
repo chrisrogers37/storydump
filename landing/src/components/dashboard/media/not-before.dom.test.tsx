@@ -20,7 +20,7 @@ vi.mock("@/lib/library-previews", async (load) => ({
 const coat: LibraryItem = {
   id: "22222222-2222-4222-8222-222222222222", source_id: "source-1", file_name: "coat.jpg", media_kind: "image",
   mime_type: "image/jpeg", file_size: 500, category: "Fashion", has_thumbnail: true, thumbnail_version: "v1",
-  link_url: null, state: "available", times_posted: 0, created_at: "2027-01-01T10:00:00Z", provenance: null, marks: [],
+  link_url: null, auto_approve: false, state: "available", times_posted: 0, created_at: "2027-01-01T10:00:00Z", provenance: null, marks: [],
 };
 const TZ = "America/New_York";
 const dated = (until: string): LibraryItem => ({ ...coat, marks: [{ kind: "seasonal", until }] });

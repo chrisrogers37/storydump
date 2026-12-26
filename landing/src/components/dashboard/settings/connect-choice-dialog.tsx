@@ -29,7 +29,7 @@ import { RESOLVED_IN } from "@/lib/conditions";
 import { TURN_ON_PAST_POSTS_COPY } from "@/lib/connection-result";
 import { sharePercents, targetLabel } from "@/lib/source-mix";
 
-/** The grant question stays in Accounts until the person continues. */
+/** The grant question stays in Connections until the person continues. */
 export type ConnectChoiceState = {
   preview: ConnectPreview;
   current: { mode: ConnectMode };
@@ -115,7 +115,7 @@ export function ConnectChoiceView({
       {error && <Notice tone="error">{error}</Notice>}
 
       <div className="space-y-2 text-sm text-muted-foreground">
-        <p>On Instagram, you’ll review account access and content publishing permissions.</p>
+        <p>Connecting requires both account access and content publishing permissions, even when past posts or direct publishing are off. You’ll review both on Instagram.</p>
         <p>{preview.entry === "reconnect"
           ? "Renewing access can resume regular checks under this workspace’s saved schedule and pause setting."
           : "A new connection can start regular checks under this workspace’s saved schedule and pause setting."} Eligibility is checked when Storydump acts.</p>
@@ -188,6 +188,14 @@ export function ConnectChoiceView({
         </p>
       )}
 
+      <a
+        href="/privacy#instagram-history"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="w-fit text-sm underline underline-offset-4"
+      >
+        How we use and delete Instagram data (opens in a new tab)
+      </a>
       <DialogFooter>
         <Button type="button" variant="outline" onClick={on.cancel} disabled={busy}>
           Cancel

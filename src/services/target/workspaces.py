@@ -311,15 +311,24 @@ async def get_workspace(executor, *, workspace_id: str) -> Optional[dict]:
 
 
 async def list_members(executor, *, workspace_id: str) -> list[dict]:
+    """The members, the owner first. `connected_drive` marks the person whose
+    Google Drive the workspace reads: removing them disconnects it
+    (`command_executors.remove_member`)."""
     return await readers.rows(
         executor,
         "SELECT m.user_id, m.role, m.added_by_user_id, m.created_at,"
-        "       u.primary_email, u.state AS user_state"
+        "       u.primary_email, u.state AS user_state,"
+        "       EXISTS (SELECT 1 FROM oauth_credentials"
+        "                WHERE "
+        + google_drive_oauth.WORKSPACE_GRANT_WHERE
+        + "   AND state <> 'revoked'"
+        "                  AND granted_by_user_id = m.user_id) AS connected_drive"
         "  FROM workspace_members m JOIN users u ON u.id = m.user_id"
         " WHERE m.workspace_id = :ws"
         " ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END,"
         "          m.created_at",
         ws=str(workspace_id),
+        provider=GDRIVE_PROVIDER,
     )
 
 
@@ -409,9 +418,9 @@ async def may_browse_drive(executor, *, workspace_id: str, user_id: str) -> bool
 
     A grant with no recorded granter, including a deleted granter
     (`ON DELETE SET NULL`), is the owner's to browse
-    until a reconnect records one. A granter removed or demoted since fails
-    the admin floor before this is asked, so nobody browses until someone
-    reconnects. False with no grant at all.
+    until a reconnect records one. Removing the granter ends the grant. One
+    demoted since fails the admin floor before this is asked, so nobody
+    browses until someone reconnects. False with no grant at all.
     """
     row = await readers.row(
         executor,
@@ -442,7 +451,11 @@ CONNECTED_SQL = "NOT " + CONNECTED_FLAG_SQL
 #: (:func:`list_accounts`) and the Overview's runway (`content_runway.runway`)
 #: both list with it and :data:`LISTED_ACCOUNT_ORDER_SQL`, so the two show the
 #: same accounts in the same order.
-LISTED_ACCOUNT_SQL = "a.state <> 'disabled'"
+# Erasure keeps a moved tombstone for ledger references only.
+LISTED_ACCOUNT_SQL = (
+    "a.state <> 'disabled' AND NOT (a.state = 'moved'"
+    " AND a.provider_account_ref = 'erased:' || a.id)"
+)
 #: The order the destinations are listed in: oldest first, the id breaking ties.
 LISTED_ACCOUNT_ORDER_SQL = "ORDER BY a.created_at, a.id"
 
@@ -585,10 +598,11 @@ async def list_bindings(executor, *, workspace_id: str) -> list[dict]:
 
 
 async def list_invitations(executor, *, workspace_id: str) -> list[dict]:
-    """Pending invitations the doors would still honour (invitation legitimacy checks): the workspace
-    is active and the sender is still an owner or admin there with an active
-    account. The others are dead links that age out with their expiry, so they
-    are not listed as pending. The predicate mirrors invitation legitimacy checks' two doors by hand.
+    """Pending invitations the doors would still honour
+    (`invitations.LIVE_SQL`): the workspace is active and the sender is still
+    an owner or admin there with an active account. The others are dead links
+    that age out with their expiry, so they are not listed as pending. The
+    predicate mirrors invitation legitimacy checks' two doors by hand.
 
     The doors' third check, a removal newer than the invitation, is not
     repeated: the runtime cannot read the removal record, and it needs
@@ -601,15 +615,7 @@ async def list_invitations(executor, *, workspace_id: str) -> list[dict]:
         executor,
         "SELECT i.id, i.delivery_channel, i.email, i.role, i.state, i.expires_at,"
         "       i.invited_by_user_id, i.created_at"
-        "  FROM workspace_invitations i"
-        "  JOIN workspaces w ON w.id = i.workspace_id AND w.state = 'active'"
-        "  JOIN workspace_members m ON m.workspace_id = i.workspace_id"
-        "                          AND m.user_id = i.invited_by_user_id"
-        "                          AND m.role IN ('owner', 'admin')"
-        "  JOIN users u ON u.id = i.invited_by_user_id AND u.state = 'active'"
-        " WHERE i.workspace_id = :ws AND i.state = 'pending'"
-        "   AND i.expires_at > now()"
-        " ORDER BY i.created_at, i.id",
+        f"{invitations.LIVE_SQL} ORDER BY i.created_at, i.id",
         ws=str(workspace_id),
     )
 

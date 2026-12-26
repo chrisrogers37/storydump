@@ -1364,6 +1364,9 @@ async def test_a_repeated_deletion_episode_cleans_each_generation_once_and_spare
         assert answered.status_code == 200, answered.text
         code = answered.json()["confirmation_code"]
         first = receipts.receipt_of(g.world, code)
+        assert first["review_reason"] == "ordering_ambiguous"
+        receipts.include_held(g.world, first["id"])
+        first = receipts.receipt_of(g.world, code)
         (g1,) = [x["id"] for x in receipts.generations_of(g.world, g.ws)]
         assert (first["state"], receipts.frozen_of(g.world, first["id"])) == (
             "pending",
@@ -1397,7 +1400,9 @@ async def test_a_repeated_deletion_episode_cleans_each_generation_once_and_spare
         await g.deliver()
         await g.sweep()
         assert receipts.receipt_of(g.world, code)["state"] == "completed"
-        assert (await receipts.status_of(g.scene, code)).json()["status"] == "completed"
+        assert (await receipts.status_of(g.scene, code)).json()[
+            "status"
+        ] == "in_progress"
         assert [s["state"] for s in receipts.scopes_of(g.world, first["id"])] == [
             "completed"
         ]
@@ -1429,7 +1434,7 @@ async def test_a_repeated_deletion_episode_cleans_each_generation_once_and_spare
         assert receipts.receipt_of(g.world, replay)["id"] == first["id"]
         assert (await receipts.status_of(g.scene, replay)).json()[
             "status"
-        ] == "completed"
+        ] == "in_progress"
         assert g.job_counts("meta_deletion_cleanup") == {"succeeded": 2}
 
         # The person reconnects: a new authorization, a new generation, the saved
@@ -1495,7 +1500,7 @@ async def test_a_repeated_deletion_episode_cleans_each_generation_once_and_spare
         assert receipts.receipt_of(g.world, code2)["state"] == "completed"
         assert (await receipts.status_of(g.scene, code2)).json()[
             "status"
-        ] == "completed"
+        ] == "in_progress"
         assert g.residue(landed.source) == CLEANED
         assert {
             x["id"]: x["lifecycle"]
@@ -2031,6 +2036,7 @@ async def test_ten_slide_composition_keeps_each_identity_lock_and_deletion_tombs
         )
         assert response.status_code == 200
         code = response.json()["confirmation_code"]
+        receipts.include_held(g.world, receipts.receipt_of(g.world, code)["id"])
         for _ in range(4):
             await g.sweep()
             await g.deliver()

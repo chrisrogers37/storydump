@@ -39,7 +39,7 @@ function account(over: Partial<AccountInput> = {}): AccountInput {
 }
 
 function source(over: Partial<SourceInput> = {}): SourceInput {
-  return { id: "src-1", provider: "gdrive", state: "active", folder_name: "Summer", ...over };
+  return { id: "src-1", provider: "gdrive", state: "active", folder_name: "Summer", removed: false, ...over };
 }
 
 const NOTHING: ConditionInputs = { accounts: [], sources: [], intentsByState: {} };
@@ -216,7 +216,7 @@ describe("stoppedConditions: a workspace whose Stories no longer go out", () => 
   const daysAgo = (days: number) => new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
 
   type Inputs = Parameters<typeof stoppedConditions>[0];
-  const ended = (state: Inputs["history"][number]["state"], days: number, published_via: string | null = "api") =>
+  const ended = (state: Inputs["history"][number]["state"], days: number, published_via: Inputs["history"][number]["published_via"] = "api") =>
     ({ state, published_via, entered_state_at: daysAgo(days) });
 
   /** Nothing has posted, the group is gone and the folder is late, each only just: every time is at its limit. */

@@ -172,7 +172,7 @@ class TestTheCompositionRoot:
 
 class _Savepoints:
     """A connection that opens savepoints and nothing else: the membership
-    step observes each person in one of their own (`conn.begin_nested()`)."""
+    step observes the writer in one (`conn.begin_nested()`)."""
 
     def __init__(self):
         self.opened = 0
@@ -357,7 +357,9 @@ class TestABareStartInAGroupIsSpeechNotAGreeting:
         assert seen == ["7"] and r.reply is None
 
     @pytest.mark.asyncio
-    async def test_people_added_by_a_service_message_are_observed(self, monkeypatch):
+    async def test_people_added_to_the_group_are_observed_once_they_write(
+        self, monkeypatch
+    ):
         seen = []
 
         async def observe(conn, **kw):
@@ -368,22 +370,12 @@ class TestABareStartInAGroupIsSpeechNotAGreeting:
 
         monkeypatch.setattr(telegram_dispatch.membership_sync, "observe", observe)
         d, conn = telegram_dispatch.TelegramDispatcher(), _Savepoints()
-        r = await d(
-            conn,
-            {
-                "message": {
-                    "from": {"id": 1},
-                    "chat": {"id": -5, "type": "supergroup"},
-                    "new_chat_members": [
-                        {"id": 2},
-                        {"id": 3, "is_bot": True},
-                        {"id": 4},
-                    ],
-                }
-            },
-        )
-        assert seen == ["1", "2", "4"] and r.outcome == "joined"
-        assert conn.opened == 3, "one savepoint per person"
+        chat = {"id": -5, "type": "supergroup"}
+        added = {"from": {"id": 1}, "chat": chat, "new_chat_members": [{"id": 2}]}
+        r = await d(conn, {"message": added})
+        assert (seen, r.outcome) == ([], telegram_dispatch.NOT_A_START)
+        r = await d(conn, {"message": {"text": "hi", "from": {"id": 2}, "chat": chat}})
+        assert (seen, r.outcome, conn.opened) == (["2"], "joined", 1)
 
     @pytest.mark.asyncio
     async def test_a_sync_error_is_named_and_never_raised(self, monkeypatch):
@@ -404,35 +396,6 @@ class TestABareStartInAGroupIsSpeechNotAGreeting:
         )
         assert r.outcome == telegram_dispatch.MEMBERSHIP_SYNC_FAILED and not r.handled
 
-    @pytest.mark.asyncio
-    async def test_a_failed_join_does_not_stop_the_people_after_it(self, monkeypatch):
-        """Each person rolls back alone, so the people listed after a failed
-        one are still observed; the failure is still the message's outcome."""
-        seen = []
-
-        async def observe(conn, **kw):
-            seen.append(kw["telegram_user_id"])
-            if kw["telegram_user_id"] == "1":
-                raise RuntimeError("refused")
-            from src.services.target.start_router import StartResult
-
-            return StartResult(outcome="joined", handled=True)
-
-        monkeypatch.setattr(telegram_dispatch.membership_sync, "observe", observe)
-        d, conn = telegram_dispatch.TelegramDispatcher(), _Savepoints()
-        r = await d(
-            conn,
-            {
-                "message": {
-                    "from": {"id": 1},
-                    "chat": {"id": -5, "type": "supergroup"},
-                    "new_chat_members": [{"id": 2}],
-                }
-            },
-        )
-        assert seen == ["1", "2"] and conn.opened == 2
-        assert r.outcome == telegram_dispatch.MEMBERSHIP_SYNC_FAILED and not r.handled
-
 
 # ---------------------------------------------------------------------------
 # The tap: a callback_query is served.
@@ -441,14 +404,19 @@ class TestABareStartInAGroupIsSpeechNotAGreeting:
 INTENT = str(uuid.uuid4())
 
 
+def _one_button(data):
+    return {"inline_keyboard": [[{"text": "Button", "callback_data": data}]]}
+
+
 def tap(action="skip", *, data=None, with_message=True, uid=7, cid=-100):
-    cq = {
-        "id": "q1",
-        "from": {"id": uid, "first_name": "Ada"},
-        "data": data or f"v1:{action}:{INTENT}",
-    }
+    data = data or f"v1:{action}:{INTENT}"
+    cq = {"id": "q1", "from": {"id": uid, "first_name": "Ada"}, "data": data}
     if with_message:
-        cq["message"] = {"message_id": 555, "chat": {"id": cid, "type": "supergroup"}}
+        cq["message"] = {
+            "message_id": 555,
+            "chat": {"id": cid, "type": "supergroup"},
+            "reply_markup": _one_button(data),
+        }
     return {"update_id": 1, "callback_query": cq}
 
 
@@ -741,6 +709,21 @@ class TestTheConfigureMenu:
             f"v1:giveup:{INTENT}",
         ]
         assert menu["log"]["executed"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("action", ["cfg", "back", "aa1", "aa0"])
+    @pytest.mark.parametrize("markup", [None, _one_button(f"v1:cfg:{uuid.uuid4()}")])
+    async def test_a_menu_tap_leaves_a_message_without_its_button_alone(
+        self, menu, action, markup
+    ):
+        """The edit goes to the message the tap names, so a tap whose button is
+        not on it changes neither the message nor the item."""
+        payload = tap(action)
+        payload["callback_query"]["message"]["reply_markup"] = markup
+        r = await telegram_dispatch.TelegramDispatcher()(None, payload)
+        assert r.outcome == "other_buttons" and r.edit_markup is None
+        assert "buttons have changed" in r.answer_text and r.show_alert is True
+        assert menu["log"]["executed"] == [] and menu["log"]["debits"] == []
 
     @pytest.mark.asyncio
     async def test_at_the_cap_a_menu_tap_is_told(self, menu):
@@ -1242,6 +1225,14 @@ class TestEveryReasonHasAnAnswer:
         text, _ = telegram_dispatch.ANSWERS[reason]
         assert text
 
+    def test_a_tap_by_somebody_outside_the_workspace_says_how_to_join(self):
+        text, alert = telegram_dispatch.ANSWERS["not_a_member"]
+        assert text == (
+            "You're not in this workspace yet. Reply to this card, then tap again."
+            " Still not in? Ask a workspace admin."
+        )
+        assert alert and len(text) <= 200, "the Bot API's cap on a tap's answer"
+
     @pytest.mark.parametrize("outcome", telegram_dispatch.TAP_OUTCOMES)
     def test_every_tap_outcome_has_an_entry(self, outcome):
         """Its own entry, never the web's fallback, which has words too; and
@@ -1458,6 +1449,21 @@ class TestTheReviewTaps:
         assert "Wait for cancellation confirmation" in text and len(text) <= 200
         text, _ = telegram_dispatch.answer_for(reason, action="post")
         assert "Posted myself" in text
+
+    def test_a_story_with_a_link_is_sent_to_its_card_of_the_moment(self):
+        """The card such a tap comes from was drawn before its item had the
+        link, so the answer says where the link is, and which button records
+        the post. After a lost answer nobody knows yet whether it is out."""
+        post, alert = telegram_dispatch.answer_for("has_link", action="post")
+        assert alert is True and "in the Queue" in post
+        assert post.endswith("then tap ✅ Posted myself.")
+        again, alert = telegram_dispatch.answer_for("has_link", action="again")
+        assert alert is True and "in the Queue" in again
+        assert again.endswith("then tap ✅ I posted it myself.")
+        lost, alert = telegram_dispatch.answer_for("has_link", action="notposted")
+        assert alert is True and "Check Instagram first" in lost
+        assert "Give up" in lost and "posted it myself" not in lost
+        assert max(len(text) for text in (post, again, lost)) <= 200
 
     @pytest.mark.parametrize("reason", ["manual_mode", "not_connected"])
     def test_a_refused_post_again_names_the_button_for_a_post_by_hand(self, reason):

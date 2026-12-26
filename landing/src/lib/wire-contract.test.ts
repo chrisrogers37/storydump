@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import path from "path";
@@ -27,6 +27,7 @@ import { ADMIT_OUTCOMES, MAX_EMAIL_CHARS } from "./ops-waitlist";
 import { readinessStateLabel, readinessTone, sourceStatusBadges } from "./readiness";
 import { IN_THE_WAY_MAX } from "./refusal-facts";
 import { REPEAT_UNITS, WEEKDAYS } from "./repeat";
+import { resolveSessionToken, type SessionUser } from "./session";
 import {
   SUM_TOLERANCE_BP,
   conversionNotice,
@@ -34,7 +35,7 @@ import {
   saveCustomAction,
   setEnabledAction,
 } from "./source-mix";
-import { identityFrom, telegramGroupLinkRefusalCopy, telegramUnlinkRefusalCopy } from "./telegram-link";
+import { telegramGroupLinkRefusalCopy, telegramUnlinkRefusalCopy } from "./telegram-link";
 import { THUMBNAIL_TYPES } from "./thumbnails";
 import {
   EXPIRY_DAYS_DEFAULT,
@@ -177,9 +178,9 @@ describe("the wire spellings are the vocabulary's", () => {
     expect([...DELIVERY_STATES]).toEqual(tuple("INVITATION_DELIVERY_STATES"));
     expect([...OVER_BUDGET_REASONS]).toEqual(tuple("EMAIL_BUDGET_REASONS"));
   });
-  it("the planned story's warning that no chat is bound", () => {
+  it("the planned story's warning that Telegram notifications are unavailable", () => {
     // A drift here would not fail a request: the warning would simply stop
-    // being shown, and a person would not be told that nothing is asked.
+    // being shown, hiding the reminder to check the web Queue.
     expect(NO_PUSH_BINDING).toBe(scalar("NO_PUSH_BINDING"));
   });
   it("how far ahead a story may be planned", () => {
@@ -373,12 +374,34 @@ describe("the wire spellings are the vocabulary's", () => {
     const longest = 1 + tuple("BLOCKING_LOCKS").length + tuple("WARNING_LOCKS").length;
     expect(IN_THE_WAY_MAX).toBeGreaterThanOrEqual(longest);
   });
-  it("the field of /me that carries a person's name", () => {
-    // A rename on either side would leave everybody without a name, with no error.
-    const read = apiFile("services/target/identity.py").match(/user\["identities"\] =[\s\S]*?"SELECT (provider, [a-z_, ]+)"/);
-    if (!read) throw new Error("no identities in identity.get_user: the contract is unverified");
-    const identity = Object.fromEntries(read[1].split(", ").map((column) => [column, column]));
-    expect(identityFrom([{ ...identity, provider: "google" }], "google")).toEqual({ displayName: "display_name" });
+  it("the fields of /me, by the names the API sends them under", async () => {
+    // A rename on either side would leave a field empty, with no error: a
+    // person without a name, an owner without their area. Each value here is
+    // its own name, so the session shows which name fills which field.
+    const read = (file: string, pattern: RegExp) => {
+      const found = apiFile(file).match(pattern);
+      if (!found) throw new Error(`nothing of /me found in ${file}: the contract is unverified`);
+      return found.slice(1).flatMap((names) => names.split(", "));
+    };
+    const named = (names: string[]) => Object.fromEntries(names.map((name) => [name, name]));
+    const [user, workspaces, ops] = read("api/routes/v1.py",
+      /async def me\([\s\S]*?return \{\s*"(\w+)": user,\s*"(\w+)": memberships,\s*"(\w+)": settings\.is_ops/);
+    const columns = read("services/target/identity.py", /async def get_user\([\s\S]*?"SELECT (id, [a-z_, ]+),"/);
+    const [unverified] = read("services/target/identity.py", /async def get_user\([\s\S]*? AS (\w+) FROM users/);
+    const [identities, ...identity] = read("services/target/identity.py", /user\["(\w+)"\] =[\s\S]*?"SELECT (provider, [a-z_, ]+)"/);
+    const membership = read("services/target/workspaces.py",
+      /"SELECT o_workspace_id AS (\w+), o_name AS (\w+), o_state AS (\w+), o_role AS (\w+)"/);
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({
+      [user]: { ...named(columns), [unverified]: true, [identities]: [{ ...named(identity), provider: "google" }] },
+      [workspaces]: [named(membership)],
+      [ops]: true,
+    }));
+    const session: SessionUser = {
+      userId: "id", displayName: "display_name", email: "primary_email", emailNeedsVerification: true,
+      activeWorkspaceId: null, workspaces: [{ id: "id", name: "name", state: "state", role: "role" }],
+      telegramLinked: false, telegramDisplayName: null, isOps: true,
+    };
+    expect(await resolveSessionToken("token")).toEqual(session);
   });
   it.each([
     ["the folder browser", driveFoldersRefusalCopy, ["list_drive_folders", "_require_drive_grant", "_drive_read", "_drive_not_yours"]],

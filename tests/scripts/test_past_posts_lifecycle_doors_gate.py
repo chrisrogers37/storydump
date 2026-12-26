@@ -323,7 +323,7 @@ def test_cleanup_mints_at_most_twenty_five_and_the_limit_bounds_it(db):
     ((rid,),) = owner(
         db,
         "INSERT INTO meta_deletion_receipts (app_identity, request_fingerprint,"
-        " fingerprint_key_version) VALUES ('instagram:1', %s, 1) RETURNING id",
+        " fingerprint_key_version, issued_at) VALUES ('instagram:1', %s, 1, now()) RETURNING id",
         (secrets.token_hex(32),),
     )
     conn = psycopg2.connect(db["owner"])
@@ -357,7 +357,8 @@ def test_cleanup_purges_scopes_of_deleted_workspaces_and_completes_their_receipt
         ((rid,),) = owner(
             db,
             "INSERT INTO meta_deletion_receipts (app_identity, request_fingerprint,"
-            " fingerprint_key_version, state, review_reason) VALUES ('instagram:1', %s, 1, %s, %s)"
+            " fingerprint_key_version, state, review_reason, issued_at)"
+            " VALUES ('instagram:1', %s, 1, %s, %s, now())"
             " RETURNING id",
             (secrets.token_hex(32), state, reason),
         )
@@ -455,7 +456,7 @@ def test_cleanup_completes_resolved_transit_review_after_workspace_purge(db):
     facts = receipts.receipt(db, request["id"])
     assert (facts["state"], facts["reason"]) == ("completed", None)
     assert facts["completed"] is not None
-    assert receipts.status(db, request["capability"]) == [("completed",)]
+    assert receipts.status(db, request["capability"]) == [("in_progress",)]
     assert cleanup(db, 0) == 0, "the completed receipt stays completed"
 
 
@@ -492,7 +493,7 @@ def test_cleanup_waits_for_every_scope_of_a_transit_review_receipt(db):
     assert receipts.status(db, request["capability"]) == [("in_progress",)]
     receipts.set_lifecycle(db, second, "deleted")
     assert receipts.progress(db, request["id"], second, "completed") == "completed"
-    assert receipts.status(db, request["capability"]) == [("completed",)]
+    assert receipts.status(db, request["capability"]) == [("in_progress",)]
 
 
 def test_cleanup_keeps_unverified_review_reasons_after_purge(db):

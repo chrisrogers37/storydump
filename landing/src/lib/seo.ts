@@ -11,7 +11,7 @@ import { siteConfig } from "@/config/site"
  * by hand in the same commit as a content change.
  */
 export const indexablePages = [
-  { path: "/", lastModified: "2026-12-22", changeFrequency: "weekly", priority: 1 },
+  { path: "/", lastModified: "2026-12-24", changeFrequency: "weekly", priority: 1 },
   { path: "/blog", lastModified: "2026-12-22", changeFrequency: "weekly", priority: 0.8 },
   { path: "/use-cases", lastModified: "2026-12-15", changeFrequency: "monthly", priority: 0.8 },
   { path: "/setup", lastModified: "2026-12-15", changeFrequency: "monthly", priority: 0.8 },

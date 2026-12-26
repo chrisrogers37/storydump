@@ -285,11 +285,22 @@ def test_the_publish_pipeline_has_exactly_one_producer_and_it_is_manual_mode_gat
     source = (SERVICES / "target" / "command_executors.py").read_text()
     approve = source.split("async def approve(")[1].split("\nasync def ")[0]
     # The review card's `retry` resolution re-mints the job
-    # for an intent that ALREADY passed `approve`'s gate, and re-checks the
-    # flag itself — so the manual-mode gate holds at both doors.
+    # for an intent that ALREADY passed `approve`'s gate, and asks the same
+    # rule again, so the manual-mode gate stands at both doors.
     resolve = source.split("async def resolve_review(")[1].split("\nasync def ")[0]
-    assert "manual_mode" in resolve, "the retry resolution must keep approve's gate"
-    assert '"manual_mode"' in approve, (
+    from src.services.target import commands  # noqa: I001, the port first: the registry cycle
+    from src.services.target import command_executors
+
+    assert commands.REGISTRY["approve"] is command_executors.approve
+    assert "_refuse_if_by_hand(intent, _RETRY_REFUSALS)" in resolve, (
+        "the retry resolution must keep approve's gate"
+    )
+    for refusals in (
+        command_executors._APPROVE_REFUSALS,
+        command_executors._RETRY_REFUSALS,
+    ):
+        assert refusals["api_off"][0] == "manual_mode"
+    assert "_refuse_if_by_hand(intent, _APPROVE_REFUSALS)" in approve, (
         "`approve` no longer refuses in manual mode — the gate that makes the"
         " publish pipeline unreachable for a manual-mode workspace is gone"
         " (#1090, #1124)."

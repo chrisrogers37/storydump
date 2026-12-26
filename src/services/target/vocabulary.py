@@ -75,6 +75,7 @@ REASONS: tuple[str, ...] = (
     "manual_mode",
     "cancelling",
     "not_connected",
+    "has_link",
     "may_have_posted",
     "locked",
     "media_unsuitable",
@@ -591,6 +592,7 @@ REASON_SENTENCES: Mapping[str, str] = {
     "manual_mode": "Post to Instagram for me is off for this workspace",
     "cancelling": "the story is being cancelled",
     "not_connected": "this workspace has no connected Instagram account",
+    "has_link": "the story has a link to add, and Storydump cannot add links",
     "media_unsuitable": "the selected media is not currently authorized or ready",
     "slide_not_first": "this source is set to use only the first slide of each carousel",
     "may_have_posted": (
@@ -685,7 +687,10 @@ MISSING_SENTENCES: Mapping[str, str] = {
 
 #: A write's warnings, in the CLI's words (the answer carries the codes).
 WARNING_SENTENCES: Mapping[str, str] = {
-    NO_PUSH_BINDING: "no chat is bound to this workspace: nothing is asked until one is",
+    NO_PUSH_BINDING: (
+        "Telegram notifications are unavailable for this workspace. "
+        "If a Story is waiting for a decision, review it in the web Queue."
+    ),
 }
 
 #: Words that belong to the Telegram adapter and never to a terminal.

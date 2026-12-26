@@ -840,6 +840,10 @@ DOORS = {
 #: asks for EXECUTE on a trigger's function when the trigger is created, never
 #: when a write fires it.
 TRIGGER_DEFINERS = {
+    "trg_meta_generation_guard": (
+        "svc_maintenance",
+        "instagram_past_posts_generations",
+    ),
     # `trg_signup_admission_consume`: an account created at an admitted address uses
     # the admission up, whichever login inserts the user.
     "trg_users_consume_admission": ("svc_membership", "users"),

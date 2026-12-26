@@ -10,9 +10,8 @@ Three things are served, and the bound is still worth stating:
   in `start_router.py` and not registered — an invitation is accepted on the
   web. The payload carries its own resolution, so these need no
   resolver.
-- **A message in a group** — the Telegram join path: the people the bot
-  can see (the sender; the people a `new_chat_members` service message names)
-  become members of the workspace the group is bound to, through the
+- **A message in a group** — the Telegram join path: the person who wrote it
+  becomes a member of the workspace the group is bound to, through the
   `fn_group_member_seen` door, which reads the group's binding as a definer,
   as the resolver door does.
 - **A group's migration notice** — Telegram retired the group's chat id for a
@@ -117,6 +116,7 @@ TAP_OUTCOMES = (
     "answered",
     "menu",
     "older_card",
+    "other_buttons",
     "no_message",
     "unlinked",
     "tap_failed",
@@ -136,6 +136,12 @@ ANSWERS: dict[str, tuple[str, bool]] = {
         f"This button is from an older card — {_WEB} for the current one.",
         True,
     ),
+    # A menu tap whose button is not on the message it came from, which someone
+    # else's tap may just have changed.
+    "other_buttons": (
+        f"This card's buttons have changed: use the current ones, or {_WEB}.",
+        True,
+    ),
     "no_message": (f"This card can't be acted on from here — {_WEB}.", True),
     "unlinked": (
         "Link your Telegram account first: sign in on the web and open"
@@ -153,7 +159,14 @@ ANSWERS: dict[str, tuple[str, bool]] = {
     ),
     "revoked_binding": ("This chat is no longer connected to a workspace.", True),
     "unknown_channel": FALLBACK_ANSWER,
-    "not_a_member": ("You're not a member of this workspace.", True),
+    # Writing in the group is what joins (`membership_sync`), and a reply to the
+    # bot's own message reaches it in privacy mode too. The last sentence is for a
+    # person an admin removed, whom writing does not bring back.
+    "not_a_member": (
+        "You're not in this workspace yet. Reply to this card, then tap again."
+        " Still not in? Ask a workspace admin.",
+        True,
+    ),
     "insufficient_role": ("Your role in this workspace can't do that.", True),
     # command refusals (`commands.REASONS`)
     "manual_mode": (
@@ -165,6 +178,13 @@ ANSWERS: dict[str, tuple[str, bool]] = {
     "not_connected": (
         "Instagram isn't connected for this account yet — connect it in Settings ›"
         " Connections, or post by hand and tap ✅ Posted myself.",
+        True,
+    ),
+    # Post now is on no card drawn since its item got a link, so the card the tap
+    # came from does not show the link either.
+    "has_link": (
+        "This Story has a link to add, and Storydump can't add links. Post it in"
+        " Instagram with the link, which is in the Queue, then tap ✅ Posted myself.",
         True,
     ),
     "may_have_posted": (
@@ -247,6 +267,21 @@ def answer_for(
         return _executed_text(action, result), False
     if key == "answered" and result is not None:
         return _answered_text(result), False
+    if key == "has_link" and action == "again":
+        return (
+            "This Story has a link to add, and Storydump can't add links. Post it in"
+            " Instagram with the link, which is in the Queue, then tap ✅ I posted it"
+            " myself.",
+            True,
+        )
+    if key == "has_link" and action in RESOLUTION_OF:
+        # Whether it posted is still open, so its card records no post by hand.
+        return (
+            "This Story has a link to add, and Storydump can't add links. Check"
+            " Instagram first. If it isn't there, choose Give up, then post it"
+            " yourself with the link.",
+            True,
+        )
     if key in ("manual_mode", "not_connected") and action in RESOLUTION_OF:
         # Only an approval card can offer Posted myself.
         cause = (
@@ -318,6 +353,13 @@ def _command_for(
 #: The command a card menu's toggle runs; its floor is the menu's gate,
 #: which navigation passes too.
 MENU_COMMAND = "set_item_auto_approve"
+
+
+def _has_button(message: dict, data: Any) -> bool:
+    """Whether *data* is a button of *message*, as Telegram sends it with the tap."""
+    rows = (message.get("reply_markup") or {}).get("inline_keyboard") or []
+    return any(button.get("callback_data") == data for row in rows for button in row)
+
 
 #: An edit that clears a message's buttons.
 _NO_KEYBOARD: dict = {"inline_keyboard": []}
@@ -611,13 +653,13 @@ class TelegramDispatcher:
             old_ref, new_ref = moved
             return await chat_migration.follow(conn, old_ref=old_ref, new_ref=new_ref)
         start_payload = StartRouter.payload_of(payload)
-        people = membership_sync.group_members_of(payload)
-        if people and (start_payload is None or start_payload == ""):
+        writer = membership_sync.group_message_of(payload)
+        if writer and (start_payload is None or start_payload == ""):
             # The Telegram join path. A BARE `/start` in a group
             # is speech, not a greeting request: the greeting is the DM's, and
             # in a group it would be a lever anyone could pull to make the bot
             # talk. Named outcomes, no reply, and never a raise.
-            return await self._observe_all(conn, people)
+            return await self._observe(conn, *writer)
         if start_payload is None:
             logger.info(
                 "ingress: update is neither a /start command nor a group message;"
@@ -737,6 +779,10 @@ class TelegramDispatcher:
             )
             try:
                 if tap.action in prompts.MENU_ACTIONS:
+                    # The menu replaces the buttons of the message it was tapped
+                    # on, so that message has to be the one it belongs to.
+                    if not _has_button(message, cq.get("data")):
+                        return done("other_buttons")
                     outcome, answer, markup = await self._menu(
                         conn, tap, tenant, str(user_id), actor_label, window, limit
                     )
@@ -983,43 +1029,32 @@ class TelegramDispatcher:
         if n is None:
             raise _AdmissionExhausted()
 
-    async def _observe_all(self, conn, people) -> StartResult:
-        """Every person the message showed the bot; the result is the first
-        one that joined, else the last outcome, so a log reader sees the
-        interesting event. Steady-state outcomes log at DEBUG — a chatty group
-        would otherwise fill the log with `already_member`. A failure is the
-        result whatever else the message held: `membership_sync_failed`.
+    async def _observe(
+        self, conn, chat_type: str, external_ref: str, telegram_user_id: str
+    ) -> StartResult:
+        """The person who wrote a group message. Steady-state outcomes log at
+        DEBUG — a chatty group would otherwise fill the log with
+        `already_member`. A failure is a result: `membership_sync_failed`.
 
-        Each person is observed in a savepoint of their own, for the reason
-        :meth:`_execute_with_debit` gives: the error is swallowed here, so it
-        must not leave the admission's transaction aborted. The failed join
-        rolls back alone, and the people after it are still observed."""
-        result = StartResult(outcome=NOT_A_START, handled=False)
-        failed = False
-        for chat_type, external_ref, telegram_user_id in people:
-            try:
-                async with conn.begin_nested():
-                    seen = await membership_sync.observe(
-                        conn,
-                        chat_type=chat_type,
-                        external_ref=external_ref,
-                        telegram_user_id=telegram_user_id,
-                    )
-            except Exception:  # noqa: BLE001 — a poisoned update must not loop
-                logger.exception(
-                    "ingress: membership sync failed; the delivery stays admitted"
+        Observed in a savepoint, for the reason :meth:`_execute_with_debit`
+        gives: the error is swallowed here, so it must not leave the
+        admission's transaction aborted."""
+        try:
+            async with conn.begin_nested():
+                seen = await membership_sync.observe(
+                    conn,
+                    chat_type=chat_type,
+                    external_ref=external_ref,
+                    telegram_user_id=telegram_user_id,
                 )
-                failed = True
-                continue
-            logger.log(
-                logging.INFO if seen.handled else logging.DEBUG,
-                "ingress: group message observed, outcome=%s",
-                seen.outcome,
+        except Exception:  # noqa: BLE001 — a poisoned update must not loop
+            logger.exception(
+                "ingress: membership sync failed; the delivery stays admitted"
             )
-            # One rule, not two: `seen.handled and not result.handled`
-            # implies `not result.handled`, so this one branch suffices.
-            if not result.handled:
-                result = seen
-        if failed:
             return StartResult(outcome=MEMBERSHIP_SYNC_FAILED, handled=False)
-        return result
+        logger.log(
+            logging.INFO if seen.handled else logging.DEBUG,
+            "ingress: group message observed, outcome=%s",
+            seen.outcome,
+        )
+        return seen

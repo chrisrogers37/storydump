@@ -422,13 +422,18 @@ class TestWorkspaceReads:
         async def list_invitations(session, *, workspace_id):
             return [{"email": "invitee@example.com"}]
 
-        monkeypatch.setattr(workspaces, "list_invitations", list_invitations)
+        async def inviting_open(session):
+            return False
 
-    def test_an_admin_gets_the_pending_invitations(
+        monkeypatch.setattr(workspaces, "list_invitations", list_invitations)
+        monkeypatch.setattr(invitations, "inviting_open", inviting_open)
+
+    def test_an_admin_gets_the_pending_invitations_and_whether_one_can_be_sent(
         self, client, signed_in, tenant, pending
     ):
         resp = client.get(f"/api/v1/workspaces/{WS}/invitations")
         assert resp.status_code == 200
+        assert resp.json()["inviting_open"] is False
         assert resp.json()["invitations"][0]["email"] == "invitee@example.com"
         assert ("gate", WS, PRINCIPAL.user_id, "admin") in tenant
 
@@ -652,6 +657,7 @@ class TestCommands:
             ("not_found", 404),
             ("illegal_transition", 409),
             ("manual_mode", 409),
+            ("has_link", 409),
             ("locked", 409),
         ],
     )

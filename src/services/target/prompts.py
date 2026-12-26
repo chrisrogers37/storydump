@@ -4,6 +4,8 @@ Each waiting card offers **Post now**, **Posted myself**, **Skip** and
 **Reject**, plus **Open Instagram** and **Configure**. The command port
 checks the workspace's direct publishing setting when a person taps
 **Post now**, so a settings change takes effect on the same card.
+An item with a link to add is posted by hand: its card shows the link
+and offers no **Post now**.
 Callback tokens are versioned (`v1:<action>:<intent-uuid>`) and fit
 Telegram's 64-byte `callback_data` bound; the inbound half that parses them
 is the tap.
@@ -70,6 +72,7 @@ from src.services.target.prompt_rendering import (
     block_note as block_note,
     card_keyboard as card_keyboard,
     keyboard_of as keyboard_of,
+    link_line as link_line,
     menu_keyboard as menu_keyboard,
     missed_notice as missed_notice,
     outcome_line as outcome_line,
@@ -232,7 +235,8 @@ _CARD_SELECT = (
 # Keep the planned-door's core SELECT contract. Provider is routing metadata,
 # added by the local reader without altering that door's return schema; so is a
 # past-posts video's trim, from its selected slide's validation evidence
-# (`media_validation.inspect_video_facts`), which the card states.
+# (`media_validation.inspect_video_facts`), and the item's link to add, which
+# the card states.
 _CARD_WITH_PROVIDER = (
     "SELECT card.*, s.provider AS source_provider,"
     " (SELECT a.validation_capture->'evidence'->>'trimmed_to_seconds'"
@@ -241,7 +245,10 @@ _CARD_WITH_PROVIDER = (
     "     AND a.source_id=p.source_id AND a.media_item_id=p.media_item_id"
     "     AND a.asset_media_id=p.selected_asset_identity"
     "   WHERE p.workspace_id=card.workspace_id AND p.intent_id=card.id"
-    " ) AS trimmed_to_seconds"
+    " ) AS trimmed_to_seconds,"
+    " (SELECT m.link_url FROM post_intents i"
+    "    JOIN media_items m ON m.workspace_id=i.workspace_id AND m.id=i.media_item_id"
+    "   WHERE i.workspace_id=card.workspace_id AND i.id=card.id) AS link_url"
     " FROM (" + _CARD_SELECT + ") card "
     "JOIN media_sources s ON s.workspace_id=card.workspace_id AND s.id=card.source_id"
 )
@@ -291,13 +298,14 @@ def _settled_card(row, *, intent_id: str, line: str) -> dict:
 
 #: What a card's keyboard is made of, and what Configure acts on: the story's
 #: state, pending cancel and publish step, its item (the item's own state, its
-#: id and its Auto-approve flag), and whether the workspace posts through the
-#: API. Every table is bound on the workspace.
+#: id, its Auto-approve flag and whether it has a link to add), and whether the
+#: workspace posts through the API. Every table is bound on the workspace.
 _CARD_FACTS = (
     "SELECT i.state, i.cancel_requested, i.publish_step, i.media_item_id, i.entered_state_at,"
     f" {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
     f" ({intent_ledger.NOT_POSTED_SQL}) IS NOT NULL AS not_posted,"
-    "       m.state AS item_state, m.auto_approve, m.media_kind, w.api_publishing_enabled"
+    "       m.state AS item_state, m.auto_approve, m.media_kind,"
+    "       m.link_url IS NOT NULL AS has_link, w.api_publishing_enabled"
     "  FROM post_intents i"
     "  JOIN media_items m ON m.workspace_id = :ws AND m.id = i.media_item_id"
     "  JOIN workspaces w ON w.id = :ws"

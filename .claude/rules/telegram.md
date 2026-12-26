@@ -50,13 +50,14 @@ Served (`TelegramDispatcher.__call__`, `:559`): a `callback_query` (the tap);
 a group's migration notice — Telegram retired the group's chat id for a
 supergroup's, and the binding follows it (`chat_migration.follow`);
 `/start <payload>` for the prefixes `build_router` registers (`:458`) — `link-`
-(link a Telegram identity: the `/start` only asks, naming the account by a
-masked email; the prompt's Confirm tap, `v1:linkok:<state>:<tg-user>` from
-`callback_tokens.link_token`, links — `identity_link.handle_tap` — and only for
+(link a Telegram identity: the `/start` only asks, naming the account by its
+whole address, in the opener's own private chat alone; the prompt's Confirm tap,
+`v1:linkok:<state>:<tg-user>` from `callback_tokens.link_token`, links — `identity_link.handle_tap` — and only for
 the Telegram user it was offered to) and `bind-` (a group joins a workspace); and a
-message in a bound group (the people it shows become workspace members through
-`fn_group_member_seen`). Chat-typed COMMANDS are not served: such an
-update is the named outcome `not_a_start`, logged — not a silent drop, and not
+message in a bound group (the person who wrote it becomes a workspace member
+through `fn_group_member_seen`; a service notice, such as somebody being added or
+a pin, makes nobody one: `membership_sync.CONTENT_FIELDS`). Chat-typed COMMANDS are
+not served: such an update is the named outcome `not_a_start`, logged — not a silent drop, and not
 a raise, because the delivery is already admitted and a raise would make
 Telegram redeliver it forever.
 
@@ -121,9 +122,11 @@ Rules the code keeps:
 
 ## The card (`prompts.py`, `prompt_rendering.py`)
 
-`prompt_rendering.render_card` (`prompt_rendering.py:375`) builds the approval card: **Post now** only when the
-workspace has `api_publishing_enabled`, **Posted myself**, **Skip**, **Reject**,
-and a link to Instagram. `prompts.prompt_intent` (`prompts.py:154`) flips `scheduled →
+`prompt_rendering.render_card` (`prompt_rendering.py:375`) builds the approval card: **Post now** unless the
+item has a link to add, **Posted myself**, **Skip**, **Reject**,
+and a link to Instagram. The card shows the link to add (`link_line`; for one of
+more than `CARD_LINK_BOUND` characters it points to the Queue), and is sent
+without Telegram's preview of that page. `prompts.prompt_intent` (`prompts.py:154`) flips `scheduled →
 prompt_pending` and writes one `approval_prompt` outbox row per binding a push
 may reach (`bindings.deliverable_binding_where`: active, Telegram, and a private
 chat only while its person belongs to the workspace) in the SAME transaction; the sweep advances to `awaiting_approval` in
@@ -163,6 +166,10 @@ card's whole life, except a rejected story's or a removed item's:
   removed has no retry, since the item cannot post again: ✅ I posted it myself,
   or ✅ It posted once a publish call was made (`publish_step`), over 🚫 Give up,
   and 🚫 Give up alone while a cancel is pending, as on the web;
+- a card whose item has a link to add offers nothing that posts by itself: no
+  🚀 Post now, no 🔁 Post again, no 🔁 Not there. A card out since before the link
+  keeps the button until it is drawn again, and the port refuses its tap
+  (`has_link`);
 - any other card shows Configure alone.
 
 Configure opens a menu one level down (`menu_keyboard`): 🔁 Auto-approve this

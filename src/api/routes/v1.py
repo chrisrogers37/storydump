@@ -190,7 +190,6 @@ async def _dispatch(
         actor_user_id=principal.user_id,
         channel=principal.channel,
         args={**body, **(extra or {})},
-        actor_label=principal.token_name,
     )
     async with principal_mod.open_tenant(request, tenant, principal) as session:
         if kind == "create_workspace" and hasattr(session, "info"):
@@ -593,12 +592,14 @@ async def list_invitations(
     ws: uuid.UUID, request: Request, principal: Principal = Depends(require_session)
 ):
     """The pending invitations, each with its invitee's address, so minting's
-    floor (`commands.ROLE_FLOOR["invite_member"]`)."""
+    floor (`commands.ROLE_FLOOR["invite_member"]`), and whether another can be
+    sent now (`invitations.inviting_open`)."""
     async with principal_mod.floor_session(
         request, str(ws), principal, commands.ROLE_FLOOR["invite_member"]
     ) as session:
         items = await workspaces.list_invitations(session, workspace_id=str(ws))
-    return {"invitations": items}
+        inviting_open = await invitations.inviting_open(session)
+    return {"invitations": items, "inviting_open": inviting_open}
 
 
 def _states(state: Optional[str]) -> list[str]:

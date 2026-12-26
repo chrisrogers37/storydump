@@ -34,7 +34,8 @@ Every intent edge's side effects:
   job (its registered producer is "approval flip"). In a manual-mode
   workspace there is nothing to approve INTO — the card offers Posted / Skip
   / Reject — so `approve` is refused as `manual_mode` and the
-  adapter says which command to use instead.
+  adapter says which command to use instead. A story whose item has a link to
+  add is refused the same way, as `has_link`: a person posts it with the link.
 - `cancel`: the user never writes a terminal state. `cancel_requested` is set
   and the worker terminalizes at its next checkpoint (every
   `→ cancelled` edge's actor is the worker; pre-publish it is always
@@ -73,6 +74,7 @@ from src.services.target import (
     oauth_states,
     past_posts_lifecycle,
     audit,
+    auto_approval,
     google_drive_oauth,
     identity,
     ig_credentials,
@@ -137,6 +139,7 @@ async def _intent_row(session, command: Command) -> dict[str, Any]:
         "       w.dry_run_mode, w.is_paused,"
         "       COALESCE(a.posts_per_day, w.posts_per_day) AS eff_ppd,"
         "       COALESCE(a.tz, w.tz) AS eff_tz, a.handle,"
+        "       m.link_url IS NOT NULL AS has_link,"
         # The publish precondition, read with the row rather than after it
         # a usable Instagram Login token for this account.
         "       "
@@ -147,6 +150,8 @@ async def _intent_row(session, command: Command) -> dict[str, Any]:
         "  FROM post_intents i"
         "  JOIN workspaces w ON w.id = i.workspace_id"
         "  JOIN ig_accounts a ON a.id = i.ig_account_id"
+        "  JOIN media_items m ON m.id = i.media_item_id"
+        "   AND m.workspace_id = i.workspace_id"
         " WHERE i.id = :id AND i.workspace_id = :ws"
         " FOR UPDATE OF i",
         id=intent_id,
@@ -434,29 +439,69 @@ def _result(intent: dict[str, Any], state: str, **extra: Any) -> CommandResult:
     )
 
 
+#: What refuses an approval Storydump cannot carry out itself, by the block
+#: `auto_approval.blocked_by` names: the reason and its detail.
+_APPROVE_REFUSALS = {
+    "api_off": (
+        "manual_mode",
+        "this workspace publishes manually; use mark_posted after posting by hand",
+    ),
+    # Said at the tap, not an hour later: without a token the publish leg
+    # cannot post, and a job minted anyway would only burn its ladder and
+    # land on a human.
+    "no_login": (
+        "not_connected",
+        "Instagram is not connected for this account — connect it in"
+        " Settings › Connections, or post by hand and use mark_posted",
+    ),
+    "link": (
+        "has_link",
+        "the item has a link to add, which a person adds in Instagram; post it"
+        " by hand and use mark_posted",
+    ),
+}
+#: The same for a review's retry, where the way out is another one.
+_RETRY_REFUSALS = {
+    "api_off": (
+        "manual_mode",
+        "this workspace publishes manually; give up here and post by hand",
+    ),
+    "no_login": (
+        "not_connected",
+        "Instagram is not connected for this account — connect it in"
+        " Settings › Connections, or post by hand",
+    ),
+    "link": (
+        "has_link",
+        "the item has a link to add, which a person adds in Instagram; post it"
+        " by hand and resolve this review",
+    ),
+}
+
+
+def _refuse_if_by_hand(
+    intent: dict[str, Any], refusals: Mapping[str, tuple[str, str]]
+) -> None:
+    """Refuse when Storydump cannot post this story itself, by the one rule the
+    automatic approval reads (`auto_approval.blocked_by`). Its facts were read
+    with the intent (`_intent_row`), under the lock on it."""
+    block = auto_approval.blocked_by(
+        api_publishing_enabled=bool(intent["api_publishing_enabled"]),
+        has_login=bool(intent.get("has_ig_credential")),
+        dry_run=bool(intent.get("dry_run_mode")),
+        has_link=bool(intent.get("has_link")),
+    )
+    if block is not None:
+        raise CommandRefused(*refusals[block])
+
+
 async def approve(session, command: Command) -> CommandResult:
     intent = await _intent_row(session, command)
     _refuse_if_cancelling(intent)
     settled = await _settle(session, intent, command)
     if settled is not None:
         return settled
-    if not intent["api_publishing_enabled"]:
-        raise CommandRefused(
-            "manual_mode",
-            "this workspace publishes manually; use mark_posted after posting by hand",
-        )
-    # A dry run posts nowhere, so it needs no token: the owner can rehearse
-    # the whole flow before Instagram is connected. The token's presence was
-    # read with the intent (`_intent_row`).
-    if not intent.get("dry_run_mode") and not intent.get("has_ig_credential"):
-        # Said at the tap, not an hour later: without a token the publish leg
-        # cannot post, and a job minted anyway would only burn its ladder and
-        # land on a human.
-        raise CommandRefused(
-            "not_connected",
-            "Instagram is not connected for this account — connect it in"
-            " Settings › Connections, or post by hand and use mark_posted",
-        )
+    _refuse_if_by_hand(intent, _APPROVE_REFUSALS)
     await _admit_media(session, command, intent, require_validation=True)
     await _flip(session, str(intent["id"]), "approved")
     await jobs.mint_publish_job(
@@ -644,7 +689,7 @@ async def resolve_review(session, command: Command) -> CommandResult:
 
     - `retry`: `review_required → approved`, debit-neutral
       (`publish_cap.resolve_retry`), and the publish job is minted again
-      under `approve`'s own gates (manual mode, a usable token). When the
+      under `approve`'s own gate (`auto_approval.blocked_by`). When the
       intent's publish answer was LOST (the latest publish op is
       `ambiguous`), Instagram may have posted: a plain retry would re-permit
       a second call beside an unresolved one — the permit rail's one
@@ -711,25 +756,16 @@ async def resolve_review(session, command: Command) -> CommandResult:
             await _destroy_copy(session, intent, command)
         await _restate_outcome(session, intent, command, "posted")
         return _result(intent, "posted", published_via="manual" if by_hand else "api")
-    # retry: first whether it may have posted, then approve's gates again (the
-    # flag or the token may have gone since the card was approved).
+    # retry: first whether it may have posted, then approve's gate again (the
+    # flag or the token may have gone since the card was approved, or a link
+    # come).
     lost = op is not None and op["state"] in ("ambiguous", "permitted")
     if lost and command.args.get("verdict") != NOT_POSTED:
         raise CommandRefused(
             "may_have_posted",
             "Instagram may have posted this one — check the story first",
         )
-    if not intent["api_publishing_enabled"]:
-        raise CommandRefused(
-            "manual_mode",
-            "this workspace publishes manually; give up here and post by hand",
-        )
-    if not intent.get("dry_run_mode") and not intent.get("has_ig_credential"):
-        raise CommandRefused(
-            "not_connected",
-            "Instagram is not connected for this account — connect it in"
-            " Settings › Connections, or post by hand",
-        )
+    _refuse_if_by_hand(intent, _RETRY_REFUSALS)
     await _end_op_by_verdict(
         session, op, outcome="failed", verdict=NOT_POSTED, command=command
     )
@@ -1404,7 +1440,7 @@ async def schedule_item(session, command: Command) -> CommandResult:
         local_at=local_at,
         repeat=born["repeat"],
         overridden=warnings,
-        # Nothing is served where no chat is bound: said, not refused.
+        # A missing Telegram delivery route leaves web review available.
         warnings=[] if bound else [vocabulary.NO_PUSH_BINDING],
     )
 
@@ -2003,8 +2039,17 @@ async def remove_member(session, command: Command) -> CommandResult:
     """An admin removes membership explicitly. The revoke for every
     join edge — invitations and the Telegram group path alike. The owner is
     never removable here (`transfer_ownership` is that edge) and nobody
-    removes themselves through this command; both are `illegal_transition`."""
+    removes themselves through this command; both are `illegal_transition`.
+
+    The Google Drive they connected goes with them: the workspace's grant reads
+    that person's own Drive, and from here on they could not disconnect it. A
+    grant somebody else gave stays."""
     user_id = _id_arg(command, "user_id")
+    # First, as in `disconnect_account`: a callback landing their grant either
+    # commits before this and is ended below, or finds its state ended.
+    await source_state.lock_workspace_sources(
+        session, workspace_id=command.workspace_id
+    )
     try:
         role = await workspaces.remove_member(
             session,
@@ -2021,7 +2066,25 @@ async def remove_member(session, command: Command) -> CommandResult:
             if str(exc) == "owner"
             else "you cannot remove yourself",
         ) from None
-    return CommandResult("executed", {"user_id": user_id, "removed_role": role})
+    # Theirs alone: another admin may be connecting Drive at this moment.
+    await oauth_states.retire_live_states(
+        session,
+        provider=google_drive_oauth.PROVIDER,
+        user_id=user_id,
+        workspace_id=command.workspace_id,
+        reconnect_target=command.workspace_id,
+    )
+    drive_disconnected, _ = await _end_drive_grant(
+        session, command.workspace_id, granted_by=user_id
+    )
+    return CommandResult(
+        "executed",
+        {
+            "user_id": user_id,
+            "removed_role": role,
+            "drive_disconnected": drive_disconnected,
+        },
+    )
 
 
 async def disable_account(session, command: Command) -> CommandResult:
@@ -2112,6 +2175,54 @@ async def disable_account(session, command: Command) -> CommandResult:
     )
 
 
+async def _end_drive_grant(
+    session, workspace_id: str, *, granted_by: Optional[str] = None
+) -> tuple[bool, int]:
+    """Revoke the workspace's Drive grant here, pause its folders and record
+    that withdrawing it at Google is the account owner's to do. With
+    *granted_by*, only a grant that person gave: another's, or one with no
+    recorded granter, stays and pauses nothing. Returns whether a grant was
+    revoked and how many folders were paused. The caller holds the source lock
+    and has ended the pending connections."""
+    params = {"ws": workspace_id, "provider": google_drive_oauth.PROVIDER}
+    theirs = ""
+    if granted_by is not None:
+        theirs = "   AND granted_by_user_id = :by"
+        params["by"] = granted_by
+    revoked = (
+        await session.execute(
+            text(
+                "UPDATE oauth_credentials AS c SET state = 'revoked'"
+                " WHERE "
+                + google_drive_oauth.WORKSPACE_GRANT_WHERE
+                + "   AND state <> 'revoked'"
+                + theirs
+                + f" RETURNING id, {oauth_states.CIPHERTEXT_DIGEST_SQL}"
+            ),
+            params,
+        )
+    ).first()
+    if revoked is None and granted_by is not None:
+        return False, 0
+    paused = await session.execute(
+        text(
+            "UPDATE media_sources SET state = 'paused', alerted_at = NULL"
+            " WHERE workspace_id = :ws AND provider = :provider"
+            "   AND state <> 'paused'"
+        ),
+        {"ws": workspace_id, "provider": vocabulary.PROVIDER_GDRIVE},
+    )
+    if revoked is not None:
+        await credential_removal.record_manual_withdrawal(
+            session,
+            workspace_id=workspace_id,
+            credential_id=str(revoked[0]),
+            digest=revoked[1],
+            provider=google_drive_oauth.PROVIDER,
+        )
+    return revoked is not None, int(paused.rowcount or 0)
+
+
 async def disconnect_account(session, command: Command) -> CommandResult:
     """For the WORKSPACE's Drive grant (workspace Drive grant): revoke the one
     credential, KEEP the row, and pause every folder under it.
@@ -2141,41 +2252,14 @@ async def disconnect_account(session, command: Command) -> CommandResult:
         workspace_id=command.workspace_id,
         reconnect_target=command.workspace_id,
     )
-    revoked = (
-        await session.execute(
-            text(
-                "UPDATE oauth_credentials AS c SET state = 'revoked'"
-                " WHERE "
-                + google_drive_oauth.WORKSPACE_GRANT_WHERE
-                + "   AND state <> 'revoked'"
-                f" RETURNING id, {oauth_states.CIPHERTEXT_DIGEST_SQL}"
-            ),
-            {"ws": command.workspace_id, "provider": google_drive_oauth.PROVIDER},
-        )
-    ).first()
-    paused = await session.execute(
-        text(
-            "UPDATE media_sources SET state = 'paused', alerted_at = NULL"
-            " WHERE workspace_id = :ws AND provider = :provider"
-            "   AND state <> 'paused'"
-        ),
-        {"ws": command.workspace_id, "provider": vocabulary.PROVIDER_GDRIVE},
-    )
-    if revoked is not None:
-        await credential_removal.record_manual_withdrawal(
-            session,
-            workspace_id=command.workspace_id,
-            credential_id=str(revoked[0]),
-            digest=revoked[1],
-            provider=google_drive_oauth.PROVIDER,
-        )
+    revoked, paused = await _end_drive_grant(session, command.workspace_id)
     return CommandResult(
         "executed",
         {
             "provider": google_drive_oauth.PROVIDER,
-            "credential_revoked": revoked is not None,
-            "sources_paused": int(paused.rowcount or 0),
-            "manual_google_withdrawal_required": revoked is not None,
+            "credential_revoked": revoked,
+            "sources_paused": paused,
+            "manual_google_withdrawal_required": revoked,
         },
     )
 
@@ -2276,9 +2360,11 @@ async def invite_member(session, command: Command) -> CommandResult:
             email=email,
         )
     except invitations.InvitationRefused as exc:
-        # The port's closed vocabulary, not this module's: every one of these
-        # is the caller's input being wrong; the detail carries which.
-        raise CommandRefused("invalid_args", str(exc)) from exc
+        # The port's closed vocabulary, not this module's; the fact names
+        # which of `invitations.REASONS` it was.
+        raise CommandRefused(
+            "invalid_args", str(exc), facts={"invitation": exc.reason}
+        ) from exc
 
     expires_at, delivery, email_after_commit = await invitations.prepare_email(
         session,

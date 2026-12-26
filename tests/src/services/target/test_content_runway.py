@@ -488,8 +488,10 @@ class _Collaborators:
         async def record(executor, **kwargs):
             self.rows.append(kwargs)
 
-        async def fanout_notification(session, *, workspace_id, bindings, text):
-            self.sent.append((list(bindings), text))
+        async def fanout_notification(
+            session, *, workspace_id, bindings, text, ig_account_id
+        ):
+            self.sent.append((list(bindings), text, ig_account_id))
 
         monkeypatch.setattr(content_runway.readers, "row", row)
         monkeypatch.setattr(content_runway.prompts, "push_bindings", push_bindings)
@@ -530,6 +532,7 @@ class TestAfterMint:
         }
         assert len(c.sent) == 1 and c.sent[0][0] == ["b-1", "b-2"]
         assert "@acme has about 6 days of content left" in c.sent[0][1]
+        assert c.sent[0][2] == "acct-1"
 
     async def test_a_latched_account_is_not_told_again(self, monkeypatch):
         c = _Collaborators(

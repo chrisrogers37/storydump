@@ -12,7 +12,7 @@ vi.mock("@/lib/story-file", () => ({ storyFile: vi.fn() }));
 const oldPhoto: Intent = {
   id: "story-example", state: "awaiting_approval", ig_account_id: "ig-example",
   media_item_id: "older-photo", schedule_slot_at: "2027-11-07T06:30:00Z",
-  approval_mode: "manual", approval_rule: null, published_via: null, publish_step: null,
+  approval_mode: "manual", approval_rule: null, published_via: "api", publish_step: null,
   cancel_requested: false, ig_permalink: null, entered_state_at: "2027-11-07T06:31:00Z",
   created_at: "2027-11-07T06:30:00Z", origin: "cadence", scheduled_by_user_id: null,
   scheduled_by: null, tz: "UTC", miss_reason: null, repeat: null,
@@ -132,8 +132,8 @@ describe.each(["the row", "the opened photo"])("Share in %s", (where) => {
     expect(send.mock.calls).toEqual([[notPosted, "resolve_posted"]]);
   });
 
-  it("stands there for a Story whose link a person adds, with direct publishing on too", async () => {
-    const place = await look(where, { ...oldPhoto, link_url: "https://example.com/" }, true);
+  it.each([["waiting", oldPhoto], ["in review", notPosted]])("stands there for a Story %s whose link a person adds, with direct publishing on too", async (_, row) => {
+    const place = await look(where, { ...row, link_url: "https://example.com/" }, true);
     expect(button("Share", place)).toBeDefined();
   });
 
