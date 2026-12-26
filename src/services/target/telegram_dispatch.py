@@ -117,6 +117,7 @@ TAP_OUTCOMES = (
     "answered",
     "menu",
     "older_card",
+    "other_buttons",
     "no_message",
     "unlinked",
     "tap_failed",
@@ -134,6 +135,12 @@ ANSWERS: dict[str, tuple[str, bool]] = {
     "menu": ("", False),  # navigation answers with no toast
     "older_card": (
         f"This button is from an older card — {_WEB} for the current one.",
+        True,
+    ),
+    # A menu tap whose button is not on the message it came from, which someone
+    # else's tap may just have changed.
+    "other_buttons": (
+        f"This card's buttons have changed: use the current ones, or {_WEB}.",
         True,
     ),
     "no_message": (f"This card can't be acted on from here — {_WEB}.", True),
@@ -318,6 +325,13 @@ def _command_for(
 #: The command a card menu's toggle runs; its floor is the menu's gate,
 #: which navigation passes too.
 MENU_COMMAND = "set_item_auto_approve"
+
+
+def _has_button(message: dict, data: Any) -> bool:
+    """Whether *data* is a button of *message*, as Telegram sends it with the tap."""
+    rows = (message.get("reply_markup") or {}).get("inline_keyboard") or []
+    return any(button.get("callback_data") == data for row in rows for button in row)
+
 
 #: An edit that clears a message's buttons.
 _NO_KEYBOARD: dict = {"inline_keyboard": []}
@@ -737,6 +751,10 @@ class TelegramDispatcher:
             )
             try:
                 if tap.action in prompts.MENU_ACTIONS:
+                    # The menu replaces the buttons of the message it was tapped
+                    # on, so that message has to be the one it belongs to.
+                    if not _has_button(message, cq.get("data")):
+                        return done("other_buttons")
                     outcome, answer, markup = await self._menu(
                         conn, tap, tenant, str(user_id), actor_label, window, limit
                     )

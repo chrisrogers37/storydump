@@ -190,7 +190,6 @@ async def _dispatch(
         actor_user_id=principal.user_id,
         channel=principal.channel,
         args={**body, **(extra or {})},
-        actor_label=principal.token_name,
     )
     async with principal_mod.open_tenant(request, tenant, principal) as session:
         if kind == "create_workspace" and hasattr(session, "info"):

@@ -197,10 +197,11 @@ class Command:
     actor_user_id: str
     channel: str
     args: Mapping[str, Any] = field(default_factory=dict)
-    #: The actor's display name as the ADAPTER resolved it (the tap reads it
-    #: with the tapper's identity), never from `args`: the web route
-    #: passes the request body into `args` verbatim, and a name there would
-    #: be a member's own choice of what the group reads after "by".
+    #: The person's display name, read by the adapter with their identity.
+    #: Only the tap sets it, so a token's name never stands here. Never from
+    #: `args`: the web route passes the request body into `args` verbatim, and
+    #: a name there would be a member's own choice of what the group reads
+    #: after "by".
     actor_label: Optional[str] = None
     #: The card the command came from, when the adapter knows it: the
     #: binding it was tapped in and the message ref Telegram named. A settled
