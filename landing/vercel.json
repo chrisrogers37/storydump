@@ -3,5 +3,10 @@
   "framework": "nextjs",
   "ignoreCommand": "sh scripts/vercel-ignore-build.sh",
   "installCommand": "npm install",
-  "outputDirectory": ".next"
+  "outputDirectory": ".next",
+  "git": {
+    "deploymentEnabled": {
+      "codex/157-calendar-entry": false
+    }
+  }
 }
