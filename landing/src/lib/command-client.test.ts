@@ -746,6 +746,15 @@ describe("inviting a person — invite_member (#1563)", () => {
       expect(inviteMemberRefusalCopy(code, 400), code).toMatch(/email address/i);
     }
     expect(inviteMemberRefusalCopy("invalid_role", 400)).toMatch(/member or admin/i);
+    // The port's own name for why, beside its `invalid_args`.
+    const refused = (invitation: string) => inviteMemberRefusalCopy("invalid_args", 400, { invitation });
+    expect(refused("too_many_pending")).toBe(
+      "This workspace has as many pending invitations as it can have. Revoke one, or wait until one is accepted.",
+    );
+    expect(refused("inviting_closed")).toBe(
+      "Invitations are off while Storydump isn't taking new people. The ones already sent still work.",
+    );
+    expect(refused("email_invalid")).toMatch(/email address/i);
     expect(inviteMemberRefusalCopy(REPLAYED_ERROR, 200)).toMatch(/invite them again/i);
   });
 

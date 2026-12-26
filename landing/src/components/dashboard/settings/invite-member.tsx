@@ -32,6 +32,7 @@ import {
 } from "@/lib/command-client";
 import {
   expiryLabel,
+  INVITING_CLOSED_COPY,
   inviteLinkHeadline,
   mintedInviteFrom,
   type MintedInvite,
@@ -99,16 +100,19 @@ export type InFlight = { action: "invite" | "resend" | "revoke" | "refresh"; id?
  * The invitations not yet accepted. `null` is a read that failed and says so;
  * an empty list renders nothing. A Telegram invitation names no address, so it
  * can be revoked but not resent: Resend is a new email invitation to the same
- * address, and the old link stops working.
+ * address, and the old link stops working. So there is none while no invitation
+ * can be sent.
  */
 export function PendingInvitations({
   invitations,
+  open = true,
   tz,
   onResend,
   onRevoke,
   busy,
 }: {
   invitations: PendingInvitation[] | null;
+  open?: boolean;
   tz: string;
   onResend: (invitation: PendingInvitation) => void;
   onRevoke: (invitation: PendingInvitation) => void;
@@ -137,7 +141,7 @@ export function PendingInvitations({
                 </p>
               </div>
               <div className="flex shrink-0 gap-2">
-                {invitation.email !== null && (
+                {open && invitation.email !== null && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -167,10 +171,13 @@ export function PendingInvitations({
 export function InviteMember({
   workspaceId,
   invitations,
+  open = true,
   tz,
 }: {
   workspaceId: string;
   invitations: PendingInvitation[] | null;
+  /** Whether an invitation can be sent now. */
+  open?: boolean;
   /** The workspace's zone, for the expiry dates. */
   tz: string;
 }) {
@@ -220,7 +227,7 @@ export function InviteMember({
     // Re-read the list whatever the answer: a lost one may still have made it.
     refresh();
     if (!result.ok) {
-      setError(inviteMemberRefusalCopy(result.error, result.status));
+      setError(inviteMemberRefusalCopy(result.error, result.status, result.facts));
       return false;
     }
     const made = mintedInviteFrom(result.data, address);
@@ -276,6 +283,8 @@ export function InviteMember({
         <div ref={blockRef} tabIndex={-1} className="outline-hidden">
           <InviteLinkSlot minted={minted} onDone={done} />
         </div>
+      ) : !open ? (
+        <p className="text-sm text-muted-foreground">{INVITING_CLOSED_COPY}</p>
       ) : (
         <form onSubmit={invite} className="space-y-2">
           <Label htmlFor={`${ids}-email`}>Invite by email</Label>
@@ -309,6 +318,7 @@ export function InviteMember({
       {error && <Notice tone="error">{error}</Notice>}
       <PendingInvitations
         invitations={invitations}
+        open={open}
         tz={tz}
         onResend={resend}
         onRevoke={revoke}

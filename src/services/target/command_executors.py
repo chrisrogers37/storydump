@@ -2276,9 +2276,11 @@ async def invite_member(session, command: Command) -> CommandResult:
             email=email,
         )
     except invitations.InvitationRefused as exc:
-        # The port's closed vocabulary, not this module's: every one of these
-        # is the caller's input being wrong; the detail carries which.
-        raise CommandRefused("invalid_args", str(exc)) from exc
+        # The port's closed vocabulary, not this module's; the fact names
+        # which of `invitations.REASONS` it was.
+        raise CommandRefused(
+            "invalid_args", str(exc), facts={"invitation": exc.reason}
+        ) from exc
 
     expires_at, delivery, email_after_commit = await invitations.prepare_email(
         session,

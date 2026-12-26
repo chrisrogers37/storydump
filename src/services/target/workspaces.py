@@ -585,10 +585,11 @@ async def list_bindings(executor, *, workspace_id: str) -> list[dict]:
 
 
 async def list_invitations(executor, *, workspace_id: str) -> list[dict]:
-    """Pending invitations the doors would still honour (invitation legitimacy checks): the workspace
-    is active and the sender is still an owner or admin there with an active
-    account. The others are dead links that age out with their expiry, so they
-    are not listed as pending. The predicate mirrors invitation legitimacy checks' two doors by hand.
+    """Pending invitations the doors would still honour
+    (`invitations.LIVE_SQL`): the workspace is active and the sender is still
+    an owner or admin there with an active account. The others are dead links
+    that age out with their expiry, so they are not listed as pending. The
+    predicate mirrors invitation legitimacy checks' two doors by hand.
 
     The doors' third check, a removal newer than the invitation, is not
     repeated: the runtime cannot read the removal record, and it needs
@@ -601,15 +602,7 @@ async def list_invitations(executor, *, workspace_id: str) -> list[dict]:
         executor,
         "SELECT i.id, i.delivery_channel, i.email, i.role, i.state, i.expires_at,"
         "       i.invited_by_user_id, i.created_at"
-        "  FROM workspace_invitations i"
-        "  JOIN workspaces w ON w.id = i.workspace_id AND w.state = 'active'"
-        "  JOIN workspace_members m ON m.workspace_id = i.workspace_id"
-        "                          AND m.user_id = i.invited_by_user_id"
-        "                          AND m.role IN ('owner', 'admin')"
-        "  JOIN users u ON u.id = i.invited_by_user_id AND u.state = 'active'"
-        " WHERE i.workspace_id = :ws AND i.state = 'pending'"
-        "   AND i.expires_at > now()"
-        " ORDER BY i.created_at, i.id",
+        f"{invitations.LIVE_SQL} ORDER BY i.created_at, i.id",
         ws=str(workspace_id),
     )
 

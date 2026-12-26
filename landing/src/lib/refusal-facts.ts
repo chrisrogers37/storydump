@@ -9,11 +9,12 @@
  * and stays behind. `facts` is what a person needs to act on a refusal: whether
  * a lock can be overridden and what is in the way, which rule a planned time
  * broke, the day an item is not to run before, that a repeat rule was refused,
- * which of two things was not found, why an item can't be chosen, and the time of
- * the story already holding an item, or that it was cancelled a moment ago.
+ * why an invitation was refused, which of two things was not found, why an item
+ * can't be chosen, and the time of the story already holding an item, or that it
+ * was cancelled a moment ago.
  *
  * So facts cross as an ALLOW-LIST, never as a filter over whatever arrived: the
- * eight keys below, each with its one type, and nothing else. The one nested
+ * nine keys below, each with its one type, and nothing else. The one nested
  * object is `existing`, with its own four keys. An unlisted key is dropped, and
  * so is a listed one whose value has the wrong type; `in_the_way` is all codes
  * or none, at most `IN_THE_WAY_MAX` of them; facts with nothing left are none.
@@ -26,8 +27,8 @@
  * `YYYY-MM-DD`. What bounds a fact's CONTENT is the port:
  * every other value at these keys comes from a closed set of codes (the lock
  * kinds, origins and intent states in `src/services/target/vocabulary.py`, the
- * media item states behind `item_<state>`, `schedule_item`'s `at_rule` and
- * `missing` constants, the `repeat` fact's codes, and for `source_reason` what
+ * media item states behind `item_<state>`, `invitations.REASONS`,
+ * `schedule_item`'s `at_rule` and `missing` constants, the `repeat` fact's codes, and for `source_reason` what
  * `fn_source_asset_suitability` gives, or `not_found`), and ids, names and the
  * time a person just typed appear only in `detail`.
  *
@@ -53,6 +54,8 @@ export type RefusalFacts = {
   at_rule?: string;
   /** `invalid_args` on a repeat rule (#485): its CHECKs refused it, or its days leave out the story's. */
   repeat?: string;
+  /** `invalid_args` on an invitation: why it was refused (`invitations.REASONS`). */
+  invitation?: string;
   /** `not_found`: which of the two was not found. */
   missing?: string;
   /** `media_unsuitable`: why the item can't be chosen (`fn_source_asset_suitability`), or `not_found`. */
@@ -104,6 +107,7 @@ export function refusalFacts(value: unknown): RefusalFacts | null {
   }
   if (isPlainCode(value.at_rule)) facts.at_rule = value.at_rule;
   if (isPlainCode(value.repeat)) facts.repeat = value.repeat;
+  if (isPlainCode(value.invitation)) facts.invitation = value.invitation;
   if (isPlainCode(value.missing)) facts.missing = value.missing;
   if (isPlainCode(value.source_reason)) facts.source_reason = value.source_reason;
   const existing = existingFacts(value.existing);

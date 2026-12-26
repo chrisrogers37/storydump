@@ -264,7 +264,8 @@ storydump jobs --since 3h                     # the queue, by kind, lane and sta
   them. Either way the card shows its join link once, and says whether it was
   emailed; send the link yourself when it was not. They accept by signing in
   with Google as the invited address. A pending invitation can be resent or
-  revoked from its row
+  revoked from its row. A workspace has at most
+  `invitations.MAX_PENDING_PER_WORKSPACE` pending at a time
 - [ ] Removing a member is the Members card too; it also revokes the pending
   invitations that member sent or was sent. Changing a member's role is
   the `change_role` command — registered, not yet built

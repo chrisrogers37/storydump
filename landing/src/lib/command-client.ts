@@ -1,5 +1,6 @@
 import type { ApprovalPosition } from "./approvals";
 import { callBff, postJson } from "./bff";
+import { INVITING_CLOSED_COPY } from "./invitations";
 import { dayLabel } from "./not-before";
 import { refusalFacts, type RefusalFacts } from "./refusal-facts";
 import { notAuthenticatedCopy, replayedCopy, unreachableCopy } from "./refusal-copy";
@@ -785,13 +786,17 @@ export function submitInviteMember(
   });
 }
 
-export function inviteMemberRefusalCopy(reason: unknown, status?: number): string {
+export function inviteMemberRefusalCopy(reason: unknown, status?: number, facts?: RefusalFacts): string {
   if (status === 403 || reason === "insufficient_role") {
     return "You need to be an admin of this workspace to invite someone.";
   }
+  if (facts?.invitation === "inviting_closed") return INVITING_CLOSED_COPY;
+  if (facts?.invitation === "too_many_pending") {
+    return "This workspace has as many pending invitations as it can have. Revoke one, or wait until one is accepted.";
+  }
   switch (reason) {
-    // The route refuses a non-string address; the port gives every invitation
-    // refusal `invalid_args`, and the form's role select cannot send a bad role.
+    // The route refuses a non-string address; the port gives every other invitation
+    // refusal `invalid_args` too, and the form's role select cannot send a bad role.
     case "invalid_email":
     case "invalid_args":
       return "Check the email address and try again. Nothing was created.";

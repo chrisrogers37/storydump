@@ -256,10 +256,15 @@ issues fresh admissions during compatibility mode.
 A pause takes effect when the database change commits. Reconcile admissions
 committed before that point, including email jobs still in the queue. Valid
 links, existing invitations and sign-ins, and explicit resends of unused
-admissions stay available under their existing rules. If rolling back after
-a cutover, retain the enrollment schema and keep API and web versions that
-understand the enrollment refusal outcomes. Confirm the database gate is
-paused. If the pause cannot be confirmed, stop issuing and escalate.
+admissions stay available under their existing rules. A workspace can invite
+only while admissions are open (`invitations.INVITING_STATES`): during a
+pause, or once a wave is full or closed, Settings › Team says that invitations
+are off.
+
+If rolling back after a cutover, retain the enrollment schema and keep API and
+web versions that understand the enrollment refusal outcomes. Confirm the
+database gate is paused. If the pause cannot be confirmed, stop issuing and
+escalate.
 
 ### The worker
 
