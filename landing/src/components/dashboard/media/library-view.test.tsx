@@ -19,7 +19,7 @@ vi.mock("@/lib/library-previews", async (load) => ({
 const item: LibraryItem = {
   id: "item", source_id: "source", file_name: "Photo", media_kind: "image",
   mime_type: "image/jpeg", file_size: 500, category: "Trips", has_thumbnail: true,
-  thumbnail_version: "version", link_url: null, state: "available", times_posted: 0,
+  thumbnail_version: "version", link_url: null, auto_approve: false, state: "available", times_posted: 0,
   created_at: "2026-01-01T10:00:00Z",
   provenance: { provider: "instagram_past_posts", origin_handle: null, original_at: null },
 };

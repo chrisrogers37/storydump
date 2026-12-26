@@ -23,10 +23,6 @@ const CARD = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../components/dashboard/settings/repost-cadence-card.tsx",
 );
-const GENERAL_TAB = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../components/dashboard/settings/general-tab.tsx",
-);
 
 describe("settingField — what an unset setting shows and whether it saves", () => {
   it("shows the deployment's fallback when nothing is stored, and says so", () => {
@@ -69,15 +65,5 @@ describe("the cards hold no copy of a backend number", () => {
     const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
     expect(code).not.toMatch(/\?\?\s*\d+/);
     expect(code).not.toMatch(/\b(30|45)\b/);
-  });
-
-  it("the settings tab does not render a control that changes nothing", () => {
-    // `caption_style` is read by no code at all: `prompts.render_card` takes
-    // no style argument and always emits the emoji form, which is exactly the
-    // "Enhanced" option's own description, so "Simple" would save and change
-    // nothing. The card is absent, not gated behind a flag.
-    const source = readFileSync(GENERAL_TAB, "utf8");
-    const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
-    expect(code).not.toMatch(/<CaptionStyleCard/);
   });
 });

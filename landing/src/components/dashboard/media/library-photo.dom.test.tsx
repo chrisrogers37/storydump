@@ -19,7 +19,7 @@ vi.mock("@/lib/library-previews", async (load) => ({
 const LOADED = "data:image/jpeg;base64,AAAA";
 const beach: LibraryItem = {
   id: "item-1", source_id: "source-1", file_name: "beach.jpg", media_kind: "image", mime_type: "image/jpeg",
-  file_size: 500, category: "Trips", has_thumbnail: true, thumbnail_version: "v1", link_url: null,
+  file_size: 500, category: "Trips", has_thumbnail: true, thumbnail_version: "v1", link_url: null, auto_approve: false,
   state: "available", times_posted: 0, created_at: "2026-01-01T10:00:00Z", provenance: null,
 };
 const oldPost: LibraryItem = {

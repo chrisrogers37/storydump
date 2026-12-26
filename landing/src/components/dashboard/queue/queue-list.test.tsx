@@ -69,7 +69,7 @@ function intent(overrides: Partial<Intent> = {}): Intent {
     schedule_slot_at: "2026-10-01T14:00:00+00:00",
     approval_mode: "manual",
     approval_rule: null,
-    published_via: null,
+    published_via: "api",
     publish_step: null,
     cancel_requested: false,
     ig_permalink: null,

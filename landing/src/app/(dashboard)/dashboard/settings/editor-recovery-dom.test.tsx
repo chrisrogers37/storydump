@@ -93,7 +93,7 @@ async function draw({
     },
     sources: { sources: drive === "connected" ? [{
       id: "source-fixture", provider: "gdrive", state: "active", folder_ref: "folder-fixture",
-      folder_name: "Example folder", last_sync_success_at: null,
+      folder_name: "Example folder", last_sync_success_at: null, removed: false,
     }] : [] },
     stats: { media_by_state: {} },
     drive: { drive: { status: drive === "none" ? "none" : "active", connected_at: null } },
