@@ -48,6 +48,8 @@ export type StatsResponse = {
   first_waits_until?: string | null;
   /** The Stories that expired since a person last answered one, and when the first of them did. */
   expired_unanswered?: { count: number; since: string | null };
+  /** Absent from an API that predates it. */
+  recent?: RecentOutcomes;
   media_by_state: Record<string, number>;
   media_never_posted: number;
   media_by_category: Record<string, number>;
@@ -309,12 +311,16 @@ export const REVIEW_REQUIRED_STATE = "review_required";
  */
 export type Unavailable = null;
 
-export type SummaryView = {
+/** How the Stories of the last `days` days ended: thirty, or a younger workspace's own. */
+export type RecentOutcomes = {
+  days: number;
   posted: number;
+  failed: number;
   skipped: number;
   rejected: number;
-  failed: number;
-  total: number;
+};
+
+export type SummaryView = RecentOutcomes & {
   /**
    * posted / (posted + failed) — publish outcomes only.
    *
@@ -325,8 +331,8 @@ export type SummaryView = {
    * itself the moment one publish is attempted.
    */
   success_rate: number | Unavailable;
-  /** `Unavailable` when there is no window to average over — see above. */
-  avg_per_day: number | Unavailable;
+  /** Over every one of the days, not only those with a post. */
+  avg_per_day: number;
 };
 
 /** One connected folder on the overview's mix card. */
@@ -378,29 +384,17 @@ export type PoolHealthView = {
 const sum = (d: Record<string, number>) =>
   Object.values(d).reduce((a, b) => a + b, 0);
 
-/** Headline counts from `intents_by_state`, with the rates derived here once. */
-export function deriveSummary(stats: StatsResponse): SummaryView {
-  const s = stats.intents_by_state ?? {};
-  const posted = s.posted ?? 0;
-  const failed = s.failed ?? 0;
+/** The headline figures from `stats.recent`, with the rates derived here once. Null where the API sends none. */
+export function deriveSummary(recent: RecentOutcomes | undefined): SummaryView | null {
+  if (!recent) return null;
+  const { days, posted, failed } = recent;
+  // Publish outcomes only: Telegram delivery is not an intent
+  // state, so there is nothing of the other kind in the divisor.
   const attempts = posted + failed;
-  const days = stats.posts_by_day?.length ?? 0;
-  const postedOverWindow = (stats.posts_by_day ?? []).reduce(
-    (a, r) => a + r.count,
-    0,
-  );
   return {
-    posted,
-    failed,
-    skipped: s.skipped ?? 0,
-    rejected: s.rejected ?? 0,
-    total: sum(s),
-    // Publish outcomes only: Telegram delivery is not an intent
-    // state, so there is nothing of the other kind in the divisor.
+    ...recent,
     success_rate: attempts === 0 ? null : posted / attempts,
-    // From the cap ledger, not from a bounded list. Zero days means no window
-    // rather than a zero average: `Unavailable`, like the rate above.
-    avg_per_day: days === 0 ? null : postedOverWindow / days,
+    avg_per_day: posted / days,
   };
 }
 

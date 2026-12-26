@@ -39,7 +39,9 @@ describe("the sample's Overview", () => {
       rejected: by.rejected + 1,
       awaiting_approval: by.awaiting_approval - 3,
     });
-    expect(deriveSummary(stats).posted).toBe(by.posted + 1);
+    expect(deriveSummary(stats.recent)).toMatchObject({
+      posted: by.posted + 1, skipped: by.skipped + 1, rejected: by.rejected + 1,
+    });
 
     // Marked posted today: today's bar and its folder's share each move by one.
     expect(stats.posts_by_day.at(-1)!.count).toBe(w.stats.posts_by_day.at(-1)!.count + 1);

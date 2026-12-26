@@ -119,7 +119,7 @@ async function readOverview(
   }
 
   const stats = statsResult.data;
-  const summary = deriveSummary(stats);
+  const summary = deriveSummary(stats.recent);
   // The read says which protocol the mix speaks; nothing here guesses it from
   // the rows. Protocol 1 (or an API that predates the field) has
   // `PostingMixCard`; protocol 2 has `SourcePostingMixCard`, which says when

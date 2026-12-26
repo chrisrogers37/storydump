@@ -33,6 +33,7 @@ export function overviewOf(
         ...ended,
         awaiting_approval: stats.intents_by_state.awaiting_approval - decided.length,
       },
+      recent: stats.recent && { ...stats.recent, ...ended },
       posts_by_day,
       posted_by_source,
     },
