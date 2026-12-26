@@ -318,6 +318,16 @@ async def _notice_no_media(
 
     # Name the account, as every notice names one (`prompts.account_label`).
     label = prompts.account_label(claimed[0])
+    if await category_mix.waits_for_drive(session, workspace_id=workspace_id):
+        remedy = (
+            "Google Drive is disconnected."
+            " Connect it again under Settings › Connections."
+        )
+    else:
+        remedy = (
+            "Add media to this workspace's Drive source, or pause the account if"
+            " that is intended."
+        )
     await outbox.fanout_notification(
         session,
         workspace_id=workspace_id,
@@ -325,8 +335,7 @@ async def _notice_no_media(
         ig_account_id=ig_account_id,
         text=(
             f"\U0001f4ed No media was available for {label}'s scheduled slot,"
-            " so nothing was queued. Add media to this workspace's Drive"
-            " source, or pause the account if that is intended."
+            f" so nothing was queued. {remedy}"
         ),
     )
     logger.info(

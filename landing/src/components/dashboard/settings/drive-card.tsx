@@ -446,7 +446,8 @@ export function DriveCard({
             library; its posting history stays, and the media comes back if you
             connect the folder again — or if another connected folder holds the
             same files. Disconnecting Google Drive pauses every folder and stops
-            access in this workspace. Removing Storydump in your Google Account
+            access in this workspace. Nothing new is planned from them until you
+            connect it again. Removing Storydump in your Google Account
             permissions can also disconnect other workspaces using that account.
           </p>
         </div>

@@ -45,6 +45,7 @@ from src.services.target import intent_ledger, readers
 from src.services.target.workspaces import (
     CONNECTED_SQL,
     CREDENTIAL_STATUS_SQL,
+    GDRIVE_PROVIDER,
     IG_LOGIN_PROVIDER,
     LISTED_ACCOUNT_ORDER_SQL,
     LISTED_ACCOUNT_SQL,
@@ -250,7 +251,8 @@ class Pool:
 
 async def pool_folders(executor, *, workspace_id: str) -> list[dict]:
     """The folders a draw can land on, with their current ratios — `source_id`,
-    `ratio`. A folder in `error` or removed is not among them; the mix is keyed
+    `ratio`. A folder in `error`, one a disconnect paused or a removed one is not
+    among them: nothing drawn from it could be fetched. The mix is keyed
     on the source (a name is a label), so a mix row with no `source_id`
     is not joined and shapes nothing. The same for every account
     of the workspace, so a read over several accounts passes it to
@@ -260,9 +262,26 @@ async def pool_folders(executor, *, workspace_id: str) -> list[dict]:
         "SELECT s.id AS source_id, x.ratio"
         "  FROM media_sources s"
         + _CURRENT_MIX_JOIN
-        + " WHERE s.workspace_id = :ws AND s.state <> 'error'"
+        + " WHERE s.workspace_id = :ws AND s.state = 'active'"
         "   AND " + CONNECTED_SQL,
         ws=workspace_id,
+    )
+
+
+async def waits_for_drive(executor, *, workspace_id: str) -> bool:
+    """Whether a folder would post if Google Drive were connected again: a
+    disconnect paused it, and nobody removed it or set it Off."""
+    return bool(
+        await readers.rows(
+            executor,
+            "SELECT s.id FROM media_sources s"
+            + _CURRENT_MIX_JOIN
+            + " WHERE s.workspace_id = :ws AND s.provider = :provider"
+            "   AND s.state = 'paused' AND x.ratio IS DISTINCT FROM 0"
+            "   AND " + CONNECTED_SQL + " LIMIT 1",
+            ws=str(workspace_id),
+            provider=GDRIVE_PROVIDER,
+        )
     )
 
 
@@ -466,15 +485,15 @@ async def mix_view(executor, *, workspace_id: str) -> list[dict]:
         }
         for r in rows
     ]
-    # A source in `error` (its folder is gone in Drive) is listed, with its
-    # state, but weighs nothing: the planner skips it too, since nothing it
-    # would draw can be fetched.
+    # A source in `error` (its folder is gone in Drive) or paused by a disconnect
+    # is listed, with its state, but weighs nothing: the planner skips it too,
+    # since nothing it would draw can be fetched.
     share = weights(
         [
             {
                 "source_id": r["source_id"],
                 "ratio": r["ratio"],
-                "n": 0 if r["state"] == "error" else r["media_count"],
+                "n": r["media_count"] if r["state"] == "active" else 0,
             }
             for r in shaped
         ]
@@ -671,13 +690,15 @@ async def destination_projection(executor, *, workspace_id, rows):
                 exc.reason,
             )
             past_posts_sources[r["source_id"]] = {"stalled": True, "partial": True}
+    # The planner's own list, never *rows*, which name folders it leaves out.
+    folders = await pool_folders(executor, workspace_id=ws)
     output = []
     for account in accounts:
         drawn = await pool(
             executor,
             workspace_id=ws,
             ig_account_id=account["account_id"],
-            folders=rows,
+            folders=folders,
             context=context,
         )
         assignable = set(account["assignable"])

@@ -2,6 +2,7 @@ import { Layers } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { wholeShares } from "@/lib/category-mix";
+import type { SetupStep } from "@/lib/conditions";
 import type { FolderMixView, FolderMix, SourceShares } from "@/lib/dashboard-payloads";
 import { LONG_RUN_COPY } from "@/lib/source-mix";
 
@@ -104,12 +105,13 @@ function target(f: FolderMixView, planned: number): string {
  * column is counted as above. `PostingMixCard` is the card for protocol 1;
  * the overview picks between them by the read's protocol.
  *
- * Its empty states say which empty it is: no source at all (connect one: an
- * account's past posts or a Drive folder), every source deliberately Off (a
+ * Its empty states say which empty it is: no source and no account yet
+ * (`connect`, the step the panel above it names), no source at all (connect one:
+ * an account's past posts or a Drive folder), every source deliberately Off (a
  * choice, said as one), or a mix this page could not read (`null`), which is
  * never drawn as "nothing connected".
  */
-export function SourcePostingMixCard({ mix }: { mix: SourceShares | null }) {
+export function SourcePostingMixCard({ mix, connect = null }: { mix: SourceShares | null; connect?: SetupStep | null }) {
   return (
     <Card>
       <CardHeader>
@@ -124,7 +126,10 @@ export function SourcePostingMixCard({ mix }: { mix: SourceShares | null }) {
           <EmptyState
             icon={Layers}
             title="No content sources yet"
-            description="An owner or admin can turn on an Instagram account's past posts in Posting mix, or connect a Google Drive folder under Settings › Connections."
+            description={connect
+              ? `${connect.title}. Its past posts or a Google Drive folder can then be a source.`
+              : "An owner or admin can turn on an Instagram account's past posts in Posting mix, or connect a Google Drive folder under Settings › Connections."}
+            action={connect?.href && connect.action ? { label: connect.action, href: connect.href } : undefined}
           />
         ) : (
           <SourceShareTable mix={mix} />

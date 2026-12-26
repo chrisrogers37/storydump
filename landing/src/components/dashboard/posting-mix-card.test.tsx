@@ -16,6 +16,7 @@ import {
   type FolderMixView,
   type StatsResponse,
 } from "@/lib/dashboard-payloads";
+import { connectInstagramStep } from "@/lib/conditions";
 import { parseSourceMix, type SourceMix } from "@/lib/source-mix";
 
 function text(node: ReactNode): string {
@@ -223,6 +224,20 @@ describe("the posting mix card of a converted workspace", () => {
     const text = draw(converted([]));
     expect(text).toContain("No content sources yet");
     expect(text).toMatch(/past posts in Posting mix, or connect a Google Drive folder/);
+  });
+
+  it.each([
+    [true, "Connect your Instagram account to get started.", "Open Connections"],
+    [false, "Waiting on an admin to connect Instagram.", null],
+  ])("asks for the Instagram account first while there is none (admin: %s)", (isAdmin, says, button) => {
+    const html = renderToStaticMarkup(createElement(SourcePostingMixCard, {
+      mix: deriveSourceShares(stats(), converted([], [])), connect: connectInstagramStep({ isAdmin }),
+    }));
+    expect(html).toContain("No content sources yet");
+    expect(html).toContain(says);
+    expect(html).not.toContain("in Posting mix");
+    expect(html.includes('href="/dashboard/settings?tab=accounts"')).toBe(button !== null);
+    if (button) expect(html).toContain(button);
   });
 
   it("says a mix it could not read is unreadable, never that nothing is connected", () => {

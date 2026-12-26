@@ -93,10 +93,11 @@ def all_off(enabled: Iterable[bool]) -> bool:
 
 def leading_exclusion(facts: DestinationFacts) -> Optional[dict]:
     """The :func:`leading` reason over the sources this destination draws on.
-    None when nothing it draws on is excluded."""
+    None when nothing it draws on is excluded. A paused folder's files have no
+    say: with every one of them free it would still give nothing."""
     totals: dict[str, int] = {}
     for source in facts.sources:
-        if source.drawing:
+        if source.drawing and source.state != "paused":
             for reason, count in source.exclusions.items():
                 totals[reason] = totals.get(reason, 0) + int(count)
     return leading(totals)
@@ -144,11 +145,11 @@ def _state(facts: DestinationFacts) -> str:
         return "ready"
     past_posts_sources = [s for s in drawing if s.provider == "instagram_past_posts"]
     # Only a past-posts source's origin grant can be the block here: a usable Drive
-    # folder (not in `error`) means the destination is waiting on content.
+    # folder (`active`) means the destination is waiting on content.
     if (
         past_posts_sources
         and all(past_posts.needs_reconnect for past_posts in past_posts_sources)
-        and not any(s.provider == "gdrive" and s.state != "error" for s in drawing)
+        and not any(s.provider == "gdrive" and s.state == "active" for s in drawing)
     ):
         return "needs_reconnect"
     if any(past_posts.stalled for past_posts in past_posts_sources):

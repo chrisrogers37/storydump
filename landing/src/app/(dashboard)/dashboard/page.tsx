@@ -15,7 +15,7 @@ import {
   type WorkspaceConfig,
 } from "@/lib/dashboard-payloads";
 import type { CategoryMixResponse } from "@/lib/category-mix";
-import { deriveConditions, stoppedConditions } from "@/lib/conditions";
+import { connectInstagramStep, deriveConditions, stoppedConditions } from "@/lib/conditions";
 import type { Intent, IntentsResponse } from "@/lib/intents";
 import { sourcesBeingRead, whatIsHeard } from "@/lib/overview-reading";
 import { overviewSetup, parseReadiness, runwayNotes } from "@/lib/readiness";
@@ -216,7 +216,10 @@ async function readOverview(
         {legacyMix ? (
           <PostingMixCard mix={deriveFolderMix(stats, mixResult.data)} />
         ) : (
-          <SourcePostingMixCard mix={sourceMix ? deriveSourceShares(stats, sourceMix) : null} />
+          <SourcePostingMixCard
+            mix={sourceMix ? deriveSourceShares(stats, sourceMix) : null}
+            connect={accounts.length === 0 ? connectInstagramStep({ isAdmin }) : null}
+          />
         )}
       </div>
 

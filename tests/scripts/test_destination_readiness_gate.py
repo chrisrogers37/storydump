@@ -414,6 +414,39 @@ async def test_a_shared_drive_readies_both_and_a_moved_one_leaves_the_denominato
     }
 
 
+async def test_a_folder_paused_by_a_disconnect_readies_nobody_until_drive_is_back(
+    past_posts_engine, origin
+):
+    """The planner draws nothing from it, so it is no supply here either. The
+    saved share stays, for the reconnect."""
+    account, folder = str(origin["iga"]), str(origin["src"])
+    async with obs.uow(past_posts_engine, origin) as conn:
+        await activate(conn, origin["ws"])
+        await ratio(conn, origin, folder, 1)
+        await inventory(conn, origin, "paused-", 2)
+
+    async def look(state):
+        await write(
+            past_posts_engine,
+            origin,
+            "UPDATE media_sources SET state=:state WHERE id=:sid",
+            state=state,
+            sid=folder,
+        )
+        view = await read(past_posts_engine, origin)
+        assert [r["target_share"] for r in view["rows"]] == ["1"]
+        source = entry(view, account, folder)
+        return (
+            verdict(by_account(view)[account]),
+            source["candidates"],
+            source["effective_share"],
+        )
+
+    waits = ("zero_eligible", "attention", "add_source")
+    assert await look("paused") == (waits, 0, "0")
+    assert await look("active") == (("ready", "active", None), 2, "1")
+
+
 async def test_all_sources_off_is_intentional_and_no_source_at_all_needs_one(
     past_posts_engine, origin, sync_conn
 ):
@@ -1606,10 +1639,10 @@ async def test_a_writer_holding_the_workspace_delays_no_protocol_1_read_and_a_pr
 #: sources, two of them past-posts sources: the conversion state read with no lock (1), the
 #: resource's lock prefix (10), its saved state read again under it, rows and row
 #: counts (3), the suitability context's own lock prefix and reads (13), the
-#: destinations (1), each past-posts source's `instagram_sync.status` (4 each), `pool` per
-#: destination (2 each), the posts named as possible matches (1 for them all) and the
-#: conversion record (1).
-THREE_BY_THREE_STATEMENTS = 1 + 10 + 3 + 13 + 1 + 2 * 4 + 3 * 2 + 1 + 1
+#: destinations (1), each past-posts source's `instagram_sync.status` (4 each), the
+#: planner's folders (1 for all destinations), `pool` per destination (2 each), the
+#: posts named as possible matches (1 for them all) and the conversion record (1).
+THREE_BY_THREE_STATEMENTS = 1 + 10 + 3 + 13 + 1 + 2 * 4 + 1 + 3 * 2 + 1 + 1
 
 
 async def test_a_get_for_three_destinations_and_three_sources_has_a_fixed_budget(
