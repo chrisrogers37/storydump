@@ -127,6 +127,26 @@ describe("a day without a story", () => {
   });
 });
 
+describe("the way to a story that still waits", () => {
+  const links = (tree: ReactElement) => [...walk(tree)]
+    .map((el) => [(el.props as { href?: string }).href, textOf(el)])
+    .filter(([href]) => href?.startsWith("/dashboard/queue"));
+
+  it.each(["scheduled", "awaiting_approval", "review_required"] as const)("opens a story in the Queue while it is %s", (state) => {
+    const tree = day([story("a", { state, ig_account_id: "a1" })]);
+    expect(links(tree)).toEqual([["/dashboard/queue#story-media-a-a1", "a.jpg: open it in the Queue"]]);
+  });
+
+  it.each(["posted", "skipped", "rejected", "expired"] as const)("leads nowhere from a story that is %s: the Queue no longer lists it", (state) => {
+    expect(links(day([story("a", { state, ig_account_id: "a1" })]))).toEqual([]);
+  });
+
+  it("leads nowhere in the sample workspace, which has no Queue of its own to open", () => {
+    const waiting = story("a", { state: "awaiting_approval", ig_account_id: "a1" });
+    expect(links(day([waiting], [], false, { workspaceId: null }))).toEqual([]);
+  });
+});
+
 describe("the day view's repeating stories (#485)", () => {
   const rule = { unit: "day" as const, every: 2, days: null, at: "09:00" };
 

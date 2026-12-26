@@ -177,6 +177,11 @@ export function storyAnchor(mediaItemId: string, accountId: string): string {
   return `story-${mediaItemId}-${accountId}`;
 }
 
+/** An item's live story in the Queue, which lists every one that lives (`isLive`). */
+export function liveStoryHref(mediaItemId: string, accountId: string): string {
+  return `${QUEUE_HREF}#${storyAnchor(mediaItemId, accountId)}`;
+}
+
 /** An item's live story in the Queue's Planned view: where a series' occurrence opens. */
 export function plannedStoryHref(mediaItemId: string, accountId: string): string {
   return `${PLANNED_QUEUE_HREF}#${storyAnchor(mediaItemId, accountId)}`;
