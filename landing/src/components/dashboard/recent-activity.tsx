@@ -9,12 +9,12 @@ import type { Intent } from "@/lib/intents";
 import { formatInZone } from "@/lib/zoned-dates";
 
 /**
- * Recent activity, from the intent ledger (#1044: a history tab is
- * `intents?state=posted,skipped,rejected`, one call).
+ * Recent activity, from the intent ledger: the newest Stories that were posted,
+ * skipped or rejected, or that nobody decided in time.
  *
  * `entered_state_at` is when the intent reached the state shown: when a posted
- * row posted, and the only honest reading for a skipped or rejected one —
- * those were never "posted" at any time.
+ * row posted, and the only honest reading for any other: those were never
+ * "posted" at any time.
  */
 
 /**
@@ -69,7 +69,7 @@ export function RecentActivity({
           <EmptyState
             icon={Clock}
             title="Quiet so far"
-            description={`Posted, skipped and rejected Stories show up here.${waiting ? " A Story is waiting for you in the Queue." : ""}`}
+            description={`Posted, skipped, rejected and expired Stories show up here.${waiting ? " A Story is waiting for you in the Queue." : ""}`}
             action={waiting ? { label: "Open Queue", href: "/dashboard/queue" }
               : { label: "Go to Settings", href: "/dashboard/settings" }}
           />

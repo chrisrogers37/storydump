@@ -20,6 +20,7 @@ import {
 import type { RunwayAccount } from "./runway";
 import type { SourceMix } from "./source-mix";
 import type { Destination } from "./types";
+import { overviewWaitingLine, waitsFor } from "./waiting";
 import { accountScheduleSummary, accountScheduleZone, PAUSED_CHECKS_COPY } from "./schedule";
 import { CHECK_DATE_OPTIONS, formatScheduleTime, scheduleInstant } from "./zoned-dates";
 
@@ -70,21 +71,14 @@ export function chooseOneYourself(accountId: string): ReadinessLink {
 /** The page that sends one first changes this line. */
 const NO_EMAIL = "Storydump sends no email when a Story arrives";
 
-/** What the next check brings, on each page that says nothing is waiting. */
-const AFTER_THE_CHECK = {
-  overview: {
-    byHand: `If the check finds something, your Story waits in the Queue. ${NO_EMAIL}, so come back then.`,
-    // A rule may approve, and then nobody has to come back.
-    direct: `If a Story needs your decision, it waits in the Queue. ${NO_EMAIL}.`,
-  },
-  queue: {
-    byHand: `If it finds something, your Story waits here. ${NO_EMAIL}.`,
-    direct: `If a Story needs your decision, it waits here. ${NO_EMAIL}.`,
-  },
-};
-
-export function afterTheCheck(config: WorkspaceConfig, page: keyof typeof AFTER_THE_CHECK): string {
-  return AFTER_THE_CHECK[page][config.api_publishing_enabled === false ? "byHand" : "direct"];
+/** What the next check brings, and how long it waits, on each page that says nothing is waiting. */
+export function afterTheCheck(config: WorkspaceConfig, page: "overview" | "queue"): string {
+  const time = waitsFor(config);
+  const waits = `waits ${page === "queue" ? "here" : "in the Queue"}${time ? ` for ${time}, then it expires` : ""}`;
+  // A rule may approve, and then nobody has to come back.
+  if (config.api_publishing_enabled !== false) return `If a Story needs your decision, it ${waits}. ${NO_EMAIL}.`;
+  return page === "queue" ? `If it finds something, your Story ${waits}. ${NO_EMAIL}.`
+    : `If the check finds something, your Story ${waits}. ${NO_EMAIL}, so come back ${time ? "within that time" : "then"}.`;
 }
 
 function publishingCopy(config: WorkspaceConfig, hasOpenWork: boolean) {
@@ -125,7 +119,7 @@ function emptyReason(mix: SourceMix, accountId: string, sourceRows: readonly Sou
 
 /** Facts for one already identified destination. Each read can be a different snapshot. */
 export function describeNextCheck({
-  workspaceId, config, account, runway, readiness, mix, sourceRows, conditions, intentsByState, now,
+  workspaceId, config, account, runway, readiness, mix, sourceRows, conditions, intentsByState, firstWaitsUntil, now,
 }: {
   workspaceId: string;
   config: WorkspaceConfig;
@@ -136,6 +130,8 @@ export function describeNextCheck({
   sourceRows: readonly SourceRow[];
   conditions: readonly Condition[];
   intentsByState: Record<string, number>;
+  /** `stats.first_waits_until`. */
+  firstWaitsUntil?: string | null;
   now: Date;
 }): NextCheck {
   if (config.id !== workspaceId) {
@@ -148,7 +144,8 @@ export function describeNextCheck({
   const actions: ReadinessLink[] = [];
   const hasOpenWork = NON_TERMINAL_STATES.some((state) => intentsByState[state] > 0);
   if (hasOpenWork) {
-    details.push("Check current Story activity in Queue.");
+    details.push(overviewWaitingLine(intentsByState.awaiting_approval, firstWaitsUntil, config.tz)
+      ?? "Check current Story activity in Queue.");
     actions.push(QUEUE);
   }
   for (const condition of conditions) {

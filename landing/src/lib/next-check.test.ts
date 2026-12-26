@@ -94,6 +94,26 @@ describe("while nothing waits", () => {
     expect(view.checkClock?.instant).toBe("2027-01-02T12:00:00.000Z");
   });
 
+  it("says how long the Story will wait, from the server's limit", () => {
+    const defaults = { repost_ttl_days: 1, skip_ttl_days: 1, approval_ttl_minutes: 1440 };
+    expect(ready({ config: { defaults } }).details[1]).toBe(
+      "If the check finds something, your Story waits in the Queue for 24 hours, then it expires. Storydump sends no email when a Story arrives, so come back within that time.",
+    );
+    expect(ready({ config: { defaults, approval_ttl_minutes: 120, api_publishing_enabled: true } }).details[1]).toBe(
+      "If a Story needs your decision, it waits in the Queue for 2 hours, then it expires. Storydump sends no email when a Story arrives.",
+    );
+  });
+
+  it("says until when the first waiting Story waits", () => {
+    const { details, actions } = ready({
+      intentsByState: { awaiting_approval: 2, scheduled: 1 }, firstWaitsUntil: "2027-01-02T09:30:00+00:00",
+    });
+    expect(details[0]).toMatch(/^2 Stories wait for your decision in the Queue\. The first one expires on Sat, Jan 2 at 9:30 AM UTC\./);
+    expect(actions[0].label).toBe("Open Queue");
+    // Planned ones alone wait for nobody.
+    expect(ready({ intentsByState: { scheduled: 1 }, firstWaitsUntil: null }).details[0]).toBe("Check current Story activity in Queue.");
+  });
+
   it.each([true, null])("doesn't call back someone whose rule may approve: direct publishing %j", (api_publishing_enabled) => {
     const { details } = ready({ config: { api_publishing_enabled } });
     expect(details.slice(0, 2)).toEqual([

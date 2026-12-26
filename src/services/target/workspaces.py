@@ -43,7 +43,11 @@ from asyncpg.exceptions import CheckViolationError
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from src.config.defaults import DEFAULT_REPOST_TTL_DAYS, DEFAULT_SKIP_TTL_DAYS
+from src.config.defaults import (
+    DEFAULT_APPROVAL_TTL_MINUTES,
+    DEFAULT_REPOST_TTL_DAYS,
+    DEFAULT_SKIP_TTL_DAYS,
+)
 from src.exceptions.base import StorydumpError
 from src.services.target import vocabulary
 from src.services.target import (
@@ -306,6 +310,7 @@ async def get_workspace(executor, *, workspace_id: str) -> Optional[dict]:
         row["defaults"] = {
             "repost_ttl_days": DEFAULT_REPOST_TTL_DAYS,
             "skip_ttl_days": DEFAULT_SKIP_TTL_DAYS,
+            "approval_ttl_minutes": DEFAULT_APPROVAL_TTL_MINUTES,
         }
     return row
 
@@ -792,6 +797,14 @@ LOCAL_MIDNIGHT_SQL = (
 #: workspace's own as the statement names it.
 LOCAL_DAY_SQL = "to_char({slot} AT TIME ZONE {tz}, 'YYYY-MM-DD') AS day"
 
+#: Until when a story waits for a decision: the first run of `fn_reaper_sweep`
+#: after this instant expires it. Over a story in `awaiting_approval` (`i`) and
+#: its workspace (`w`).
+WAITS_UNTIL_SQL = (
+    "i.entered_state_at + COALESCE(w.approval_ttl_minutes,"
+    f" {DEFAULT_APPROVAL_TTL_MINUTES}) * interval '1 minute'"
+)
+
 #: The intent row plus the two joins the queue renders it with: the media it
 #: posts, and the account it posts to (the handle is how a person
 #: recognises the row; NULL when the account carries none, never absent). A
@@ -802,6 +815,9 @@ _INTENT_COLUMNS = (
     f" {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
     f" {intent_ledger.NOT_POSTED_SQL} AS not_posted_error,"
     " i.ig_permalink, i.entered_state_at, i.created_at,"
+    # when a story that waits for a decision expires, NULL for any other
+    f" CASE WHEN i.state = 'awaiting_approval' THEN {WAITS_UNTIL_SQL} END"
+    " AS waits_until,"
     " i.origin, i.scheduled_by_user_id,"
     # what approved the story, NULL for a person: the Queue's by-line
     " i.approval_rule,"
@@ -816,6 +832,11 @@ _INTENT_COLUMNS = (
     # a planned story's repeat rule as one value, NULL for none (repeat rules)
     f" {intent_ledger.repeat_sql('i.')} AS repeat,"
     " m.file_name, m.media_kind, m.caption, m.category, m.link_url,"
+    # the file a Drive item is, by Drive's own id, and the connected folder it
+    # came from, by the name the picker gave it; NULL for a past-posts item
+    " CASE WHEN ms.provider = 'gdrive' THEN m.provider_file_ref END AS drive_file_ref,"
+    " CASE WHEN ms.provider = 'gdrive' THEN ms.config->>'folder_name' END"
+    " AS drive_folder_name,"
     f" {_picture_sql('m.')},"
     " a.handle AS account_handle, a.display_name AS account_display_name"
 )
@@ -1487,9 +1508,12 @@ async def stats(
     ledger (`daily_post_counts`) itself; `cap` is that day's capacity summed
     across the workspace's accounts.
 
+    `first_waits_until` is when the first of the stories that wait for a
+    decision expires, None while none waits.
+
     With *ig_account_id* the figures about stories are that account's:
-    `intents_by_state`, `posted_by_source` and `posts_by_day`. The library's
-    stay the workspace's, whose accounts share it.
+    `intents_by_state`, `first_waits_until`, `posted_by_source` and
+    `posts_by_day`. The library's stay the workspace's, whose accounts share it.
     """
     ws = str(workspace_id)
     account: dict[str, Any] = {}
@@ -1505,6 +1529,14 @@ async def stats(
     intents_by_state = await by(
         "SELECT state AS k, count(*) AS n FROM post_intents WHERE workspace_id = :ws"
         f"{on_account} GROUP BY 1",
+        **account,
+    )
+    first = await readers.row(
+        executor,
+        f"SELECT min({WAITS_UNTIL_SQL}) AS waits_until"
+        "  FROM post_intents i JOIN workspaces w ON w.id = i.workspace_id"
+        " WHERE i.workspace_id = :ws AND i.state = 'awaiting_approval'" + on_story,
+        ws=ws,
         **account,
     )
     media_by_state = await by(
@@ -1556,6 +1588,7 @@ async def stats(
     )
     return {
         "intents_by_state": intents_by_state,
+        "first_waits_until": first["waits_until"],
         "media_by_state": media_by_state,
         "media_never_posted": int(counts["media_never_posted"]),
         "media_by_category": media_by_category,

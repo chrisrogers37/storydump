@@ -3943,6 +3943,60 @@ class TestTheFloatsSafetyNets:
         assert len(_notices(pipe_db, good, binding)) == 1
 
 
+class TestUntilWhenAStoryWaits:
+    """The reads say until when a story waits for a decision, and the worker's
+    reaper keeps to it: with the workspace's own limit and without one."""
+
+    @pytest.mark.parametrize("minutes", [None, 90])
+    def test_the_reaper_expires_what_the_reads_say_is_over_and_nothing_else(
+        self, pipe_db, minutes
+    ):
+        from src.services.target import workspaces
+
+        ws = str(pipe_db["ws"])
+
+        async def read():
+            async with pipe_db["engine"].begin() as conn:
+                stories = await workspaces.list_intents(
+                    conn, workspace_id=ws, states=["awaiting_approval"], limit=200
+                )
+                gone = await workspaces.get_intent(
+                    conn, workspace_id=ws, intent_id=over
+                )
+                stats = await workspaces.stats(conn, workspace_id=ws)
+            until = {str(story["id"]): story["waits_until"] for story in stories}
+            return until, gone["waits_until"], stats["first_waits_until"]
+
+        def limit(value):
+            _exec(
+                pipe_db,
+                "UPDATE workspaces SET approval_ttl_minutes = %s WHERE id = %s",
+                (value, ws),
+            )
+
+        limit(minutes)
+        try:
+            seconds = minutes * 60 if minutes else WorkerConfig().approval_ttl_seconds
+            over = _waiting(
+                pipe_db, "awaiting_approval", flagged=False, age_s=seconds + 60
+            )
+            still = _waiting(
+                pipe_db, "awaiting_approval", flagged=False, age_s=seconds - 1800
+            )
+            until, _, first = _run(read())
+            now = datetime.now(timezone.utc)
+            assert until[over] < now < until[still]
+            assert first == min(until.values())
+            _run(reap_as_worker(pipe_db["owner"]))
+            assert _states(pipe_db, [over, still]) == ["expired", "awaiting_approval"]
+            left, gone, first = _run(read())
+            assert gone is None, "an expired story waits for nothing"
+            assert left[still] == until[still]
+            assert first == min(left.values())
+        finally:
+            limit(None)
+
+
 # ---: the reaper's cancel leg (`fn_reaper_sweep` cancel leg) ---------------------------------------
 
 #: The four states a cancel the user asked for waits in (`intent_ledger.py`'s seeded edges).

@@ -16,12 +16,13 @@ import {
 } from "@/lib/dashboard-payloads";
 import type { CategoryMixResponse } from "@/lib/category-mix";
 import { deriveConditions, stoppedConditions } from "@/lib/conditions";
-import type { IntentsResponse } from "@/lib/intents";
+import type { Intent, IntentsResponse } from "@/lib/intents";
 import { sourcesBeingRead, whatIsHeard } from "@/lib/overview-reading";
 import { overviewSetup, parseReadiness, runwayNotes } from "@/lib/readiness";
 import { deriveRunway, type RunwayResponse } from "@/lib/runway";
 import { parseSourceMix } from "@/lib/source-mix";
 import { describeNextCheck } from "@/lib/next-check";
+import { instant } from "@/lib/zoned-dates";
 import type { BindingsResponse } from "@/lib/types";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
 import { ConditionsPanel } from "@/components/dashboard/conditions-panel";
@@ -42,6 +43,11 @@ import { PageHeader } from "@/design/page-header";
  * real post in it too, and says nothing without one.
  */
 const HISTORY_LIMIT = 10;
+
+/** The outcomes of both reads as one strip, newest first. */
+const newestOutcomes = (stories: Intent[]) => stories
+  .sort((a, b) => instant(b.entered_state_at).getTime() - instant(a.entered_state_at).getTime())
+  .slice(0, HISTORY_LIMIT);
 
 /** Everything under the shell, or null when one of its reads failed. */
 async function readOverview(
@@ -79,9 +85,9 @@ async function readOverview(
       // size. Its review count comes from `stats`.
       workspaceFetch<AccountsResponse>("accounts", workspaceId),
       workspaceFetch<SourcesResponse>("sources", workspaceId),
-      // Whether Stories still go out (`stoppedConditions`): the newest one that
-      // expired, and the chats they are sent to.
-      workspaceFetch<IntentsResponse>("intents?state=expired&order=desc&limit=1", workspaceId),
+      // The newest that expired, for the same strip. With the chats Stories are
+      // sent to they also say whether Stories still go out (`stoppedConditions`).
+      workspaceFetch<IntentsResponse>(`intents?state=expired&order=desc&limit=${HISTORY_LIMIT}`, workspaceId),
       workspaceFetch<BindingsResponse>("bindings", workspaceId),
       // The mix card's plan per connected folder; what each posted is `stats`.
       // A converted workspace's answer (protocol 2) also carries each
@@ -158,6 +164,7 @@ async function readOverview(
         sourceRows: sourcesResult.data.sources,
         conditions,
         intentsByState: stats.intents_by_state,
+        firstWaitsUntil: stats.first_waits_until,
         now: new Date(),
       })
     : null;
@@ -213,7 +220,7 @@ async function readOverview(
       </div>
 
       <RecentActivity
-        items={historyResult.data.intents ?? []}
+        items={newestOutcomes([...(historyResult.data.intents ?? []), ...expiredResult.data.intents])}
         waiting={["awaiting_approval", REVIEW_REQUIRED_STATE].some((state) => stats.intents_by_state[state] > 0)}
         tz={configResult.data.tz ?? "UTC"}
       />

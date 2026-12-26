@@ -83,6 +83,15 @@ it("lets long planner names, repeat details and approval bylines wrap inside the
   }
 });
 
+it("says until when the Story waits, on the workspace's clock, before anything else", () => {
+  render({ ...story, waits_until: "2027-11-08T06:31:00Z" });
+  const [title, first] = [...host.querySelectorAll("p")].filter((line) => /Review this Story|Waits until/.test(line.textContent ?? ""));
+  expect(title.nextElementSibling).toBe(first);
+  expect(first.textContent).toMatch(/^Waits until .+\. After that it expires, and Storydump may pick the item again\.$/);
+  render({ ...story, waits_until: null });
+  expect(host.textContent).not.toContain("Waits until");
+});
+
 it("keeps the real manual review and source visible with a missing version, without offering a pretend Retry", () => {
   render({ ...story, has_thumbnail: false, thumbnail_version: null });
 
@@ -90,7 +99,7 @@ it("keeps the real manual review and source visible with a missing version, with
   expect(host.textContent).toContain("From @example_creator · Instagram, posted Oct 1, 2020");
   expect(host.textContent).toContain("Preview unavailable. Find the original in Instagram before posting, or come back to this Story.");
   expect(host.textContent).toContain("Post it in Instagram, then choose Posted myself.");
-  expect(host.textContent).toContain("Reject excludes the item from rotation across this workspace.");
+  expect(host.textContent).toContain("Reject excludes the item from rotation across this workspace until someone allows it again in the Library.");
   expect(host.querySelector("img")).toBeNull();
   expect(host.querySelector('button[aria-label="Retry Instagram preview"]')).toBeNull();
   expect(buttonNames()).toEqual(["Posted myself", "Skip", "Reject"]);

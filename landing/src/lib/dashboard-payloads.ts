@@ -44,6 +44,8 @@ import {
 /** `GET /api/v1/workspaces/{ws}/stats` — counted where the rows are. */
 export type StatsResponse = {
   intents_by_state: Record<string, number>;
+  /** When the first of the Stories that wait for a decision expires; null while none waits. */
+  first_waits_until?: string | null;
   media_by_state: Record<string, number>;
   media_never_posted: number;
   media_by_category: Record<string, number>;
@@ -180,7 +182,7 @@ export type WorkspaceConfig = {
   /** The deployment's fallbacks for the columns `identity_and_tenancy.py` declares NULL, served
    * rather than retyped here — the settings cards show them and must not
    * hold a copy (the same reason as `restorable_until`). */
-  defaults: { repost_ttl_days: number; skip_ttl_days: number };
+  defaults: { repost_ttl_days: number; skip_ttl_days: number; approval_ttl_minutes?: number };
   created_at: string;
   updated_at: string | null;
 };

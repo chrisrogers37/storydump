@@ -100,6 +100,8 @@ export type Intent = {
   cancel_requested: boolean;
   ig_permalink: string | null;
   entered_state_at: string;
+  /** When a Story that waits for a decision expires; null for any other. The words are `waiting.ts`'s. */
+  waits_until?: string | null;
   created_at: string;
   /**
    * `planned`: a story a person scheduled for a chosen time.
@@ -121,6 +123,10 @@ export type Intent = {
    * every read projects it, a row stored as `Instagram <Graph id>` included.
    */
   file_name: string;
+  /** Drive's own id of the file, for a Drive item; null for one from Instagram. */
+  drive_file_ref?: string | null;
+  /** The connected folder it came from; null for one added by link, and for an item from Instagram. */
+  drive_folder_name?: string | null;
   media_kind: string;
   /** Whether the media has a thumbnail to fetch through `thumbnailSrc`. */
   has_thumbnail: boolean;

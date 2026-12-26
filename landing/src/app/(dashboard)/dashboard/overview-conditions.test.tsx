@@ -80,7 +80,7 @@ type Read = (typeof READS)[number];
 
 /**
  * A read's name: the first segment of its path, `config` for the workspace's
- * own empty path, and `expired` for the newest Story that expired.
+ * own empty path, and `expired` for the newest Stories that expired.
  */
 const readOf = (path: string) =>
   (path.startsWith("intents?state=expired&") ? "expired" : path.split(/[?/]/)[0] || "config") as Read;
@@ -334,16 +334,26 @@ describe("the overview's recent activity", () => {
 
   it.each<[string, Read]>([
     ["outcomes", "intents"],
-    ["expired Story", "expired"],
+    ["expired Stories", "expired"],
   ])("asks for the newest %s first (#1633)", async (_, read) => {
-    // The API sorts soonest first unless asked. The strip draws rows in the
-    // order they come and would show the ten oldest, and one row asked for
-    // would be the first Story that ever expired.
+    // The API sorts soonest first unless asked, and would send the ten oldest.
     answer();
     await DashboardPage();
     const paths = workspaceFetch.mock.calls.map(([path]) => path as string).filter((path) => readOf(path) === read);
     expect(paths).toHaveLength(1);
     expect(new URLSearchParams(paths[0].split("?")[1]).get("order")).toBe("desc");
+  });
+
+  it("lists what expired among the other outcomes, the ten newest of both", async () => {
+    const story = (id: string, state: string, hour: number) =>
+      ({ id, state, entered_state_at: `2026-12-22T${String(hour).padStart(2, "0")}:00:00.123456Z` });
+    answer({
+      intents: ok({ intents: [story("p1", "posted", 20), ...Array.from({ length: 9 }, (_, i) => story(`s${i}`, "skipped", 9 - i))] }),
+      expired: ok({ intents: [story("e1", "expired", 21), story("e2", "expired", 12)] }),
+    });
+    const list = [...walk(await DashboardPage())].find((el) => el.type === RecentActivity);
+    const items = (list!.props as ComponentProps<typeof RecentActivity>).items;
+    expect(items.map(({ id }) => id)).toEqual(["e1", "p1", "e2", "s0", "s1", "s2", "s3", "s4", "s5", "s6"]);
   });
 
   it.each([
