@@ -58,9 +58,11 @@ from storydump_cli.config import (
 from storydump_cli.output import Failure, emit, redact
 from storydump_cli.storage import (
     Backend,
+    FileBackend,
     KeychainBackend,
     StorageUnavailable,
     resolve_token,
+    token_path,
 )
 
 PROG = "storydump"
@@ -112,6 +114,17 @@ class Runtime:
             self.token_backend = KeychainBackend(self.api_host)
         return self.token_backend
 
+    def file_backend(self) -> FileBackend:
+        # Keep existing keychain names stable. In the new file format, brackets
+        # distinguish an IPv6 address's final group from an explicit port.
+        parsed = urlparse(self.api_url)
+        host = parsed.hostname or self.api_url
+        if ":" in host:
+            host = f"[{host}]"
+        if parsed.port is not None:
+            host = f"{host}:{parsed.port}"
+        return FileBackend(token_path(self.config_dir), host)
+
     def config(self) -> Config:
         return read_config(self.config_dir)
 
@@ -119,7 +132,7 @@ class Runtime:
         """``STORYDUMP_TOKEN``, else the store the config names."""
         return resolve_token(
             env=self.env,
-            config_dir=self.config_dir,
+            file_store=self.file_backend(),
             token_storage=self.config().token_storage,
             keychain=self.backend(),
         )

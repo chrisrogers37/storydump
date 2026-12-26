@@ -105,32 +105,49 @@ def test_keychain_accepts_a_chain_of_os_stores_only():
 
 def test_file_backend_writes_0600_inside_a_0700_directory(tmp_path):
     path = token_path(tmp_path / "storydump")
-    FileBackend(path).set(SECRET)
+    FileBackend(path, HOST).set(SECRET)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
-    assert FileBackend(path).get() == SECRET
+    assert FileBackend(path, HOST).get() == SECRET
 
 
 def test_file_backend_refuses_to_read_a_file_others_can_read(tmp_path):
     path = token_path(tmp_path)
-    FileBackend(path).set(SECRET)
+    FileBackend(path, HOST).set(SECRET)
     os.chmod(path, 0o644)
     with pytest.raises(StorageUnavailable) as caught:
-        FileBackend(path).get()
+        FileBackend(path, HOST).get()
     assert "0600" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        b"\xff",
+        b'{"host":"api.storydump.test"}',
+        b'{"host":"api.storydump.test","token":42}',
+        b'{"token":"unbound"}',
+    ],
+)
+def test_file_backend_refuses_a_damaged_record(tmp_path, contents):
+    path = token_path(tmp_path)
+    path.touch(mode=0o600)
+    path.write_bytes(contents)
+    with pytest.raises(StorageUnavailable, match="login"):
+        FileBackend(path, HOST).get()
 
 
 def test_file_backend_tightens_a_loose_file_on_write(tmp_path):
     path = token_path(tmp_path)
     path.write_text("stale\n")
     os.chmod(path, 0o644)
-    FileBackend(path).set(SECRET)
+    FileBackend(path, HOST).set(SECRET)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert FileBackend(path).get() == SECRET
+    assert FileBackend(path, HOST).get() == SECRET
 
 
 def test_file_backend_absent_is_none_and_delete_is_idempotent(tmp_path):
-    backend = FileBackend(token_path(tmp_path))
+    backend = FileBackend(token_path(tmp_path), HOST)
     assert backend.get() is None
     backend.delete()
     backend.set(SECRET)
@@ -154,11 +171,14 @@ def test_the_variable_wins_over_both_stores(tmp_path):
     in_env = "sdt_" + "e" * 43
     keychain = MemoryBackend()
     keychain.set(in_keychain)
-    FileBackend(token_path(tmp_path)).set(in_file)
+    FileBackend(token_path(tmp_path), HOST).set(in_file)
 
     def resolve(env, storage):
         return resolve_token(
-            env=env, config_dir=tmp_path, token_storage=storage, keychain=keychain
+            env=env,
+            file_store=FileBackend(token_path(tmp_path), HOST),
+            token_storage=storage,
+            keychain=keychain,
         )
 
     assert resolve({"STORYDUMP_TOKEN": in_env}, "keychain") == in_env
