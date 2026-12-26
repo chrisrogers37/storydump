@@ -437,8 +437,11 @@ _INVITATION_STATUS = {
     # wrong rather than a state or an authorization fact, so 400 — and
     # `already_invited` stays 400 rather than 409 for the same reason. A send
     # replaces the address's pending invitation (`invitations.create`, under a
-    # per-addressee lock), so it is a backstop no product path reaches.
+    # per-workspace lock), so it is a backstop no product path reaches.
     "already_invited": 400,
+    # A state the workspace or the site is in, not the caller's input.
+    "too_many_pending": 409,
+    "inviting_closed": 409,
     "email_required": 400,
     "email_invalid": 400,
     "invalid_channel": 400,
@@ -448,6 +451,8 @@ _INVITATION_DETAIL = {
     "not_acceptable": "invitation not acceptable",
     "identity_mismatch": "identity proof mismatch",
     "already_invited": "that address already has a pending invitation",
+    "too_many_pending": "the workspace has as many pending invitations as it can have",
+    "inviting_closed": "invitations are off while intake is not open",
     "email_required": "an email invitation needs an address",
     "email_invalid": "that is not an address an invitation can be sent to",
     "invalid_role": "role must be admin or member",
