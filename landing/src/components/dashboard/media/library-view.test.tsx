@@ -330,6 +330,27 @@ it.each(["complete", "partial", "error", "paused", null])("promises nothing of a
   expect(host.textContent).not.toContain("You can also use");
 });
 
+const read = { id: "posts", label: "Example", provider: "instagram_past_posts", status: "connected", handle: "example", coverage: "complete" } as const;
+it("leads to a Drive folder when the past posts were all read and there are none", async () => {
+  await show("visible", [], { ...choices, sources: [read] });
+  expect(stops()[0].textContent).toBe("Add a Drive folder");
+  expect(host.textContent).toContain("@example has no past posts to reuse. To get Stories, add a Google Drive folder with photos or videos.");
+  expect(host.textContent).not.toContain("optional");
+  await show("visible", [], { ...choices, sources: [read, { ...read, id: "more", handle: "second" }] });
+  expect(host.textContent).toContain("Your Instagram accounts have no past posts to reuse.");
+  // A folder is there: its first sync brings something, or it needs a look.
+  await show("visible", [], { ...choices, sources: [read, { ...folder, coverage: "not_synced" }] });
+  expect(host.textContent).toContain(AFTER_THE_SYNC);
+  await show("visible", [], { ...choices, sources: [read, { ...folder, coverage: "complete" }] });
+  expect(host.textContent).toContain("Check your Google Drive folder.");
+});
+
+it.each(["indexing", "partial", "stalled", "needs_reconnect", null])("doesn't say there are no past posts while their coverage is %s", async (coverage) => {
+  await show("visible", [], { ...choices, sources: [{ ...read, coverage }] });
+  expect(host.textContent).not.toContain("no past posts to reuse");
+  expect(host.querySelector('a[href="/dashboard/settings?tab=general#posting-mix"]')).toBeTruthy();
+});
+
 it.each([null, { ...choices, sources_truncated: true, sources: [off] },
   { ...choices, sources_truncated: true },
   { ...choices, categories_truncated: true },

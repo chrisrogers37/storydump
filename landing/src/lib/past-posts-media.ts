@@ -148,10 +148,13 @@ export function pastPostsOf(
 }
 
 /** Source evidence for the empty view, separate from the library read itself. */
-export type EmptyLibrarySource = PastPosts | "drive-only" | "drive-waiting" | "unknown";
+export type EmptyLibrarySource = PastPosts | "none" | "drive-only" | "drive-waiting" | "unknown";
 
-/** `hasFolder`: the workspace has a Drive folder, so it is not told that it could use one. */
-export function emptyLibrary(source: EmptyLibrarySource, hasFolder = false): {
+/**
+ * `hasFolder`: the workspace has a Drive folder, so it is not told that it could use one.
+ * `who`: whose past posts were read to the end, and there are none (`none`), with its verb.
+ */
+export function emptyLibrary(source: EmptyLibrarySource, hasFolder = false, who = "Your Instagram account has"): {
   title: string;
   description: string;
   action: { href: string; label: string };
@@ -165,6 +168,14 @@ export function emptyLibrary(source: EmptyLibrarySource, hasFolder = false): {
         : "Your past posts are Off in Posting mix. An owner or admin can turn them on if eligible posts are available." +
           (hasFolder ? "" : " You can also use an enabled Google Drive folder with eligible media."),
       action: { href: POSTING_MIX_HREF, label: "Open Posting mix" },
+    };
+  }
+  if (source === "none") {
+    return {
+      title,
+      description: `${who} no past posts to reuse. ` +
+        (hasFolder ? "Check your Google Drive folder." : "To get Stories, add a Google Drive folder with photos or videos."),
+      action: { href: "/dashboard/settings?tab=integrations", label: hasFolder ? "Open Connections" : "Add a Drive folder" },
     };
   }
   if (source === "drive-waiting") {

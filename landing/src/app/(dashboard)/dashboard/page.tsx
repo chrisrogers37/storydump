@@ -163,6 +163,7 @@ async function readOverview(
         mix: sourceMix,
         sourceRows: sourcesResult.data.sources,
         conditions,
+        bindings: bindingsResult.data.bindings,
         intentsByState: stats.intents_by_state,
         firstWaitsUntil: stats.first_waits_until,
         now: new Date(),

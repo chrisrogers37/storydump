@@ -3,7 +3,9 @@ import { describeNextCheck } from "./next-check";
 import { parseReadiness } from "./readiness";
 import { parseSourceMix } from "./source-mix";
 
-const history = { source_id: "past", provider: "instagram_past_posts", enabled: true, ratio: "1", target_share: "1" };
+const history: { source_id: string; provider: string; enabled: boolean; ratio: string; target_share: string; media_count?: number } = {
+  source_id: "past", provider: "instagram_past_posts", enabled: true, ratio: "1", target_share: "1",
+};
 const drive = { ...history, source_id: "folder", provider: "gdrive" };
 const off = { ...history, enabled: false, ratio: "0", target_share: "0" };
 
@@ -39,7 +41,7 @@ function next(
     runway: { id: "account", handle: null, display_name: null, state: "active", posting: true, candidates, eligible: 0, verified_ready: 0,
       days_left: 0, posts_per_day: 1, low: true },
     sourceRows: [],
-    mix: parseSourceMix(data), readiness: parseReadiness(data), conditions: [], intentsByState: {},
+    mix: parseSourceMix(data), readiness: parseReadiness(data), conditions: [], bindings: [{ state: "active" }], intentsByState: {},
     now: new Date("2027-01-01T12:00:00Z"), ...over,
   });
 }
@@ -73,6 +75,26 @@ describe("where a first Story can come from", () => {
     ] as const) {
       expect(view.actions.map(({ label }) => label)).toEqual([main, "Open Queue", "Check schedule"]);
       expect(view.details.join(" ")).not.toMatch(/Google Drive|Telegram/);
+    }
+  });
+});
+
+describe("without past posts to use", () => {
+  const FOLDER = { href: "/dashboard/settings?tab=integrations", label: "Add a Drive folder" };
+  const nothing = { ...history, media_count: 0 };
+  const none = (...rows: typeof history[]) => next("zero_eligible", "add_source", rows, rows.map(() => 0));
+
+  it("says that there are none, and asks for a folder first", () => {
+    const { details, actions } = none(nothing);
+    expect(details[0]).toBe("This account has no past posts to reuse. To get Stories, add a Google Drive folder with photos or videos.");
+    expect(details.join(" ")).not.toMatch(/so far|in the Library yet/);
+    expect(actions[0]).toEqual({ ...FOLDER, label: "Add a Drive folder for This account" });
+  });
+
+  it("doesn't ask for a folder where there is one, nor say none while the Library has some", () => {
+    const folderOff = { ...drive, enabled: false, ratio: "0", target_share: "0" };
+    for (const view of [none(nothing, folderOff), none(nothing, drive), none({ ...nothing, media_count: 3 })]) {
+      expect(view.details[0]).toBe("No matches found so far.");
     }
   });
 });
@@ -112,6 +134,18 @@ describe("while nothing waits", () => {
     expect(actions[0].label).toBe("Open Queue");
     // Planned ones alone wait for nobody.
     expect(ready({ intentsByState: { scheduled: 1 }, firstWaitsUntil: null }).details[0]).toBe("Check current Story activity in Queue.");
+  });
+
+  it.each([
+    ["none was ever linked", []],
+    ["the only one is gone", [{ state: "revoked" }]],
+  ])("offers a Telegram group once while no chat is linked: %s", (_case, bindings) => {
+    const { details, actions } = ready({ bindings });
+    expect(details[2]).toBe("To get a message when a Story waits, add a Telegram group.");
+    expect(actions.map(({ label }) => label)).toEqual(["Choose one yourself", "Open Telegram settings", "Open Queue", "Check schedule"]);
+    // Only while the next check is what is waited for.
+    expect(JSON.stringify(ready({ bindings, intentsByState: { awaiting_approval: 1 } }))).not.toContain("Telegram");
+    expect(JSON.stringify(ready({ bindings: [...bindings, { state: "active" }] }))).not.toContain("Telegram");
   });
 
   it.each([true, null])("doesn't call back someone whose rule may approve: direct publishing %j", (api_publishing_enabled) => {

@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { MediaGrid } from "./media-grid";
 import { accountChoiceLabel, plannableAccounts } from "./schedule-dialog";
 import { destinationName } from "@/lib/destination";
-import { libraryCoverage } from "@/lib/library-coverage";
+import { libraryCoverage, sourceAccountName } from "@/lib/library-coverage";
 import { pageCheckCopy, type AccountCheck, type ItemEligibility } from "@/lib/library-eligibility";
 import type { ScheduleAccount } from "@/lib/library-schedule";
 import type { LibraryOptions, LibraryPage, LibrarySource } from "@/lib/dashboard-payloads";
@@ -205,11 +205,14 @@ function EmptyLibrary({ options }: { options: LibraryOptions | null }) {
   const known = sources?.every(({ status }) => status === "connected" || status === "off");
   // Even a complete picker lists sources only. Drive rows cannot establish Instagram capability.
   const pastPosts = !known || !instagram?.length ? "unknown"
-    : instagram.every(({ status }) => status === "off") ? "off" : "on";
+    : instagram.every(({ status }) => status === "off") ? "off"
+    // This page has no item and no filter, so posts that were all read left nothing.
+    : instagram.every(({ coverage }) => coverage === "complete") ? "none" : "on";
   const folders = sources?.filter((source) => source.provider === "gdrive") ?? [];
   // A folder syncs while it is Off in Posting mix too, so its `coverage` decides and not its status.
   const waiting = pastPosts !== "on" && folders.some(({ coverage }) => coverage === "not_synced");
-  const empty = emptyLibrary(waiting ? "drive-waiting" : pastPosts, folders.length > 0);
+  const who = instagram?.length === 1 ? `${sourceAccountName(instagram[0])} has` : "Your Instagram accounts have";
+  const empty = emptyLibrary(waiting ? "drive-waiting" : pastPosts, folders.length > 0, who);
   return <p>
     No indexed items are available yet. {empty.description}{" "}
     <Link href={empty.action.href} prefetch={false} className="underline">{empty.action.label}</Link>

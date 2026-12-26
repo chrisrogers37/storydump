@@ -632,8 +632,10 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(html).toContain("Storydump sends no email when a Story arrives, so come back then.");
     expect(html).toContain("Direct publishing is off for new approvals.");
     // The main button stands right under the first line. The empty Queue is no way on.
-    expect([...html.matchAll(/<button[^>]*>([^<]+)</g)].map(([, label]) => label).slice(0, 3))
-      .toEqual(["Choose one yourself", "Open Queue", "Check schedule"]);
+    expect([...html.matchAll(/<button[^>]*>([^<]+)</g)].map(([, label]) => label).slice(0, 4))
+      .toEqual(["Choose one yourself", "Open Telegram settings", "Open Queue", "Check schedule"]);
+    // No chat is linked to this workspace.
+    expect(html).toContain("To get a message when a Story waits, add a Telegram group.");
     expect(html).not.toMatch(/No content left|matching post|accounts? ready|Content left/);
     expect(workspaceFetch.mock.calls.map(([path, workspace]) =>
       [readOf(path), workspace],
@@ -688,19 +690,22 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(html).not.toMatch(/About 4 days|No files verified yet/);
   });
 
-  it("shows timing and the remedy while zero candidates qualify", async () => {
+  it.each([["no Drive folder", 1], ["a Drive folder", 0]])("shows timing and the remedy while zero candidates qualify, with %s", async (_, offered) => {
     scheduledOwner({
       destinations: { state: "zero_eligible", candidates: 0, remedy: "review_policy",
         leading_exclusion: { reason: "too_recent", count: 2 },
         sources: [{ source_id: IG, assignable: true, candidates: 0, first_old_enough_on: "2027-03-04" }] },
       runway: { candidates: 0 },
+      mix: { rows: CONVERTED.rows.filter((row) => !offered || row.source_id !== DRIVE) },
     });
     const html = await rendered();
     expect(html).toContain("No matches found so far.");
     expect(html).toContain("2 items are left out because");
     expect(html).toContain("The first one is old enough to match on March 4, 2027.");
     expect(html).not.toContain("possible match");
-    expect(html).toContain("Review @example_handle's past-posts settings");
+    expect(html).toContain(">Review @example_handle's past-posts settings</button>");
+    expect(html.split("To get a Story sooner, lower the minimum age or add a Google Drive folder.")).toHaveLength(offered + 1);
+    expect(html.split(">Add a Drive folder</button>")).toHaveLength(offered + 1);
     expect(html).toContain(CHECK);
   });
 
