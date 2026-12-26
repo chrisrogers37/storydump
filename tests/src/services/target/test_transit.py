@@ -1810,7 +1810,7 @@ class TestReadiness:
 
     # -- what a video's head says of Meta's container line -----------------
 
-    def _video_store(self, data, *, container_read=None):
+    def _video_store(self, data, *, container_read=None, length=None):
         """A store whose probe serves *data*'s head, as many bytes of it as
         each call asks for. *container_read*, when given, answers every read
         past the poll's first bytes instead: an exception to raise, or the
@@ -1826,7 +1826,12 @@ class TestReadiness:
                 if isinstance(container_read, Exception):
                     raise container_read
                 head = container_read
-            return ProbeAnswer(206, "video/mp4", head=head, length=len(data))
+            return ProbeAnswer(
+                206,
+                "video/mp4",
+                head=head,
+                length=len(data) if length is None else length,
+            )
 
         return _store(RecordingSdk(), probe_fn=probe), reads
 
@@ -1865,6 +1870,21 @@ class TestReadiness:
         else:
             with pytest.raises(media_validation.UnsupportedMedia, match=check):
                 media_validation.judge_derivation(ready.observation, "video")
+
+    @pytest.mark.parametrize("extra", [0, 1], ids=["at-limit", "one-byte-over"])
+    async def test_judge_checks_the_video_size_recorded_by_ready(self, extra):
+        from src.services.target import media_validation
+
+        limit = media_validation.derivation_limits("video")["bytes"]
+        store, _ = self._video_store(derivation(pad=4096), length=limit + extra)
+        ready = await store.ready(f"ws/{WS}/abc", media_kind="video", sleep=_no_sleep)
+        if extra:
+            with pytest.raises(
+                media_validation.UnsupportedMedia, match="derivation_bytes"
+            ):
+                media_validation.judge_derivation(ready.observation, "video")
+        else:
+            media_validation.judge_derivation(ready.observation, "video")
 
     @pytest.mark.asyncio
     async def test_a_video_whose_media_comes_first_is_read_no_further(self):
