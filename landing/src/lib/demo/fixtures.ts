@@ -366,6 +366,13 @@ export function sampleWorkspace(now: Date): SampleWorkspace {
         awaiting_approval: WAITING.length,
         scheduled: SCHEDULED.length,
       },
+      recent: {
+        days: counted.posts_by_day.length,
+        posted: counted.posted,
+        failed: 0,
+        skipped: counted.skipped,
+        rejected: counted.rejected,
+      },
       media_by_state: { available: FOLDERS.reduce((a, f) => a + f.media, 0) },
       media_never_posted: 37,
       media_by_category: Object.fromEntries(FOLDERS.map((f) => [f.name, f.media])),

@@ -29,45 +29,34 @@ const stats = (over: Partial<StatsResponse> = {}): StatsResponse => ({
 describe("deriveSummary", () => {
   it("counts states and rates publish outcomes only", () => {
     const s = deriveSummary(
-      stats({
-        intents_by_state: {
-          posted: 8,
-          failed: 2,
-          skipped: 5,
-          rejected: 1,
-          scheduled: 4,
-        },
-        posts_by_day: [
-          { local_date: "2026-08-01", count: 3, cap: 5 },
-          { local_date: "2026-08-02", count: 5, cap: 5 },
-        ],
-      }),
-    );
+      { days: 20, posted: 8, failed: 2, skipped: 5, rejected: 1 },
+    )!;
     expect(s.posted).toBe(8);
     expect(s.failed).toBe(2);
     expect(s.skipped).toBe(5);
     expect(s.rejected).toBe(1);
-    // Every state, including the ones no card shows.
-    expect(s.total).toBe(20);
     // posted / (posted + failed) — NOT posted / total. Skipped and rejected are
     // approval outcomes, not failed publishes; putting them in the divisor is
     // the #466 lumping this deliberately avoids.
     expect(s.success_rate).toBeCloseTo(0.8);
-    expect(s.avg_per_day).toBeCloseTo(4);
+    // Every day counts, not only those with a post.
+    expect(s.avg_per_day).toBeCloseTo(0.4);
+    expect(s.days).toBe(20);
+  });
+
+  it("has no figures where the API sends none", () => {
+    expect(deriveSummary(undefined)).toBeNull();
   });
 
   /**
-   * Zero is not safe on a rate (#1090) — `0%` on the card reads as a verdict
-   * on the workspace rather than as there being nothing to judge — so both
-   * are withheld, and no NaN escapes either divisor.
+   * Zero is not safe on a rate (#1090): `0%` on the card reads as a verdict
+   * on the workspace rather than as there being nothing to judge, so it is
+   * withheld.
    */
-  it("withholds both rates on an empty workspace rather than reporting zero", () => {
-    const s = deriveSummary(stats());
+  it("withholds the rate on an empty workspace rather than reporting zero", () => {
+    const s = deriveSummary({ days: 1, posted: 0, failed: 0, skipped: 0, rejected: 0 })!;
     expect(s.success_rate).toBeNull();
-    expect(s.avg_per_day).toBeNull();
-    // No NaN escapes either divisor.
-    expect(Number.isNaN(s.success_rate as number)).toBe(false);
-    expect(Number.isNaN(s.avg_per_day as number)).toBe(false);
+    expect(s.avg_per_day).toBe(0);
   });
 
   it("reports a REAL zero rate, which is a different fact from no attempts", () => {
@@ -75,11 +64,8 @@ describe("deriveSummary", () => {
     // workspace that attempted twice and failed twice HAS a success rate, and
     // it is zero — that is a measurement and must render as one.
     const s = deriveSummary(
-      stats({
-        intents_by_state: { failed: 2 },
-        posts_by_day: [{ local_date: "2026-08-01", count: 0, cap: 5 }],
-      }),
-    );
+      { days: 3, posted: 0, failed: 2, skipped: 0, rejected: 0 },
+    )!;
     expect(s.success_rate).toBe(0);
     expect(s.avg_per_day).toBe(0);
   });

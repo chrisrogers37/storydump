@@ -100,8 +100,8 @@ def world(admin_conn, owner_actor):
                     (a["ws"], posted["iga"]),
                 )
                 for edge, days_back in (
-                    ("in", workspaces.STATS_DAYS),
-                    ("out", workspaces.STATS_DAYS + 1),
+                    ("in", workspaces.STATS_DAYS - 1),
+                    ("out", workspaces.STATS_DAYS),
                 ):
                     chain = seed_intent_chain(
                         cur, c["ws"], f"reads-c-edge-{edge}", state="awaiting_approval"
@@ -279,6 +279,7 @@ class TestOneAccount:
                 "intents_by_state",
                 "first_waits_until",
                 "expired_unanswered",
+                "recent",
                 "posted_by_source",
                 "posts_by_day",
             }
@@ -343,6 +344,84 @@ class TestWhatExpiredUnanswered:
                 assert said() == {"count": 1, "since": since}, answer
             # One account's figures are its own Stories' alone.
             assert said(ig_account_id=account) == {"count": 1, "since": since}
+        finally:
+            conn.close()
+
+
+class TestTheLastThirtyDays:
+    """The Overview's figures count the days the page names, and a workspace
+    younger than that its own days. In a workspace of its own."""
+
+    def test_it_counts_outcomes_by_their_day_and_the_days_there_were(self, world):
+        conn = psycopg2.connect(world["stream"])
+        try:
+            ids = seed_workspace_chain(conn, "reads-recent")
+            with conn.cursor() as cur:
+                cur.execute("SET app.actor_kind = 'migration'")
+                chain = seed_intent_chain(
+                    cur, ids["ws"], "reads-recent-own", state="awaiting_approval"
+                )
+
+                def finished(state, days_ago, via="manual"):
+                    """A second into its day, on the workspace's clock."""
+                    cur.execute(
+                        "INSERT INTO post_intents (workspace_id, ig_account_id,"
+                        " media_item_id, provider_account_ref, approval_mode,"
+                        " schedule_slot_at, state, published_via, publish_step,"
+                        " cap_consumed_on,"
+                        " entered_state_at)"
+                        " SELECT %s, %s, %s, 'acct', 'manual',"
+                        # A slot is one Story's alone.
+                        "        d.at - make_interval(mins => (SELECT count(*)::int"
+                        "          FROM post_intents WHERE workspace_id = %s)), %s, %s, %s,"
+                        "        CASE WHEN %s IN ('posted','failed') THEN d.at::date END,"
+                        "        d.at"
+                        "   FROM (SELECT date_trunc('day', now() AT TIME ZONE 'UTC')"
+                        "                AT TIME ZONE 'UTC' - make_interval(days => %s)"
+                        "                + interval '1 second' AS at) d",
+                        (
+                            ids["ws"],
+                            chain["iga"],
+                            chain["media"],
+                            ids["ws"],
+                            state,
+                            via,
+                            "effect_confirmed" if via == "dry_run" else "none",
+                            state,
+                            days_ago,
+                        ),
+                    )
+
+                for state, days_ago in (
+                    ("posted", 0),
+                    ("posted", 5),
+                    ("failed", 2),
+                    ("skipped", 29),
+                    ("rejected", 29),
+                    # The day before the first one, and long ago.
+                    ("posted", 30),
+                    ("skipped", 30),
+                    ("posted", 400),
+                    # Neither is an answer or a post.
+                    ("expired", 1),
+                ):
+                    finished(state, days_ago)
+                finished("posted", 1, via="dry_run")
+
+                def said_after(days):
+                    cur.execute(
+                        "UPDATE workspaces SET tz = 'UTC',"
+                        " created_at = now() - make_interval(days => %s) WHERE id = %s",
+                        (days, ids["ws"]),
+                    )
+                    conn.commit()
+                    return _read(world, ids, workspaces.stats)["recent"]
+
+                counts = {"posted": 2, "failed": 1, "skipped": 1, "rejected": 1}
+                # Its first day and today both count.
+                assert said_after(13) == {"days": 14, **counts}
+                assert said_after(0)["days"] == 1
+                assert said_after(29)["days"] == said_after(400)["days"] == 30
         finally:
             conn.close()
 

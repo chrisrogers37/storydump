@@ -87,6 +87,7 @@ const readOf = (path: string) =>
 
 const STATS = {
   intents_by_state: { review_required: 2, scheduled: 3 },
+  recent: { days: 14, posted: 6, failed: 0, skipped: 0, rejected: 0 },
   media_by_state: {},
   media_never_posted: 0,
   media_by_category: {},
@@ -636,7 +637,7 @@ describe("a converted workspace's overview (protocol 2)", () => {
     scheduledOwner();
     const html = await rendered();
     expect(html).toContain("Next step for Example studio");
-    expect(html).toContain("Daily average unavailable");
+    expect(html).toContain("0.4/day avg over 14 days");
     expect(html).not.toContain("No posting window yet");
     expect(html).toContain("1 possible match from past posts.");
     expect(html).toContain("No files verified yet.");

@@ -43,7 +43,7 @@ export function DemoOverview() {
         })}
       />
 
-      <AnalyticsCards summary={deriveSummary(stats)} />
+      <AnalyticsCards summary={deriveSummary(stats.recent)} />
 
       <div className="grid gap-6 lg:grid-cols-2">
         <PostingChart data={stats.posts_by_day} />

@@ -1492,8 +1492,9 @@ async def thumbnail_link(
     )
 
 
-#: The stats window: `posts_by_day` and `posted_by_source` count today and the
-#: `STATS_DAYS` local dates before it, on the date a post debited the daily cap.
+#: The stats window: `STATS_DAYS` local dates, today the last of them.
+#: `posts_by_day` and `posted_by_source` count on the date a post debited the
+#: daily cap, `recent` on the date a story ended.
 STATS_DAYS = 30
 
 
@@ -1516,8 +1517,12 @@ async def stats(
     posted, skipped or rejected one, or since the beginning where nobody ever
     has, and says when the first of them did.
 
+    `recent` counts how the stories of the window ended (a dry run posted
+    nothing), and the `days` they are counted over: the window's, or fewer in a
+    workspace that is younger.
+
     With *ig_account_id* the figures about stories are that account's:
-    `intents_by_state`, `first_waits_until`, `expired_unanswered`,
+    `intents_by_state`, `first_waits_until`, `expired_unanswered`, `recent`,
     `posted_by_source` and `posts_by_day`. The library's stay the workspace's, whose accounts share it.
     """
     ws = str(workspace_id)
@@ -1555,6 +1560,26 @@ async def stats(
         ws=ws,
         **account,
     )
+    recent = await readers.row(
+        executor,
+        "SELECT least(CAST(:days AS integer),"
+        "         t.today - (w.created_at AT TIME ZONE w.tz)::date + 1) AS days,"
+        "       count(*) FILTER (WHERE i.state = 'posted'"
+        "         AND i.published_via IS DISTINCT FROM 'dry_run') AS posted,"
+        "       count(*) FILTER (WHERE i.state = 'failed') AS failed,"
+        "       count(*) FILTER (WHERE i.state = 'skipped') AS skipped,"
+        "       count(*) FILTER (WHERE i.state = 'rejected') AS rejected"
+        "  FROM workspaces w"
+        " CROSS JOIN LATERAL (SELECT (now() AT TIME ZONE w.tz)::date AS today) t"
+        "  LEFT JOIN post_intents i ON i.workspace_id = w.id"
+        "   AND i.state IN ('posted','failed','skipped','rejected')"
+        "   AND (i.entered_state_at AT TIME ZONE w.tz)::date"
+        f"      > t.today - CAST(:days AS integer){on_story}"
+        " WHERE w.id = :ws GROUP BY 1",
+        ws=ws,
+        days=STATS_DAYS,
+        **account,
+    )
     media_by_state = await by(
         "SELECT state AS k, count(*) AS n FROM media_items WHERE workspace_id = :ws GROUP BY 1"
     )
@@ -1577,7 +1602,7 @@ async def stats(
         "  JOIN media_items m ON m.workspace_id = i.workspace_id AND m.id = i.media_item_id"
         " WHERE i.workspace_id = :ws AND i.state = 'posted'"
         "   AND i.published_via <> 'dry_run'"
-        "   AND i.cap_consumed_on >= current_date - make_interval(days => :days)"
+        "   AND i.cap_consumed_on > current_date - make_interval(days => :days)"
         "   AND " + _SPENDS_CAP_SQL + on_story + " GROUP BY 1",
         days=STATS_DAYS,
         **account,
@@ -1596,7 +1621,7 @@ async def stats(
         "SELECT local_date, sum(count) AS count, sum(cap_at_write) AS cap"
         "  FROM daily_post_counts"
         " WHERE workspace_id = :ws"
-        "   AND local_date >= current_date - make_interval(days => :days)"
+        "   AND local_date > current_date - make_interval(days => :days)"
         f"{on_account} GROUP BY 1 ORDER BY 1",
         ws=ws,
         days=STATS_DAYS,
@@ -1606,6 +1631,10 @@ async def stats(
         "intents_by_state": intents_by_state,
         "first_waits_until": first["waits_until"],
         "expired_unanswered": {"count": int(expired["n"]), "since": expired["since"]},
+        "recent": {
+            key: int(recent[key])
+            for key in ("days", "posted", "failed", "skipped", "rejected")
+        },
         "media_by_state": media_by_state,
         "media_never_posted": int(counts["media_never_posted"]),
         "media_by_category": media_by_category,

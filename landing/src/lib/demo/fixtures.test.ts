@@ -137,9 +137,9 @@ describe("the sample workspace", () => {
     expect(w.stats.intents_by_state.posted).toBe(posted);
     expect(Object.values(w.stats.posted_by_source).reduce((a, n) => a + n, 0)).toBe(posted);
 
-    const summary = deriveSummary(w.stats);
+    const summary = deriveSummary(w.stats.recent)!;
+    expect(summary).toMatchObject({ posted, days: w.stats.posts_by_day.length });
     expect(summary.success_rate).not.toBeNull();
-    expect(summary.avg_per_day).not.toBeNull();
 
     const mix = deriveFolderMix(w.stats, w.mix);
     expect(mix.total).toBe(posted);
