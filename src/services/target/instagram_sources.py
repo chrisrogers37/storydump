@@ -80,6 +80,8 @@ async def _ensure_past_posts_source(
     origin_ig_account_id: str,
     authorization: PastPostsAuthorization | None,
 ) -> dict:
+    from src.services.target.provisioning import MANUAL_REF_PREFIX
+
     ws, account = str(workspace_id), str(origin_ig_account_id)
     await source_state.lock_workspace_sources(
         executor, workspace_id=ws, ig_account_ids=[account]
@@ -93,7 +95,7 @@ async def _ensure_past_posts_source(
     if (
         origin is None
         or origin["state"] != "active"
-        or origin["provider_account_ref"].startswith("manual:")
+        or origin["provider_account_ref"].startswith(MANUAL_REF_PREFIX)
     ):
         raise PastPostsRefused("past_posts_origin_unavailable")
     found = await readers.row(

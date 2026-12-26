@@ -266,6 +266,8 @@ async def lock_past_posts(executor, *, workspace_id: str, source_id: str):
 
 
 def _drop(locked, generation_id, captured_epoch):
+    from src.services.target.provisioning import MANUAL_REF_PREFIX
+
     if locked is None:
         return "past_posts_source_unavailable"
     source, credentials, generations = locked
@@ -276,7 +278,7 @@ def _drop(locked, generation_id, captured_epoch):
     ):
         return "past_posts_source_unavailable"
     if source["origin_state"] != "active" or source["provider_account_ref"].startswith(
-        "manual:"
+        MANUAL_REF_PREFIX
     ):
         return "past_posts_origin_unavailable"
     if (

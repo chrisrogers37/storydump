@@ -63,7 +63,14 @@ def pending(saved):
     return all(saved[key] is None for key in MARKER.split(","))
 
 
+# A three-way split rounded to four places cannot sum to one exactly.
+SUM_TOLERANCE = Decimal("0.001")
+
+
 def decimal_rows(entries):
+    """Protocol 2 reads source IDs verbatim and ratios as decimal strings,
+    integers or Decimals. JSON floats are refused to preserve precision.
+    """
     if not isinstance(entries, list):
         raise MixInvalid("not_a_list")
     result = {}
@@ -86,7 +93,7 @@ def decimal_rows(entries):
     with localcontext() as context:
         context.prec = 50
         total = sum(result.values(), Decimal(0))
-        if total and abs(total - 1) > Decimal(".001"):
+        if total and abs(total - 1) > SUM_TOLERANCE:
             raise MixInvalid("sum_not_one")
     return result
 

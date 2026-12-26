@@ -86,6 +86,21 @@ class TestValidation:
             (S2, 0.0),
         ]
 
+    def test_both_protocols_apply_the_same_sum_tolerance(self, monkeypatch):
+        from decimal import Decimal
+        from src.services.target import versioned_mix
+
+        for gap in ("0.001", "0.002"):
+            monkeypatch.setattr(versioned_mix, "SUM_TOLERANCE", Decimal(gap))
+            for validate, encode in (
+                (category_mix.normalize, float),
+                (versioned_mix.decimal_rows, str),
+            ):
+                boundary = Decimal(1) - Decimal(gap)
+                validate([_row(S1, encode(boundary))])
+                with pytest.raises(category_mix.MixInvalid, match="sum_not_one"):
+                    validate([_row(S1, encode(boundary - Decimal("0.0001")))])
+
     def test_a_tiny_rounding_gap_is_tolerated(self):
         rows = category_mix.normalize(
             [_row(S1, 0.3333), _row(S2, 0.3333), _row(S3, 0.3333)]

@@ -57,9 +57,6 @@ from src.services.target.workspaces import (
 
 logger = logging.getLogger(__name__)
 
-#: Sum-to-one tolerance: four decimal places per row, so a three-way split
-#: cannot hit 1.0000 exactly and must not be refused for it.
-SUM_TOLERANCE = 0.001
 #: More rows than this is not a mix anyone typed by hand; refused by name.
 MAX_SOURCES = 500
 
@@ -93,15 +90,17 @@ def _ratio(value: Any, label: str) -> float:
 
 
 def _sum_to_one(rows: list[tuple[str, float]]) -> None:
+    from src.services.target import versioned_mix
+
     positives = [r for _, r in rows if r > 0]
     total = round(sum(positives), 4)
-    if positives and round(abs(total - 1.0), 4) > SUM_TOLERANCE:
+    if positives and round(abs(total - 1.0), 4) > float(versioned_mix.SUM_TOLERANCE):
         raise MixInvalid("sum_not_one", f"sum is {total:.4f}")
 
 
 def normalize(mix: Any) -> list[tuple[str, float]]:
-    """Validate and normalize `[{"source_id", "ratio"}, …]` to
-    `[(source_id, ratio)]` with ratios rounded to the table's four places.
+    """Protocol 1 takes numeric JSON ratios (integer or float) and strips
+    source IDs. Return `[(source_id, ratio)]` rounded to four places.
     Refuses by name; an empty list is legal; a 0 is Off and is kept."""
     if not isinstance(mix, list):
         raise MixInvalid("not_a_list")
@@ -555,7 +554,7 @@ def _source_facts(row, account_id, *, assignable, exclusions, past_posts):
 #: `origin_only` rule `fn_source_asset_suitability` applies to each item.
 _DESTINATIONS_SQL = (
     "SELECT a.id::text AS account_id, a.handle, a.display_name, a.state,"
-    "       a.provider_account_ref LIKE 'manual:%' AS handle_only,"
+    "       a.provider_account_ref LIKE :manual_prefix AS handle_only,"
     f"      {CREDENTIAL_STATUS_SQL},"
     "       ARRAY(SELECT s.id::text FROM media_sources s"
     "              WHERE s.workspace_id = :ws"
@@ -716,12 +715,21 @@ async def destination_projection(executor, *, workspace_id, rows):
     reason alone. One malformed row must not fail the whole read: the editor
     that lets an admin act on it comes from this read.
     """
-    from src.services.target import instagram_sync, source_policy, versioned_mix
+    from src.services.target import (
+        instagram_sync,
+        provisioning,
+        source_policy,
+        versioned_mix,
+    )
 
     ws = str(workspace_id)
     context = await source_policy.suitability_context(executor, workspace_id=ws)
     accounts = await readers.rows(
-        executor, _DESTINATIONS_SQL, ws=ws, provider=IG_LOGIN_PROVIDER
+        executor,
+        _DESTINATIONS_SQL,
+        ws=ws,
+        provider=IG_LOGIN_PROVIDER,
+        manual_prefix=f"{provisioning.MANUAL_REF_PREFIX}%",
     )
     capability = executor.info.get("past_posts_capability")
     past_posts_sources = {}
