@@ -1,6 +1,6 @@
 import { ACTION_LABELS } from "@/lib/intents"
 import { pathForUseCase } from "@/lib/use-cases"
-import { ReviewPhoto } from "./story-pair"
+import { ExamplePhoto } from "./example-names"
 import { TextLink } from "./text-link"
 
 const decisions = [
@@ -48,7 +48,7 @@ export function StoryReview() {
         <div className="rounded-3xl bg-white px-5 py-6 sm:px-8 sm:py-8">
           <div className="flex items-center gap-4">
             <div className="w-16 shrink-0 rounded-lg">
-              <ReviewPhoto />
+              <ExamplePhoto />
             </div>
             <div>
               <p className="text-sm text-ink-muted">Example · Nothing posts</p>

@@ -3,14 +3,18 @@ import Link from "next/link"
 import { TrackedLink } from "@/components/analytics/tracked-link"
 import { buttonVariants } from "@/components/ui/button"
 import { Wordmark } from "@/design/brand"
+import { outlineOnWall } from "@/design/wall"
+import { HeaderFrame } from "./header-frame"
 import { WaitlistLink } from "./waitlist-link"
 
-/** The header's text links: muted, darkening on hover. */
-const navLinkClass = "whitespace-nowrap py-2.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+/** The header's text links: muted and darkening on hover, on the wall white and
+ *  underlined. 44px for a thumb. */
+const navLinkClass =
+  "whitespace-nowrap py-3 text-sm text-muted-foreground underline-offset-4 transition-colors hover:text-foreground on-wall:hover:underline"
 
 export function Header() {
   return (
-    <header className="sticky top-0 z-50 w-full border-b border-ink/10 bg-white/85 backdrop-blur-sm">
+    <HeaderFrame>
       {/* The first stop for a keyboard: past the header to the page itself. */}
       <a
         href="#main"
@@ -18,9 +22,9 @@ export function Header() {
       >
         Skip to content
       </a>
-      <div className="mx-auto flex min-h-16 max-w-6xl flex-wrap items-center justify-between px-4 py-1">
-        <Link href="/" className="flex shrink-0 pr-2 text-lg sm:pr-0 sm:text-xl">
-          <Wordmark />
+      <div className="mx-auto flex min-h-16 max-w-6xl flex-wrap items-center justify-between px-4 py-1 on-wall:max-sm:min-h-11.5 on-wall:max-sm:py-0">
+        <Link href="/" className="flex min-h-11 shrink-0 items-center pr-2 text-lg sm:pr-0 sm:text-xl">
+          <Wordmark className="on-wall:text-white" />
         </Link>
         <div className="ml-auto flex flex-wrap items-center gap-2 sm:gap-4">
           {/*
@@ -47,7 +51,7 @@ export function Header() {
             Sign in
           </TrackedLink>
           <WaitlistLink
-            className={buttonVariants({ size: "sm", className: "h-auto px-3 py-2.5 text-xs sm:px-4 sm:text-sm" })}
+            className={buttonVariants({ size: "sm", className: `h-auto px-3 py-2.5 text-xs on-wall:py-2 sm:px-4 sm:text-sm ${outlineOnWall}` })}
           >
             {/*
               "the" is dropped below `sm` so all four items fit a 360px phone
@@ -59,6 +63,6 @@ export function Header() {
           </WaitlistLink>
         </div>
       </div>
-    </header>
+    </HeaderFrame>
   )
 }

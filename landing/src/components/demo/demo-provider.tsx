@@ -10,6 +10,7 @@ import {
 } from "react";
 import { examples, type CreatorExample } from "@/lib/demo/creator-examples";
 import { Skeleton } from "@/components/ui/skeleton";
+import { wallOf } from "@/design/wall";
 import type { Intent, QueueAction } from "@/lib/intents";
 import { sampleNow, type SampleWorkspace } from "@/lib/demo/fixtures";
 import { demoReducer, initialDemoState, type DemoState, type ExampleStep } from "@/lib/demo/state";
@@ -19,6 +20,8 @@ type DemoActions = {
   act: (intent: Intent, action: QueueAction) => void;
   /** The illustrated review never acts on a row. */
   showExample: (step: ExampleStep) => void;
+  /** Starts the illustrated review over, with the next photo. */
+  reviewNext: () => void;
   dismiss: () => void;
 };
 
@@ -44,8 +47,15 @@ const DemoContext = createContext<DemoContextValue | null>(null);
  * page is the browser's, the sample is built from the visitor's own clock, the
  * clock their taps are timed by.
  */
-export function DemoProvider({ photo, children }: { photo: CreatorExample | null; children: ReactNode }) {
-  return photo ? <DemoSession photo={photo}>{children}</DemoSession> : <DemoPlaceholder />;
+export function DemoProvider({ photo, wall, onNextPhoto, children }: {
+  photo: CreatorExample | null;
+  /** The photo whose wall the page begins with, if it has one. */
+  wall?: CreatorExample;
+  onNextPhoto: () => void;
+  children: ReactNode;
+}) {
+  if (!photo) return <DemoPlaceholder wall={wall} />;
+  return <DemoSession photo={photo} onNextPhoto={onNextPhoto}>{children}</DemoSession>;
 }
 
 /**
@@ -53,7 +63,11 @@ export function DemoProvider({ photo, children }: { photo: CreatorExample | null
  * them. Exported so the pages can be rendered over a built sample in tests,
  * where no browser takes the page over.
  */
-export function DemoSession({ photo = examples[0], children }: { photo?: CreatorExample; children: ReactNode }) {
+export function DemoSession({ photo = examples[0], onNextPhoto, children }: {
+  photo?: CreatorExample;
+  onNextPhoto?: () => void;
+  children: ReactNode;
+}) {
   const [sample] = useState(sampleNow);
   const [state, dispatch] = useReducer(demoReducer, sample.queue, initialDemoState);
 
@@ -62,9 +76,13 @@ export function DemoSession({ photo = examples[0], children }: { photo?: Creator
       act: (intent, action) =>
         dispatch({ type: "act", intentId: intent.id, action, at: new Date().toISOString() }),
       showExample: (step) => dispatch({ type: "example", step }),
+      reviewNext: () => {
+        onNextPhoto?.();
+        dispatch({ type: "example", step: "review" });
+      },
       dismiss: () => dispatch({ type: "dismiss" }),
     }),
-    [],
+    [onNextPhoto],
   );
 
   const value = useMemo(
@@ -76,9 +94,12 @@ export function DemoSession({ photo = examples[0], children }: { photo?: Creator
 }
 
 /** A page's title, its line and its content, before there is a sample to draw. */
-function DemoPlaceholder() {
+function DemoPlaceholder({ wall }: { wall?: CreatorExample }) {
+  const label = { role: "status", "aria-label": "Loading the sample workspace" };
+  // The page will stand on the wall, so the wall is there first.
+  if (wall) return <div {...label} className="surface-wall flex-1" style={wallOf(wall)} />;
   return (
-    <div role="status" aria-label="Loading the sample workspace" className="space-y-6 p-4 sm:p-6">
+    <div {...label} className="space-y-6 p-4 sm:p-6">
       <div className="space-y-2">
         <Skeleton className="motion-reduce:animate-none h-8 w-40" />
         <Skeleton className="motion-reduce:animate-none h-4 w-72 max-w-full" />
