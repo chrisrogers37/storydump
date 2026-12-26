@@ -446,8 +446,9 @@ async def may_browse_drive(executor, *, workspace_id: str, user_id: str) -> bool
 #: A `media_sources` row's `config.removed`, as a boolean — the flag Remove
 #: sets. Alias the table `s` wherever these are spliced.
 CONNECTED_FLAG_SQL = "COALESCE((s.config->>'removed')::boolean, false)"
-#: The predicate for a CONNECTED folder: not removed. State is not part of it
-#: — a folder whose grant died is paused, still connected, still weighted.
+#: The predicate for a CONNECTED folder: not removed. State is not part of it:
+#: a folder whose grant died is paused, still connected, and keeps its weight
+#: for the reconnect, while nothing is drawn from it (`category_mix.pool_folders`).
 CONNECTED_SQL = "NOT " + CONNECTED_FLAG_SQL
 
 #: The predicate for a LISTED destination, over `ig_accounts` aliased `a`: a

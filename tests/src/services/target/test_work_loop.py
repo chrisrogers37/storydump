@@ -1725,7 +1725,9 @@ class TestWeightedCategorySelection:
         assert out.intent_id is None
         assert not any("SELECT m.id FROM media_items" in st[0] for st in s.statements)
         rows_sql = s.statements[0][0]
-        assert "s.state <> 'error'" in rows_sql, "a folder gone in Drive is never drawn"
+        assert "s.state = 'active'" in rows_sql, (
+            "a folder gone in Drive or paused by a disconnect is never drawn"
+        )
         # The full selection rule still holds on the pick: the workspace-wide
         # locks and this account's recent ones ride the eligibility clause.
         counts_sql = s.statements[1][0]

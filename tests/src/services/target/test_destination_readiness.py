@@ -144,14 +144,14 @@ class TestTheStateTableInOrder:
     def test_7_every_drawing_past_posts_needing_reconnect_with_no_usable_drive(self):
         facts = destination(past_posts(needs_reconnect=True, stalled=True))
         assert dr.readiness(facts) == ("needs_reconnect", "attention", "reconnect")
-        # A Drive folder in error is not a usable one.
-        facts = destination(past_posts(needs_reconnect=True), drive(state="error"))
-        assert dr.readiness(facts)[0] == "needs_reconnect"
+        # Nothing can be read from a Drive folder in error or paused by a disconnect.
+        for state in ("error", "paused"):
+            facts = destination(past_posts(needs_reconnect=True), drive(state=state))
+            assert dr.readiness(facts)[0] == "needs_reconnect"
 
     def test_7_a_usable_drive_means_it_waits_on_content_not_a_reconnect(self):
-        for state in ("active", "paused"):
-            facts = destination(past_posts(needs_reconnect=True), drive(state=state))
-            assert dr.readiness(facts)[0] == "zero_eligible"
+        facts = destination(past_posts(needs_reconnect=True), drive())
+        assert dr.readiness(facts)[0] == "zero_eligible"
 
     def test_7_one_healthy_past_posts_is_enough_to_skip_it(self):
         facts = destination(past_posts(needs_reconnect=True), past_posts(indexing=True))
@@ -220,6 +220,12 @@ class TestRemedies:
     def test_a_leading_lock_or_live_story_has_nothing_to_set_up(self, exclusions):
         facts = destination(past_posts(exclusions=exclusions))
         assert dr.readiness(facts) == ("zero_eligible", "attention", None)
+
+    def test_a_paused_folders_locks_do_not_take_its_remedy_away(self):
+        # Files a person has posted are locked for a while, and Drive is what is missing.
+        facts = destination(drive(state="paused", exclusions={"locked": 5}))
+        assert dr.leading_exclusion(facts) is None
+        assert dr.readiness(facts) == ("zero_eligible", "attention", "add_source")
 
     @pytest.mark.parametrize(
         "exclusions", [{}, {"unsupported": 5, "locked": 2}, {"unavailable": 1}]

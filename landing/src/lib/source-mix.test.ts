@@ -365,6 +365,7 @@ describe("what a row says", () => {
     expect(sourceAccessibleName(ig)).toBe("Instagram past posts @example_handle");
     expect(sourceTitle(drive)).toBe("Event photos");
     expect(sourceSubtitle(drive)).toBe("Google Drive");
+    expect(sourceSubtitle({ ...drive, state: "paused" })).toBe("Google Drive · Paused");
     expect(sourceAccessibleName(drive)).toBe("Event photos (Google Drive)");
   });
 

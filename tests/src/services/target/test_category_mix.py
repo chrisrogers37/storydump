@@ -339,6 +339,25 @@ class TestReads:
         assert rows[2]["effective"] == 0 and rows[2]["ratio"] is None
         assert "removed" in ex.calls[0][0] and "workspace_id = :ws" in ex.calls[0][0]
 
+    @pytest.mark.parametrize("state", ["paused", "error"])
+    async def test_a_folder_that_cannot_be_read_is_listed_and_posts_nothing(
+        self, state
+    ):
+        folder = {"provider": "gdrive", "media_count": 10, "ratio": 0.5}
+        ex = _Exec(
+            rows=[
+                [
+                    {**folder, "source_id": S1, "name": "news", "state": "active"},
+                    {**folder, "source_id": S2, "name": "events", "state": state},
+                ]
+            ]
+        )
+        rows = await category_mix.mix_view(ex, workspace_id="ws-1")
+        assert [(r["state"], r["effective"]) for r in rows] == [
+            ("active", 100),
+            (state, 0),
+        ]
+
 
 def test_conversion_is_on_by_default_and_never_arms_the_past_posts_on_its_own():
     from src.api.app import create_app

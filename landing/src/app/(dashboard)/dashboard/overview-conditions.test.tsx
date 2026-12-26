@@ -501,6 +501,18 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(JSON.stringify(mix)).not.toContain("NaN");
   });
 
+  it.each([[[], "Connect your Instagram account to get started"], [undefined, null]])(
+    "hands the mix card the way to an account only while there is none",
+    async (accounts, title) => {
+      answer({
+        "category-mix": ok({ ...CONVERTED, rows: [], destinations: [] }),
+        ...(accounts && { accounts: ok({ accounts }) }),
+      });
+      const card = [...walk(await DashboardPage())].find((el) => el.type === SourcePostingMixCard);
+      expect((card!.props as { connect: SetupStep | null }).connect?.title ?? null).toBe(title);
+    },
+  );
+
   it("says it cannot read a mix of a protocol it does not know, rather than drawing it as folders", async () => {
     answer({ "category-mix": ok({ protocol_version: 3, rows: [] }) });
     const elements = [...walk(await DashboardPage())];
