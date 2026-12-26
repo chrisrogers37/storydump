@@ -71,13 +71,6 @@ _UPSERT_TEMPLATE = (
 )
 UPSERT_SQL = _UPSERT_TEMPLATE.format(guard=" WHERE rc.count < %s")
 UNGUARDED_UPSERT_SQL = _UPSERT_TEMPLATE.format(guard="")
-#: `ck_jobs_system_kinds`, verbatim from `machinery.py` — re-added after the drop proof.
-PAIRING_CHECK_SQL = (
-    "ALTER TABLE jobs ADD CONSTRAINT ck_jobs_system_kinds CHECK ("
-    "(workspace_id IS NULL) = (kind IN"
-    " ('reconcile_ambiguous','reap_expired','reap_transit_assets',"
-    "'retention_sweep','reencrypt_credentials','send_email')))"
-)
 UQ_LEASE_SQL = (
     "CREATE UNIQUE INDEX uq_jobs_serialized_lease ON jobs (serialization_key)"
     " WHERE state = 'leased'"
@@ -112,6 +105,17 @@ def jobs_db(admin_conn, owner_actor):
 
 def _key() -> str:
     return f"acct:{uuid.uuid4()}"
+
+
+def _job_constraint(jobs_db, name):
+    [(definition,)] = _owner_exec(
+        jobs_db,
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint"
+        " WHERE conrelid = 'jobs'::regclass AND conname = %s",
+        (name,),
+        fetch=True,
+    )
+    return definition
 
 
 def _owner_exec(jobs_db, sql, params=None, fetch=False):
@@ -661,12 +665,7 @@ class TestTheReaperEndsAReadyJobPastItsDeadline:
 
     def _kinds(self, jobs_db, constraint):
         """The job kinds a CHECK on `jobs` names, read from the live schema."""
-        (definition,) = _owner_exec(
-            jobs_db,
-            "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = %s",
-            (constraint,),
-            fetch=True,
-        )[0]
+        definition = _job_constraint(jobs_db, constraint)
         return set(re.findall(r"'([a-z_]+)'", definition))
 
     def _past(self, jobs_db, *, kind="plan_slot", payload=None, tenant=True):
@@ -921,6 +920,7 @@ class TestRawSqlInvariants:
 
     def test_the_pairing_check_is_what_refuses(self, jobs_db):
         ws = str(jobs_db["ws"])
+        definition = _job_constraint(jobs_db, "ck_jobs_system_kinds")
         _owner_exec(jobs_db, "ALTER TABLE jobs DROP CONSTRAINT ck_jobs_system_kinds")
         try:
             marker = _key()
@@ -933,7 +933,10 @@ class TestRawSqlInvariants:
                 (marker,),
             )
         finally:
-            _owner_exec(jobs_db, PAIRING_CHECK_SQL)
+            _owner_exec(
+                jobs_db,
+                "ALTER TABLE jobs ADD CONSTRAINT ck_jobs_system_kinds " + definition,
+            )
 
     def test_a_null_serialization_key_refuses_and_the_not_null_is_why(self, jobs_db):
         ws = str(jobs_db["ws"])

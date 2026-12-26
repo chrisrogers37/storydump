@@ -74,22 +74,19 @@ settings.TEST_DB_NAME = f"{TEST_DB_BASE_NAME}_{SESSION_DB_SUFFIX}"
 #: tests there is exactly the false PASS this file exists to stop.
 REQUIRE_DB_ENV = "REQUIRE_TEST_DATABASE"
 
-#: Upper bound on legitimately-skipped tests, enforced only where a database is
-#: required.
-#:
-#: **This number is hand-maintained and WILL drift** — that is its deliberate
-#: cost, and it is why `integration_verdict` (which derives its input) is the
-#: load-bearing gate and this is only a backstop. It catches mass-skip shapes
-#: the verdict cannot see: a stray module-level skipmark, a missing optional
-#: dependency. If you add a legitimate skip, raise this on purpose rather than
-#: deleting the check.
-#:
-#: The one legitimate skip is `test_schema_drift_live.py` (#1195): it audits a
-#: LIVE database against the target models and skips unless `SCHEMA_DRIFT_DSN`
-#: is supplied. Skipping on pull requests is the designed behaviour, not a
-#: gap: production legitimately lags `main` between merge and deploy, so a
-#: PR-time assertion would be red as its normal state.
-MAX_EXPECTED_SKIPS = 1
+#: Each CI shard must run every test except the live audit when it lacks a DSN.
+MAX_EXPECTED_SKIPS = 0
+
+
+def _expected_live_audit_skip(report) -> bool:
+    return (
+        report.nodeid
+        == "tests/scripts/test_schema_drift_live.py::TestLiveSchemaDrift::test_live_public_schema_matches_the_built_schema"
+        and isinstance(report.longrepr, tuple)
+        and report.longrepr[2]
+        == "Skipped: SCHEMA_DRIFT_DSN not set — live drift is audited only where a DSN is supplied"
+    )
+
 
 # Global flag to track if database is available
 _database_available = None
@@ -112,16 +109,15 @@ def integration_verdict(server_answered: bool, required: bool) -> str:
 
 
 def skip_ceiling_breach(skipped: int, ceiling: int, required: bool):
-    """The message for a mass skip, or None. Only meaningful where a database
+    """The message for an unexpected skip, or None. Only meaningful where a database
     is required — elsewhere a large skip count is a contributor without one."""
     if not required or skipped <= ceiling:
         return None
     return (
-        f"{skipped} tests were skipped, ceiling is {ceiling}. In an environment"
+        f"{skipped} unexpected skips, ceiling is {ceiling}. In an environment"
         f" that sets {REQUIRE_DB_ENV}, a skip count above the baseline is a"
         " swallowed database or a stray skipmark until proven otherwise — the"
-        " run passed without executing the tests it claims to cover. Raise"
-        " MAX_EXPECTED_SKIPS deliberately if the new skips are legitimate."
+        " run passed without executing the tests it claims to cover."
     )
 
 
@@ -148,12 +144,14 @@ def pytest_sessionstart(session):
 
 
 def pytest_sessionfinish(session, exitstatus):
-    """Fail the run on a mass skip. ``rc`` and "0 failed" are both blind to it."""
+    """Fail the run on an unexpected skip. ``rc`` and "0 failed" are both blind to it."""
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if reporter is None:
         return
     breach = skip_ceiling_breach(
-        len(reporter.stats.get("skipped", [])),
+        sum(
+            not _expected_live_audit_skip(r) for r in reporter.stats.get("skipped", [])
+        ),
         MAX_EXPECTED_SKIPS,
         database_is_required(),
     )

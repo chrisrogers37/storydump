@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
+from tests.fixtures.egress import policy_without
 from src.services.target import instagram_past_posts_adapter as past_posts
 from src.services.target.egress import EgressPolicy
 from tests.fixtures import instagram_onboarding as fx
@@ -584,7 +585,7 @@ def _adapter(a, client, *, account_ref=None):
         graph_version="v26.0",
         page_size=25,
         clock=lambda: a.t0,
-        policy=EgressPolicy().without(enforce_private_address_block=False),
+        policy=policy_without(EgressPolicy(), enforce_private_address_block=False),
         metadata_only=True,
     )
 
