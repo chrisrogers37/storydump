@@ -736,6 +736,153 @@ async def test_a_zero_names_the_day_its_first_post_is_old_enough(
     assert await look() == ("ready", None, statements + 1)
 
 
+async def test_a_zero_names_the_day_its_first_locked_post_is_free(
+    past_posts_engine, origin
+):
+    """The day comes from the locks as they are stored: at that instant the
+    relation admits that post and no other. Where something else could free one
+    sooner, or nothing ever ends, no day is named."""
+    a, ws = str(origin["iga"]), str(origin["ws"])
+    mine, seeded = await metadata(past_posts_engine, origin)
+    sid = mine["source_id"]
+    midnight = datetime.now(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+
+    def late(days):
+        # Half an hour before midnight in UTC: the next morning in Tokyo.
+        return midnight + timedelta(days=days, minutes=-30)
+
+    def tokyo(at):
+        return (at + timedelta(days=1)).date().isoformat()
+
+    items = {"rejected": seeded.media_item_id}
+    for parent, name, days_old in (
+        ("301", "twice", 400),
+        ("302", "once", 400),
+        ("303", "young", 60),
+    ):
+        post = replace(
+            obs.bundle(parent=parent, attribution="not_detected"),
+            original_at=midnight - timedelta(days=days_old, minutes=30),
+        )
+        item = await obs.observe(past_posts_engine, origin, mine, post)
+        items[name] = item.media_item_id
+
+    async def lock(name, kind, ends):
+        await write(
+            past_posts_engine,
+            origin,
+            "INSERT INTO post_locks(workspace_id,ig_account_id,media_item_id,kind,expires_at)"
+            " VALUES(:ws,CAST(:acct AS uuid),:item,:kind,CAST(:ends AS timestamptz))",
+            acct=a if kind == "recent" else None,
+            item=items[name],
+            kind=kind,
+            ends=ends,
+        )
+
+    await lock("rejected", "reject", None)
+    await lock("rejected", "recent", late(3))
+    await lock("twice", "recent", late(12))
+    await lock("twice", "skip", late(40))
+    await lock("once", "recent", late(20))
+    # Old enough in 30 days, and until then locked for longer.
+    await lock("young", "recent", late(35))
+    await write(
+        past_posts_engine, origin, "UPDATE workspaces SET tz='Asia/Tokyo' WHERE id=:ws"
+    )
+
+    async def look():
+        view, calls = await counted_read(past_posts_engine, origin)
+        own = by_account(view)[a]
+        return own["state"], own["next_free_on"], len(calls)
+
+    # An older post may still be found, so no day is named, and none is asked for.
+    state, day, statements = await look()
+    assert (state, day) == ("indexing", None)
+    await write(
+        past_posts_engine,
+        origin,
+        "UPDATE media_sources SET sync_checkpoint=CAST(:cp AS jsonb) WHERE id=:sid",
+        cp=checkpoint(
+            mine["generation_id"],
+            recent={"complete": True, "checkpoint": {}},
+            history={"complete": True, "checkpoint": {}},
+            progress={},
+        ),
+        sid=sid,
+    )
+    assert (await look())[:2] == ("zero_eligible", tokyo(late(20)))
+
+    async def admitted(at):
+        async with obs.uow(past_posts_engine, origin) as conn:
+            context = await source_policy.suitability_context(
+                conn, workspace_id=ws, capability=foundation.capability()
+            )
+            rows = await source_policy.suitability(
+                conn,
+                workspace_id=ws,
+                ig_account_id=a,
+                source_id=sid,
+                require_validation=False,
+                context=replace(context, evaluated_at=at),
+            )
+        return [str(r["media_item_id"]) for r in rows if r["suitable"]]
+
+    assert await admitted(late(20) - timedelta(microseconds=1)) == []
+    assert await admitted(late(20)) == [items["once"]]
+
+    # The account's own clock comes before the workspace's.
+    account_tz = "UPDATE ig_accounts SET tz=:tz WHERE id=:acct AND workspace_id=:ws"
+    await write(past_posts_engine, origin, account_tz, acct=a, tz="America/New_York")
+    assert (await look())[1] == late(20).date().isoformat()
+    await write(past_posts_engine, origin, account_tz, acct=a, tz=None)
+
+    # A post both too young and locked is free when the later of the two ends.
+    await write(
+        past_posts_engine,
+        origin,
+        "UPDATE post_locks SET expires_at=:ends WHERE workspace_id=:ws"
+        " AND media_item_id=:item AND kind='recent'",
+        item=items["once"],
+        ends=late(38),
+    )
+    assert (await look())[1] == tokyo(late(35))
+
+    # A Story that waits may expire, and then its post is free that day already.
+    await write(
+        past_posts_engine,
+        origin,
+        "INSERT INTO post_intents(workspace_id,ig_account_id,media_item_id,"
+        "provider_account_ref,approval_mode,schedule_slot_at)"
+        " VALUES(:ws,:acct,:item,'synthetic','manual',now())",
+        acct=a,
+        item=items["once"],
+    )
+    assert (await look())[:2] == ("zero_eligible", None)
+    await write(
+        past_posts_engine,
+        origin,
+        "UPDATE post_intents SET state='cancelled' WHERE workspace_id=:ws",
+    )
+    assert (await look())[1] == tokyo(late(35))
+
+    # Rejected, every one of them: nothing ever ends.
+    for name in ("twice", "once", "young"):
+        await lock(name, "reject", None)
+    assert (await look())[:2] == ("zero_eligible", None)
+
+    # Nor is a day asked for once a post matches: the read more is the one that
+    # describes that post.
+    await write(
+        past_posts_engine,
+        origin,
+        "UPDATE post_locks SET expires_at=now() WHERE workspace_id=:ws AND media_item_id=:item",
+        item=items["once"],
+    )
+    assert await look() == ("ready", None, statements + 1)
+
+
 async def test_a_destination_names_one_of_the_posts_that_match_and_nothing_chooses_it(
     past_posts_engine, origin, sync_conn, monkeypatch
 ):
@@ -1295,6 +1442,7 @@ DESTINATION_KEYS = {
     "eligible",
     "possible_match",
     "leading_exclusion",
+    "next_free_on",
     "remedy",
     "sources",
 }

@@ -63,6 +63,8 @@ export type ReadinessDestination = {
   oldestObservedAt: string | null;
   /** The day the first post left out only by its age is old enough, on the account's own clock. */
   firstOldEnoughOn: string | null;
+  /** The day the first item that is locked is free again, on the same clock, while nothing else is left. */
+  nextFreeOn: string | null;
   /** It draws on an enabled Drive folder. */
   drive: boolean;
   /** An enabled Drive folder it draws on is in `error`: where its retry is done. */
@@ -196,6 +198,7 @@ function readDestination(raw: unknown, rows: Map<string, RowFacts>): ReadinessDe
     leadingExclusion: readLeadingExclusion(raw.leading_exclusion),
     oldestObservedAt: oldest,
     firstOldEnoughOn,
+    nextFreeOn: observedAt(raw.next_free_on),
     drive,
     driveError,
     hasFolder: [...rows.values()].some(({ provider }) => provider === "gdrive"),
@@ -297,13 +300,22 @@ export function noPastPosts(d: ReadinessDestination): boolean {
   return d.state === "zero_eligible" && !d.leadingExclusion && !d.oldestObservedAt && !d.partialCoverage && !d.drive;
 }
 
-/** Its posts only have to get older, and the workspace has no Drive folder that could fill the time until then. */
-function waitsForAge(d: ReadinessDestination): boolean {
-  return d.state === "zero_eligible" && d.leadingExclusion?.reason === "too_recent" && !d.hasFolder;
+/** "The next one is free on January 25, 2027.", for an account that has used everything it has. */
+export function nextFreeLine(d: ReadinessDestination): string | null {
+  const date = d.state === "zero_eligible" && d.nextFreeOn ? longDate(d.nextFreeOn) : null;
+  return date ? `The next one is free on ${date}.` : null;
 }
 
-/** The two ways not to wait for the first post to be old enough. */
-export const SOONER_COPY = "To get a Story sooner, lower the minimum age or add a Google Drive folder.";
+/** Its posts only have to get older. */
+function waitsForAge(d: ReadinessDestination): boolean {
+  return d.state === "zero_eligible" && d.leadingExclusion?.reason === "too_recent";
+}
+
+/** How not to wait for the next one, in a workspace without a Drive folder that could fill the time until then. */
+export function soonerLine(d: ReadinessDestination): string | null {
+  if (waitsForAge(d)) return "To get a Story sooner, lower the minimum age or add a Google Drive folder.";
+  return nextFreeLine(d) ? "To go on sooner, add a Google Drive folder." : null;
+}
 
 /** How an account is named on the overview: `@handle`, else its name. */
 export function readinessName(d: Pick<ReadinessDestination, "handle" | "displayName">): string {
@@ -319,6 +331,7 @@ export function readinessName(d: Pick<ReadinessDestination, "handle" | "displayN
 export function readinessDetail(d: ReadinessDestination): string {
   const name = readinessName(d);
   const leading = d.leadingExclusion ? exclusionSentence(d.leadingExclusion) : null;
+  const nextFree = nextFreeLine(d);
   switch (d.state) {
     case "inactive":
       return `${name} is disabled or moved, so it is left out of setup.`;
@@ -335,6 +348,7 @@ export function readinessDetail(d: ReadinessDestination): string {
     case "indexing":
       return `Indexing ${name}'s past posts. Matching posts appear as indexing continues.${leading ? ` So far, ${leading}` : ""}`;
     case "zero_eligible":
+      if (nextFree) return `Nothing is free for ${name} right now. ${nextFree} ${leading ?? ""}`.trim();
       // "Yet" would have somebody wait for posts that are not there.
       return noPastPosts(d) ? `${name} has no past posts to reuse.` : `No posts match for ${name} yet. ${zeroReason(d)}`.trim();
     case "ready": {
@@ -505,7 +519,7 @@ export function remedyAsk(d: ReadinessDestination): string | null {
         ? `Ask an admin to check ${name}'s Drive folder.`
         : `Ask an admin to add a Drive folder for ${name}.`;
     case "review_policy":
-      return `Ask an admin to review ${name}'s past-posts settings${waitsForAge(d) ? " or add a Drive folder" : ""}.`;
+      return `Ask an admin to review ${name}'s past-posts settings${waitsForAge(d) && !d.hasFolder ? " or add a Drive folder" : ""}.`;
     case "retry":
       return runsAgainByItself(d) ? null : `Ask an admin to check the source ${name} posts from.`;
   }
@@ -534,7 +548,7 @@ export type ReadinessView = {
 };
 
 function lineFor(d: ReadinessDestination, isAdmin: boolean): ReadinessLine {
-  const sooner = isAdmin && waitsForAge(d);
+  const sooner = isAdmin && !d.hasFolder ? soonerLine(d) : null;
   return {
     key: d.accountId,
     name: readinessName(d),
@@ -542,7 +556,7 @@ function lineFor(d: ReadinessDestination, isAdmin: boolean): ReadinessLine {
       { label: readinessStateLabel(d.state), tone: d.tone },
       ...(d.partialCoverage ? [PARTIAL_COVERAGE_BADGE] : []),
     ],
-    detail: `${readinessDetail(d)}${sooner ? ` ${SOONER_COPY}` : ""}`,
+    detail: `${readinessDetail(d)}${sooner ? ` ${sooner}` : ""}`,
     coverage: overviewCoverage(d),
     action: (isAdmin ? remedyLink(d) : null) ?? exclusionLink(d),
     ...(sooner && { also: ADD_FOLDER }),

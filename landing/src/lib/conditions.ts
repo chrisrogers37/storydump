@@ -1,4 +1,4 @@
-import { REVIEW_REQUIRED_STATE, type SourceRow, type WorkspaceConfig } from "./dashboard-payloads";
+import { REVIEW_REQUIRED_STATE, type SourceRow, type StatsResponse, type WorkspaceConfig } from "./dashboard-payloads";
 import {
   connectControlFor,
   destinationConnectionCaption,
@@ -143,12 +143,12 @@ function newestEnd(stories: Pick<Intent, "entered_state_at">[]): number {
 /**
  * What shows that Stories no longer go out where nothing the workspace holds is
  * broken. Looked for only while they should: the clock posts for an account
- * (never in a paused workspace), approvals don't simulate, and one of the
- * outcomes in `history` is a real post.
+ * (never in a paused workspace), and approvals don't simulate.
  *
  * STOPPED is three days without a post, a skip or a rejection. A Story comes up
  * every day and by default waits a day for its answer, so by then two in a row
- * have expired, and a weekend is shorter. The last one must have expired within
+ * have expired, and a weekend is shorter. Where nobody has ever answered one, it
+ * is two days since the first expired. The last one must have expired within
  * two days: an older one is from before a pause or a reconnect, and the Stories
  * since have not had their day.
  *
@@ -159,14 +159,17 @@ function newestEnd(stories: Pick<Intent, "entered_state_at">[]): number {
  * LATE is a folder without a sync for two days: it syncs every six hours, and a
  * day after a sync whose retries all failed. Until then, and right after a
  * reconnect, `next_sync_at` is past or empty and the folder is not late yet.
+ * It is said only where one of the outcomes in `history` is a real post.
  */
-export function stoppedConditions({ runway, config, history, expired, bindings, sources, isAdmin, now }: {
+export function stoppedConditions({ runway, config, history, expired, unanswered, bindings, sources, isAdmin, now }: {
   runway: Pick<RunwayAccount, "posting">[];
   config: Pick<WorkspaceConfig, "dry_run_mode" | "api_publishing_enabled" | "tz">;
   /** The newest outcomes: posted, skipped, rejected. */
   history: Pick<Intent, "state" | "published_via" | "entered_state_at">[];
   /** The newest Story that expired. */
   expired: Pick<Intent, "entered_state_at">[];
+  /** `stats.expired_unanswered`. */
+  unanswered: StatsResponse["expired_unanswered"];
   bindings: Pick<ChannelBinding, "channel" | "state">[];
   sources: Pick<
     SourceRow, "id" | "provider" | "state" | "folder_name" | "removed" | "last_sync_success_at" | "next_sync_at"
@@ -175,18 +178,26 @@ export function stoppedConditions({ runway, config, history, expired, bindings, 
   isAdmin: boolean;
   now: Date;
 }): Condition[] {
-  const posted = newestEnd(history.filter((story) => story.state === "posted" && story.published_via !== "dry_run"));
-  if (!posted || config.dry_run_mode !== false || !runway.some((account) => account.posting)) return [];
+  if (config.dry_run_mode !== false || !runway.some((account) => account.posting)) return [];
 
   const conditions: Condition[] = [];
   const daysSince = (at: number) => (now.getTime() - at) / (24 * 60 * 60 * 1000);
   const date = (at: number) => formatInZone(new Date(at), config.tz ?? "UTC", CHECK_DATE_OPTIONS);
 
-  if (daysSince(newestEnd(history)) >= 3 && daysSince(newestEnd(expired)) < 2) {
+  const answered = newestEnd(history);
+  const since = scheduleInstant(unanswered?.since ?? null)?.getTime();
+  const away = since !== undefined && (answered ? daysSince(answered) >= 3 : daysSince(since) >= 2);
+  if (unanswered && away && daysSince(newestEnd(expired)) < 2) {
+    const one = unanswered.count === 1;
+    // Within the last six days a weekday names one day alone.
+    const day = daysSince(since) < 6
+      ? formatInZone(new Date(since), config.tz ?? "UTC", { weekday: "long" }) : date(since);
+    // Where people post by hand, all that is known is what they marked.
+    const posted = config.api_publishing_enabled ? "posted" : "marked as posted";
     conditions.push({
       key: "posting_stopped",
-      // Where people post by hand, all that is known is what they marked.
-      text: `Nothing has ${config.api_publishing_enabled ? "" : "been marked as "}posted since ${date(posted)}. Stories wait in the Queue for an answer, then expire.`,
+      text: `${unanswered.count.toLocaleString("en-US")} ${one ? "Story" : "Stories"} expired since ${day}${
+        one ? ` and wasn't ${posted}` : `, none was ${posted}`}. Stories wait in the Queue for an answer, then expire.`,
       ...RESOLVED_IN.queue,
     });
     const groupIsGone = bindings.some((chat) => chat.channel === "telegram_group") &&
@@ -200,6 +211,7 @@ export function stoppedConditions({ runway, config, history, expired, bindings, 
     }
   }
 
+  if (!history.some((story) => story.state === "posted" && story.published_via !== "dry_run")) return conditions;
   for (const source of listedDriveSources(sources)) {
     const synced = scheduleInstant(source.last_sync_success_at)?.getTime();
     const nextTry = scheduleInstant(source.next_sync_at);

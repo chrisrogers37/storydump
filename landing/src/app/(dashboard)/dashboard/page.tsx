@@ -136,6 +136,7 @@ async function readOverview(
       config: configResult.data,
       history: historyResult.data.intents ?? [],
       expired: expiredResult.data.intents,
+      unanswered: stats.expired_unanswered,
       bindings: bindingsResult.data.bindings,
       sources: sourcesResult.data.sources,
       isAdmin,
@@ -176,11 +177,11 @@ async function readOverview(
         { accounts, sources: sourcesResult.data.sources },
         { isAdmin },
       );
-  // The panel already explains supply for this account. Avoid a duplicate
-  // Ready badge or mixing candidate-based days with verified-file counts.
-  const notes = runwayNotes(readinessRead);
+  // The panel already says why for its account, so the row has the days alone,
+  // and none stands beside a panel that can't confirm the matches they count.
+  const notes = nextCheck ? {} : runwayNotes(readinessRead);
   const runway = deriveRunway(runwayResult.data)
-    .filter((row) => !nextCheck || row.key !== account.id)
+    .filter((row) => !nextCheck || row.key !== account.id || nextCheck.supplyKnown)
     .map((row) => notes[row.key] ? { ...row, note: notes[row.key] } : row);
 
   // Nothing is left to fix, set up or fill in a workspace being deleted. The
@@ -208,7 +209,11 @@ async function readOverview(
       <AnalyticsCards summary={summary} />
 
       {!beingDeleted && (!nextCheck || runway.length > 0) && (
-        <RunwayCard rows={runway} belowDays={runwayResult.data.below_days} />
+        <RunwayCard
+          rows={runway}
+          belowDays={runwayResult.data.below_days}
+          told={bindingsResult.data.bindings.some((chat) => chat.state === "active")}
+        />
       )}
 
       <div className="grid gap-6 lg:grid-cols-2">

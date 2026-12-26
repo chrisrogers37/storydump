@@ -278,6 +278,7 @@ class TestOneAccount:
             stories = {
                 "intents_by_state",
                 "first_waits_until",
+                "expired_unanswered",
                 "posted_by_source",
                 "posts_by_day",
             }
@@ -296,6 +297,54 @@ class TestOneAccount:
         s = _read(world, b, workspaces.stats, ig_account_id=account)
         assert s["intents_by_state"] == {} and s["posts_by_day"] == []
         assert s["posted_by_source"] == {}
+
+
+class TestWhatExpiredUnanswered:
+    """The Stories that expired since anybody last answered one, for somebody
+    who comes back after a few days. In a workspace of its own."""
+
+    def test_it_counts_from_the_last_answer_and_names_the_first(self, world):
+        conn = psycopg2.connect(world["stream"])
+        try:
+            ids = seed_workspace_chain(conn, "reads-expired")
+
+            def ended(tag, state):
+                """A Story of its own transaction, so of a time of its own."""
+                proof = ", published_via = 'manual', cap_consumed_on = current_date"
+                with conn.cursor() as cur:
+                    cur.execute("SET app.actor_kind = 'migration'")
+                    story = seed_intent_chain(
+                        cur, ids["ws"], f"reads-{tag}", state="awaiting_approval"
+                    )
+                    cur.execute(
+                        "UPDATE post_intents SET state = %s"
+                        + (proof if state == "posted" else "")
+                        + " WHERE id = %s RETURNING entered_state_at",
+                        (state, story["intent"]),
+                    )
+                    at = cur.fetchone()[0]
+                conn.commit()
+                return at, str(story["iga"])
+
+            def said(**account):
+                return _read(world, ids, workspaces.stats, **account)[
+                    "expired_unanswered"
+                ]
+
+            assert said() == {"count": 0, "since": None}
+            # Nobody has ever answered one: from the first that expired.
+            first, _ = ended("expired-1", "expired")
+            ended("expired-2", "expired")
+            assert said() == {"count": 2, "since": first}
+            for answer in ("posted", "skipped", "rejected"):
+                ended(answer, answer)
+                assert said() == {"count": 0, "since": None}, answer
+                since, account = ended(f"after-{answer}", "expired")
+                assert said() == {"count": 1, "since": since}, answer
+            # One account's figures are its own Stories' alone.
+            assert said(ig_account_id=account) == {"count": 1, "since": since}
+        finally:
+            conn.close()
 
 
 class TestTheItemsLink:

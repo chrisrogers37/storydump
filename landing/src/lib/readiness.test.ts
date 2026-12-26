@@ -407,6 +407,39 @@ describe("the guidance, for an admin and for a member", () => {
     }
   });
 
+  it("says the day the next one is free once everything was used, and the way not to wait", () => {
+    const over = { remedy: null, leading_exclusion: { reason: "locked", count: 22 }, next_free_on: "2027-01-25" };
+    const said =
+      `Nothing is free for @example_a right now. The next one is free on January 25, 2027. ${exclusionSentence(over.leading_exclusion)}`;
+    const used = zero([igRow(IG_A, "example_a")], over);
+    const [admin] = readinessView(used, { isAdmin: true })!.lines;
+    expect(admin.detail).toBe(`${said} To go on sooner, add a Google Drive folder.`);
+    expect([admin.action?.label, admin.also]).toEqual(["Open the Library", FOLDER]);
+    expect(runwayNotes(used)[A]).toBe(said);
+    // No button for a member, and none where a folder is there already.
+    for (const [view, isAdmin] of [[used, false], [zero([driveRow(), igRow(IG_A, "example_a")], over), true]] as const) {
+      const [line] = readinessView(view, { isAdmin })!.lines;
+      expect(line.detail).toBe(said);
+      expect(line.also).toBeUndefined();
+    }
+    // Whatever leaves out the most, the day is the next one's, and it is the only one named.
+    const young = zero(
+      [igRow(IG_A, "example_a")],
+      { ...over, remedy: "review_policy", leading_exclusion: { reason: "too_recent", count: 40 } },
+      { first_old_enough_on: "2027-03-04" },
+    );
+    expect(readinessView(young, { isAdmin: true })!.lines[0].detail).toBe(
+      "Nothing is free for @example_a right now. The next one is free on January 25, 2027. " +
+      "40 items are left out because they are newer than the minimum age. " +
+      "To get a Story sooner, lower the minimum age or add a Google Drive folder.",
+    );
+    for (const next_free_on of [undefined, null, "", "soon", 20270125]) {
+      const [line] = readinessView(zero([igRow(IG_A, "example_a")], { ...over, next_free_on }), { isAdmin: true })!.lines;
+      expect(line.detail).toBe(`No posts match for @example_a yet. ${exclusionSentence(over.leading_exclusion)}`);
+      expect(line.also).toBeUndefined();
+    }
+  });
+
   it("says that there are no past posts only once they were all read", () => {
     const row = [igRow(IG_A, "example_a")];
     const none = zero(row, { remedy: "add_source" });

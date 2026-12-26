@@ -46,6 +46,8 @@ export type StatsResponse = {
   intents_by_state: Record<string, number>;
   /** When the first of the Stories that wait for a decision expires; null while none waits. */
   first_waits_until?: string | null;
+  /** The Stories that expired since a person last answered one, and when the first of them did. */
+  expired_unanswered?: { count: number; since: string | null };
   media_by_state: Record<string, number>;
   media_never_posted: number;
   media_by_category: Record<string, number>;

@@ -1512,9 +1512,13 @@ async def stats(
     `first_waits_until` is when the first of the stories that wait for a
     decision expires, None while none waits.
 
+    `expired_unanswered` counts the stories that expired since a person last
+    posted, skipped or rejected one, or since the beginning where nobody ever
+    has, and says when the first of them did.
+
     With *ig_account_id* the figures about stories are that account's:
-    `intents_by_state`, `first_waits_until`, `posted_by_source` and
-    `posts_by_day`. The library's stay the workspace's, whose accounts share it.
+    `intents_by_state`, `first_waits_until`, `expired_unanswered`,
+    `posted_by_source` and `posts_by_day`. The library's stay the workspace's, whose accounts share it.
     """
     ws = str(workspace_id)
     account: dict[str, Any] = {}
@@ -1537,6 +1541,17 @@ async def stats(
         f"SELECT min({WAITS_UNTIL_SQL}) AS waits_until"
         "  FROM post_intents i JOIN workspaces w ON w.id = i.workspace_id"
         " WHERE i.workspace_id = :ws AND i.state = 'awaiting_approval'" + on_story,
+        ws=ws,
+        **account,
+    )
+    expired = await readers.row(
+        executor,
+        "SELECT count(*) AS n, min(i.entered_state_at) AS since FROM post_intents i"
+        f" WHERE i.workspace_id = :ws AND i.state = 'expired'{on_story}"
+        "   AND i.entered_state_at > COALESCE((SELECT max(entered_state_at)"
+        "         FROM post_intents WHERE workspace_id = :ws"
+        f"          AND state IN ('posted','skipped','rejected'){on_account}),"
+        "       '-infinity')",
         ws=ws,
         **account,
     )
@@ -1590,6 +1605,7 @@ async def stats(
     return {
         "intents_by_state": intents_by_state,
         "first_waits_until": first["waits_until"],
+        "expired_unanswered": {"count": int(expired["n"]), "since": expired["since"]},
         "media_by_state": media_by_state,
         "media_never_posted": int(counts["media_never_posted"]),
         "media_by_category": media_by_category,
