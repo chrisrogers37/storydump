@@ -236,7 +236,7 @@ describe("an empty Queue's next check", () => {
   });
 
   it.each([
-    ["zero_eligible", "No posts match"],
+    ["zero_eligible", "has no past posts to reuse"],
     ["indexing", "Matching posts appear as indexing continues"],
     ["sources_off", "Every source is Off"],
     ["no_assignable_source", "has nothing to post from yet"],

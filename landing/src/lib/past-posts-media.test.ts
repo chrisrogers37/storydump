@@ -247,6 +247,16 @@ describe("emptyLibrary", () => {
     });
   });
 
+  it("asks for a folder where there are no past posts, or sends to the one there is", () => {
+    expect(emptyLibrary("none", false, "@example has")).toEqual({
+      title: "No media items found",
+      description: "@example has no past posts to reuse. To get Stories, add a Google Drive folder with photos or videos.",
+      action: { href: "/dashboard/settings?tab=integrations", label: "Add a Drive folder" },
+    });
+    const { description, action } = emptyLibrary("none", true, "@example has");
+    expect([description, action.label]).toEqual(["@example has no past posts to reuse. Check your Google Drive folder.", "Open Connections"]);
+  });
+
   it("never calls Drive a requirement to a workspace that has past posts, nor claims they are verified or ready", () => {
     for (const pastPosts of ["on", "off"] as const) {
       const { description, action } = emptyLibrary(pastPosts);

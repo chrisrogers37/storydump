@@ -200,6 +200,13 @@ describe("ConditionsPanel — a converted workspace's readiness", () => {
     expect(html).toMatch(/<a[^>]*href="\/dashboard\/settings\?tab=general#posting-mix"[^>]*>Turn on @example_b's past posts<\/a>/);
   });
 
+  it("draws the other way on beside the first, where a line has two", () => {
+    const folder = { href: "/dashboard/settings?tab=integrations", label: "Add a Drive folder" };
+    const html = draw({ conditions: [], readiness: { ...GUIDE, lines: [{ ...GUIDE.lines[0], also: folder }] } });
+    expect([...html.matchAll(/<a[^>]*href="([^"]+)"[^>]*>([^<]+)</g)].map(([, href, label]) => ({ href, label })))
+      .toEqual([GUIDE.lines[0].action, folder]);
+  });
+
   it("gives a member the ask, and no button", () => {
     const member: ReadinessView = {
       ...GUIDE,

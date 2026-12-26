@@ -25,9 +25,12 @@ function account(source: LibrarySource): ReadinessDestination {
     accountId: source.id, handle: bareHandle(source.handle), displayName: source.display_name || null,
     state: source.coverage ?? "", oldestObservedAt: source.oldest_observed_at ?? null,
     tone: "attention", remedy: null, partialCoverage: false, candidates: null, possibleMatch: null,
-    leadingExclusion: null, firstOldEnoughOn: null, drive: false, driveError: false,
+    leadingExclusion: null, firstOldEnoughOn: null, drive: false, driveError: false, hasFolder: false,
   };
 }
+
+/** An Instagram source's account, by the name Overview gives it. */
+export const sourceAccountName = (source: LibrarySource) => readinessName(account(source));
 
 const overview = (source: LibrarySource) => readinessDetail(account(source));
 const folder = ({ label, coverage }: LibrarySource) => folderLine(label, coverage ?? "");
@@ -40,8 +43,8 @@ const LINE: Record<string, (source: LibrarySource) => string> = {
   indexing: overview,
   not_synced: folder,
   paused: folder,
-  partial: (source) => source.provider === "gdrive" ? folder(source) : `Past-post coverage is partial for ${readinessName(account(source))}.`,
-  off: (source) => `${readinessName(account(source))}'s past posts are Off, so nothing new is indexed.`,
+  partial: (source) => source.provider === "gdrive" ? folder(source) : `Past-post coverage is partial for ${sourceAccountName(source)}.`,
+  off: (source) => `${sourceAccountName(source)}'s past posts are Off, so nothing new is indexed.`,
 };
 /** Every `coverage` the API sends, in the order the lines are listed. */
 export const SOURCE_COVERAGE = ["complete", ...Object.keys(LINE)];

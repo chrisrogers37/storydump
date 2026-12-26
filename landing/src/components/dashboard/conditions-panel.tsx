@@ -239,15 +239,20 @@ function readinessCard(view: ReadinessView) {
                   {line.ask && <p className="text-xs text-muted-foreground">{line.ask}</p>}
                 </div>
                 {line.action && (
-                  // A label carries the handle, so it may wrap on a phone.
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-auto max-w-full whitespace-normal py-1.5 text-left"
-                    asChild
-                  >
-                    <Link href={line.action.href}>{line.action.label}</Link>
-                  </Button>
+                  <div className="flex max-w-full flex-wrap gap-2">
+                    {[line.action, line.also].map((link) => link && (
+                      // A label carries the handle, so it may wrap on a phone.
+                      <Button
+                        key={link.href}
+                        variant="outline"
+                        size="sm"
+                        className="h-auto max-w-full whitespace-normal py-1.5 text-left"
+                        asChild
+                      >
+                        <Link href={link.href}>{link.label}</Link>
+                      </Button>
+                    ))}
+                  </div>
                 )}
               </li>
             ))}

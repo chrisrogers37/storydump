@@ -5,8 +5,11 @@ import { NON_TERMINAL_STATES } from "./intents";
 import { libraryHref } from "./library-query";
 import { PAST_POSTS_PROVIDER, provenanceLabel } from "./past-posts-media";
 import {
+  ADD_FOLDER,
+  SOONER_COPY,
   count,
   exclusionLink,
+  noPastPosts,
   overviewCoverage,
   readinessDetail,
   readinessView,
@@ -19,7 +22,7 @@ import {
 } from "./readiness";
 import type { RunwayAccount } from "./runway";
 import type { SourceMix } from "./source-mix";
-import type { Destination } from "./types";
+import type { ChannelBinding, Destination } from "./types";
 import { overviewWaitingLine, waitsFor } from "./waiting";
 import { accountScheduleSummary, accountScheduleZone, PAUSED_CHECKS_COPY } from "./schedule";
 import { CHECK_DATE_OPTIONS, formatScheduleTime, scheduleInstant } from "./zoned-dates";
@@ -28,6 +31,9 @@ const QUEUE = { href: RESOLVED_IN.queue.href, label: RESOLVED_IN.queue.action };
 const SCHEDULE = RESOLVED_IN.schedule.href;
 const CHECK_SCHEDULE = { href: SCHEDULE, label: "Check schedule" };
 const REFRESH = { href: "/dashboard", label: "Refresh status" };
+const TELEGRAM = { href: RESOLVED_IN.telegram.href, label: RESOLVED_IN.telegram.action };
+/** A linked Telegram account alone gets no message: Stories go to a workspace's chats. */
+const ADD_A_CHAT = "To get a message when a Story waits, add a Telegram group.";
 
 export type NextCheck = {
   title: string;
@@ -119,7 +125,7 @@ function emptyReason(mix: SourceMix, accountId: string, sourceRows: readonly Sou
 
 /** Facts for one already identified destination. Each read can be a different snapshot. */
 export function describeNextCheck({
-  workspaceId, config, account, runway, readiness, mix, sourceRows, conditions, intentsByState, firstWaitsUntil, now,
+  workspaceId, config, account, runway, readiness, mix, sourceRows, conditions, bindings, intentsByState, firstWaitsUntil, now,
 }: {
   workspaceId: string;
   config: WorkspaceConfig;
@@ -129,6 +135,8 @@ export function describeNextCheck({
   mix: SourceMix | null;
   sourceRows: readonly SourceRow[];
   conditions: readonly Condition[];
+  /** The chats this workspace's Stories are sent to. */
+  bindings: readonly Pick<ChannelBinding, "state">[];
   intentsByState: Record<string, number>;
   /** `stats.first_waits_until`. */
   firstWaitsUntil?: string | null;
@@ -162,6 +170,9 @@ export function describeNextCheck({
   let coverage: NextCheck["coverage"];
   const supplyKnown = mix !== null && destination !== null && candidates !== null &&
     candidates === count(runway?.candidates) && (destination.state === "ready" ? candidates > 0 : candidates === 0);
+  // None at all: one that is Off can be revisited in Posting mix.
+  const noFolder = supplyKnown && !mix.rows.some((row) => row.provider === "gdrive");
+  const tooRecent = destination?.state === "zero_eligible" && destination.leadingExclusion?.reason === "too_recent";
   if (!supplyKnown) {
     details.push("We can’t confirm your matches right now.");
     actions.push(REFRESH);
@@ -175,10 +186,13 @@ export function describeNextCheck({
     details.push(`${candidates} possible ${candidates === 1 ? "match" : "matches"}${from}.`);
     const post = destination.possibleMatch;
     if (post) possibleMatch = { post, from: provenanceLabel(post.provenance, config.tz ?? "UTC") };
+  } else if (noFolder && noPastPosts(destination) && mix.rows.every((row) => !row.enabled || row.mediaCount === 0)) {
+    details.push(`${readinessDetail(destination)} To get Stories, add a Google Drive folder with photos or videos.`);
   } else if (destination.state === "zero_eligible") {
     details.push("No matches found so far.");
     const why = zeroReason(destination) || emptyReason(mix, account.id, sourceRows);
     if (why) details.push(why);
+    if (noFolder && tooRecent) details.push(SOONER_COPY);
   }
   if (destination && destination.state !== "ready" && destination.state !== "zero_eligible") {
     details.push(readinessDetail(destination));
@@ -191,12 +205,12 @@ export function describeNextCheck({
       const optional = readinessView(readiness, { isAdmin: true })?.action;
       if (optional) actions.push(optional);
     }
-    // Keep Off a valid choice. An existing folder can be revisited in Posting mix.
-    if (supplyKnown && (destination.state === "sources_off" || destination.remedy === "enable_history") &&
-        !mix.rows.some((row) => row.provider === "gdrive")) {
+    // Keep Off a valid choice.
+    const keepsOff = destination.state === "sources_off" || destination.remedy === "enable_history";
+    if (noFolder && keepsOff) {
       details.push("To keep past posts Off, you can use a Google Drive folder with eligible photos or videos.");
-      actions.push({ href: RESOLVED_IN.integrations.href, label: "Add a Drive folder" });
     }
+    if (noFolder && (keepsOff || tooRecent)) actions.push(ADD_FOLDER);
     if (destination.partialCoverage) details.push("Past-post coverage is partial.");
     const line = overviewCoverage(destination);
     if (line) {
@@ -221,8 +235,10 @@ export function describeNextCheck({
   const time = nextCheckTime(config, account, runway, destination?.state, now);
   const leads = time !== null && !hasOpenWork && conditions.length === 0 && supplyKnown && candidates > 0;
   if (leads) {
-    details.unshift(`Nothing is waiting. The next check is ${time.when}.`, afterTheCheck(config, "overview"));
+    const noChat = !bindings.some((chat) => chat.state === "active");
+    details.unshift(`Nothing is waiting. The next check is ${time.when}.`, afterTheCheck(config, "overview"), ...(noChat ? [ADD_A_CHAT] : []));
     actions.unshift(chooseOneYourself(account.id));
+    if (noChat) actions.push(TELEGRAM);
   } else if (actions.length === 0) {
     // No page leads to one where nothing is, and the Queue is empty here.
     actions.push(REFRESH);

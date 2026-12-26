@@ -67,6 +67,8 @@ export type ReadinessDestination = {
   drive: boolean;
   /** An enabled Drive folder it draws on is in `error`: where its retry is done. */
   driveError: boolean;
+  /** The workspace has a Drive folder, on or Off in its mix. */
+  hasFolder: boolean;
 };
 
 export type Guidance = {
@@ -196,6 +198,7 @@ function readDestination(raw: unknown, rows: Map<string, RowFacts>): ReadinessDe
     firstOldEnoughOn,
     drive,
     driveError,
+    hasFolder: [...rows.values()].some(({ provider }) => provider === "gdrive"),
   };
 }
 
@@ -286,6 +289,22 @@ export function zeroReason({
   return `${exclusionSentence(leading)}${date ? ` The first one is old enough to match on ${date}.` : ""}`;
 }
 
+/**
+ * Its past posts were read to the end and there are none, and no Drive folder is on
+ * for it. A post that was indexed is a match or is counted under its reason.
+ */
+export function noPastPosts(d: ReadinessDestination): boolean {
+  return d.state === "zero_eligible" && !d.leadingExclusion && !d.oldestObservedAt && !d.partialCoverage && !d.drive;
+}
+
+/** Its posts only have to get older, and the workspace has no Drive folder that could fill the time until then. */
+function waitsForAge(d: ReadinessDestination): boolean {
+  return d.state === "zero_eligible" && d.leadingExclusion?.reason === "too_recent" && !d.hasFolder;
+}
+
+/** The two ways not to wait for the first post to be old enough. */
+export const SOONER_COPY = "To get a Story sooner, lower the minimum age or add a Google Drive folder.";
+
 /** How an account is named on the overview: `@handle`, else its name. */
 export function readinessName(d: Pick<ReadinessDestination, "handle" | "displayName">): string {
   if (d.handle) return `@${d.handle}`;
@@ -316,7 +335,8 @@ export function readinessDetail(d: ReadinessDestination): string {
     case "indexing":
       return `Indexing ${name}'s past posts. Matching posts appear as indexing continues.${leading ? ` So far, ${leading}` : ""}`;
     case "zero_eligible":
-      return `No posts match for ${name} yet. ${zeroReason(d)}`.trim();
+      // "Yet" would have somebody wait for posts that are not there.
+      return noPastPosts(d) ? `${name} has no past posts to reuse.` : `No posts match for ${name} yet. ${zeroReason(d)}`.trim();
     case "ready": {
       const n = d.candidates ?? 0;
       const partial = d.partialCoverage ? " Not every past post is indexed yet." : "";
@@ -425,6 +445,8 @@ export function sourceZeroLine(view: DestinationSourceView | null): string | nul
 
 export type ReadinessLink = { href: string; label: string };
 
+export const ADD_FOLDER: ReadinessLink = { href: RESOLVED_IN.integrations.href, label: "Add a Drive folder" };
+
 /** A stalled scan runs again by itself, so nobody is sent to it. A Drive folder that stopped beside it still has its remedy. */
 function runsAgainByItself(d: ReadinessDestination): boolean {
   return d.state === "stalled" && !d.driveError;
@@ -483,7 +505,7 @@ export function remedyAsk(d: ReadinessDestination): string | null {
         ? `Ask an admin to check ${name}'s Drive folder.`
         : `Ask an admin to add a Drive folder for ${name}.`;
     case "review_policy":
-      return `Ask an admin to review ${name}'s past-posts settings.`;
+      return `Ask an admin to review ${name}'s past-posts settings${waitsForAge(d) ? " or add a Drive folder" : ""}.`;
     case "retry":
       return runsAgainByItself(d) ? null : `Ask an admin to check the source ${name} posts from.`;
   }
@@ -497,6 +519,8 @@ export type ReadinessLine = {
   detail: string;
   coverage: string | null;
   action: ReadinessLink | null;
+  /** The other way on, where there are two. */
+  also?: ReadinessLink;
   ask: string | null;
 };
 
@@ -510,6 +534,7 @@ export type ReadinessView = {
 };
 
 function lineFor(d: ReadinessDestination, isAdmin: boolean): ReadinessLine {
+  const sooner = isAdmin && waitsForAge(d);
   return {
     key: d.accountId,
     name: readinessName(d),
@@ -517,9 +542,10 @@ function lineFor(d: ReadinessDestination, isAdmin: boolean): ReadinessLine {
       { label: readinessStateLabel(d.state), tone: d.tone },
       ...(d.partialCoverage ? [PARTIAL_COVERAGE_BADGE] : []),
     ],
-    detail: readinessDetail(d),
+    detail: `${readinessDetail(d)}${sooner ? ` ${SOONER_COPY}` : ""}`,
     coverage: overviewCoverage(d),
     action: (isAdmin ? remedyLink(d) : null) ?? exclusionLink(d),
+    ...(sooner && { also: ADD_FOLDER }),
     ask: isAdmin ? null : remedyAsk(d),
   };
 }
