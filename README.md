@@ -238,8 +238,8 @@ The product runs one bot. It is an adapter of the API, not a command console:
   — post again*, *Give up* (`src/services/target/prompts.py`).
   One that was never posted says why, and offers *I posted it myself*, *Post
   again* and *Give up*.
-- **Group membership.** A person with a linked Telegram identity who speaks in,
-  or is added to, a bound group becomes a member of that group's workspace;
+- **Group membership.** A person with a linked Telegram identity who writes in
+  a bound group becomes a member of that group's workspace;
   leaving the group removes nothing (`src/services/target/membership_sync.py`).
 
 Typed commands are not served: a `/pause` or an "approve" typed in a chat is not

@@ -29,7 +29,6 @@ from src.services.target.unit_of_work import asyncpg_url, unit_of_work
 from tests.scripts.conftest import (
     _scratch,
     as_user,
-    fetch_all,
     fetch_one,
     in_user_plane,
     build_world,
@@ -1313,15 +1312,14 @@ class TestAGroupThatBecameASupergroupKeepsItsWorkspace:
         assert row == ("system", None, "telegram")
 
 
-class TestARefusedJoinRollsBackAlone:
-    """A join the database refuses is the named outcome
-    `membership_sync_failed`, and the rest of its delivery stands: the
-    admission and every other join commit, listed before the refused person
-    or after them. A refused statement aborts the
-    whole transaction in Postgres, and the route's COMMIT then ends it as a
-    ROLLBACK without raising — so each join has to roll back alone. Driven
-    through the route's own transaction, with one person's membership row
-    refused by a CHECK this test adds and drops."""
+class TestWritingInTheGroupJoins:
+    """Through the route's own transaction: a person who was added becomes a
+    member with their first message, not with the notice that they were added;
+    and a join the database refuses is the named outcome
+    `membership_sync_failed`, and the rest of its delivery stands. A refused
+    statement aborts the whole transaction in Postgres, and the route's COMMIT
+    then ends it as a ROLLBACK without raising, so the join has to roll back
+    alone. It is refused by a CHECK this test adds and drops."""
 
     def _person(self, world, name: str) -> tuple[str, int]:
         """A fresh active user with a linked Telegram identity."""
@@ -1335,21 +1333,62 @@ class TestARefusedJoinRollsBackAlone:
         )
         return user, speaker
 
-    @pytest.mark.parametrize(
-        "refused_first", [False, True], ids=["refused-added", "refused-sender"]
-    )
-    def test_the_admission_and_the_other_join_still_commit(self, world, refused_first):
+    def _role(self, world, user: str):
+        return fetch_one(
+            world["stream"],
+            "SELECT role FROM workspace_members WHERE workspace_id = %s AND user_id = %s",
+            (str(world["a"]["ws"]), user),
+        )
+
+    def _write(self, world, ref: str, sender: int, **fields):
+        update_id = 800_000_000 + uuid.uuid4().int % 10**8
+        said = _deliver(
+            world, _message(update_id, ref, "supergroup", sender=sender, **fields)
+        )
+        assert fetch_one(
+            world["stream"],
+            "SELECT count(*) FROM command_dedup"
+            " WHERE channel = 'telegram' AND external_ref = %s",
+            (str(update_id),),
+        ) == (1,), "the delivery stays admitted"
+        return said
+
+    def test_a_person_who_was_added_joins_with_their_first_message(self, world):
         ref = _chat()
         _bind(world, ref)
-        joiner, joiner_tg = self._person(world, "joiner")
+        adder, adder_tg = self._person(world, "adder")
+        added, added_tg = self._person(world, "added")
+        person = {"id": added_tg, "is_bot": False, "first_name": "added"}
+        self._write(world, ref, adder_tg, new_chat_members=[person])
+        self._write(world, ref, adder_tg, pinned_message={"message_id": 1})
+        assert self._role(world, adder) is None and self._role(world, added) is None
+        assert self._write(world, ref, added_tg, text="hello").outcome == "joined"
+        assert self._role(world, added) == ("member",)
+
+    def test_a_reply_to_a_card_joins_and_does_nothing_else(self, world):
+        """What a tap from outside the workspace is told to do: in privacy mode
+        a reply to the bot's own message is what reaches it. Whatever the card
+        says is not read, and the chat gets no answer."""
+        ref = _chat()
+        _bind(world, ref)
+        person, person_tg = self._person(world, "replier")
+        card = {
+            "message_id": 41,
+            "from": {"id": 1, "is_bot": True, "first_name": "Storydump"},
+            "chat": {"id": int(ref), "type": "supergroup"},
+            "caption": "/start link-from-the-card",
+        }
+        said = self._write(world, ref, person_tg, text="hi", reply_to_message=card)
+        assert (said.outcome, said.reply) == ("joined", None)
+        assert self._role(world, person) == ("member",)
+        again = self._write(world, ref, person_tg, text="hi", reply_to_message=card)
+        assert (again.outcome, again.reply) == ("already_member", None)
+
+    def test_a_refused_join_leaves_its_delivery_admitted(self, world):
+        ref = _chat()
+        _bind(world, ref)
         refused, refused_tg = self._person(world, "refused")
-        # The sender is observed first, then the people the message added.
-        sender, added = (
-            (refused_tg, joiner_tg) if refused_first else (joiner_tg, refused_tg)
-        )
-        update_id = 800_000_000 + uuid.uuid4().int % 10**8
-        # The failing door: the database refuses the refused person's row, and
-        # `fn_group_member_seen` catches only a foreign-key violation, so the
+        # `fn_group_member_seen` catches only a foreign-key violation, so this
         # refusal reaches the dispatcher as the error it swallows. NOT VALID:
         # no existing row is read.
         _migrate(
@@ -1359,41 +1398,14 @@ class TestARefusedJoinRollsBackAlone:
             (refused,),
         )
         try:
-            said = _deliver(
-                world,
-                _message(
-                    update_id,
-                    ref,
-                    "supergroup",
-                    sender=sender,
-                    new_chat_members=[
-                        {"id": added, "is_bot": False, "first_name": "added"}
-                    ],
-                ),
-            )
+            said = self._write(world, ref, refused_tg, text="hello")
         finally:
             _migrate(
                 world,
                 "ALTER TABLE workspace_members DROP CONSTRAINT ck_test_refuses_one_join",
             )
-
-        # Positive control: the refusal happened, and was swallowed.
         assert said.outcome == "membership_sync_failed", said.outcome
-        assert fetch_one(
-            world["stream"],
-            "SELECT count(*) FROM command_dedup"
-            " WHERE channel = 'telegram' AND external_ref = %s",
-            (str(update_id),),
-        ) == (1,), "the delivery stays admitted"
-        members = fetch_all(
-            world["stream"],
-            "SELECT user_id::text AS user_id, role FROM workspace_members"
-            " WHERE workspace_id = %s AND user_id IN (%s, %s)",
-            (str(world["a"]["ws"]), joiner, refused),
-        )
-        assert members == [{"user_id": joiner, "role": "member"}], (
-            "the other join commits; the refused one rolls back alone"
-        )
+        assert self._role(world, refused) is None
 
 
 def _tg() -> int:

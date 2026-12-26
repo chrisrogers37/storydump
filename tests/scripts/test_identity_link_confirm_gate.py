@@ -1,7 +1,7 @@
 """The Telegram identity link's two steps, against the real replayed schema.
 
 Opening `t.me/<bot>?start=link-<state>` only ASKS (`handle_link` peeks the
-state and names the account by a masked email), and a Confirm tap by the same
+state and names the account by its address), and a Confirm tap by the same
 Telegram user links (`handle_tap` consumes the state one-shot).
 
 What only PostgreSQL can prove, driven as `svc_ingress` in the user plane —
@@ -9,7 +9,8 @@ the shape the ingress opens (no tenant, no GUCs):
 
 - the peek is a read: after the `/start` the state is still live and no
   `user_identities` row exists;
-- the masked email comes from `users.primary_email` through the real query;
+- the address is `users.primary_email` once it was proven for this account and
+  while it has not changed, through the real query;
 - Confirm consumes the state by the CAS and writes the identity; a second
   Confirm is refused by the same CAS;
 - Cancel spends the state and writes nothing, so a later Confirm is refused.
@@ -30,6 +31,7 @@ from src.services.target.start_router import StartContext
 from tests.scripts.conftest import (
     _scratch,
     as_user,
+    execute,
     fetch_one,
     in_user_plane,
     build_world,
@@ -138,11 +140,66 @@ class TestTheTwoSteps:
         uid = telegram_user()
         r = open_link(world, state, uid)
         assert r.outcome == "confirmation_offered" and r.handled
-        local, domain = email.split("@")
-        assert f"{local[0]}•••@{domain}" in r.reply
-        assert email not in r.reply and local not in r.reply
+        assert f"the Storydump account {email}." in r.reply
         assert linked_to(world, uid) is None, "opening the link linked"
         assert live(world, state), "opening the link spent the state"
+
+    @pytest.mark.parametrize(
+        "proof",
+        [
+            "email_verified_for = 'other@example.com'",
+            "email_verified_until = NULL, email_verified_for = NULL",
+        ],
+        ids=["another address", "none"],
+    )
+    def test_an_address_that_was_not_proven_is_not_shown(self, world, proof):
+        user_id, email, state = minted(world)
+        execute(world["stream"], f"UPDATE users SET {proof} WHERE id = %s", (user_id,))
+        r = open_link(world, state, telegram_user())
+        assert "an account without a confirmed address." in r.reply
+        assert email not in r.reply
+
+    def test_a_changed_address_is_not_shown_until_it_is_proven(self, world):
+        """Through the sign-in's own writer: an address proven by a code is
+        shown after the code's window too; once Google names another address
+        neither is shown, until that one is proven."""
+        sub, old = f"g-{uuid.uuid4()}", f"old-{uuid.uuid4().hex[:8]}@example.com"
+        new = f"new-{uuid.uuid4().hex[:8]}@example.com"
+
+        def sign_in(email, **kw):
+            return user_plane(
+                world,
+                lambda c: identity.upsert_google_identity(
+                    c, sub=sub, email=email, display_name=None, signup_open=True, **kw
+                ),
+            )
+
+        def shown():
+            link = user_plane(
+                world,
+                lambda c: identity_link.issue_link_state(
+                    c, user_id=str(user_id), bot_username="example_bot"
+                ),
+            )
+            return open_link(world, link.rsplit("link-", 1)[1], telegram_user()).reply
+
+        user_id = sign_in(old, mailbox_proven=True)
+        execute(
+            world["stream"],
+            "UPDATE users SET email_verified_until = now() - interval '1 day'"
+            " WHERE id = %s",
+            (user_id,),
+        )
+        assert f"the Storydump account {old}." in shown()
+
+        sign_in(None, observed_email=new)
+        said = shown()
+        assert "an account without a confirmed address." in said
+        assert old not in said and new not in said
+
+        sign_in(new, mailbox_proven=True)
+        said = shown()
+        assert f"the Storydump account {new}." in said and old not in said
 
     def test_confirm_links_and_cannot_be_repeated(self, world):
         user_id, _, state = minted(world)
