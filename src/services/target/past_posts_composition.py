@@ -30,6 +30,8 @@ from typing import Any, Mapping, Optional
 
 import httpx
 
+from src.config import release
+
 from src.services.target import (
     past_posts_activation,
     past_posts_preview,
@@ -58,9 +60,8 @@ logger = logging.getLogger(__name__)
 #: default is its ceiling of 100.
 PAGE_SIZE = 25
 
-#: The variable Railway sets on each service: the release whose run keys this
-#: process's conversion and reconciliation jobs.
-RELEASE_VAR = "RAILWAY_GIT_COMMIT_SHA"
+# Compatibility for existing composition callers.
+RELEASE_VAR = release.COMMIT_VAR
 
 
 @dataclass(frozen=True)
@@ -230,7 +231,9 @@ def build_worker(
     are `WorkerConfig`'s numbers for a selected post's fetch
     (`instagram_preparation.PastPostsPreparationPorts`). *retry* has no default,
     so no builder can forget it and park a slide on its first refusal."""
-    activation = past_posts_activation.resolve(env, release_sha=env.get(RELEASE_VAR))
+    activation = past_posts_activation.resolve(
+        env, release_sha=env.get(release.COMMIT_VAR)
+    )
     logger.info(activation.log_line)
     capability = activation.capability
     if capability is None:
@@ -301,7 +304,9 @@ def build_api(
 
     The preview port's admission is the one the port hands each call, which
     carries its lock timeout, and the access provider waits no longer than it."""
-    activation = past_posts_activation.resolve(env, release_sha=env.get(RELEASE_VAR))
+    activation = past_posts_activation.resolve(
+        env, release_sha=env.get(release.COMMIT_VAR)
+    )
     logger.info(activation.log_line)
     capability = activation.capability
     if capability is None:

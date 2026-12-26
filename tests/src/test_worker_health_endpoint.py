@@ -161,3 +161,51 @@ class TestTheListenerBindsEarly:
             if srv is not None:
                 srv.close()
                 await srv.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_idle_probe_expires_and_frees_capacity(monkeypatch):
+    monkeypatch.setenv("PORT", "0")
+    monkeypatch.setenv("WORKER_HEALTH_HOST", "127.0.0.1")
+    monkeypatch.setattr(worker_health, "HEALTH_READ_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(worker_health, "MAX_HEALTH_CONNECTIONS", 1)
+    async with await worker_health.serve_health(_App()) as server:
+        address = server.sockets[0].getsockname()
+        assert address[0] == "127.0.0.1"
+        reader, writer = await asyncio.open_connection(*address)
+        try:
+            assert await asyncio.wait_for(reader.read(), 2) == b""
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+        reader, writer = await asyncio.open_connection(*address)
+        try:
+            writer.write(b"GET /health HTTP/1.1\r\n\r\n")
+            assert b"200 OK" in await asyncio.wait_for(reader.read(), 2)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_excess_probe_is_closed_before_idle_timeout(monkeypatch):
+    monkeypatch.setenv("PORT", "0")
+    monkeypatch.setenv("WORKER_HEALTH_HOST", "127.0.0.1")
+    monkeypatch.setattr(worker_health, "HEALTH_READ_TIMEOUT_SECONDS", 30)
+    monkeypatch.setattr(worker_health, "MAX_HEALTH_CONNECTIONS", 1)
+    async with await worker_health.serve_health(_App()) as server:
+        address = server.sockets[0].getsockname()
+        first, idle = await asyncio.open_connection(*address)
+        try:
+            reader, writer = await asyncio.open_connection(*address)
+            try:
+                assert await asyncio.wait_for(reader.read(), 2) == b""
+            finally:
+                writer.close()
+                await writer.wait_closed()
+            idle.write(b"GET /health HTTP/1.1\r\n\r\n")
+            assert b"200 OK" in await asyncio.wait_for(first.read(), 2)
+        finally:
+            idle.close()
+            await idle.wait_closed()

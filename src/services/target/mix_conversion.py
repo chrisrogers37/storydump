@@ -13,6 +13,7 @@ import hashlib
 import re
 
 from sqlalchemy import text
+from src.config import release
 from src.services.target import jobs, source_state
 
 PROTOCOL_MAX = 2
@@ -23,7 +24,11 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 
 @dataclass(frozen=True)
 class MixConversionEvidence:
-    """The run a release's conversion jobs carry: an id and a digest."""
+    """The run a release's conversion jobs carry.
+
+    Its fields match past-posts evidence, but the type check below must
+    accept only evidence for mix conversion.
+    """
 
     run_id: str
     digest: str
@@ -48,8 +53,8 @@ def release_evidence(release_sha) -> MixConversionEvidence:
     return MixConversionEvidence(*release_run(release_sha))
 
 
-def capability(env, service, evidence=None):
-    sha = env.get("RAILWAY_GIT_COMMIT_SHA")
+def capability(env, evidence=None):
+    sha = env.get(release.COMMIT_VAR)
     return {
         "source_mix_protocol_max": PROTOCOL_MAX,
         "release_sha": sha,
