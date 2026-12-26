@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 
+from tests.fixtures.egress import policy_without
 from src.services.target import email_sender, jobs, sessions, signup_admissions
 from src.services.target.email_sender import (
     ADMISSION_SUBJECT,
@@ -61,15 +62,14 @@ def _sender(client, **over):
     The SSRF guard resolves EVERY allowlisted host before the request — that is
     it doing its job — so a test that fakes only the transport still performs a
     live `getaddrinfo` for the provider host: real network in a unit test, and
-    slow. `without(enforce_private_address_block=False)` is the floor's own seam
-    for this, the one `test_google_drive_adapter` uses. The HOST ALLOWLIST is
+    slow. The test helper `policy_without` disables DNS for this fake. The HOST ALLOWLIST is
     checked before resolution and is left on, so the refusal test below still
     exercises the thing it names.
     """
     kwargs = {
         "api_key": "re_test_key",
         "sender": "Storydump <no-reply@example.com>",
-        "policy": DEFAULT_POLICY.without(enforce_private_address_block=False),
+        "policy": policy_without(DEFAULT_POLICY, enforce_private_address_block=False),
     }
     kwargs.update(over)
     return ResendSender(client=client, **kwargs)

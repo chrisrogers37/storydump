@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 
+from tests.fixtures.egress import policy_without
 from src.services.target import egress, media_adapters, vocabulary
 from src.services.target import instagram_past_posts_adapter as past_posts
 from src.services.target.media_adapters import (
@@ -87,7 +88,9 @@ def make(
         graph_version="v26.0",
         page_size=size,
         clock=lambda: 1000,
-        policy=egress.EgressPolicy().without(enforce_private_address_block=False),
+        policy=policy_without(
+            egress.EgressPolicy(), enforce_private_address_block=False
+        ),
         admission_provider=provider,
         graph_limit=graph_limit,
         parent_limit=parent_limit,
@@ -531,7 +534,9 @@ async def test_same_host_redirect_is_admitted_at_each_actual_transmission():
             client,
             "GET",
             "https://graph.instagram.com/first",
-            policy=egress.EgressPolicy().without(enforce_private_address_block=False),
+            policy=policy_without(
+                egress.EgressPolicy(), enforce_private_address_block=False
+            ),
             admission=Guard(),
         )
     assert result.content == b"ok"
@@ -566,8 +571,8 @@ async def test_admission_transaction_must_close_before_actual_dispatch():
                     client,
                     "GET",
                     "https://graph.instagram.com/first",
-                    policy=egress.EgressPolicy().without(
-                        enforce_private_address_block=False
+                    policy=policy_without(
+                        egress.EgressPolicy(), enforce_private_address_block=False
                     ),
                     admission=Leaky(),
                 )
@@ -604,7 +609,9 @@ async def test_closed_short_admission_transaction_does_not_span_provider_io():
             client,
             "GET",
             "https://graph.instagram.com/first",
-            policy=egress.EgressPolicy().without(enforce_private_address_block=False),
+            policy=policy_without(
+                egress.EgressPolicy(), enforce_private_address_block=False
+            ),
             admission=Guard(),
         )
     assert events == ["transaction", "closed", "dispatch", "fence"]

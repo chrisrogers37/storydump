@@ -12,6 +12,7 @@ import pytest
 from PIL import Image
 from sqlalchemy import text
 
+from tests.fixtures.egress import policy_without
 from src.services.target import (
     egress,
     media_adapters,
@@ -172,7 +173,9 @@ def service(
             access_provider=access,
             client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
             graph_version="v26.0",
-            policy=egress.EgressPolicy().without(enforce_private_address_block=False),
+            policy=policy_without(
+                egress.EgressPolicy(), enforce_private_address_block=False
+            ),
             admission_provider=admission.admission_provider(
                 engine, capability=foundation.capability()
             ),

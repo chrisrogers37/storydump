@@ -29,6 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from tests.fixtures.egress import policy_without
 from src.api.app import create_app
 from src.api.principal import Principal, current_principal
 from src.services.target import (
@@ -340,9 +341,12 @@ def ports(
             access_provider=access,
             client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
             graph_version="v26.0",
-            policy=egress.EgressPolicy(
-                **({} if graph_cap is None else {"max_response_bytes": graph_cap})
-            ).without(enforce_private_address_block=False),
+            policy=policy_without(
+                egress.EgressPolicy(
+                    **({} if graph_cap is None else {"max_response_bytes": graph_cap})
+                ),
+                enforce_private_address_block=False,
+            ),
             admission_provider=admission_provider,
         )
         if after_fetch is None:

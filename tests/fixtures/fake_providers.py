@@ -35,6 +35,7 @@ from urllib.parse import urlsplit
 import httpx
 from PIL import Image
 
+from tests.fixtures.egress import policy_without
 from src.services.target import egress
 from src.services.target.transit import PastPostsUploadEvidence
 from src.services.target.unit_of_work import in_transaction
@@ -42,7 +43,7 @@ from src.services.target.unit_of_work import in_transaction
 #: No DNS: the egress floor's private-address check resolves the host, and a
 #: gate that must open no socket resolves nothing. Every fake client is plain
 #: and in-process, so there is nothing left for that check to guard.
-OFFLINE = egress.EgressPolicy().without(enforce_private_address_block=False)
+OFFLINE = policy_without(egress.EgressPolicy(), enforce_private_address_block=False)
 
 GRAPH_HOST = "graph.instagram.com"
 CDN_HOST = "scontent-fixture.cdninstagram.com"
