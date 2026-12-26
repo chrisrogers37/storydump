@@ -62,12 +62,12 @@ describe("with nothing to list", () => {
   const empty = (waiting?: boolean) => renderToStaticMarkup(createElement(RecentActivity, { items: [], waiting }));
 
   it("says what it lists", () => {
-    expect(empty()).toContain("<p>Posted, skipped and rejected Stories show up here.</p>");
+    expect(empty()).toContain("<p>Posted, skipped, rejected and expired Stories show up here.</p>");
     expect(empty()).toContain('href="/dashboard/settings"');
   });
 
   it("points to the Queue while a Story waits there", () => {
-    expect(empty(true)).toContain("<p>Posted, skipped and rejected Stories show up here. A Story is waiting for you in the Queue.</p>");
+    expect(empty(true)).toContain("<p>Posted, skipped, rejected and expired Stories show up here. A Story is waiting for you in the Queue.</p>");
     expect(empty(true)).toContain('href="/dashboard/queue"');
     expect(empty(true)).not.toContain("Go to Settings");
   });

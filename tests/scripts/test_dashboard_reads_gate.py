@@ -275,7 +275,12 @@ class TestOneAccount:
             assert s["intents_by_state"] == by_state
             assert s["posted_by_source"] == by_source
             assert [(d["count"], d["cap"]) for d in s["posts_by_day"]] == by_day
-            stories = {"intents_by_state", "posted_by_source", "posts_by_day"}
+            stories = {
+                "intents_by_state",
+                "first_waits_until",
+                "posted_by_source",
+                "posts_by_day",
+            }
             assert {k: v for k, v in s.items() if k not in stories} == {
                 k: v for k, v in whole.items() if k not in stories
             }

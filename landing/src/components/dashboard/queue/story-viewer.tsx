@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { DialogFooter } from "@/components/ui/dialog";
 import { PhotoViewer } from "@/components/dashboard/media/photo-viewer";
+import { DriveFile } from "@/components/dashboard/queue/drive-file";
 import { SharePhoto } from "@/components/dashboard/queue/share-photo";
 import { accountLabel, actionLabel, type Intent, type RowAction, type TapAction } from "@/lib/intents";
 import { isPastPostsMedia } from "@/lib/past-posts-media";
@@ -11,18 +12,29 @@ import { thumbnailFor } from "@/lib/thumbnails";
 const BESIDE_APPROVE = ["mark_posted", "skip", "reject"] as const;
 
 /**
- * For a photo that a person takes from here to post it: the button that says it
- * was posted, in words. Null for every other.
- *
- * An old Instagram photo is the one picture to take, for it arrives in full size:
- * Drive's is a small preview, and a video's is a still. And only where the Queue
- * offers no Approve and no Post again, as for a Story with a link.
+ * Where a person posts the Story: the button that says it was posted, in words.
+ * Null where the Queue offers Approve or Post again, which a Story with a link
+ * never has.
  */
-export function postedByHand(intent: Intent, actions: RowAction[]): string | null {
-  if (!isPastPostsMedia(intent) || intent.media_kind === "video") return null;
+function byHand(intent: Intent, actions: RowAction[]): string | null {
   if (actions.includes("approve") || actions.includes("retry")) return null;
   if (actions.includes("mark_posted")) return actionLabel("mark_posted", intent);
   return actions.includes("resolve_posted") && intent.not_posted_line ? actionLabel("resolve_posted", intent) : null;
+}
+
+/**
+ * The same button, for a photo that a person takes from here to post it. An old
+ * Instagram photo is the one picture to take, for it arrives in full size: Drive's
+ * is a small preview, and a video's is a still.
+ */
+export function postedByHand(intent: Intent, actions: RowAction[]): string | null {
+  return isPastPostsMedia(intent) && intent.media_kind !== "video" ? byHand(intent, actions) : null;
+}
+
+/** And where the file is, for a Drive item that a person posts. */
+export function driveFile(intent: Intent, actions: RowAction[]): ReactNode {
+  return intent.drive_file_ref && byHand(intent, actions) !== null
+    ? <DriveFile name={intent.file_name} folder={intent.drive_folder_name} fileRef={intent.drive_file_ref} /> : null;
 }
 
 /**
@@ -65,11 +77,11 @@ export function StoryViewer({ intent, workspaceId, actions, lever, onAction, chi
           // Away where an Instagram picture failed: its Retry lies under here.
           buttonClass="pointer-coarse:tap-area rounded-md focus-visible:ring-offset-2 group-has-data-[preview-phase=failed]/photo:hidden"
           photoClass={approves ? "max-sm:max-h-[calc(100dvh-20rem)]" : undefined}
-          note={posted !== null && (
+          note={posted !== null ? (
             <SharePhoto posted={posted}>
               <p className="mt-1 hidden text-sm pointer-coarse:block">Touch and hold the photo to save it.</p>
             </SharePhoto>
-          )}
+          ) : driveFile(intent, actions)}
         >
           {others.length > 0 && (
             <DialogFooter>

@@ -19,9 +19,9 @@ import { ItemLink } from "@/components/dashboard/item-link";
 import { mediaTile } from "@/components/dashboard/media/media-tile";
 import { RescheduleDialog } from "@/components/dashboard/queue/reschedule-dialog";
 import { SharePhoto } from "@/components/dashboard/queue/share-photo";
-import { StoryViewer, postedByHand } from "@/components/dashboard/queue/story-viewer";
+import { StoryViewer, driveFile, postedByHand } from "@/components/dashboard/queue/story-viewer";
 import { INTENT_STATE_TONE, TONE_CLASS } from "@/components/dashboard/tone";
-import { pastPostsProvenance, provenanceLabel, withPastPostsName } from "@/lib/past-posts-media";
+import { isPastPostsMedia, pastPostsProvenance, provenanceLabel, withPastPostsName } from "@/lib/past-posts-media";
 import type { RescheduleChange } from "@/lib/command-client";
 import {
   ACTION_LABELS,
@@ -38,6 +38,7 @@ import {
 import { formatScheduleTime, knownTimeZone, scheduleInstant } from "@/lib/zoned-dates";
 import { thumbnailFor } from "@/lib/thumbnails";
 import { describeRepeat } from "@/lib/repeat";
+import { waitingLine } from "@/lib/waiting";
 import { cn } from "@/lib/utils";
 
 /**
@@ -269,7 +270,9 @@ type ReviewSettings = {
 const SERIES_SKIP = "Skip allows the series to continue and holds the item temporarily.";
 const SERIES_REJECT = "Reject ends this series, and the item stays out of rotation across this workspace until someone allows it again in the Library.";
 
-function reviewGuidance(intent: Intent, actions: RowAction[], settings?: ReviewSettings): string[] | null {
+function reviewGuidance(
+  intent: Intent, actions: RowAction[], zone: string | null, settings?: ReviewSettings,
+): string[] | null {
   if (intent.stopped_by_switch && actions.includes("resolve_cancel")) {
     return ["Direct publishing was off when this Story was ready. To post it yourself, choose Give up, wait for confirmation and check Instagram first."];
   }
@@ -278,6 +281,8 @@ function reviewGuidance(intent: Intent, actions: RowAction[], settings?: ReviewS
         action === "approve" || action === "mark_posted" || action === "skip" || action === "reject")) return null;
 
   const lines: string[] = [];
+  const waits = waitingLine(intent, zone);
+  if (waits) lines.push(waits);
   const offersApprove = actions.includes("approve");
   if (offersApprove && settings.apiPublishingEnabled === true) {
     lines.push(settings.dryRun === true
@@ -291,10 +296,12 @@ function reviewGuidance(intent: Intent, actions: RowAction[], settings?: ReviewS
   if (actions.includes("mark_posted")) {
     lines.push(offersApprove || (settings.apiPublishingEnabled === null && !intent.link_url)
       ? "If you post it yourself in Instagram, choose Posted myself."
-      : "Post it in Instagram, then choose Posted myself.");
+      : isPastPostsMedia(intent) && intent.media_kind === "video"
+        ? "Find the original video in Instagram and post it as a Story, then choose Posted myself."
+        : "Post it in Instagram, then choose Posted myself.");
   }
   if (actions.includes("skip")) lines.push(intent.repeat ? SERIES_SKIP : "Skip ends this Story and holds the item temporarily.");
-  if (actions.includes("reject")) lines.push(intent.repeat ? SERIES_REJECT : "Reject excludes the item from rotation across this workspace.");
+  if (actions.includes("reject")) lines.push(intent.repeat ? SERIES_REJECT : "Reject excludes the item from rotation across this workspace until someone allows it again in the Library.");
   return lines;
 }
 
@@ -424,9 +431,9 @@ export function QueueView({
           // The rule's words, once for the row: its badge and its questions.
           const repeats = intent.repeat ? describeRepeat(intent.repeat) : null;
           const origin = pastPostsProvenance(intent);
-          const review = reviewGuidance(intent, actions, reviewSettings);
-          const posted = postedByHand(intent, actions);
           const provenanceZone = tz ?? knownTimeZone(intent.tz);
+          const review = reviewGuidance(intent, actions, provenanceZone, reviewSettings);
+          const posted = postedByHand(intent, actions);
           const identity = (
             <>
               <p className="truncate font-medium">{intent.file_name}</p>
@@ -445,6 +452,7 @@ export function QueueView({
                 </p>
               )}
               {intent.link_url && <ItemLink link={intent.link_url} className="mt-0.5" />}
+              {driveFile(intent, actions)}
             </>
           );
           const act = (action: TapAction) => onAction(intent, action);

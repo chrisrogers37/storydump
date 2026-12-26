@@ -33,6 +33,7 @@ from typing import Any, Callable, Mapping, Optional
 from sqlalchemy import text
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
+from src.config.defaults import DEFAULT_APPROVAL_TTL_MINUTES
 from src.services.target import (
     activation_nudge,
     credential_lifecycle,
@@ -158,8 +159,8 @@ class WorkerConfig:
     retention_batch: int = 5000
     #: Batches repeat within one run until one comes back short or this is spent.
     retention_budget_seconds: float = 5.0
-    # 1,440 min (24 h) when the workspace's approval_ttl_minutes is NULL.
-    approval_ttl_seconds: int = 24 * 3600
+    # When the workspace's approval_ttl_minutes is NULL.
+    approval_ttl_seconds: int = DEFAULT_APPROVAL_TTL_MINUTES * 60
     approved_ttl_seconds: int = 72 * 3600
     reconcile_limit: int = 50
     reconcile_notify_after_seconds: int = 6 * 3600

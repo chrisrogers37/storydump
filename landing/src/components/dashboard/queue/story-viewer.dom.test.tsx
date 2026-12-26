@@ -21,7 +21,10 @@ const oldPhoto: Intent = {
   caption: null, category: null, link_url: null, account_handle: "example_creator", account_display_name: null,
 };
 const oldVideo: Intent = { ...oldPhoto, media_kind: "video" };
-const drivePhoto: Intent = { ...oldPhoto, file_name: "beach.jpg", thumbnail_version: "0123456789abcdef", provenance: null };
+const drivePhoto: Intent = {
+  ...oldPhoto, file_name: "beach.jpg", drive_file_ref: "1AbC_dEf-2", drive_folder_name: "Trips",
+  thumbnail_version: "0123456789abcdef", provenance: null,
+};
 
 let host: HTMLDivElement;
 let root: Root;
@@ -197,6 +200,47 @@ describe("the words around the photo", () => {
     expect(host.textContent).not.toContain(HELP);
     expect(viewer.textContent).not.toContain(HOW);
     expect(viewer.textContent).toContain(instead);
+  });
+
+  const WHERE = "The full file is ";
+
+  it.each([
+    ["photo", drivePhoto], ["video", { ...drivePhoto, file_name: "waves.mp4", media_kind: "video" }],
+  ])("say where the file of a Drive %s is, in the row and under the picture", (_, row) => {
+    const viewer = open(row);
+    for (const place of [host, viewer]) {
+      expect(place.textContent).toContain(`${WHERE}${row.file_name}, in the Google Drive folder Trips. Open it in Google Drive`);
+      const link = place.querySelector<HTMLAnchorElement>('a[href^="https://drive.google.com/"]')!;
+      expect(link.getAttribute("href")).toBe("https://drive.google.com/file/d/1AbC_dEf-2/view");
+      expect([link.target, link.rel]).toEqual(["_blank", "noopener noreferrer"]);
+    }
+  });
+
+  it("keep that line in the row of a Drive photo whose preview didn't come", () => {
+    render({ ...drivePhoto, has_thumbnail: false, thumbnail_version: null });
+    expect(host.textContent).toContain(`${WHERE}beach.jpg, in the Google Drive folder Trips.`);
+  });
+
+  it("name no folder that has no name", () => {
+    render({ ...drivePhoto, drive_folder_name: null });
+    expect(host.textContent).toContain(`${WHERE}beach.jpg, in the connected Google Drive folder.`);
+  });
+
+  it.each([
+    ["a Drive photo that Approve can post", drivePhoto, true],
+    ["an old Instagram photo", oldPhoto, false],
+    ["an old video", oldVideo, false],
+    ["a Drive photo without its id", { ...drivePhoto, drive_file_ref: undefined }, false],
+  ])("name no Drive file for %s", (_, row, api) => {
+    const viewer = open(row, { api });
+    expect(host.textContent + viewer.textContent!).not.toContain(WHERE);
+  });
+
+  it("say where an old video is", () => {
+    render(oldVideo);
+    expect(host.textContent).toContain("Find the original video in Instagram and post it as a Story, then choose Posted myself.");
+    render(oldPhoto);
+    expect(host.textContent).toContain("Post it in Instagram, then choose Posted myself.");
   });
 
   it("say nothing about a picture that didn't come", () => {
