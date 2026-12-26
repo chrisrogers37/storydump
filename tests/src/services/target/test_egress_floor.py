@@ -1382,3 +1382,30 @@ class TestAPooledClientDoesNotReuseAStaleAddress:
         finally:
             await stop_a()
             await stop_b()
+
+
+def test_production_policies_keep_all_guards_enabled():
+    from src.services.target import (
+        email_sender,
+        instagram_graph,
+        past_posts_reconciliation,
+    )
+
+    # The Telegram harness builds its loopback exception inside transport_from_env.
+    # It is never a production constant.
+    policies = {
+        "default": EgressPolicy(),
+        **{
+            f"{module.__name__}.{name}": policy
+            for module in (email_sender, instagram_graph, past_posts_reconciliation)
+            for name, policy in vars(module).items()
+            if isinstance(policy, EgressPolicy)
+        },
+    }
+    for name, policy in policies.items():
+        assert policy.enforce_host_allowlist is True, name
+        assert policy.enforce_private_address_block is True, name
+        assert policy.require_https is True, name
+        assert policy.enforce_budget is True, name
+        assert policy.enforce_byte_cap is True, name
+        assert policy.enforce_transaction_discipline is True, name

@@ -271,17 +271,34 @@ class TestTheSkipCeiling:
         """
         assert skip_ceiling_breach(500, MAX_EXPECTED_SKIPS, False) is None
 
-    def test_the_ceiling_is_the_measured_baseline(self):
-        """The ceiling is the number of legitimate skips: one, the live-drift
-        audit (#1195), which skips on pull requests by design and runs only
-        where a DSN is supplied.
+    def test_only_the_intended_live_audit_skip_is_allowed(self, monkeypatch):
+        from tests.conftest import pytest_sessionfinish
 
-        This number is hand-maintained and WILL drift as tests are added —
-        that is its known cost, and it is why the verdict above, which derives
-        its input, is the load-bearing gate and this is the backstop. Raise it
-        deliberately when a legitimate skip lands; do not delete the check.
-        """
-        assert MAX_EXPECTED_SKIPS == 1
+        monkeypatch.setenv(REQUIRE_DB_ENV, "1")
+        audit = Mock(
+            nodeid="tests/scripts/test_schema_drift_live.py::TestLiveSchemaDrift::test_live_public_schema_matches_the_built_schema",
+            longrepr=(
+                "test.py",
+                1,
+                "Skipped: SCHEMA_DRIFT_DSN not set — live drift is audited only where a DSN is supplied",
+            ),
+        )
+        unrelated = Mock(nodeid="other.py::test_other", longrepr=audit.longrepr)
+        wrong_reason = Mock(
+            nodeid=audit.nodeid, longrepr=("test.py", 1, "Skipped: missing dependency")
+        )
+        for reports, expected in (
+            ([audit], 0),
+            ([unrelated], 1),
+            ([wrong_reason], 1),
+            ([audit, unrelated], 1),
+        ):
+            session = Mock(exitstatus=0)
+            session.config.pluginmanager.get_plugin.return_value.stats = {
+                "skipped": reports
+            }
+            pytest_sessionfinish(session, 0)
+            assert session.exitstatus == expected
 
 
 class TestTheRequirementSwitch:
