@@ -101,7 +101,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple, Optional, Protocol
 
@@ -232,10 +232,6 @@ class EgressPolicy:
                 f"{sorted(TIMEOUT_CLASSES)} (#857)"
             )
         return TIMEOUT_CLASSES[self.timeout_class]
-
-    def without(self, **flags) -> "EgressPolicy":
-        """A copy with guards disabled — for floor proofs only."""
-        return replace(self, **flags)
 
 
 def _resolve_addresses(host: str):
