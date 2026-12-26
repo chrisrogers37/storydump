@@ -55,6 +55,8 @@ export interface WorkspaceMember {
   created_at: string;
   primary_email: string | null;
   user_state: string;
+  /** The workspace reads this person's Google Drive. Removing them disconnects it. */
+  connected_drive?: boolean;
 }
 
 export interface MembersResponse {
