@@ -62,22 +62,32 @@ export function returnToDay(links: DayLink[], focusKept: boolean) {
  * however the day arrives: from the query string in the sample workspace, in
  * the server's answer for a workspace, or by a link straight to an open day.
  */
-export function OpenedDayTitle({ date, children }: { date: string; children?: ReactNode }) {
+export function OpenedDayTitle({ date, selectedStoryId, children }: {
+  date: string;
+  selectedStoryId?: string;
+  children?: ReactNode;
+}) {
   const title = useRef<HTMLDivElement>(null);
+  const opened = useRef("");
 
   useEffect(() => {
     const drawn = title.current;
     if (!drawn) return;
     // Read while the day is open: once it closes, the month marks no link.
     const links = Array.from(document.querySelectorAll<HTMLElement>(OPEN_DAY_LINKS));
-    showOpenedDay(drawn, drawn.closest<HTMLElement>('[data-slot="card"]') ?? drawn);
+    const card = drawn.closest<HTMLElement>('[data-slot="card"]') ?? drawn;
+    const selected = selectedStoryId && card.querySelector<HTMLElement>('li[aria-current="true"]');
+    // Clearing the mark on the same day leaves focus on the account chooser.
+    if (selected) showOpenedDay(selected, selected);
+    else if (opened.current !== date) showOpenedDay(drawn, card);
+    opened.current = date;
     return () => {
       // Focus that went with the view leaves `body` active, or no element, or
       // one that is no longer in the page.
       const active = document.activeElement;
       returnToDay(links, active !== null && active !== document.body && active.isConnected);
     };
-  }, [date]);
+  }, [date, selectedStoryId]);
 
   return (
     <CardTitle ref={title} tabIndex={-1}>

@@ -55,7 +55,7 @@ import { RepeatFields } from "@/components/dashboard/media/repeat-fields";
 import { ScheduleWeek, shortDate, useScheduleWeek } from "@/components/dashboard/media/schedule-week";
 import { cn, describedBy } from "@/lib/utils";
 import type { ScheduleTargets } from "@/lib/library-schedule";
-import { calendarPlace } from "@/lib/schedule-week";
+import { calendarPlace, type SavedStory } from "@/lib/schedule-week";
 import type { Destination } from "@/lib/types";
 import { instant } from "@/lib/zoned-dates";
 
@@ -237,7 +237,7 @@ type Phase =
   | { kind: "form"; notice: Notice | null }
   | { kind: "confirm"; copy: string; notice: Notice | null }
   | { kind: "withdrawn"; copy: string }
-  | { kind: "done"; outcome: ScheduledOutcome; accountName: string };
+  | { kind: "done"; outcome: ScheduledOutcome; accountName: string; saved?: SavedStory };
 
 export function ScheduleDialog({
   workspaceId,
@@ -322,7 +322,9 @@ export function ScheduleDialog({
       if (step.kind === "done") {
         const replayed = result.ok && result.data.outcome === "replayed";
         const outcome = replayed ? askedOutcome(plan, zone.zone) : step.outcome;
-        setPhase({ kind: "done", outcome, accountName: destinationName(account) });
+        const id = result.ok && result.data.outcome === "executed" && result.data.intent_id;
+        const saved = typeof id === "string" && id ? { accountId: plan.accountId, storyId: id } : undefined;
+        setPhase({ kind: "done", outcome, accountName: destinationName(account), saved });
       } else if (step.kind === "confirm") {
         setPhase({ kind: "confirm", copy: step.copy, notice: null });
       } else if (step.kind === "withdrawn") {
@@ -342,8 +344,8 @@ export function ScheduleDialog({
   const spinner = pending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null;
 
   /** Where a Story is: the Queue, or the Calendar, with its day there when the account's clock says another. */
-  function storyLink(place: Slot | "queue") {
-    const day = place === "queue" ? null : calendarPlace(place, targets?.workspaceTz ?? null);
+  function storyLink(place: Slot | "queue", saved?: SavedStory) {
+    const day = place === "queue" ? null : calendarPlace(place, targets?.workspaceTz ?? null, saved);
     return (
       <>
         {" "}
@@ -457,7 +459,7 @@ export function ScheduleDialog({
             {phase.outcome.when ? ` ${phase.outcome.repeats ? "First occurrence" : "Scheduled for"} ${phase.outcome.when}.` : ""}
             {phase.outcome.repeats ? ` Repeats ${phase.outcome.repeats}.` : ""}{" "}
             {automationCopy}
-            {phase.outcome.slot && storyLink(phase.outcome.slot)}
+            {phase.outcome.slot && storyLink(phase.outcome.slot, phase.saved)}
           </p>
           {phase.outcome.noChat && (
             <p id={`${ids}-no-chat`} className="text-sm text-muted-foreground">

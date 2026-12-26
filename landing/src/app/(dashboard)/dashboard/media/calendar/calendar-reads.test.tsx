@@ -15,11 +15,12 @@ import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import MediaLayout from "../layout";
 
-const { workspaceFetch } = vi.hoisted(() => ({ workspaceFetch: vi.fn() }));
-
-vi.mock("@/lib/page-guards", () => ({
-  requireWorkspacePage: async () => ({ workspaceId: "ws-1", context: { workspaceId: "ws-1" } }),
+const { workspaceFetch, requireWorkspacePage } = vi.hoisted(() => ({
+  workspaceFetch: vi.fn(),
+  requireWorkspacePage: vi.fn(async () => ({ workspaceId: "ws-1", context: { workspaceId: "ws-1" } })),
 }));
+
+vi.mock("@/lib/page-guards", () => ({ requireWorkspacePage }));
 vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
 
 import CalendarPage from "./page";
@@ -197,7 +198,7 @@ function answer(over: Partial<Record<Read, unknown>> = {}) {
 }
 
 /** The page for these `?month=`, `?day=` and `?account=`. */
-async function page(params: { month?: string; day?: string; account?: string } = {}) {
+async function page(params: { month?: string; day?: string; account?: string; story?: string | string[] } = {}) {
   return [...walk(await CalendarPage({ searchParams: Promise.resolve(params) }))];
 }
 
@@ -619,6 +620,63 @@ describe("the calendar of one account", () => {
     const opened = propsOf<DayProps>(elements, CalendarDay);
     expect(opened.accountName).toBe("Name a2");
     expect(opened.closeHref).toBe("?month=2026-10&account=a2");
+  });
+
+  it.each([1, 2])("selects the saved row among identical names and times with %i account(s)", async (count) => {
+    const target = story("saved", { origin: "planned", file_name: "same.jpg" });
+    answer({
+      accounts: count === 1 ? ok({ accounts: [account("a1")] }) : TWO,
+      day: rows({ ...target, id: "other" }, target),
+    });
+    const elements = await page({ day: "2026-10-20", account: "a1", story: "saved" });
+    const opened = propsOf<DayProps>(elements, CalendarDay);
+    expect(opened.selectedStoryId).toBe("saved");
+    expect(opened.closeHref).not.toContain("story=");
+    expect(query("day").get("account")).toBe(count === 1 ? null : "a1");
+    expect(workspaceFetch.mock.calls).toHaveLength(8);
+    for (const [path, workspace] of workspaceFetch.mock.calls) {
+      expect(workspace).toBe("ws-1");
+      expect(path).not.toContain("saved");
+    }
+  });
+
+  it("opens the same saved link after a workspace switch using only the new workspace's day", async () => {
+    const link = { day: "2026-10-20", account: "a1", story: "saved" };
+    answer({ day: rows(story("saved", { origin: "planned" })) });
+    expect(propsOf<DayProps>(await page(link), CalendarDay).selectedStoryId).toBe("saved");
+
+    workspaceFetch.mockClear();
+    requireWorkspacePage.mockResolvedValueOnce({ workspaceId: "ws-2", context: { workspaceId: "ws-2" } });
+    answer({
+      accounts: ok({ accounts: [account("b1"), account("b2")] }),
+      day: rows(story("other", { origin: "planned", ig_account_id: "b1", file_name: "saved.jpg" })),
+    });
+    const opened = propsOf<DayProps>(await page(link), CalendarDay);
+    expect(opened.workspaceId).toBe("ws-2");
+    expect(opened.selectedStoryId).toBeUndefined();
+    expect(query("day").get("account")).toBeNull();
+    for (const [path, workspace] of workspaceFetch.mock.calls) {
+      expect(workspace).toBe("ws-2");
+      expect(path).not.toMatch(/a1|saved/);
+    }
+  });
+
+  it.each([
+    ["a removed account", "foreign", "saved"],
+    ["another account", "a2", "saved"],
+    ["no account", undefined, "saved"],
+    ["a repeated parameter", "a1", ["saved", "other"]],
+    ["a missing row", "a1", "absent"],
+    ["a regular Story", "a1", "regular"],
+    ["a projected repeat", "a1", "series-1"],
+  ] as const)("does not highlight a Story for %s", async (_, accountId, id) => {
+    answer({
+      accounts: TWO,
+      day: rows(story("saved", { origin: "planned" }), story("regular")),
+      upcoming: coming({ repeating: [later("2026-10-20", 14)] }),
+    });
+    const elements = await page({ day: "2026-10-20", account: accountId, story: typeof id === "string" ? id : [...id] });
+    expect(propsOf<DayProps>(elements, CalendarDay).selectedStoryId).toBeUndefined();
   });
 
   it("keeps the chosen account's rows of what is coming, in the month and in the day", async () => {

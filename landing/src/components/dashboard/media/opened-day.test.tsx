@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const hoisted = vi.hoisted(() => ({
   ref: { current: null as unknown },
+  opened: { current: "" },
   effects: [] as { run: () => unknown; deps?: readonly unknown[] }[],
 }));
 
@@ -19,7 +20,7 @@ vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
   return {
     ...actual,
-    useRef: () => hoisted.ref,
+    useRef: (initial: unknown) => initial === "" ? hoisted.opened : hoisted.ref,
     useEffect: (run: () => unknown, deps?: readonly unknown[]) =>
       void hoisted.effects.push({ run, deps }),
   };
@@ -125,6 +126,7 @@ describe("the day view's title, as React runs its effect", () => {
   beforeEach(() => {
     page.activeElement = null;
     page.marked = [element(log, "row", { drawn: false }), element(log, "cell")];
+    hoisted.opened.current = "";
     hoisted.ref.current = {
       ...element(log, "title"),
       closest: (selector: string) => (selector === '[data-slot="card"]' ? card : null),

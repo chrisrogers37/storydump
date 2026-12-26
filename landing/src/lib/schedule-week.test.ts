@@ -147,6 +147,14 @@ describe("calendarPlace", () => {
     expect(calendarPlace(slot, "Asia/Tokyo")).toEqual({ href: "/dashboard/media/calendar?day=2027-01-04", otherDay: null });
   });
 
+  it("links a saved Story across midnight on the spring clock change", () => {
+    const slot = { at: "2027-03-15T03:30:00Z", tz: NEW_YORK };
+    expect(calendarPlace(slot, "UTC", { accountId: "a2", storyId: "saved" })).toEqual({
+      href: "/dashboard/media/calendar?day=2027-03-15&account=a2&story=saved",
+      otherDay: "2027-03-15",
+    });
+  });
+
   it("reads UTC for a workspace without a zone, as the Calendar does", () => {
     expect(calendarPlace({ at: "2027-01-03T15:30:00+00:00", tz: "Asia/Tokyo" }, null))
       .toEqual({ href: "/dashboard/media/calendar?day=2027-01-03", otherDay: "2027-01-03" });

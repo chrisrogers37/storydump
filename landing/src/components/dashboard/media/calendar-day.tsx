@@ -59,6 +59,7 @@ const BADGE = "shrink-0 rounded px-1.5 py-0.5 text-xs";
 export function CalendarDay({
   date,
   intents,
+  selectedStoryId,
   predicted,
   repeating,
   tz,
@@ -71,6 +72,7 @@ export function CalendarDay({
 }: {
   date: string;
   intents: DayStory[];
+  selectedStoryId?: string;
   /** The slots the cadence will open on the day (`GET …/upcoming`). */
   predicted: PredictedSlot[];
   /** The repeating series' later occurrences on the day (#485), from the same read. */
@@ -101,8 +103,14 @@ export function CalendarDay({
     <RepeatMark rule={rule} zone={zone !== tz ? zone : undefined} />
   );
 
-  const storyRow = (row: DayStory) => (
-    <li key={row.id} className={ROW}>
+  const storyRow = (row: DayStory, selected: boolean) => (
+    <li
+      key={row.id}
+      className={cn(ROW, selected && "scroll-my-6 rounded-md bg-accent px-2 text-accent-foreground ring-2 ring-primary")}
+      aria-current={selected || undefined}
+      tabIndex={selected ? -1 : undefined}
+    >
+      {selected && <span className="w-full text-xs font-semibold">Selected Story</span>}
       {mediaTile({ media: row, workspaceId, box: "h-10 w-10 rounded-md", glyph: "h-5 w-5" })}
       {when(row.schedule_slot_at)}
       {workspaceId !== null && isLive(row.state) && row.media_item_id && row.ig_account_id ? (
@@ -165,7 +173,7 @@ export function CalendarDay({
   // own name; the API sends it, and `withPastPostsName` is the guard for a row
   // that arrives without it.
   const rows = [
-    ...intents.map((row) => [row.schedule_slot_at, storyRow(withPastPostsName(row))] as const),
+    ...intents.map((row) => [row.schedule_slot_at, storyRow(withPastPostsName(row), row.id === selectedStoryId)] as const),
     ...repeating.map((row) => [row.schedule_slot_at, repeatRow(withPastPostsName(row))] as const),
     ...predicted.map((row) => [row.schedule_slot_at, slotRow(row)] as const),
   ].sort(([a], [b]) => instant(a).getTime() - instant(b).getTime());
@@ -174,7 +182,7 @@ export function CalendarDay({
     // The margin is the page's own padding, so the view comes to rest clear of the edge.
     <Card className="scroll-my-6">
       <CardHeader className="flex-row items-center justify-between pb-3">
-        <OpenedDayTitle date={date}>
+        <OpenedDayTitle date={date} selectedStoryId={selectedStoryId}>
           {formatCalendarDate(date, { weekday: "long", month: "long", day: "numeric" })}
         </OpenedDayTitle>
         <Link
