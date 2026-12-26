@@ -97,6 +97,7 @@ Two consequences, one of them a real cost:
 from __future__ import annotations
 
 import logging
+import re
 import unicodedata
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -181,33 +182,38 @@ class EmailRefused(RefusalError):
 INVITATION_SUBJECT = "You're invited to a workspace on Storydump"
 
 
-def _shown(text: str) -> str:
+#: What a mail program turns into a link by itself: a scheme, or a dot with
+#: letters after it. Broad on purpose: a name like "Node.js Club" goes too.
+_WEB_ADDRESS = re.compile(r"://|[^\s.][.\u3002\uff0e\uff61][^\W\d_]{2}")
+
+
+def _shown(text: str) -> Optional[str]:
     """Text someone else chose, as one quoted name: control and format
     characters dropped (line breaks, tabs, bidirectional overrides),
     whitespace collapsed, and a double quote made single so it cannot close
-    the quotes around it."""
+    the quotes around it. None when a web address is in it: the invitation
+    carries no link but its own."""
     kept = "".join(
         " " if ch.isspace() else ch
         for ch in text
         if ch.isspace() or not unicodedata.category(ch).startswith("C")
     )
-    return '"' + " ".join(kept.split()).replace('"', "'") + '"'
+    name = " ".join(kept.split()).replace('"', "'")
+    return None if _WEB_ADDRESS.search(name) else f'"{name}"'
 
 
 def _invitation(params: Mapping[str, Any]) -> tuple[str, str]:
     workspace = _shown(_required(params, "workspace_name"))
+    place = f"the workspace {workspace}" if workspace else "a workspace"
     accept_url = _required(params, "accept_url")
     address = _required(params, "invited_email")
     expires = _required(params, "expires_on")
-    inviter = params.get("inviter_name")
-    opener = (
-        f"{_shown(inviter)} has invited you"
-        if isinstance(inviter, str) and inviter.strip()
-        else "You have been invited"
-    )
+    given = params.get("inviter_name")
+    inviter = _shown(given) if isinstance(given, str) and given.strip() else None
+    opener = f"{inviter} has invited you" if inviter else "You have been invited"
     return (
         INVITATION_SUBJECT,
-        f"{opener} to join the workspace {workspace} on Storydump.\n\n"
+        f"{opener} to join {place} on Storydump.\n\n"
         f"Accept the invitation:\n{accept_url}\n\n"
         f"Sign in with Google as {address} — the invitation works only for that"
         f" address. The link works once, and it expires on {expires}.\n\n"
