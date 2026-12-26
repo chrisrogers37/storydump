@@ -2003,8 +2003,17 @@ async def remove_member(session, command: Command) -> CommandResult:
     """An admin removes membership explicitly. The revoke for every
     join edge — invitations and the Telegram group path alike. The owner is
     never removable here (`transfer_ownership` is that edge) and nobody
-    removes themselves through this command; both are `illegal_transition`."""
+    removes themselves through this command; both are `illegal_transition`.
+
+    The Google Drive they connected goes with them: the workspace's grant reads
+    that person's own Drive, and from here on they could not disconnect it. A
+    grant somebody else gave stays."""
     user_id = _id_arg(command, "user_id")
+    # First, as in `disconnect_account`: a callback landing their grant either
+    # commits before this and is ended below, or finds its state ended.
+    await source_state.lock_workspace_sources(
+        session, workspace_id=command.workspace_id
+    )
     try:
         role = await workspaces.remove_member(
             session,
@@ -2021,7 +2030,25 @@ async def remove_member(session, command: Command) -> CommandResult:
             if str(exc) == "owner"
             else "you cannot remove yourself",
         ) from None
-    return CommandResult("executed", {"user_id": user_id, "removed_role": role})
+    # Theirs alone: another admin may be connecting Drive at this moment.
+    await oauth_states.retire_live_states(
+        session,
+        provider=google_drive_oauth.PROVIDER,
+        user_id=user_id,
+        workspace_id=command.workspace_id,
+        reconnect_target=command.workspace_id,
+    )
+    drive_disconnected, _ = await _end_drive_grant(
+        session, command.workspace_id, granted_by=user_id
+    )
+    return CommandResult(
+        "executed",
+        {
+            "user_id": user_id,
+            "removed_role": role,
+            "drive_disconnected": drive_disconnected,
+        },
+    )
 
 
 async def disable_account(session, command: Command) -> CommandResult:
@@ -2112,6 +2139,54 @@ async def disable_account(session, command: Command) -> CommandResult:
     )
 
 
+async def _end_drive_grant(
+    session, workspace_id: str, *, granted_by: Optional[str] = None
+) -> tuple[bool, int]:
+    """Revoke the workspace's Drive grant here, pause its folders and record
+    that withdrawing it at Google is the account owner's to do. With
+    *granted_by*, only a grant that person gave: another's, or one with no
+    recorded granter, stays and pauses nothing. Returns whether a grant was
+    revoked and how many folders were paused. The caller holds the source lock
+    and has ended the pending connections."""
+    params = {"ws": workspace_id, "provider": google_drive_oauth.PROVIDER}
+    theirs = ""
+    if granted_by is not None:
+        theirs = "   AND granted_by_user_id = :by"
+        params["by"] = granted_by
+    revoked = (
+        await session.execute(
+            text(
+                "UPDATE oauth_credentials AS c SET state = 'revoked'"
+                " WHERE "
+                + google_drive_oauth.WORKSPACE_GRANT_WHERE
+                + "   AND state <> 'revoked'"
+                + theirs
+                + f" RETURNING id, {oauth_states.CIPHERTEXT_DIGEST_SQL}"
+            ),
+            params,
+        )
+    ).first()
+    if revoked is None and granted_by is not None:
+        return False, 0
+    paused = await session.execute(
+        text(
+            "UPDATE media_sources SET state = 'paused', alerted_at = NULL"
+            " WHERE workspace_id = :ws AND provider = :provider"
+            "   AND state <> 'paused'"
+        ),
+        {"ws": workspace_id, "provider": vocabulary.PROVIDER_GDRIVE},
+    )
+    if revoked is not None:
+        await credential_removal.record_manual_withdrawal(
+            session,
+            workspace_id=workspace_id,
+            credential_id=str(revoked[0]),
+            digest=revoked[1],
+            provider=google_drive_oauth.PROVIDER,
+        )
+    return revoked is not None, int(paused.rowcount or 0)
+
+
 async def disconnect_account(session, command: Command) -> CommandResult:
     """For the WORKSPACE's Drive grant (workspace Drive grant): revoke the one
     credential, KEEP the row, and pause every folder under it.
@@ -2141,41 +2216,14 @@ async def disconnect_account(session, command: Command) -> CommandResult:
         workspace_id=command.workspace_id,
         reconnect_target=command.workspace_id,
     )
-    revoked = (
-        await session.execute(
-            text(
-                "UPDATE oauth_credentials AS c SET state = 'revoked'"
-                " WHERE "
-                + google_drive_oauth.WORKSPACE_GRANT_WHERE
-                + "   AND state <> 'revoked'"
-                f" RETURNING id, {oauth_states.CIPHERTEXT_DIGEST_SQL}"
-            ),
-            {"ws": command.workspace_id, "provider": google_drive_oauth.PROVIDER},
-        )
-    ).first()
-    paused = await session.execute(
-        text(
-            "UPDATE media_sources SET state = 'paused', alerted_at = NULL"
-            " WHERE workspace_id = :ws AND provider = :provider"
-            "   AND state <> 'paused'"
-        ),
-        {"ws": command.workspace_id, "provider": vocabulary.PROVIDER_GDRIVE},
-    )
-    if revoked is not None:
-        await credential_removal.record_manual_withdrawal(
-            session,
-            workspace_id=command.workspace_id,
-            credential_id=str(revoked[0]),
-            digest=revoked[1],
-            provider=google_drive_oauth.PROVIDER,
-        )
+    revoked, paused = await _end_drive_grant(session, command.workspace_id)
     return CommandResult(
         "executed",
         {
             "provider": google_drive_oauth.PROVIDER,
-            "credential_revoked": revoked is not None,
-            "sources_paused": int(paused.rowcount or 0),
-            "manual_google_withdrawal_required": revoked is not None,
+            "credential_revoked": revoked,
+            "sources_paused": paused,
+            "manual_google_withdrawal_required": revoked,
         },
     )
 

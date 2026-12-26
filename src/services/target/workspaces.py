@@ -311,15 +311,24 @@ async def get_workspace(executor, *, workspace_id: str) -> Optional[dict]:
 
 
 async def list_members(executor, *, workspace_id: str) -> list[dict]:
+    """The members, the owner first. `connected_drive` marks the person whose
+    Google Drive the workspace reads: removing them disconnects it
+    (`command_executors.remove_member`)."""
     return await readers.rows(
         executor,
         "SELECT m.user_id, m.role, m.added_by_user_id, m.created_at,"
-        "       u.primary_email, u.state AS user_state"
+        "       u.primary_email, u.state AS user_state,"
+        "       EXISTS (SELECT 1 FROM oauth_credentials"
+        "                WHERE "
+        + google_drive_oauth.WORKSPACE_GRANT_WHERE
+        + "   AND state <> 'revoked'"
+        "                  AND granted_by_user_id = m.user_id) AS connected_drive"
         "  FROM workspace_members m JOIN users u ON u.id = m.user_id"
         " WHERE m.workspace_id = :ws"
         " ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END,"
         "          m.created_at",
         ws=str(workspace_id),
+        provider=GDRIVE_PROVIDER,
     )
 
 
@@ -409,9 +418,9 @@ async def may_browse_drive(executor, *, workspace_id: str, user_id: str) -> bool
 
     A grant with no recorded granter, including a deleted granter
     (`ON DELETE SET NULL`), is the owner's to browse
-    until a reconnect records one. A granter removed or demoted since fails
-    the admin floor before this is asked, so nobody browses until someone
-    reconnects. False with no grant at all.
+    until a reconnect records one. Removing the granter ends the grant. One
+    demoted since fails the admin floor before this is asked, so nobody
+    browses until someone reconnects. False with no grant at all.
     """
     row = await readers.row(
         executor,

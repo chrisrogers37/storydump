@@ -267,8 +267,10 @@ storydump jobs --since 3h                     # the queue, by kind, lane and sta
   revoked from its row. A workspace has at most
   `invitations.MAX_PENDING_PER_WORKSPACE` pending at a time
 - [ ] Removing a member is the Members card too; it also revokes the pending
-  invitations that member sent or was sent. Changing a member's role is
-  the `change_role` command — registered, not yet built
+  invitations that member sent or was sent, and disconnects the Google Drive
+  they connected: its folders pause until an owner or admin connects Drive
+  again. Changing a member's role is the `change_role` command — registered,
+  not yet built
 
 Leaving the Telegram group removes nobody.
 
@@ -324,8 +326,10 @@ owner; there is no product door for it. In order:
   working with no minter recorded, the invitations they sent pending with no
   inviter, and an invitation to them able to bring them back.
 - [ ] **Their Google Drive**, when they connected a workspace's
-  (`oauth_credentials.granted_by_user_id` names them): disconnect it
-  (Settings › Connections → Google Drive → Disconnect). Otherwise `ON DELETE
+  (`oauth_credentials.granted_by_user_id` names them): a removal
+  disconnects it. Look for one that is still active all the same, and
+  disconnect it by hand (Settings › Connections → Google Drive →
+  Disconnect). Otherwise `ON DELETE
   SET NULL` clears the granter and leaves the grant active, still holding the
   deleted person's Google token, and a grant with no granter is browsable by
   the workspace's owner — the whole of that person's Drive, Shared with me
