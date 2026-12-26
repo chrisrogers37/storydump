@@ -1158,6 +1158,100 @@ class TestPauseAndDryRun:
         assert _bucket(pipe_db, _today_utc()) in (None, 0)
         assert transit.upload_calls == meta.create_calls == meta.publish_calls == []
 
+    def _link(self, pipe_db, intent, link="https://example.com/spring"):
+        _exec(
+            pipe_db,
+            "UPDATE media_items SET link_url = %s"
+            " WHERE id = (SELECT media_item_id FROM post_intents WHERE id = %s)",
+            (link, intent),
+        )
+
+    @pytest.mark.parametrize("rule", [None, "auto"])
+    @pytest.mark.parametrize("paused", [False, True])
+    def test_a_link_added_after_the_approval_hands_the_story_back(
+        self, pipe_db, rule, paused
+    ):
+        """Storydump cannot add a link, so the story is a person's to post after
+        all. It was never posted: its card says why, records a post by hand and
+        offers no Post again until the link is gone."""
+        from src.services.target import prompts
+        from src.services.target.unit_of_work import unit_of_work
+
+        intent, ref = _new_intent(pipe_db, approval_rule=rule)
+        binding = _seed_card(pipe_db, intent)
+        job = _leased_job(pipe_db, intent, ref=ref)
+        self._link(pipe_db, intent)
+        meta, transit = StubMetaAdapter(), FakeTransit()
+        deps = _deps(pipe_db, meta, transit)
+        self._flag(pipe_db, "is_paused", paused)
+        try:
+            assert _run(run_publish_pipeline(job, **deps)) == PARKED_MANUAL
+        finally:
+            self._flag(pipe_db, "is_paused", False)
+        _says_why(pipe_db, intent, binding, "link_to_add")
+        (notice,) = _notices(pipe_db, intent, binding)
+        assert "has a link to add" in notice and "I posted it myself" in notice
+        assert _job_row(pipe_db, job["id"])["state"] == "review_required"
+        assert _bucket(pipe_db, _today_utc()) in (None, 0)
+        assert _ops(pipe_db, intent) == []
+        assert transit.upload_calls == meta.create_calls == meta.publish_calls == []
+
+        async def buttons():
+            ws = str(pipe_db["ws"])
+            async with unit_of_work(
+                pipe_db["engine"], ws, actor_kind="system"
+            ).begin() as session:
+                keyboard = await prompts.card_keyboard_for(
+                    session, workspace_id=ws, intent_id=intent
+                )
+            return [b["text"] for line in keyboard["inline_keyboard"] for b in line]
+
+        by_hand = ["✅ I posted it myself", "🚫 Give up", "⚙️ Configure"]
+        assert _run(buttons()) == by_hand
+        self._link(pipe_db, intent, None)
+        assert _run(buttons()) == [by_hand[0], "🔁 Post again", *by_hand[1:]]
+
+    def test_a_link_added_during_the_quota_read_prevents_the_flip(self, pipe_db):
+        intent, ref = _new_intent(pipe_db)
+        job = _leased_job(pipe_db, intent, ref=ref)
+
+        class LinkAdded:
+            async def check(_, *args, **kwargs):
+                self._link(pipe_db, intent)
+                return "proceed"
+
+        meta, transit = StubMetaAdapter(), FakeTransit()
+        deps = _deps(pipe_db, meta, transit, precheck=LinkAdded())
+        assert _run(run_publish_pipeline(job, **deps)) == PARKED_MANUAL
+        assert _bucket(pipe_db, _today_utc()) in (None, 0)
+        assert transit.upload_calls == meta.create_calls == meta.publish_calls == []
+
+    def test_a_link_added_while_the_story_is_posted_changes_nothing(self, pipe_db):
+        """A call to Instagram cannot be taken back, so the story goes out as
+        it was approved."""
+        intent, ref = _new_intent(pipe_db)
+        job = _leased_job(pipe_db, intent, ref=ref)
+        gate = self
+
+        class LinkAddedAtTheContainer(StubMetaAdapter):
+            async def container_status(self, container_id, **kw):
+                gate._link(pipe_db, intent)
+                return await super().container_status(container_id, **kw)
+
+        meta = LinkAddedAtTheContainer()
+        assert _run(run_publish_pipeline(job, **_deps(pipe_db, meta))) == POSTED
+        assert len(meta.publish_calls) == 1
+
+    def test_a_link_leaves_a_dry_run_as_it_was_approved(self, pipe_db):
+        """It posts nowhere, so there is nothing to add the link to."""
+        from src.services.target.publish_pipeline import POSTED_DRY_RUN
+
+        intent, ref = _new_intent(pipe_db)
+        job = _leased_job(pipe_db, intent, ref=ref, dry_run=True)
+        self._link(pipe_db, intent)
+        deps = _deps(pipe_db, StubMetaAdapter())
+        assert _run(run_publish_pipeline(job, **deps)) == POSTED_DRY_RUN
+
     def test_a_refused_publish_is_not_retried_after_switch_off(self, pipe_db):
         intent, ref = _new_intent(pipe_db)
         job = _leased_job(pipe_db, intent, ref=ref)

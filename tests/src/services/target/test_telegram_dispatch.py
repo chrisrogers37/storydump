@@ -1450,6 +1450,21 @@ class TestTheReviewTaps:
         text, _ = telegram_dispatch.answer_for(reason, action="post")
         assert "Posted myself" in text
 
+    def test_a_story_with_a_link_is_sent_to_its_card_of_the_moment(self):
+        """The card such a tap comes from was drawn before its item had the
+        link, so the answer says where the link is, and which button records
+        the post. After a lost answer nobody knows yet whether it is out."""
+        post, alert = telegram_dispatch.answer_for("has_link", action="post")
+        assert alert is True and "in the Queue" in post
+        assert post.endswith("then tap ✅ Posted myself.")
+        again, alert = telegram_dispatch.answer_for("has_link", action="again")
+        assert alert is True and "in the Queue" in again
+        assert again.endswith("then tap ✅ I posted it myself.")
+        lost, alert = telegram_dispatch.answer_for("has_link", action="notposted")
+        assert alert is True and "Check Instagram first" in lost
+        assert "Give up" in lost and "posted it myself" not in lost
+        assert max(len(text) for text in (post, again, lost)) <= 200
+
     @pytest.mark.parametrize("reason", ["manual_mode", "not_connected"])
     def test_a_refused_post_again_names_the_button_for_a_post_by_hand(self, reason):
         """Nothing was posted, so there is nothing to check first, and giving up

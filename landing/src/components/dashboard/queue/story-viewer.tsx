@@ -16,8 +16,7 @@ const BESIDE_APPROVE = ["mark_posted", "skip", "reject"] as const;
  *
  * An old Instagram photo is the one picture to take, for it arrives in full size:
  * Drive's is a small preview, and a video's is a still. And only where the Queue
- * offers no Approve and no Post again. A Story with a link counts: a person posts
- * it, though its Telegram card still has Post now while direct publishing is on.
+ * offers no Approve and no Post again, as for a Story with a link.
  */
 export function postedByHand(intent: Intent, actions: RowAction[]): string | null {
   if (!isPastPostsMedia(intent) || intent.media_kind === "video") return null;

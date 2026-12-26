@@ -277,6 +277,12 @@ be written. Only the empty library's notice, where nothing was minted, parks a
   see ORM or Core writes, a built or schema-qualified name, or a write
   outside `src/`), because a writer that forgot the rule would drift the
   day's count.
+- **What leaves a story to a person is one rule, `auto_approval.blocked_by`**:
+  Post to Instagram for me is off, no working login outside dry run, or a link to
+  add. The automatic approval, a person's `approve` and a review's retry ask it,
+  and the admission asks it again right before the start (`_park_if_by_hand`), so
+  a switch turned off or a link added since the approval parks the story for
+  review. Once a story is `publishing`, neither stops it.
 - **An approval is carried out within `WorkerConfig.approved_ttl_seconds` (72 h)
   or asks again.** The reaper parks an older one for review. So does the
   admission (`_park_if_stale`), because after a long pause the job can meet the

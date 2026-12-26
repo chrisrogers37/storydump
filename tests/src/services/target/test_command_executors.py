@@ -9,12 +9,14 @@ supersedes the intent's cards in every binding with the outcome line."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
 
 from src.services.target import commands  # noqa: I001 — the port first: the registry cycle
 from src.services.target import (
+    auto_approval,
     command_executors,
     intent_ledger,
     jobs,
@@ -318,6 +320,39 @@ class TestAnAwaitingCardFlipsOnceAndSupersedesEverywhere:
             await command_executors.approve(_Session(), _cmd("approve"))
         assert info.value.reason == "not_connected" and world["flips"] == []
 
+    @pytest.mark.parametrize("channel", ["web", "telegram", "cli"])
+    @pytest.mark.parametrize("dry_run", [False, True])
+    async def test_a_link_to_add_refuses_post_before_any_write(
+        self, world, channel, dry_run
+    ):
+        """Storydump cannot add a link, so a person posts the story, wherever
+        the approval comes from and in a dry run too."""
+        world["row"].update(has_link=True, dry_run_mode=dry_run)
+        with pytest.raises(commands.CommandRefused) as info:
+            await command_executors.approve(
+                _Session(), replace(_cmd("approve"), channel=channel)
+            )
+        assert info.value.reason == "has_link"
+        assert world["flips"] == [] and world["jobs"] == []
+
+    @pytest.mark.parametrize(
+        "refusals",
+        [command_executors._APPROVE_REFUSALS, command_executors._RETRY_REFUSALS],
+    )
+    def test_every_block_has_its_refusal(self, refusals):
+        """A block of the one rule (`auto_approval.blocked_by`) that a door has
+        no refusal for would crash the tap instead of answering it."""
+        blocks = {
+            auto_approval.blocked_by(
+                api_publishing_enabled=on, has_login=login, dry_run=False, has_link=link
+            )
+            for on in (True, False)
+            for login in (True, False)
+            for link in (True, False)
+        } - {None}
+        assert set(refusals) == blocks
+        assert {reason for reason, _ in refusals.values()} <= set(commands.REASONS)
+
 
 class TestDryRunAndPauseAtApprove:
     """Settings › General: a dry run needs no Instagram token, and the tap's
@@ -489,6 +524,13 @@ class TestTheReviewCardIsTheTenantsToResolve:
                 _Session(), _review("retry", **NOT_POSTED)
             )
         assert exc.value.reason == "not_connected"
+        parked["connected"] = True
+        parked["row"]["has_link"] = True
+        with pytest.raises(commands.CommandRefused) as exc:
+            await command_executors.resolve_review(
+                _Session(), _review("retry", **NOT_POSTED)
+            )
+        assert exc.value.reason == "has_link"
         assert parked["retries"] == [] and parked["jobs"] == []
         assert parked["verdicts"] == [], "a refused retry leaves the op as it was"
 

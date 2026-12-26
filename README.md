@@ -233,7 +233,8 @@ The product runs one bot. It is an adapter of the API, not a command console:
   chat with **Post now**, **Posted myself**, **Skip**, **Reject**,
   **Open Instagram** and **Configure**. **Post now** checks direct publishing
   when tapped. If it’s off, the alert explains how to turn it on and the story
-  stays open. An accepted decision updates the card. A story parked for
+  stays open. An item with a link to add is posted by hand, so its card shows the
+  link and has no **Post now**. An accepted decision updates the card. A story parked for
   review gets its own card: *It posted*, *Not there
   — post again*, *Give up* (`src/services/target/prompts.py`).
   One that was never posted says why, and offers *I posted it myself*, *Post

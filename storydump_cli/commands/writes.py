@@ -307,7 +307,8 @@ approve = _story_verb(
     """Approve a story: it posts through the Instagram API at its slot.
 
     Refused with `manual_mode` where Post to Instagram for me is off for the
-    workspace, and `not_connected` where no Instagram account is connected.
+    workspace, `not_connected` where no Instagram account is connected, and
+    `has_link` where the item has a link to add, which a person adds by hand.
 
     \b
     Example:
@@ -413,7 +414,8 @@ def resolve(
     or give up (its debit is retained).
 
     A retry after a LOST publish answer is refused (`may_have_posted`)
-    unless --not-posted carries your verdict. The key carries the story's
+    unless --not-posted carries your verdict. A retry is refused for what
+    refuses `approve`, too. The key carries the story's
     review episode, read from the story view first (a --idempotency-key of
     your own skips that read).
 

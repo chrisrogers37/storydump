@@ -355,6 +355,8 @@ def test_a_posted_dry_run_row_words_as_a_dry_run_everywhere():
 
 
 INTENT = "0b6e5f1a-2f4d-4c1e-9a3b-7d8e9f0a1b2c"
+#: An item's link to add, which a person adds when they post the story.
+LINK = "https://example.com/spring"
 WORKSPACE = "8d1d3a3e-0000-4000-8000-000000000001"
 #: A story's refusal as `last_error -> 'error' -> 'refusal'` holds it, and the
 #: words `refusal_evidence.plain` gives it.
@@ -393,6 +395,65 @@ class TestTheCardKeyboard:
             [f"v1:skip:{INTENT}", f"v1:reject:{INTENT}"],
             [prompts.INSTAGRAM_DEEPLINK_URL, f"v1:cfg:{INTENT}"],
         ]
+
+    def test_a_waiting_card_of_an_item_with_a_link_has_no_post_now(self):
+        """A person adds the link, so the story is theirs to post, as in the
+        web's Queue."""
+        kb = prompts.card_keyboard(
+            INTENT,
+            state="awaiting_approval",
+            api_publishing_enabled=True,
+            has_link=True,
+        )
+        assert self._datas(kb) == [
+            [f"v1:posted:{INTENT}"],
+            [f"v1:skip:{INTENT}", f"v1:reject:{INTENT}"],
+            [prompts.INSTAGRAM_DEEPLINK_URL, f"v1:cfg:{INTENT}"],
+        ]
+
+    @pytest.mark.parametrize(
+        "facts, actions",
+        [
+            ({}, ("itposted", "giveup", "cfg")),
+            ({"not_posted": True}, ("itposted", "giveup", "cfg")),
+            (
+                {
+                    "stopped_by_switch": True,
+                    "entered_state_at": datetime(2026, 9, 12, tzinfo=timezone.utc),
+                },
+                ("giveup", "cfg"),
+            ),
+        ],
+    )
+    def test_a_review_card_of_an_item_with_a_link_posts_nothing_again(
+        self, facts, actions
+    ):
+        """Whichever review it is: without the link the same card has the
+        button that posts again."""
+        card = {"state": "review_required", "api_publishing_enabled": True, **facts}
+
+        def taps(**more):
+            rows = self._datas(prompts.card_keyboard(INTENT, **card, **more))
+            return [data.split(":")[1] for (data,) in rows]
+
+        assert taps(has_link=True) == list(actions)
+        assert {"again", "notposted"} & set(taps())
+
+    def test_the_cards_facts_carry_the_link(self):
+        """The read behind every edit's keyboard, and what draws it."""
+        assert "m.link_url IS NOT NULL AS has_link" in prompts._CARD_FACTS
+        facts = {
+            "state": "awaiting_approval",
+            "api_publishing_enabled": True,
+            "item_state": "available",
+            "cancel_requested": False,
+            "publish_step": "none",
+        }
+        waiting = self._datas(prompts.keyboard_of(INTENT, {**facts, "has_link": True}))
+        assert waiting[0] == [f"v1:posted:{INTENT}"]
+        assert self._datas(prompts.keyboard_of(INTENT, {**facts, "has_link": False}))[
+            0
+        ] == [f"v1:post:{INTENT}", f"v1:posted:{INTENT}"]
 
     def test_a_parked_card_keeps_its_resolutions_then_configure(self):
         """A `review_required` card is the workspace's to resolve: the three
@@ -984,6 +1045,66 @@ class TestARendersAgainForAResend:
         assert any(
             "block note could not be read" in r.getMessage() for r in caplog.records
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "link, line",
+        [
+            ("https://example.com/spring", "https://example.com/spring"),
+            # The longest one a card shows, and one that is a character longer:
+            # a link cut short leads nowhere.
+            ("https://example.com/" + "a" * 180, "https://example.com/" + "a" * 180),
+            ("https://example.com/" + "a" * 181, "it is in the Queue."),
+        ],
+    )
+    async def test_a_waiting_card_shows_the_link_a_person_adds(self, link, line):
+        s = self._Session({**self.LIVE, "link_url": link}, facts=self.MANUAL)
+        payload = await prompts.rerender_prompt(s, intent_id=INTENT)
+        shown = f"Slot: 2026-09-12 09:00 America/New_York\n🔗 Link to add: {line}"
+        assert payload["text"].endswith(shown) and payload["caption"].endswith(shown)
+
+    @pytest.mark.asyncio
+    async def test_the_link_stands_above_the_block_note(self):
+        s = self._Session(
+            {**self.LIVE, "link_url": LINK},
+            facts={**self.MANUAL, "position": "auto", "has_link": True},
+        )
+        payload = await prompts.rerender_prompt(s, intent_id=INTENT)
+        assert payload["text"].endswith(
+            f"🔗 Link to add: {LINK}\n🔒 Approve everything is on, but this item has"
+            " a link to add — post it by hand."
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_card_first_sent_in_review_shows_the_link_too(self):
+        """A person can still post it from there, with the link."""
+        s = self._Session(
+            {**self.LIVE, "state": "review_required", "link_url": LINK},
+            settled=self._settled(
+                "review_required",
+                None,
+                at=datetime(2026, 9, 12, 13, 1, tzinfo=timezone.utc),
+            ),
+        )
+        payload = await prompts.rerender_prompt(s, intent_id=INTENT)
+        line = f"🔗 Link to add: {LINK}"
+        assert payload["text"].endswith(line) and payload["caption"].endswith(line)
+
+    @pytest.mark.asyncio
+    async def test_the_card_rows_link_is_its_own_items(self):
+        """The read beside the select the due door is pinned to: the story's
+        own item, in the story's own workspace."""
+        assert "link_url" not in prompts._CARD_SELECT
+        (read,) = [
+            part
+            for part in prompts._CARD_WITH_PROVIDER.split("(SELECT ")
+            if part.startswith("m.link_url")
+        ]
+        for bound in (
+            "m.workspace_id=i.workspace_id AND m.id=i.media_item_id",
+            "i.workspace_id=card.workspace_id AND i.id=card.id",
+        ):
+            assert bound in read
 
     @pytest.mark.asyncio
     async def test_no_note_without_a_rule_a_block_stopped(self):

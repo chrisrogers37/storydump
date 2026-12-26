@@ -75,6 +75,7 @@ REASONS: tuple[str, ...] = (
     "manual_mode",
     "cancelling",
     "not_connected",
+    "has_link",
     "may_have_posted",
     "locked",
     "media_unsuitable",
@@ -591,6 +592,7 @@ REASON_SENTENCES: Mapping[str, str] = {
     "manual_mode": "Post to Instagram for me is off for this workspace",
     "cancelling": "the story is being cancelled",
     "not_connected": "this workspace has no connected Instagram account",
+    "has_link": "the story has a link to add, and Storydump cannot add links",
     "media_unsuitable": "the selected media is not currently authorized or ready",
     "slide_not_first": "this source is set to use only the first slide of each carousel",
     "may_have_posted": (

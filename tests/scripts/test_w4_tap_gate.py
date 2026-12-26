@@ -241,6 +241,29 @@ def _supersedes(world, intent_id):
     return [(b, p if isinstance(p, dict) else json.loads(p)) for b, p in rows]
 
 
+#: What a person adds when they post the story.
+LINK = "https://example.com/spring"
+
+
+def _link(world, intent, link):
+    """The item's link to add, set or taken away behind its story's card."""
+    _write(
+        world,
+        "UPDATE media_items SET link_url = %s WHERE id = %s",
+        (link, intent["media"]),
+    )
+
+
+def _buttons(result: TapResult) -> list[str]:
+    """The actions of the card a menu tap leaves, Instagram's link aside."""
+    return [
+        b["callback_data"].split(":")[1]
+        for row in result.edit_markup["inline_keyboard"]
+        for b in row
+        if "callback_data" in b
+    ]
+
+
 def _lost_answer(world, intent_id):
     """The evidence a twin leaves: the card's row shows two send attempts —
     the first lost its answer, the second is the ref the ledger knows."""
@@ -309,6 +332,50 @@ class TestATapFlipsOnceAndEditsEveryCard:
         assert accepted.outcome == "executed"
         assert _state(world, i["id"]) == "approved"
         assert _one(world, jobs, (i["id"],)) == (1,)
+
+    def test_post_now_is_refused_while_the_item_has_a_link_to_add(self, world):
+        """The link comes while the card is out. Its Post now is still there
+        until the card is drawn again, and is refused; without the link the
+        same button posts."""
+        i = _intent(world, "post-link")
+        _link(world, i, LINK)
+        refused = tap(world, "post", i["id"])
+        assert refused.outcome == "has_link" and refused.show_alert
+        assert _state(world, i["id"]) == "awaiting_approval"
+        assert _audit(world, i["id"]) == [] and _supersedes(world, i["id"]) == []
+        assert _buttons(tap(world, "back", i["id"])) == [
+            "posted",
+            "skip",
+            "reject",
+            "cfg",
+        ]
+        _link(world, i, None)
+        assert _buttons(tap(world, "back", i["id"]))[0] == "post"
+        assert tap(world, "post", i["id"]).outcome == "executed"
+        assert _state(world, i["id"]) == "approved"
+
+    def test_a_waiting_card_and_a_review_card_read_their_items_link(self, world):
+        """The card as the worker sends it, read from real rows."""
+        from src.services.target import prompts
+        from src.services.target.unit_of_work import unit_of_work
+
+        async def card(intent_id):
+            engine = create_async_engine(
+                asyncpg_url(world["ingress"]), poolclass=NullPool
+            )
+            try:
+                async with unit_of_work(
+                    engine, world["ws"], actor_kind="system"
+                ).begin() as conn:
+                    return await prompts.rerender_prompt(conn, intent_id=intent_id)
+            finally:
+                await engine.dispose()
+
+        for state in ("awaiting_approval", "review_required"):
+            i = _intent(world, f"card-link-{state}", state=state)
+            assert "🔗" not in asyncio.run(card(i["id"]))["text"]
+            _link(world, i, LINK)
+            assert f"\n🔗 Link to add: {LINK}" in asyncio.run(card(i["id"]))["text"]
 
     def test_a_planned_story_is_approved_by_the_tapper_like_any_other(self, world):
         """`post_intents.origin` lets only a person approve a planned story. A tap is a person:
@@ -1455,6 +1522,29 @@ class TestTheReviewCardIsTheTenantsToResolve:
         assert _state(world, i["id"]) == (
             "cancelled" if action == "giveup" else "approved"
         )
+
+    @pytest.mark.parametrize(
+        "op, action, offered",
+        [
+            # Instagram said no: nothing was posted, so a person can post it.
+            ("failed", "again", ["itposted", "giveup", "cfg"]),
+            # Its answer was lost: it may be out, without the link.
+            ("ambiguous", "notposted", ["itposted", "giveup", "cfg"]),
+        ],
+    )
+    def test_a_story_with_a_link_is_not_posted_again(self, world, op, action, offered):
+        i = _parked(world, f"review-link-{op}", op=op)
+        _link(world, i, LINK)
+        refused = tap(world, action, i["id"])
+        assert refused.outcome == "has_link" and refused.show_alert
+        assert _state(world, i["id"]) == "review_required"
+        assert _op_state(world, i["id"])[0] == op, "the call stays as it was"
+        assert _day_count(world) == 1 and _audit(world, i["id"]) == []
+        assert _buttons(tap(world, "back", i["id"])) == offered
+        # Without the link the same button posts it again.
+        _link(world, i, None)
+        assert tap(world, action, i["id"]).outcome == "executed"
+        assert _state(world, i["id"]) == "approved"
 
     def test_retry_reapproves_debit_neutral_mints_the_publish_and_restates_both_cards(
         self, world

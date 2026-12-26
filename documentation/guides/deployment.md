@@ -492,6 +492,13 @@ it and the story stays open. You can post in Instagram yourself and then tap
 **Posted myself**. Once an owner or admin enables direct publishing, a new tap
 on **Post now** on the same waiting card requests publication.
 
+Storydump can't add a link to a story it posts, so a person posts a story whose
+item has a link to add. Its card shows the link (or, over 200 characters, that it
+is in the Queue) and has no **Post now**. On a card sent before the item got its
+link, **Post now** is refused. **Post again** goes the same way. A link added
+after the approval sends the story back for review right before it would start,
+and a story that is already being posted goes out without the link.
+
 If a person or rule already approved a story, the worker checks the switch
 again before starting or retrying. When it finds publishing off, the story
 returns to Queue for review. To post by hand, choose **Give up** in Queue,
