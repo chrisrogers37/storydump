@@ -552,6 +552,37 @@ def test_bad_rpc(f, raw, code):
     assert not f.trace
 
 
+@pytest.mark.parametrize("request_id", ["\ud800", "prefix\udfff"])
+def test_invalid_unicode_id_is_refused_before_dispatch(f, request_id):
+    message = {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": "tools/call",
+        "params": status_request("studio"),
+    }
+    response = f.client.post(
+        "/mcp",
+        headers={**f.headers(), "content-type": "application/json"},
+        content=json.dumps(message),
+    )
+    assert response.status_code == 400
+    assert response.json() == {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32600, "message": "Invalid request"},
+    }
+    assert not f.trace and not f.history and not f.verified
+
+
+def test_valid_surrogate_pair_round_trips_in_id(f):
+    response = f.client.post(
+        "/mcp",
+        headers={**f.headers(), "content-type": "application/json"},
+        content=r'{"jsonrpc":"2.0","method":"ping","id":"\ud83d\ude80"}',
+    )
+    assert response.json() == {"jsonrpc": "2.0", "id": "🚀", "result": {}}
+
+
 def test_only_sanitized_history_and_no_credentials(f, caplog):
     caplog.set_level("DEBUG")
     call(f, PRIVATE)
