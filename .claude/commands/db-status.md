@@ -63,12 +63,11 @@ ls scripts/migrations/*.sql | tail -3
 grep -l "^-- runner:manual" scripts/migrations/*.sql
 ```
 
-The tree is `000` (the schema, built from code) and two files the second
-command lists, `001` and `002`, which carry `-- runner:manual`: the deploy
-never applies them; the owner applies one by hand. A database built from schema
-code adopts all three, each confirmed by its probe (`adoption_manifest.json`;
-production's record is `documentation/operations/schema-cutover.md`), so the
-ledger's highest version should be the tree's highest file (the first command).
+A database built from schema code adopts `000`, `001` and `002` after
+their probes pass (`adoption_manifest.json`). The second command lists the
+two manual files, `001` and `002`. Deploys skip those and apply the later
+numbered migrations. Compare the ledger with the latest automatic file
+and see `documentation/operations/schema-cutover.md` for the cutover record.
 A manual file absent from the ledger is expected, not drift: `storydump doctor` reads the same directive
 (`storydump_cli/commands/env.py`, `_gated_in`), keeps its ledger line `ok` and
 names it as "owed to a maintenance window". Any OTHER file in the tree
