@@ -277,11 +277,6 @@ def adapter(access: Access, *, origin: str) -> Router:
             or any(c.isspace() for c in bearer)
         ):
             return _refuse(401)
-        grant = await access.resolve(
-            bearer, "mcp" if mcp else "cli", origin + request.url.path
-        )
-        if grant is None:
-            return _refuse(401)
         if (
             h.get("content-type", "").split(";")[0].strip().lower()
             != "application/json"
@@ -304,6 +299,13 @@ def adapter(access: Access, *, origin: str) -> Router:
                 if mcp
                 else _refuse(400, "invalid_args")
             )
+        # Access can be withdrawn while the client is still sending the body.
+        # Resolve at dispatch and keep the separate check before delivery.
+        grant = await access.resolve(
+            bearer, "mcp" if mcp else "cli", origin + request.url.path
+        )
+        if grant is None:
+            return _refuse(401)
         if mcp:
             # Stateless, single-version profile. No previous session to infer a
             # version from. We don't implement the legacy 2025-03-26 default.

@@ -317,6 +317,30 @@ def test_no_delivery_after_withdrawal(f, monkeypatch, when, mode):
     assert bool(f.trace) == (when == "during")
 
 
+@pytest.mark.parametrize("audience", ["cli", "mcp"])
+def test_stop_while_receiving_body_prevents_dispatch(f, audience):
+    request = {
+        "name": "planned_stories",
+        "arguments": {"workspace": PROFILES["studio"]},
+    }
+    if audience == "mcp":
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": request}
+
+    def chunks():
+        body = json.dumps(request).encode()
+        yield body[:-1]
+        f.stop("actor")
+        yield body[-1:]
+
+    response = f.client.post(
+        "/mcp" if audience == "mcp" else "/owner",
+        headers={**f.headers(audience), "Content-Type": "application/json"},
+        content=chunks(),
+    )
+    assert response.status_code == 401 and response.json()["data"] is None
+    assert not f.trace and not f.history and not f.verified
+
+
 def status_request(alias):
     return {"name": "workspace_status", "arguments": {"workspace": PROFILES[alias]}}
 
