@@ -181,23 +181,22 @@ class FileBackend:
             record = json.loads(self.path.read_text(encoding="utf-8"))
         except ValueError:
             record = None  # Legacy or damaged file. Never echo its contents.
-        if (
-            not isinstance(record, dict)
-            or not isinstance(record.get("host"), str)
-            or not record["host"]
-            or not isinstance(record.get("token"), str)
-            or not record["token"].strip()
+        if not isinstance(record, dict):
+            record = {}
+        host, token = record.get("host"), record.get("token")
+        if not (
+            isinstance(host, str) and host and isinstance(token, str) and token.strip()
         ):
             raise StorageUnavailable(
                 "the token file has no valid API host and token",
                 "check the API address and run `storydump login --insecure-storage` again",
             )
-        if record["host"] != self.host:
+        if host != self.host:
             raise StorageUnavailable(
                 f"the stored token belongs to a different API host than {self.host}",
                 "check --api or STORYDUMP_API, or run `storydump login` for this API",
             )
-        return record["token"].strip()
+        return token.strip()
 
     def set(self, secret: str) -> None:
         ensure_dir(self.path.parent)
