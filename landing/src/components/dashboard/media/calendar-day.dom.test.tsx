@@ -32,7 +32,9 @@ it("reveals just the selected Story and keeps its Queue link, then clears the ma
     draw("two");
     const rows = host.querySelectorAll("li");
     expect(rows[0].textContent).not.toContain("Selected Story");
-    expect(rows[1].textContent).toContain("Selected Story");
+    const status = rows[1].lastElementChild;
+    expect(status?.textContent).toContain("Selected Story");
+    expect(status?.textContent).toContain("scheduled");
     expect(rows[1].querySelector("a")?.getAttribute("href")).toBe("/dashboard/queue#story-other-a1");
     expect(document.activeElement).toBe(rows[1]);
     expect(scroll.mock.contexts).toEqual([rows[1]]);
