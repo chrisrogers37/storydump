@@ -266,6 +266,20 @@ def test_access_audience_and_resource(f):
     assert not f.trace
 
 
+@pytest.mark.parametrize(("path", "audience"), [("/mcp", "mcp"), ("/owner", "cli")])
+def test_query_cannot_authorize_or_override_the_selected_workspace(f, path, audience):
+    payload = status_request("studio")
+    if audience == "mcp":
+        payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": payload}
+    endpoint = path + "?workspace=" + PROFILES["gallery"] + "&access_token=ignored"
+    assert f.client.post(endpoint, json=payload).status_code == 401
+    assert not f.trace
+    response = f.client.post(endpoint, headers=f.headers(audience), json=payload)
+    assert response.status_code == 200
+    assert ("workspace", f.workspace_ids["studio"]) in f.trace
+    assert all(ws == f.workspace_ids["studio"] for _, ws in f.trace)
+
+
 @pytest.mark.parametrize("when", ["before", "during"])
 @pytest.mark.parametrize(
     "mode", ["expired", "revoked", "rotated", "disabled", "stopped", "withdrawn"]

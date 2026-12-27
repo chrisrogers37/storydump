@@ -252,9 +252,9 @@ async def _mcp(access, grant, message):
 def adapter(access: Access, *, origin: str) -> Router:
     """A stateless JSON-only Streamable HTTP server and its sibling CLI route."""
 
-    async def handle(request: Request):
+    async def handle(request: Request, audience: str, resource: str):
         h = request.headers
-        mcp = request.url.path == "/mcp"
+        mcp = audience == "mcp"
         if (
             h.getlist("origin") not in ([], [origin])
             or h.get("sec-fetch-site") == "cross-site"
@@ -262,7 +262,7 @@ def adapter(access: Access, *, origin: str) -> Router:
             return _refuse(403)
         if request.method != "POST":
             return _refuse(405, "invalid_args")
-        if request.scope["query_string"] or any(
+        if any(
             len(h.getlist(k)) > 1
             for k in ("authorization", "content-type", "mcp-protocol-version")
         ):
@@ -301,9 +301,7 @@ def adapter(access: Access, *, origin: str) -> Router:
             )
         # Access can be withdrawn while the client is still sending the body.
         # Resolve at dispatch and keep the separate check before delivery.
-        grant = await access.resolve(
-            bearer, "mcp" if mcp else "cli", origin + request.url.path
-        )
+        grant = await access.resolve(bearer, audience, resource)
         if grant is None:
             return _refuse(401)
         if mcp:
@@ -327,14 +325,21 @@ def adapter(access: Access, *, origin: str) -> Router:
             access, grant, "cli", message["name"], message["arguments"]
         )
 
-    async def endpoint(request: Request):
-        try:
-            return await handle(request)
-        except Exception:
-            return _refuse(503, "api_unreachable")
+    def route(path: str, audience: str):
+        # The configured route fixes the resource. Only headers and the JSON
+        # body supply inputs. Never inspect the raw request target or query.
+        resource = origin + path
 
-    methods = ["GET", "POST", "DELETE", "PUT", "PATCH", "OPTIONS"]
+        async def endpoint(request: Request):
+            try:
+                return await handle(request, audience, resource)
+            except Exception:
+                return _refuse(503, "api_unreachable")
+
+        methods = ["GET", "POST", "DELETE", "PUT", "PATCH", "OPTIONS"]
+        return Route(path, endpoint, methods=methods, name=audience)
+
     return Router(
-        [Route(path, endpoint, methods=methods) for path in ("/mcp", "/owner")],
+        [route("/mcp", "mcp"), route("/owner", "cli")],
         redirect_slashes=False,
     )
