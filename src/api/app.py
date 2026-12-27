@@ -935,7 +935,7 @@ def create_app(
         env.get(release.COMMIT_VAR)
     )
     app.state.source_mix_capability = mix_conversion.capability(
-        env, "api", app.state.mix_conversion_evidence
+        env, app.state.mix_conversion_evidence
     )
     app.state.is_production = is_production(env)
     app.state.commit = release.short_commit(env)

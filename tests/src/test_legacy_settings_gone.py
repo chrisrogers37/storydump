@@ -489,6 +489,7 @@ ENV_READ_OUTSIDE_SETTINGS = {
     "TARGET_ACTIVATION_NUDGE_ENABLED",
     "TARGET_ACTIVATION_NUDGE_LIMIT",
     "WORKER_LOG_LEVEL",
+    "WORKER_HEALTH_HOST",
     # the processes' ports and the transit store
     "PORT",
     "WEB_CONCURRENCY",
