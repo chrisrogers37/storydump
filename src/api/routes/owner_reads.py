@@ -171,12 +171,24 @@ async def _dispatch(access, grant, audience, name, arguments, request_id=None):
     return response
 
 
+def _valid_request_id(value):
+    if type(value) not in (int, str) or len(str(value)) > 128:
+        return False
+    # JSON escapes can decode to a lone surrogate that cannot be echoed.
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+    return True
+
+
 async def _mcp(access, grant, message):
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         return _rpc_error(-32600, "Invalid request", status=400)
     method = message.get("method")
     rid = message.get("id")
-    if "id" in message and (type(rid) not in (int, str) or len(str(rid)) > 128):
+    if "id" in message and not _valid_request_id(rid):
         return _rpc_error(-32600, "Invalid request", status=400)
     if (
         "id" in message

@@ -84,6 +84,7 @@ export function OwnerReadsPreview({ proof }: { proof: Proof }) {
   const [notice, say] = useState("");
   const [tick, advance] = useState(0);
   const count = sessions.filter(active).length;
+  const pending = step !== "choose";
   const title = workspace && workspaces[workspace];
 
   function reset() {
@@ -246,9 +247,11 @@ export function OwnerReadsPreview({ proof }: { proof: Proof }) {
                 <span>
                   <Terminal size={27} />
                 </span>
-                <h2>No connections yet</h2>
+                <h2>{pending ? "Setup in progress" : "No connections yet"}</h2>
                 <p>
-                  Access is off until you authorize a client. Each connection has its own permissions.
+                  {pending
+                    ? `${client} can read from ${title} only after you finish setup.`
+                    : "Access is off until you authorize a client. Each connection has its own permissions."}
                 </p>
               </div>
             )}
@@ -308,7 +311,7 @@ export function OwnerReadsPreview({ proof }: { proof: Proof }) {
                 )}
               </article>
             ))}
-            {count > 0 &&
+            {(count > 0 || pending) &&
               (confirm ? (
                 <div className="stop">
                   <p>
