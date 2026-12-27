@@ -1,0 +1,338 @@
+"""Unmounted by design. One isolated ASGI surface, no browser or API token fallback."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import AbstractAsyncContextManager
+from typing import Protocol
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route, Router
+
+from src.exceptions.tenancy import TenantResolutionError
+from src.services.target import owner_reads as reads
+
+BODY_BYTES = 8192
+WIRE_BYTES = 16384
+BODY_SECONDS = 3
+VERSION = "2025-11-25"
+HEADERS = {
+    "Cache-Control": "private, no-store",
+    "Vary": "Authorization, Origin",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+class Access(Protocol):
+    """No default implementation. Resolve a dedicated person + workspace credential.
+
+    finish must atomically recheck actor, membership, workspace, grant generation,
+    scopes, stop state and expiry, and record a sanitized outcome or refuse.
+    """
+
+    async def resolve(
+        self, bearer: str, audience: str, resource: str
+    ) -> reads.Grant | None: ...
+    def tenant(self, grant: reads.Grant) -> AbstractAsyncContextManager: ...
+    async def finish(
+        self, grant: reads.Grant, operation: str, outcome: str
+    ) -> bool: ...
+
+
+def _unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
+def _invalid(_):
+    raise ValueError("non-finite number")
+
+
+def _json(data, status=200):
+    response = JSONResponse(data, status, headers=HEADERS)
+    if len(response.body) > WIRE_BYTES:
+        raise ValueError("response too large")
+    return response
+
+
+def _rpc_error(code, message, request_id=None, status=200, data=None):
+    error = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return _json({"jsonrpc": "2.0", "id": request_id, "error": error}, status)
+
+
+def _reply(request_id, result):
+    return _json({"jsonrpc": "2.0", "id": request_id, "result": result})
+
+
+def _refuse(status, reason="not_authorized"):
+    response = _json(reads.failure(reason), status)
+    if status == 401:
+        response.headers["WWW-Authenticate"] = "Bearer"
+    if status == 405:
+        response.headers["Allow"] = "POST"
+    return response
+
+
+def _accepts_json(accept):
+    weights = {}
+    for item in accept.lower().split(","):
+        media, *params = item.strip().split(";")
+        quality = next(
+            (p.strip()[2:] for p in params if p.strip().startswith("q=")), "1"
+        )
+        try:
+            weights[media.strip()] = 0 < float(quality) <= 1
+        except ValueError:
+            return False
+    return next(
+        (
+            weights[m]
+            for m in ("application/json", "application/*", "*/*")
+            if m in weights
+        ),
+        False,
+    )
+
+
+async def _body(request):
+    raw = bytearray()
+    async with asyncio.timeout(BODY_SECONDS):
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > BODY_BYTES:
+                raise OverflowError
+            raw.extend(chunk)
+    return json.loads(
+        raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_invalid
+    )
+
+
+async def _call(access, grant, audience, name, arguments):
+    try:
+        async with access.tenant(grant) as session:
+            answer = await reads.execute(session, grant, audience, name, arguments)
+    except TenantResolutionError:
+        answer = reads.failure("not_found", name)
+    except Exception:
+        # Database and model exceptions can carry rows. Never serialize or log them.
+        answer = reads.failure("api_unreachable", name)
+    return answer
+
+
+async def _dispatch(access, grant, audience, name, arguments, request_id=None):
+    if name not in reads.BY_NAME and name != "tools/list":
+        answer = reads.failure("unknown_command")
+    else:
+        answer = await _call(access, grant, audience, name, arguments)
+    error = answer["error"]
+    outcome = error["reason"] if error else "ok"
+    if audience == "cli":
+        status = {
+            "not_found": 404,
+            "not_authorized": 403,
+            "unknown_command": 400,
+            "invalid_args": 400,
+            "api_unreachable": 503,
+        }.get(outcome, 200)
+        response = _json(answer, status)
+    elif outcome in {"unknown_command", "invalid_args"}:
+        response = _rpc_error(
+            -32602, "Unknown tool or invalid arguments", request_id, data=answer
+        )
+    elif name == "tools/list":
+        response = (
+            _rpc_error(-32603, "Discovery unavailable", request_id, data=answer)
+            if error
+            else _reply(request_id, answer["data"])
+        )
+    else:
+        response = _reply(
+            request_id,
+            {
+                "content": [
+                    {"type": "text", "text": json.dumps(answer, separators=(",", ":"))}
+                ],
+                "structuredContent": answer,
+                "isError": error is not None,
+            },
+        )
+    try:
+        if not await access.finish(grant, answer["kind"], outcome):
+            return _refuse(401)
+    except TenantResolutionError:
+        return _refuse(404, "not_found")
+    return response
+
+
+async def _mcp(access, grant, message):
+    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+        return _rpc_error(-32600, "Invalid request", status=400)
+    method = message.get("method")
+    rid = message.get("id")
+    if "id" in message and (type(rid) not in (int, str) or len(str(rid)) > 128):
+        return _rpc_error(-32600, "Invalid request", status=400)
+    if (
+        "id" in message
+        and set(message) == {"id", "jsonrpc", "result"}
+        and isinstance(message["result"], dict)
+    ):
+        return Response(status_code=202, headers=HEADERS)
+    if "id" in message and set(message) == {"id", "jsonrpc", "error"}:
+        error = message["error"]
+        if (
+            isinstance(error, dict)
+            and type(error.get("code")) is int
+            and isinstance(error.get("message"), str)
+        ):
+            return Response(status_code=202, headers=HEADERS)
+    if not isinstance(method, str) or message.keys() - {
+        "jsonrpc",
+        "id",
+        "method",
+        "params",
+    }:
+        return _rpc_error(-32600, "Invalid request", rid, 400)
+    params = message.get("params", {})
+    if not isinstance(params, dict) or not isinstance(params.get("_meta", {}), dict):
+        return _rpc_error(-32602, "Invalid params", rid, 400)
+    if "id" not in message:
+        # A notification never executes a tool.
+        return Response(status_code=202, headers=HEADERS)
+    if method == "initialize":
+        if (
+            not isinstance(params.get("protocolVersion"), str)
+            or not isinstance(params.get("capabilities"), dict)
+            or not isinstance(params.get("clientInfo"), dict)
+            or not all(
+                isinstance(params["clientInfo"].get(k), str)
+                for k in ("name", "version")
+            )
+        ):
+            return _rpc_error(-32602, "Invalid params", rid)
+        return _reply(
+            rid,
+            {
+                "protocolVersion": VERSION,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {
+                    "name": "storydump-owner-reads",
+                    "version": str(reads.VERSION),
+                },
+            },
+        )
+    if method == "ping":
+        return _reply(rid, {})
+    if method == "tools/list":
+        if params.keys() - {"_meta"}:
+            return _rpc_error(-32602, "Invalid params", rid)
+        return await _dispatch(
+            access, grant, "mcp", method, {"workspace": grant.workspace_ref}, rid
+        )
+    if method == "tools/call":
+        name = params.get("name")
+        args = params.get("arguments", {})
+        if (
+            not isinstance(name, str)
+            or name == "tools/list"
+            or not isinstance(args, dict)
+            or params.keys() - {"name", "arguments", "_meta"}
+        ):
+            return _rpc_error(-32602, "Invalid params", rid)
+        return await _dispatch(access, grant, "mcp", name, args, rid)
+    return _rpc_error(-32601, "Method not found", rid)
+
+
+def adapter(access: Access, *, origin: str) -> Router:
+    """A stateless JSON-only Streamable HTTP server and its sibling CLI route."""
+
+    async def handle(request: Request):
+        h = request.headers
+        mcp = request.url.path == "/mcp"
+        if (
+            h.getlist("origin") not in ([], [origin])
+            or h.get("sec-fetch-site") == "cross-site"
+        ):
+            return _refuse(403)
+        if request.method != "POST":
+            return _refuse(405, "invalid_args")
+        if request.scope["query_string"] or any(
+            len(h.getlist(k)) > 1
+            for k in ("authorization", "content-type", "mcp-protocol-version")
+        ):
+            return _refuse(400, "invalid_args")
+        if "cookie" in h or (not mcp and "origin" in h):
+            return _refuse(401)
+        scheme, _, bearer = h.get("authorization", "").partition(" ")
+        if (
+            scheme.lower() != "bearer"
+            or not bearer
+            or len(bearer) > 2048
+            or any(c.isspace() for c in bearer)
+        ):
+            return _refuse(401)
+        grant = await access.resolve(
+            bearer, "mcp" if mcp else "cli", origin + request.url.path
+        )
+        if grant is None:
+            return _refuse(401)
+        if (
+            h.get("content-type", "").split(";")[0].strip().lower()
+            != "application/json"
+            or "content-encoding" in h
+        ):
+            return _refuse(415, "invalid_args")
+        if not _accepts_json(h.get("accept", "*/*")):
+            return _refuse(406, "invalid_args")
+        if mcp and h.get("mcp-protocol-version", VERSION) != VERSION:
+            return _refuse(400, "invalid_args")
+        try:
+            message = await _body(request)
+        except TimeoutError:
+            return _refuse(408, "invalid_args")
+        except OverflowError:
+            return _refuse(413, "invalid_args")
+        except (ValueError, RecursionError):
+            return (
+                _rpc_error(-32700, "Parse error", status=400)
+                if mcp
+                else _refuse(400, "invalid_args")
+            )
+        if mcp:
+            # Stateless, single-version profile. No previous session to infer a
+            # version from. We don't implement the legacy 2025-03-26 default.
+            if (
+                "mcp-protocol-version" not in h
+                and isinstance(message, dict)
+                and message.get("method") != "initialize"
+            ):
+                return _refuse(400, "invalid_args")
+            return await _mcp(access, grant, message)
+        if (
+            not isinstance(message, dict)
+            or set(message) != {"name", "arguments"}
+            or not isinstance(message["name"], str)
+            or not isinstance(message["arguments"], dict)
+        ):
+            return _refuse(400, "invalid_args")
+        return await _dispatch(
+            access, grant, "cli", message["name"], message["arguments"]
+        )
+
+    async def endpoint(request: Request):
+        try:
+            return await handle(request)
+        except Exception:
+            return _refuse(503, "api_unreachable")
+
+    methods = ["GET", "POST", "DELETE", "PUT", "PATCH", "OPTIONS"]
+    return Router(
+        [Route(path, endpoint, methods=methods) for path in ("/mcp", "/owner")],
+        redirect_slashes=False,
+    )

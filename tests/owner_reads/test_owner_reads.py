@@ -1,0 +1,621 @@
+"""No services or listeners. Exercise both HTTP paths, including the actual CLI parser."""
+
+import json
+from copy import deepcopy
+from dataclasses import replace
+
+import pytest
+
+from src.api.routes import owner_reads as http
+from src.services.target import owner_reads as reads, vocabulary
+from storydump_cli.main import cli as installed
+from tests.owner_reads.demo import cli, proof
+from tests.owner_reads.fixture import Fixture, PRIVATE, PROFILES
+
+
+@pytest.fixture
+def f():
+    return Fixture()
+
+
+def call(f, name="planned_stories", **args):
+    return f.rpc(
+        "tools/call",
+        {"name": name, "arguments": {"workspace": PROFILES["studio"], **args}},
+    )
+
+
+def document(response):
+    body = response.json()
+    if "error" in body:
+        return body["error"]["data"]
+    result = body["result"]
+    doc = result["structuredContent"]
+    assert json.loads(result["content"][0]["text"]) == doc
+    assert result["isError"] == (doc["error"] is not None)
+    vocabulary.check_envelope(doc)
+    return doc
+
+
+def run(f, capsys, *args, code=0):
+    assert cli(f, ["owner", *args, "--json"]) == code
+    output = capsys.readouterr()
+    assert not output.err
+    doc = json.loads(output.out)
+    vocabulary.check_envelope(doc)
+    return doc
+
+
+def test_proof_uses_real_gate_and_readers(f):
+    result = proof(f)
+    assert result["studio"]["workspace_status"]["data"] == {
+        "paused": False,
+        "dry_run": True,
+    }
+    assert result["gallery"]["workspace_status"]["data"]["paused"]
+    assert result["gallery"]["planned_stories"]["data"] == {
+        "stories": [],
+        "next_offset": None,
+        "truncated": False,
+    }
+    assert result["studio"]["planned_stories"]["data"]["stories"] == [
+        {"state": "scheduled", "at": "2026-12-27T12:00:00Z"},
+        {"state": "awaiting_approval", "at": "2026-12-27T13:00:00Z"},
+    ]
+    for ws in f.workspaces:
+        events = [event for event, tenant in f.trace if tenant == ws]
+        assert events.count("planned") == 2
+        for i, event in enumerate(events):
+            if event == "planned":
+                assert events[i - 2 : i] == ["membership", "workspace"]
+                assert events[i + 1 : i + 3] == ["membership", "workspace"]
+    assert len(f.verified) == 4
+
+
+def test_discovery_scopes_and_closed_schemas(f, capsys):
+    available = f.rpc("tools/list").json()["result"]
+    assert run(f, capsys, "list", "--workspace", "studio")["data"] == available
+    assert not f.verified
+    assert set(reads.BY_NAME) == {"workspace_status", "planned_stories"}
+    assert set(reads.BY_NAME).isdisjoint(vocabulary.COMMANDS)
+    assert "owner" not in installed.commands
+    for tool in available["tools"]:
+        assert tool["annotations"]["readOnlyHint"]
+        assert not tool["inputSchema"]["additionalProperties"]
+        assert (
+            tool["inputSchema"]["properties"]["workspace"]["const"]
+            == PROFILES["studio"]
+        )
+        assert not tool["outputSchema"]["additionalProperties"]
+    grant = f.connections["mcp-0"]
+    grant.grant = replace(grant.grant, scopes=frozenset({"workspace:status"}))
+    f.rotate("mcp-0")
+    assert [t["name"] for t in f.rpc("tools/list").json()["result"]["tools"]] == [
+        "workspace_status"
+    ]
+    assert document(call(f))["error"]["reason"] == "not_authorized"
+    assert not f.verified
+
+
+@pytest.mark.parametrize("role", ["member", "admin", "owner"])
+def test_each_member_can_read(f, role):
+    f.members["tenant-0", "actor"] = role
+    assert document(call(f))["error"] is None
+
+
+def test_wrong_role_at_existing_gate(f, monkeypatch):
+    # Prove the operation floor is honored even when the reader itself has none.
+    op = reads.BY_NAME["planned_stories"]
+    monkeypatch.setitem(reads.BY_NAME, op.name, replace(op, floor="admin"))
+    assert document(call(f))["error"]["reason"] == "not_found"
+    assert f.trace == [("membership", "tenant-0")]
+
+
+def test_absent_denied_suspended_and_cross_workspace_are_indistinguishable(f, capsys):
+    want = document(call(f, workspace=PROFILES["gallery"]))
+    assert want["error"]["reason"] == "not_found"
+    assert not f.trace
+    assert document(call(f, workspace="ws_missing")) == want
+    assert run(f, capsys, "planned_stories", "--workspace", "missing", code=1) == want
+    f.workspaces["tenant-0"]["state"] = "suspended"
+    assert document(call(f)) == want
+    del f.workspaces["tenant-0"]
+    assert document(call(f)) == want
+    del f.members["tenant-0", "actor"]
+    assert document(call(f)) == want
+    assert (
+        f.post(
+            PROFILES["studio"],
+            {"name": "planned_stories", "arguments": {"workspace": PROFILES["studio"]}},
+        ).status_code
+        == 404
+    )
+    assert "planned" not in [event for event, _ in f.trace]
+
+
+def test_pagination_parity_horizon_and_help(f, capsys):
+    assert cli(f, ["owner", "planned_stories", "--help"]) == 0
+    help_text = capsys.readouterr().out
+    assert all(
+        flag in help_text for flag in ("--workspace", "--limit", "--offset", "--json")
+    )
+    page = run(
+        f, capsys, "planned_stories", "--workspace", PROFILES["studio"], "--limit", "1"
+    )
+    assert document(call(f, limit=1)) == page
+    assert page["data"]["next_offset"] == 1
+    assert (
+        document(call(f, offset=1))["data"]["stories"][0]["state"]
+        == "awaiting_approval"
+    )
+    assert document(call(f, offset=2))["data"]["stories"] == []
+    f.stories["tenant-0"] *= 110
+    last = document(call(f, offset=reads.HORIZON - 1))["data"]
+    assert (
+        len(last["stories"]) == 1 and last["truncated"] and last["next_offset"] is None
+    )
+    assert run(
+        f, capsys, "planned_stories", "--workspace", "studio", "--limit", "11", code=64
+    ) == document(call(f, limit=11))
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        [],
+        ["--workspace", "studio", "--workspace", "gallery"],
+        ["--workspace", "studio", "--limit", PRIVATE],
+        ["--api", "https://fixture.invalid"],
+    ],
+)
+def test_no_cli_fallback_or_echo(f, capsys, options):
+    result = run(f, capsys, "planned_stories", *options, code=64)
+    assert PRIVATE not in str(result) and not f.trace
+
+
+def test_no_command_or_ops_reach(f):
+    for name in (
+        *vocabulary.COMMANDS,
+        "tokens",
+        "tokens/revoke",
+        "waitlist",
+        "posture",
+        "jobs",
+        "unknown",
+    ):
+        response = call(f, name)
+        assert response.json()["error"]["code"] == -32602
+        body = {"name": name, "arguments": {"workspace": PROFILES["studio"]}}
+        assert f.post(PROFILES["studio"], body).json() == document(response)
+    for path in (
+        "/api/v1/me/tokens",
+        "/api/v1/workspaces/ws_demo_a/commands/approve",
+        "/authorize",
+    ):
+        assert f.client.post(path).status_code == 404
+    assert not f.trace and not f.verified
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"limit": True},
+        {"limit": 0},
+        {"limit": "1"},
+        {"limit": 11},
+        {"offset": -1},
+        {"offset": reads.HORIZON},
+        {"unknown": PRIVATE},
+        {"workspace": None},
+    ],
+)
+def test_strict_arguments(f, args):
+    response = call(f, **args)
+    assert response.json()["error"]["code"] == -32602
+    assert document(response)["error"]["reason"] == "invalid_args"
+    assert not f.trace
+
+
+def test_failures_are_not_empty_and_private(f, monkeypatch, caplog):
+    f.stories["tenant-0"][0]["state"] = PRIVATE
+    response = call(f)
+    assert document(response)["error"]["reason"] == "api_unreachable"
+    assert not f.verified
+    assert PRIVATE not in response.text + caplog.text + str(f.history)
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError(PRIVATE)
+
+    monkeypatch.setattr(reads.workspaces, "list_intents", unavailable)
+    assert document(call(f))["error"]["reason"] == "api_unreachable"
+    monkeypatch.setattr(f, "finish", unavailable)
+    assert call(f, "workspace_status").status_code == 503
+    assert not f.verified
+    assert PRIVATE not in caplog.text + str(f.history)
+
+
+def test_response_caps(f, monkeypatch):
+    monkeypatch.setattr(reads, "MAX_RESULT_BYTES", 50)
+    assert document(call(f))["error"]["reason"] == "api_unreachable"
+    monkeypatch.setattr(http, "WIRE_BYTES", 350)
+    assert f.rpc("tools/list").status_code == 503
+    assert not f.verified
+
+
+def test_access_audience_and_resource(f):
+    assert f.client.post("/mcp", json={}).status_code == 401
+    assert (
+        f.client.post(
+            "/mcp", headers={"cookie": "session=ignored"}, json={}
+        ).status_code
+        == 401
+    )
+    assert (
+        f.rpc("ping", headers={**f.headers(), "cookie": "session=ignored"}).status_code
+        == 401
+    )
+    assert f.rpc("ping", headers=f.headers("cli")).status_code == 401
+    assert f.client.post("/owner", headers=f.headers(), json={}).status_code == 401
+    for label in ("person", "service", "operator"):
+        assert (
+            f.rpc("ping", headers={"Authorization": "Bearer sdt_" + label}).status_code
+            == 401
+        )
+    f.connections["mcp-0"].resource += "/other"
+    assert f.rpc("tools/list").status_code == 401
+    assert not f.trace
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+@pytest.mark.parametrize(
+    "mode", ["expired", "revoked", "rotated", "disabled", "stopped", "withdrawn"]
+)
+def test_no_delivery_after_withdrawal(f, monkeypatch, when, mode):
+    old = f.headers()
+    conn = f.connections["mcp-0"]
+
+    def withdraw():
+        match mode:
+            case "expired":
+                f.now = conn.expires
+            case "revoked":
+                conn.revoked = True
+            case "rotated":
+                f.rotate("mcp-0")
+            case "disabled":
+                f.disabled.add("actor")
+            case "stopped":
+                f.stop("actor")
+            case "withdrawn":
+                conn.grant = replace(conn.grant, scopes=frozenset())
+
+    if when == "before":
+        withdraw()
+    else:
+        original = f.finish
+
+        async def end(*args):
+            withdraw()
+            return await original(*args)
+
+        monkeypatch.setattr(f, "finish", end)
+    response = f.client.post(
+        "/mcp",
+        headers=old,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "planned_stories",
+                "arguments": {"workspace": PROFILES["studio"]},
+            },
+        },
+    )
+    assert response.status_code == 401 and "scheduled" not in response.text
+    assert not f.verified and not f.history
+    assert bool(f.trace) == (when == "during")
+
+
+def status_request(alias):
+    return {"name": "workspace_status", "arguments": {"workspace": PROFILES[alias]}}
+
+
+def test_individual_revoke_is_local(f):
+    f.connections["mcp-0"].revoked = True
+    assert call(f).status_code == 401
+    assert f.rpc("tools/list", alias="gallery").status_code == 200
+    assert f.post(PROFILES["studio"], status_request("studio")).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("member,other", [("actor", "peer"), ("peer", "actor")])
+async def test_personal_stop_preserves_teammate_and_publishing(f, member, other):
+    before = deepcopy(f.workspaces)
+    for alias in PROFILES:
+        for audience in ("cli", "mcp"):
+            assert await f.complete_setup(f.begin_setup("peer", alias, audience))
+        assert f.rpc("tools/list", alias=alias, member=member).status_code == 200
+        assert (
+            f.post(PROFILES[alias], status_request(alias), member=member).status_code
+            == 200
+        )
+    pending = f.begin_setup(member, "gallery", "cli")
+    unrelated = f.begin_setup(other, "studio", "mcp")
+    f.stop(member)
+    assert not await f.complete_setup(pending)
+    for alias, ref in PROFILES.items():
+        request = status_request(alias)
+        mark = len(f.trace)
+        for method, body in (("tools/list", {}), ("tools/call", request)):
+            blocked = f.rpc(method, body, alias, member=member)
+            assert blocked.status_code == 401 and blocked.json()["data"] is None
+        for body in (
+            {"name": "tools/list", "arguments": request["arguments"]},
+            request,
+        ):
+            blocked = f.post(ref, body, member=member)
+            assert blocked.status_code == 401 and blocked.json()["data"] is None
+        assert len(f.trace) == mark
+        assert f.rpc("tools/list", alias=alias, member=other).status_code == 200
+        cli_result = f.post(ref, request, member=other)
+        mcp_result = f.rpc("tools/call", request, alias, member=other)
+        assert cli_result.status_code == mcp_result.status_code == 200
+        assert cli_result.json() == document(mcp_result)
+        assert (
+            cli_result.json()["data"]["paused"]
+            == before[f.workspace_ids[alias]]["is_paused"]
+        )
+    assert await f.complete_setup(unrelated)
+    assert f.workspaces == before
+
+
+@pytest.mark.parametrize("audience", ["cli", "mcp"])
+@pytest.mark.parametrize("stopped", ["actor", "peer"])
+def test_personal_stop_during_final_check(f, monkeypatch, audience, stopped):
+    original = reads.active_workspace
+    checks = 0
+
+    async def stop_at_handoff(*args):
+        nonlocal checks
+        workspace = await original(*args)
+        checks += 1
+        if checks == 2:
+            # The reader has returned and the adapter has prepared its response.
+            f.stop(stopped)
+        return workspace
+
+    monkeypatch.setattr(reads, "active_workspace", stop_at_handoff)
+    request = {
+        "name": "planned_stories",
+        "arguments": {"workspace": PROFILES["studio"]},
+    }
+    response = (
+        f.post(PROFILES["studio"], request)
+        if audience == "cli"
+        else f.rpc("tools/call", request)
+    )
+    assert checks == 2 and ("planned", "tenant-0") in f.trace
+    if stopped == "actor":
+        assert response.status_code == 401 and "scheduled" not in response.text
+        assert not f.verified and not f.history
+    else:
+        assert response.status_code == 200 and "scheduled" in response.text
+        assert len(f.verified) == len(f.history) == 1
+
+
+@pytest.mark.asyncio
+async def test_fresh_consent_only_restores_selected_client(f, capsys):
+    old = f.headers("cli", "studio")
+    pending = f.begin_setup("actor", "studio", "cli")
+    f.stop("actor")
+    for alias in PROFILES:
+        for name in ("list", "workspace_status"):
+            denial = run(f, capsys, name, "--workspace", alias, code=3)
+            assert denial["error"]["reason"] == "not_authorized"
+    fresh = f.begin_setup("actor", "studio", "cli")
+    assert await f.complete_setup(fresh)
+    assert not await f.complete_setup(fresh)
+    assert not await f.complete_setup(pending)
+    assert not f.rotate("cli-0")
+    assert (
+        f.client.post("/owner", headers=old, json=status_request("studio")).status_code
+        == 401
+    )
+    assert run(f, capsys, "workspace_status", "--workspace", "studio")["error"] is None
+    assert run(f, capsys, "list", "--workspace", "gallery", code=3)["data"] is None
+    for alias in PROFILES:
+        assert f.rpc("tools/list", alias=alias).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_pending_setup_rechecks_membership_and_stop(f, monkeypatch):
+    pending = f.begin_setup("actor", "gallery", "cli")
+    del f.members["tenant-1", "actor"]
+    assert not await f.complete_setup(pending)
+    f.members["tenant-1", "actor"] = "member"
+    assert not await f.complete_setup(pending)
+    original = reads.active_workspace
+
+    async def stop_during_check(*args):
+        workspace = await original(*args)
+        f.stop("actor")
+        return workspace
+
+    monkeypatch.setattr(reads, "active_workspace", stop_during_check)
+    pending = f.begin_setup("actor", "studio", "mcp")
+    assert not await f.complete_setup(pending)
+    assert len(f.connections) == 4
+
+
+def test_protocol_and_no_side_effects_from_notifications(f):
+    init = f.rpc(
+        "initialize",
+        {
+            "protocolVersion": "future",
+            "capabilities": {},
+            "clientInfo": {"name": "demo", "version": "1"},
+        },
+    )
+    assert init.json()["result"]["protocolVersion"] == http.VERSION
+    assert f.rpc("ping").json()["result"] == {}
+    for method in ("notifications/initialized", "tools/call"):
+        response = f.client.post(
+            "/mcp",
+            headers=f.headers(),
+            json={
+                "jsonrpc": "2.0",
+                "method": method,
+                "params": {"name": "planned_stories"},
+            },
+        )
+        assert response.status_code == 202 and response.content == b""
+    assert f.rpc("commands/execute").json()["error"]["code"] == -32601
+    assert (
+        f.rpc("tools/list", {"cursor": "unexpected"}).json()["error"]["code"] == -32602
+    )
+    assert not f.history and not f.trace
+    assert "no-store" in init.headers["cache-control"]
+
+
+def test_http_guards(f):
+    for key, value, status in [
+        ("Origin", "https://outside.invalid", 403),
+        ("Sec-Fetch-Site", "cross-site", 403),
+        ("MCP-Protocol-Version", "bad", 400),
+        ("Content-Type", "text/plain", 415),
+        ("Accept", "text/event-stream", 406),
+        ("Accept", "application/json;q=0", 406),
+    ]:
+        assert f.rpc("ping", headers={**f.headers(), key: value}).status_code == status
+    assert f.client.get("/mcp").status_code == 405
+    assert f.client.get("/mcp", headers={"origin": "null"}).status_code == 403
+    assert f.client.get("/mcp").headers["allow"] == "POST"
+    assert call(f, unknown="x" * http.BODY_BYTES).status_code == 413
+    assert not f.trace
+
+
+@pytest.mark.parametrize(
+    ("raw", "code"),
+    [
+        ("[]", -32600),
+        ("{", -32700),
+        ('{"a":1,"a":2}', -32700),
+        ('{"n":NaN}', -32700),
+        ('{"jsonrpc":"2.0","method":"ping","id":true}', -32600),
+        ('{"jsonrpc":"2.0","method":"ping","id":3,"params":[]}', -32602),
+    ],
+)
+def test_bad_rpc(f, raw, code):
+    response = f.client.post(
+        "/mcp", headers={**f.headers(), "content-type": "application/json"}, content=raw
+    )
+    assert response.json()["error"]["code"] == code
+    assert not f.trace
+
+
+def test_only_sanitized_history_and_no_credentials(f, caplog):
+    caplog.set_level("DEBUG")
+    call(f, PRIVATE)
+    call(f, unexpected=PRIVATE)
+    response = call(f)
+    assert f.history[-1][-2:] == ("planned_stories", "ok")
+    output = response.text + str(f.history) + caplog.text
+    assert all(
+        field not in output
+        for field in (
+            PRIVATE,
+            "file_name",
+            "caption",
+            "tenant-0",
+            "origin_handle",
+            *f.credentials,
+        )
+    )
+
+
+def test_recheck_membership_before_handoff(f, monkeypatch):
+    original = f.finish
+
+    async def end(*args):
+        del f.members["tenant-0", "actor"]
+        return await original(*args)
+
+    monkeypatch.setattr(f, "finish", end)
+    response = call(f)
+    assert response.status_code == 404 and "scheduled" not in response.text
+    assert not f.verified and not f.history
+
+
+def test_real_cli_failure_reasons_match_mcp(f, capsys):
+    for label in ("cli-0", "mcp-0"):
+        conn = f.connections[label]
+        conn.grant = replace(conn.grant, scopes=frozenset({"workspace:status"}))
+        f.rotate(label)
+    assert run(
+        f, capsys, "planned_stories", "--workspace", "studio", code=3
+    ) == document(call(f))
+    del f.workspaces["tenant-0"]["dry_run_mode"]
+    assert run(
+        f, capsys, "workspace_status", "--workspace", "studio", code=4
+    ) == document(call(f, "workspace_status"))
+    assert not f.verified
+
+
+def test_stream_and_version(f, monkeypatch):
+    headers = f.headers()
+    headers.pop("MCP-Protocol-Version")
+    assert f.rpc("ping", headers=headers).status_code == 400
+    assert (
+        f.rpc(
+            "ping", headers={**f.headers(), "Accept": "application/json;q=0.7"}
+        ).status_code
+        == 200
+    )
+    assert (
+        f.rpc(
+            "ping", headers={**f.headers(), "Accept": "application/json;q=0, */*"}
+        ).status_code
+        == 406
+    )
+    response = f.client.post(
+        "/mcp", headers=f.headers(), json={"jsonrpc": "2.0", "id": 9, "result": {}}
+    )
+    assert response.status_code == 202 and not response.content
+    assert (
+        f.client.post(
+            "/mcp",
+            headers={**f.headers(), "content-type": "application/json"},
+            content=iter([b" " * 5000, b" " * 5000]),
+        ).status_code
+        == 413
+    )
+    assert not f.trace
+
+    async def slow(_):
+        raise TimeoutError
+
+    monkeypatch.setattr(http, "_body", slow)
+    assert f.rpc("ping").status_code == 408
+
+
+def test_cli_does_not_load_existing_credentials(f, monkeypatch, capsys):
+    def refuse(*args):
+        raise AssertionError("legacy credentials reached")
+
+    monkeypatch.setattr("storydump_cli.main.Runtime.token", refuse)
+    monkeypatch.setattr("storydump_cli.main.Runtime.backend", refuse)
+    monkeypatch.setattr("storydump_cli.main.build_runtime", refuse)
+    assert run(f, capsys, "workspace_status", "--workspace", "studio")["data"][
+        "dry_run"
+    ]
+
+
+def test_withdrawal_before_cli_call_is_a_normalized_denial(f, capsys):
+    for ref in ("cli-0", "mcp-0"):
+        connection = f.connections[ref]
+        connection.grant = replace(connection.grant, scopes=frozenset())
+    denied = run(f, capsys, "planned_stories", "--workspace", "studio", code=3)
+    assert denied["error"]["reason"] == "not_authorized"
+    assert call(f).json() == denied
+    assert not f.trace and not f.history and not f.verified
