@@ -44,7 +44,7 @@ use the ledger verbs — `storydump jobs`, `storydump floating`,
   retention class only, `rate_counters` (7 d,
   `scheduler.execute_retention_sweep`).
   A claimed job of a parked kind is rescheduled alive, attempt restored, every
-  `park_seconds` (900 s) — never finalized dead (`_run_parked`, `work_loop.py:1265`).
+  `park_seconds` (900 s) — never finalized dead (`work_loop.WorkLoop._run_parked`).
 - `run` (`:809`) binds the health endpoint before the first database connection,
   then starts the clock, the lease heartbeat, K claim loops per lane
   (interactive 2, bulk 2, media 1; `TARGET_WORKER_*_CONCURRENCY`), the sender sweeper
@@ -54,7 +54,7 @@ use the ledger verbs — `storydump jobs`, `storydump floating`,
   watchdog thread's (`loop_watchdog.py`, armed by `run` for the whole run): exit
   3 with every thread's stack after `loop_stall_seconds` (300 s). It never acts
   on a wait, so bound a wait where it is made.
-- The numbers are `WorkerConfig`'s defaults (`work_loop.py:73`), passed as
+- The numbers are `work_loop.WorkerConfig`'s defaults, passed as
   parameters to the doors. Do not hardcode one in a service or a door body.
 
 ## The clock (`scheduler.py`)
@@ -101,7 +101,7 @@ use the ledger verbs — `storydump jobs`, `storydump floating`,
   breaks them.
 - Every scheduling decision reads the DATABASE clock (`now()` inside the door);
   the loop paces on `asyncio.sleep`. Do not pass a host timestamp into a door.
-- The recurring kinds this worker asks for are `compose`'s (`worker.py:415`):
+- The recurring kinds this worker asks for are `worker.compose`'s:
   `reap_expired`, `reconcile_ambiguous` and `past_posts_lifecycle_sweep` (it mints
   the deletion-cleanup jobs a Meta deletion receipt is owed, which needs no
   activation, and, only with the activation evidence and an armed past-posts source, at
