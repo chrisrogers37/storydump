@@ -156,8 +156,10 @@ class TestSettleOnAFloodLimit:
             "a bot-wide 429 holds the fleet whole"
         )
 
-    async def test_the_global_hold_is_bounded_the_chat_hold_takes_it_whole(self, floor):
-        long = outbox.MAX_GLOBAL_HOLD_SECONDS * 10
+    @pytest.mark.parametrize("long,chat_hold", [(600, 600), (36_000, 3600)])
+    async def test_chat_and_global_holds_have_separate_caps(
+        self, floor, long, chat_hold
+    ):
         await outbox.settle(
             _ClaimSession(),
             ROW,
@@ -172,7 +174,7 @@ class TestSettleOnAFloodLimit:
         assert (
             by_scope["tg_global"]["seconds"] == outbox.CHAT_SCOPED_GLOBAL_BRAKE_SECONDS
         )
-        assert by_scope["tg_chat"]["seconds"] == long
+        assert by_scope["tg_chat"]["seconds"] == chat_hold
         floor["holds"].clear()
         await outbox.settle(
             _ClaimSession(),

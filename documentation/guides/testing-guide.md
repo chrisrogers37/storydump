@@ -246,8 +246,8 @@ chain. Mark database gates `integration`, and `slow` when appropriate.
   (deprecation and future warnings excepted): an unclosed socket or event loop fails the
   test that happens to be running when it is collected. Close what you open.
 - **`asyncio_mode = auto`**: an `async def test_…` needs no decorator.
-- **A legitimate new skip raises `MAX_EXPECTED_SKIPS`** (`tests/conftest.py`)
-  on purpose; where the database is required, skips above it fail the run.
+- **Every unexpected skip fails its shard** when a database is required.
+  Only the live schema audit may skip for a missing DSN (`tests/conftest.py`).
 - **Do not make real provider calls.** CI holds no provider credential.
 
 ### Best Practices
