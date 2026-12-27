@@ -9,7 +9,7 @@ from "nothing would have happened regardless". The negative half is what makes
 each proof falsifiable, and it stays in the suite permanently rather than being
 a demonstration someone ran once.
 
-`EgressPolicy.without(...)` exists for that negative half only; production
+`policy_without(...)` exists for that negative half only; production
 leaves every flag on.
 """
 
@@ -26,6 +26,7 @@ import ssl
 import httpx
 import pytest
 
+from tests.fixtures.egress import policy_without
 from src.services.target import egress as egress_mod
 from src.services.target.egress import (
     TIMEOUT_CLASSES,
@@ -147,9 +148,12 @@ class TestProofTwoARetryStormExhaustsONEAbsoluteBudget:
                     client,
                     "GET",
                     ALLOWED,
-                    policy=EgressPolicy(
-                        timeout_class="fast", total_budget_s=0.0, max_attempts=4
-                    ).without(enforce_budget=False),
+                    policy=policy_without(
+                        EgressPolicy(
+                            timeout_class="fast", total_budget_s=0.0, max_attempts=4
+                        ),
+                        enforce_budget=False,
+                    ),
                 )
         assert calls["n"] == 4
 
@@ -253,8 +257,8 @@ class TestProofThreeAnOversizedResponseCutsAtTheByteCap:
                 client,
                 "GET",
                 ALLOWED,
-                policy=EgressPolicy(max_response_bytes=1000).without(
-                    enforce_byte_cap=False
+                policy=policy_without(
+                    EgressPolicy(max_response_bytes=1000), enforce_byte_cap=False
                 ),
             )
         assert len(resp.content) == 5000
@@ -295,8 +299,9 @@ class TestProofFourARedirectTowardAPrivateAddressIsRefused:
             )
 
     def test_with_the_block_disabled_the_same_private_address_is_accepted(self):
-        policy = EgressPolicy(allowed_hosts=frozenset({"graph.instagram.com"})).without(
-            enforce_private_address_block=False
+        policy = policy_without(
+            EgressPolicy(allowed_hosts=frozenset({"graph.instagram.com"})),
+            enforce_private_address_block=False,
         )
         approved = validate_target(
             ALLOWED,
@@ -444,7 +449,7 @@ class TestTheHostAllowlist:
     def test_with_the_allowlist_disabled_the_same_host_is_accepted(self):
         approved = validate_target(
             "https://evil.example/x",
-            EgressPolicy().without(enforce_host_allowlist=False),
+            policy_without(EgressPolicy(), enforce_host_allowlist=False),
             resolver=lambda h: ["93.184.216.34"],
         )
         assert approved.host == "evil.example"
@@ -921,7 +926,9 @@ class TestTheConnectionGoesToTheValidatedAddress:
                 client,
                 "GET",
                 "https://graph.instagram.com/v1/me",
-                policy=self._policy().without(enforce_private_address_block=False),
+                policy=policy_without(
+                    self._policy(), enforce_private_address_block=False
+                ),
                 resolver=lambda h: ["93.184.216.34"],
             )
         assert seen[0].url.host == "graph.instagram.com"
@@ -994,11 +1001,14 @@ class TestTheSecondResolutionCannotHappen:
         assert _name_cannot_resolve(PINNED_HOST)
         port, stop, _ = await _serve()
         try:
-            policy = EgressPolicy(
-                require_https=False,
-                allowed_hosts=frozenset({PINNED_HOST}),
-                max_attempts=1,
-            ).without(enforce_private_address_block=False)
+            policy = policy_without(
+                EgressPolicy(
+                    require_https=False,
+                    allowed_hosts=frozenset({PINNED_HOST}),
+                    max_attempts=1,
+                ),
+                enforce_private_address_block=False,
+            )
             client = httpx.AsyncClient()
             async with client:
                 with pytest.raises(EgressBudgetExhausted):
@@ -1382,3 +1392,30 @@ class TestAPooledClientDoesNotReuseAStaleAddress:
         finally:
             await stop_a()
             await stop_b()
+
+
+def test_production_policies_keep_all_guards_enabled():
+    from src.services.target import (
+        email_sender,
+        instagram_graph,
+        past_posts_reconciliation,
+    )
+
+    # The Telegram harness builds its loopback exception inside transport_from_env.
+    # It is never a production constant.
+    policies = {
+        "default": EgressPolicy(),
+        **{
+            f"{module.__name__}.{name}": policy
+            for module in (email_sender, instagram_graph, past_posts_reconciliation)
+            for name, policy in vars(module).items()
+            if isinstance(policy, EgressPolicy)
+        },
+    }
+    for name, policy in policies.items():
+        assert policy.enforce_host_allowlist is True, name
+        assert policy.enforce_private_address_block is True, name
+        assert policy.require_https is True, name
+        assert policy.enforce_budget is True, name
+        assert policy.enforce_byte_cap is True, name
+        assert policy.enforce_transaction_discipline is True, name

@@ -56,6 +56,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from tests.fixtures.egress import policy_without
 from src.services.target import past_posts_composition as composition
 from src.services.target import source_read_admission as read_admission
 from src.services.target import (
@@ -407,7 +408,7 @@ async def onboard(kind, n, variant, *, worker, origin, sync_conn, monkeypatch):
         graph_version="v26.0",
         metadata_only=True,
         page_size=composition.PAGE_SIZE,
-        policy=EgressPolicy().without(enforce_private_address_block=False),
+        policy=policy_without(EgressPolicy(), enforce_private_address_block=False),
     )
 
     # What the selected asset's preparation builds (`build_worker`'s `content`).
@@ -418,7 +419,7 @@ async def onboard(kind, n, variant, *, worker, origin, sync_conn, monkeypatch):
         graph_version="v26.0",
         metadata_only=False,
         page_size=composition.PAGE_SIZE,
-        policy=EgressPolicy().without(enforce_private_address_block=False),
+        policy=policy_without(EgressPolicy(), enforce_private_address_block=False),
     )
     accepted = next((p for p in past_posts.posts if p.group == "accepted_image"), None)
 

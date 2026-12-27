@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from tests.fixtures.egress import policy_without
 from src.services.target import jobs
 from src.services.target.media_adapters import (
     MediaCredentialDead,
@@ -536,7 +537,9 @@ async def test_real_metadata_indexing_never_downloads_or_decodes(
             graph_version="v26.0",
             page_size=100,
             metadata_only=True,
-            policy=egress.EgressPolicy().without(enforce_private_address_block=False),
+            policy=policy_without(
+                egress.EgressPolicy(), enforce_private_address_block=False
+            ),
         )
 
     injected = m.PastPostsSyncPorts(
@@ -979,7 +982,9 @@ async def test_recent_history_share_one_adapter_listing_ceiling(
             client=client,
             graph_version="v26.0",
             metadata_only=True,
-            policy=egress.EgressPolicy().without(enforce_private_address_block=False),
+            policy=policy_without(
+                egress.EgressPolicy(), enforce_private_address_block=False
+            ),
         )
 
     try:
@@ -1052,7 +1057,9 @@ async def quality_ports(module, capture, response, access=None):
             client=client,
             graph_version="v26.0",
             metadata_only=True,
-            policy=egress.EgressPolicy().without(enforce_private_address_block=False),
+            policy=policy_without(
+                egress.EgressPolicy(), enforce_private_address_block=False
+            ),
         )
 
     return (
