@@ -86,6 +86,30 @@ class TestValidation:
             (S2, 0.0),
         ]
 
+    @pytest.mark.parametrize(
+        "ratio,accepted",
+        [
+            ("0.499", True),
+            ("0.501", True),
+            ("0.4989", False),
+            ("0.5011", False),
+        ],
+    )
+    def test_both_protocols_apply_the_same_sum_tolerance(self, ratio, accepted):
+        from src.services.target import versioned_mix
+
+        for validate, encode in (
+            (category_mix.normalize, float),
+            (versioned_mix.decimal_rows, str),
+        ):
+            rows = [_row(S1, encode("0.5")), _row(S2, encode(ratio))]
+            if accepted:
+                validate(rows)
+            else:
+                with pytest.raises(category_mix.MixInvalid) as exc:
+                    validate(rows)
+                assert exc.value.reason == "sum_not_one"
+
     def test_a_tiny_rounding_gap_is_tolerated(self):
         rows = category_mix.normalize(
             [_row(S1, 0.3333), _row(S2, 0.3333), _row(S3, 0.3333)]

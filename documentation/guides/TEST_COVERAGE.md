@@ -99,10 +99,9 @@ PostgreSQL:
   or a connection limit is a configured database that failed, not an absent
   one, so the tests run and fail rather than skip (`server_answered`). `TestTheRefusalAgainstARealServer` re-proves that premise against a
   real server with no mocks.
-- **The skip ceiling**: where the database is required, more than
-  `MAX_EXPECTED_SKIPS = 1` skipped tests fails the session at
-  `pytest_sessionfinish` (`:88`, `:149`). The ceiling is hand-maintained: a
-  new legitimate skip raises it on purpose.
+- **Each shard allows zero unexplained skips** when a database is required.
+  `pytest_sessionfinish` exempts only the live schema audit with its expected
+  missing-DSN reason.
 - A missing precondition in the root suite — a test role without `CREATEROLE`
   or `CREATEDB` — skips locally and fails where the database is required
   (`precondition_absent`, `:331`). `tests/scripts/` skips on the same missing

@@ -387,6 +387,8 @@ def account_access(facts, *, generation_id) -> dict:
 
     One rule for every page that shows it, as :func:`scan_progress` is.
     """
+    from src.services.target.provisioning import MANUAL_REF_PREFIX
+
     retired = facts["removed"]
     connected = bool(
         not retired
@@ -395,7 +397,8 @@ def account_access(facts, *, generation_id) -> dict:
         and facts["credential_state"] == "active"
         and facts["unexpired"]
         and facts["origin_state"] == "active"
-        and not (facts["provider_account_ref"] or "manual:").startswith("manual:")
+        and facts["provider_account_ref"]
+        and not facts["provider_account_ref"].startswith(MANUAL_REF_PREFIX)
         and facts["assigned"]
     )
     return dict(

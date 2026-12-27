@@ -185,7 +185,7 @@ as an ORM: no `session.query`, no relationship loading.
 - **A transaction never spans a provider call**: write the checkpoint, commit,
   then call Meta, Telegram, Drive or Cloudinary. The egress floor raises
   `TransactionDisciplineError` for a floor-routed call made while
-  `in_transaction()` is true (`src/services/target/egress.py:366`).
+  `in_transaction()` is true (`egress.request`).
 - Functions take the caller's executor (`session` or `conn`) first and run in
   the caller's transaction. `readers.rows` / `readers.row` are the
   execute-and-map for a read model (`ops_views.py` is written on them).

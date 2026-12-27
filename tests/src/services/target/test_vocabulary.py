@@ -57,6 +57,50 @@ class TestTheClosedSets:
     def test_each_set_is_its_check_list_in_order(self, values, constraint):
         assert values == _check_values(constraint)
 
+    def test_membership_and_invitation_ladders_match_their_checks(self):
+        from src.services.target import tenant_resolution
+
+        roles = tenant_resolution.ROLE_ORDER
+        assert set(roles) == set(_check_values("ck_members_role"))
+        assert set(tenant_resolution.INVITABLE_ROLES) == set(
+            _check_values("ck_invite_role")
+        )
+        assert commands.FLOORS == ("user", *roles, "operator")
+
+    @pytest.mark.parametrize(
+        "function",
+        [
+            "fn_source_read_authority",
+            "fn_source_asset_suitability",
+            "fn_past_posts_reconcile_jobs",
+            "fn_meta_erase",
+        ],
+    )
+    def test_sql_recognizes_manual_account_references(self, function):
+        from src.services.target.provisioning import MANUAL_REF_PREFIX
+        from tests.src.services.target.schema_code import function_body
+
+        arity = 10 if function == "fn_source_asset_suitability" else None
+        assert f"LIKE '{MANUAL_REF_PREFIX}%'" in function_body(function, arity=arity)
+
+    @pytest.mark.parametrize(
+        "function",
+        [
+            "fn_invitation_accept",
+            "fn_member_remove",
+            "fn_signup_admitted",
+            "fn_invitations_for",
+        ],
+    )
+    def test_sql_membership_checks_use_the_admin_and_owner_roles(self, function):
+        from src.services.target.tenant_resolution import ROLE_ORDER
+        from tests.src.services.target.schema_code import function_body
+
+        checks = re.findall(r"\.role IN \(([^)]+)\)", function_body(function))
+        assert checks
+        for check in checks:
+            assert set(re.findall(r"'([^']+)'", check)) == set(ROLE_ORDER[1:])
+
     def test_every_rule_has_its_label(self):
         """#1477: the by-line names each rule, and nothing else."""
         assert set(vocabulary.RULE_LABELS) == set(vocabulary.APPROVAL_RULES)

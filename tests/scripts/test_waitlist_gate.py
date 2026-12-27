@@ -12,7 +12,7 @@ the waitlist and admits an address (`signup_admissions`), the worker stores
 the claim link it has just emailed, and a claim spends it. One spot opens one
 account, and the raw claim token rests in no table.
 
-`trg_signup_admission_consume` has the account created at an admitted address use the
+`trg_users_consume_admission` has the account created at an admitted address use the
 admission up as it is created, through a trigger whose function no role is
 granted EXECUTE on. The owner's surfaces read the spot as used after that
 account moves away, and an account that merely moves to an admitted address
@@ -1007,7 +1007,7 @@ def _join(world, email, ago="0"):
 
 def _hold(world, email):
     """An account created with *email* as its primary email. Its creation
-    uses up an unconsumed admission at that address (`trg_signup_admission_consume`)."""
+    uses up an unconsumed admission at that address (`trg_users_consume_admission`)."""
     execute(world["owner"], "INSERT INTO users (primary_email) VALUES (%s)", (email,))
 
 
@@ -1120,8 +1120,8 @@ class TestTheList:
     ):
         """Signed up has three sources, one row each. `list-claimed`'s link was
         used. `list-created`'s account was created at the address, which uses
-        the admission up (`trg_signup_admission_consume`). `list-held`'s account moved onto the address,
-        which uses nothing (`trg_signup_admission_consume` is birth only), so only the door's arm that
+        the admission up (`trg_users_consume_admission`). `list-held`'s account moved onto the address,
+        which uses nothing (`trg_users_consume_admission` is birth only), so only the door's arm that
         reads who holds an address can call it signed up."""
         # Other tests here add entries too: read them all, then keep this one's.
         monkeypatch.setattr(signup_admissions, "LIST_LIMIT", 10_000)
@@ -1369,7 +1369,7 @@ class TestTheLink:
     @pytest.mark.parametrize("how", sorted(HOLDS))
     def test_a_held_address_stores_nothing(self, world, how):
         """An account created at the address has also used the admission up
-        (`trg_signup_admission_consume`), so the account that moved to it is the one that holds the
+        (`trg_users_consume_admission`), so the account that moved to it is the one that holds the
         address and nothing else: the door refuses both."""
         email = f"link-held-{how}@example.com"
         assert _admit(world, email) == "admitted"
@@ -1395,7 +1395,7 @@ class TestTheClaim:
     @pytest.mark.parametrize("how", sorted(HOLDS))
     def test_a_link_whose_address_an_account_holds_claims_nothing(self, world, how):
         """Dead once the address has an account. One created at it used the
-        admission up as it was created (`trg_signup_admission_consume`), and the refused claim leaves
+        admission up as it was created (`trg_users_consume_admission`), and the refused claim leaves
         that stamp as it was; one that moved to it used nothing, and the claim
         is refused on the hold alone."""
         email = f"claim-held-{how}@example.com"
@@ -1642,7 +1642,7 @@ class TestTheTokenNeverRests:
         assert _admission(world, email)["claimed_at"] is not None
 
 
-# --- `trg_signup_admission_consume`: an account's creation uses its admission up ---------------
+# --- `trg_users_consume_admission`: an account's creation uses its admission up ---------------
 
 
 def _sign_in(world, sub, email):
@@ -1658,7 +1658,7 @@ def _sign_in(world, sub, email):
 
 
 class TestTheOwnerSeesTheSpotStayUsed:
-    """`trg_signup_admission_consume`: the owner's surfaces, after the person who signed
+    """`trg_users_consume_admission`: the owner's surfaces, after the person who signed
     up at an admitted address has moved to another one. The spot reads as
     used on every surface: the list, an admit, a resend and the worker's
     stored link. Each surface is asked as its production login:
@@ -1692,7 +1692,7 @@ class TestTheOwnerSeesTheSpotStayUsed:
 
 
 class TestTheTriggerIsNoDoor:
-    """`trg_signup_admission_consume`'s function runs as `svc_membership` for whichever login creates the
+    """`trg_users_consume_admission`'s function runs as `svc_membership` for whichever login creates the
     user, and EXECUTE on it is granted to no role. PostgreSQL checks EXECUTE on
     a trigger's function when the trigger is created, never when an INSERT
     fires it, so neither runtime login holds it, and both still hold nothing on
@@ -1730,8 +1730,8 @@ class TestTheTriggerIsNoDoor:
         self, world
     ):
         """The two triggers on `users`: `identity_and_tenancy.py`'s touch before an update, and
-        `trg_signup_admission_consume`'s after an insert of a row with an address, enabled, and running
-        `trg_signup_admission_consume`'s function. No other trigger fires after an insert, so no name
+        `tg_users_consume_admission` after an insert of a row with an address, enabled, and running
+        `trg_users_consume_admission`. No other trigger fires after an insert, so no name
         order is in play."""
         rows = _rows(
             world["owner"],
@@ -1752,8 +1752,8 @@ class TestTheTriggerIsNoDoor:
         )
 
     def test_the_create_bracket_closed(self, world):
-        """`trg_signup_admission_consume` granted `svc_membership` CREATE on `public` for the owner
-        transfer, and revoked it before the file ended."""
+        """The schema grants `svc_membership` CREATE on `public` for the ownership
+        transfer of `trg_users_consume_admission` and then revokes it."""
         assert _rows(
             world["owner"],
             "SELECT has_schema_privilege('svc_membership', 'public', 'CREATE')",

@@ -65,7 +65,7 @@ VOCABULARY: tuple[str, ...] = vocabulary.COMMANDS
 #: `workspace_members` ladder `tenant_resolution.ROLE_ORDER` enforces;
 #: ``operator`` = the product owner acting on the admin surface, and NOTHING
 #: in this tier can currently produce that principal — see below.
-FLOORS: tuple[str, ...] = ("user", "member", "admin", "owner", "operator")
+FLOORS: tuple[str, ...] = ("user", *tenant_resolution.ROLE_ORDER, "operator")
 
 # ``operator`` is the one floor with no principal behind it.
 #

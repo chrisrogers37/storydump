@@ -64,6 +64,9 @@ def pending(saved):
 
 
 def decimal_rows(entries):
+    """Protocol 2 reads source IDs verbatim and ratios as decimal strings,
+    integers or Decimals. JSON floats are refused to preserve precision.
+    """
     if not isinstance(entries, list):
         raise MixInvalid("not_a_list")
     result = {}
@@ -86,9 +89,14 @@ def decimal_rows(entries):
     with localcontext() as context:
         context.prec = 50
         total = sum(result.values(), Decimal(0))
-        if total and abs(total - 1) > Decimal(".001"):
+        if total and outside_sum_tolerance(total):
             raise MixInvalid("sum_not_one")
     return result
+
+
+def outside_sum_tolerance(total: Decimal) -> bool:
+    """Allow for shares rounded to four places in either mix protocol."""
+    return abs(total - 1) > Decimal(".001")
 
 
 def normalize_positive(ratios):

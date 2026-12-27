@@ -316,9 +316,8 @@ class ResendSender:
     #: and it exists for a specific cost: the SSRF guard resolves every
     #: allowlisted host BEFORE the request, so a test that fakes only the
     #: transport still performs a live `getaddrinfo` for the provider host —
-    #: real network in a unit test, and slow. `EgressPolicy.without(
-    #: enforce_private_address_block=False)` skips it; the host allowlist is
-    #: checked first and still applies.
+    #: real network in a unit test, and slow. Offline tests supply a policy
+    #: that skips DNS while preserving the host allowlist.
     policy: Optional[EgressPolicy] = None
 
     async def send(self, *, to: str, subject: str, body: str) -> str:
