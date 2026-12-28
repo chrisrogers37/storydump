@@ -2003,6 +2003,42 @@ class TestAnUnclearPublishAnswer:
         )
         assert _notices(pipe_db, intent, binding) == [UNCLEAR_NOTICE]
 
+    @pytest.mark.parametrize("met_by", ["the job", "the reaper"])
+    def test_an_approval_a_long_pause_outlived_asks_its_people(self, pipe_db, met_by):
+        """It is as old as any other the pause outlived, but nobody knows
+        whether it went out: its chats are not told that it didn't."""
+        from src.services.target.publish_pipeline import UNCLEAR_NOTICE
+        from src.services.target.scheduler import execute_reap_expired
+
+        intent, ref = _new_intent(pipe_db)
+        binding = _seed_card(pipe_db, intent)
+        job = _leased_job(pipe_db, intent, ref=ref)
+        meta = StubMetaAdapter(publish_outcomes=["unclear"])
+        deps = _deps(pipe_db, meta, approved_ttl_seconds=72 * 3600)
+        assert _run(run_publish_pipeline(job, **deps)) == RETRY_SCHEDULED
+        _exec(
+            pipe_db,
+            "UPDATE post_intents SET entered_state_at = now() - interval '4 days'"
+            " WHERE id = %s",
+            (intent,),
+        )
+        if met_by == "the job":
+            job = _reclaim(pipe_db, job["id"])
+            assert _run(run_publish_pipeline(job, **deps)) == PARKED_STALE
+        else:
+            _run(
+                execute_reap_expired(
+                    pipe_db["engine"],
+                    limit=10,
+                    approval_ttl_seconds=86400,
+                    approved_ttl_seconds=72 * 3600,
+                )
+            )
+        _says_why(pipe_db, intent, binding, "publish_unclear", label="Why")
+        assert _notices(pipe_db, intent, binding) == [UNCLEAR_NOTICE]
+        assert [o["state"] for o in self._publishes(pipe_db, intent)] == ["ambiguous"]
+        assert len(meta.publish_calls) == 1, "nothing is sent again unasked"
+
     def test_a_cancel_meanwhile_keeps_the_debit(self, pipe_db):
         """The story may be out, so its slot is not given to another one, as
         when a member gives a story up in review."""

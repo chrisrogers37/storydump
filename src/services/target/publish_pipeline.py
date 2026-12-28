@@ -839,6 +839,7 @@ async def _park_if_stale(session, ctx: _Ctx) -> bool:
         intent_id=ctx.intent_id,
         tz=ctx.tz,
         older_than_seconds=ttl,
+        unclear=ctx.unclear is not None,
     )
     if not parked:
         raise IntentNotApproved("story moved before review")
@@ -2682,7 +2683,11 @@ async def _park_or_cancel_stale(
             await session.execute(
                 text(
                     "SELECT i.cancel_requested, i.cap_consumed_on, i.ig_account_id,"
-                    "       COALESCE(a.tz, w.tz) AS tz"
+                    "       COALESCE(a.tz, w.tz) AS tz,"
+                    "       (SELECT o.state FROM provider_operations o"
+                    "         WHERE o.workspace_id = i.workspace_id"
+                    "           AND o.intent_id = i.id AND o.op_kind = 'publish'"
+                    "         ORDER BY o.generation DESC LIMIT 1) AS publish_call"
                     "  FROM post_intents i"
                     "  JOIN ig_accounts a ON a.id = i.ig_account_id"
                     "  JOIN workspaces w ON w.id = i.workspace_id"
@@ -2720,31 +2725,42 @@ async def _park_or_cancel_stale(
         intent_id=intent_id,
         tz=str(row["tz"] or "UTC"),
         older_than_seconds=older_than_seconds,
+        unclear=row["publish_call"] == "ambiguous",
     )
     return 1 if parked else 0
 
 
 async def _park_stale(
-    session, *, workspace_id: str, intent_id: str, tz: str, older_than_seconds: int
+    session,
+    *,
+    workspace_id: str,
+    intent_id: str,
+    tz: str,
+    older_than_seconds: int,
+    unclear: bool,
 ) -> bool:
     """An approval that was not carried out within the TTL, back with its
-    workspace. False when the row had already moved on."""
-    days = max(1, round(int(older_than_seconds) / SECONDS_PER_DAY))
+    workspace. One whose latest publish call is *unclear* (`_Ctx.unclear`) may
+    be out, so it parks with that question. False when the row had already
+    moved on."""
+    if unclear:
+        notice, kind, facts = UNCLEAR_NOTICE, "publish_unclear", {}
+    else:
+        days = max(1, round(int(older_than_seconds) / SECONDS_PER_DAY))
+        notice = (
+            f"This story was approved more than {days} days ago and hasn't gone out"
+            " yet: choose on its card, or open the Queue on the web."
+        )
+        kind, facts = "approved_stale", {"days": days}
     return await park_for_review(
         session,
         workspace_id=workspace_id,
         intent_id=intent_id,
         from_state="approved",
         tz=tz,
-        notice=(
-            f"This story was approved more than {days} days ago and hasn't gone out"
-            " yet: choose on its card, or open the Queue on the web."
-        ),
+        notice=notice,
         error=_review_error(
-            "ApprovedStale",
-            "the story stayed approved past the TTL",
-            "approved_stale",
-            days=days,
+            "ApprovedStale", "the story stayed approved past the TTL", kind, **facts
         ),
     )
 
