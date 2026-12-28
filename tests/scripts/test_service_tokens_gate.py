@@ -55,6 +55,14 @@ def world(admin_conn, owner_actor):
         gen.close()
 
 
+@pytest.fixture(autouse=True)
+def fresh_preauth_budget(world):
+    """Every sign-in spends the one-minute pre-auth admission of one client
+    address (`principal.PREAUTH_LIMIT`), and this module shares a database. Each
+    test starts with the budget whole."""
+    _sql(world["stream"], "DELETE FROM rate_counters WHERE scope = 'preauth_ip'")
+
+
 def _run(coro):
     return asyncio.run(coro)
 
