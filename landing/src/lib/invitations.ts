@@ -155,14 +155,18 @@ export function expiryLabel(iso: string, tz: string): string {
   return fellBack ? `${label} UTC` : label;
 }
 
-/** An invitation addressed to the signed-in person, as `/me/invitations` lists it (invitee invitation functions). */
-export type InvitationForYou = {
-  id: string;
+/** What an invitation says of itself: who invited, to what, and as what. */
+export type Invited = {
   workspaceName: string;
   role: string;
-  expiresAt: string;
   /** The inviter's Google name, or null. */
   inviterName: string | null;
+};
+
+/** An invitation addressed to the signed-in person, as `/me/invitations` lists it (invitee invitation functions). */
+export type InvitationForYou = Invited & {
+  id: string;
+  expiresAt: string;
 };
 
 /**
@@ -173,6 +177,36 @@ export type InvitationForYou = {
  */
 export type MyInvitations = { invitations: InvitationForYou[]; canResend: boolean };
 
+/** How many characters of a name an invitation shows. */
+const NAME_SHOWN = 60;
+
+/**
+ * A name its owner typed, as one line of plain text: whitespace collapsed,
+ * control and format characters dropped, cut after `NAME_SHOWN` characters.
+ * The two joiners (U+200C, U+200D) stay, for the scripts and emoji that need
+ * them, but not at the end, where they join nothing.
+ */
+function shownName(name: string): string {
+  const characters = [...name.replace(/\s+/g, " ").replace(/(?![\u200C\u200D])\p{C}/gu, "").trim()];
+  const shown = characters.slice(0, NAME_SHOWN).join("").replace(/[\s\u200C\u200D]+$/, "");
+  return characters.length > NAME_SHOWN ? `${shown}…` : shown;
+}
+
+/** What a row says of its invitation, or null when a field is missing. */
+function invitedFrom(row: unknown): Invited | null {
+  if (!isPlainObject(row) || typeof row.workspace_name !== "string" || typeof row.role !== "string") return null;
+  return {
+    workspaceName: shownName(row.workspace_name),
+    role: row.role,
+    inviterName: (typeof row.inviter_name === "string" && shownName(row.inviter_name)) || null,
+  };
+}
+
+/** What `GET /api/v1/invitations/{token}` answers: the link's invitation, or null. */
+export function invitationForLinkFrom(data: unknown): Invited | null {
+  return isPlainObject(data) ? invitedFrom(data.invitation) : null;
+}
+
 /**
  * The answer → its invitations, or null when it holds no list: the panel then
  * says it couldn't check, never that there are none. A row missing a field the
@@ -182,30 +216,15 @@ export function invitationsForYouFrom(data: unknown): MyInvitations | null {
   const raw = isPlainObject(data) ? data.invitations : undefined;
   if (!Array.isArray(raw)) return null;
   const invitations = raw.flatMap((row): InvitationForYou[] => {
-    if (
-      !isPlainObject(row) ||
-      !nonEmptyString(row.invitation_id) ||
-      typeof row.workspace_name !== "string" ||
-      typeof row.role !== "string" ||
-      !nonEmptyString(row.expires_at)
-    ) {
-      return [];
-    }
-    return [
-      {
-        id: row.invitation_id,
-        workspaceName: row.workspace_name,
-        role: row.role,
-        expiresAt: row.expires_at,
-        inviterName: nonEmptyString(row.inviter_name) ? row.inviter_name : null,
-      },
-    ];
+    const invited = invitedFrom(row);
+    if (!invited || !nonEmptyString(row.invitation_id) || !nonEmptyString(row.expires_at)) return [];
+    return [{ ...invited, id: row.invitation_id, expiresAt: row.expires_at }];
   });
   return { invitations, canResend: isPlainObject(data) && data.resend === true };
 }
 
 /** Who invited them, and to what: "Dana invited you to Acme as an admin." */
-export function invitedLine(invitation: InvitationForYou): string {
+export function invitedLine(invitation: Invited): string {
   const workspace = invitation.workspaceName.trim() || "a workspace";
   const as = invitation.role === "admin" ? " as an admin" : "";
   return invitation.inviterName

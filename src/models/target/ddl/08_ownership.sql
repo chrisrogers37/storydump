@@ -79,6 +79,8 @@ ALTER FUNCTION fn_activation_stalled(timestamp with time zone, interval, integer
 
 ALTER FUNCTION fn_invitations_for(uuid, text, integer) OWNER TO svc_membership;
 
+ALTER FUNCTION fn_invitation_for_link(text, uuid, text) OWNER TO svc_membership;
+
 ALTER FUNCTION fn_invitation_reissue(uuid, text, text) OWNER TO svc_membership;
 
 ALTER FUNCTION fn_waitlist(integer, text) OWNER TO svc_membership;

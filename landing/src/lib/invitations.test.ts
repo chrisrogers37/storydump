@@ -229,6 +229,27 @@ describe("the invitations waiting for the signed-in person", () => {
     );
   });
 
+  it("shows a name somebody chose as one line of plain text, cut when it is long", () => {
+    const shown = (name: string) =>
+      invitationsForYouFrom({ invitations: [{ ...ROW, workspace_name: name, inviter_name: name }] })!.invitations[0];
+    for (const [typed, name] of [
+      ["  Acme\n\tStudio ", "Acme Studio"],
+      ["Ac\u202Eme\u0000\u200B", "Acme"],
+      ["a".repeat(60), "a".repeat(60)],
+      ["a".repeat(61), `${"a".repeat(60)}…`],
+      ["🦝".repeat(61), `${"🦝".repeat(60)}…`],
+      // Joiners are part of real names: a combined emoji, and Persian.
+      ["👩\u200D💻 Studio", "👩\u200D💻 Studio"],
+      ["نیم\u200Cفاصله", "نیم\u200Cفاصله"],
+    ]) {
+      expect(shown(typed), JSON.stringify(typed)).toMatchObject({ workspaceName: name, inviterName: name });
+    }
+    // Nothing left to show reads as no name at all.
+    for (const nothing of ["\u200B\n", "\u200D\u200C"]) {
+      expect(invitedLine(shown(nothing))).toBe("You're invited to a workspace.");
+    }
+  });
+
   it("says where the link is without claiming an email was sent, with the UTC date", () => {
     // Without email set up, or when an invitation's email didn't go, the inviter
     // shared the link by hand: the panel can't know an email exists.

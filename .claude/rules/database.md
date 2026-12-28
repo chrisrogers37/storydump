@@ -132,7 +132,7 @@ Thirty-seven are tenant-keyed with a `workspace_id` column, or `workspaces` itse
   through `fn_waitlist`. A `user_identities` row is deleted only by
   `fn_identity_unlink`, a person removing their own Telegram identity. Before
   membership, a person reaches the invitations addressed to them only through
-  `fn_invitations_for` and `fn_invitation_reissue`: an invitation is its
+  `fn_invitations_for`, `fn_invitation_for_link` and `fn_invitation_reissue`: an invitation is its
   workspace's row, so the tenant policy hides it from them. The four
   deletion-receipt tables grant the runtime roles nothing: only the receipt
   doors reach them, and `meta_deletion_receipts` and its capabilities carry no

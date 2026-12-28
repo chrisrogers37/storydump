@@ -35,7 +35,8 @@ SRC = Path(__file__).resolve().parents[3] / "src"
 #: An obviously fake invitation token: a line that prints it fails the test.
 FAKE_TOKEN = "fake-invite-token-0000"
 ACCEPT = f"/api/v1/invitations/{FAKE_TOKEN}/accept"
-ACCEPT_TEMPLATE = "/api/v1/invitations/{token}/accept"
+LINK_TEMPLATE = "/api/v1/invitations/{token}"
+ACCEPT_TEMPLATE = f"{LINK_TEMPLATE}/accept"
 FOREIGN_ORIGIN = "https://evil.example.test"
 WS = "00000000-0000-0000-0000-000000000001"
 
@@ -102,8 +103,8 @@ class TestEveryCredentialInAPathIsMasked:
                 for name in secret_names:
                     assert f"sentinel-{name}" not in printed, (template, printed)
             checked.append(template)
-        # Closed on purpose: a second credential route is a decision a reviewer sees.
-        assert checked == [ACCEPT_TEMPLATE], checked
+        # Closed on purpose: another credential route is a decision a reviewer sees.
+        assert checked == [LINK_TEMPLATE, ACCEPT_TEMPLATE], checked
 
 
 class TestTheAppsLinesNameTheRoute:

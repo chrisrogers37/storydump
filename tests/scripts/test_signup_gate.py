@@ -1335,6 +1335,25 @@ def _listed(world, user):
     )
 
 
+def _admin_named(world, name):
+    """An admin of the world's workspace whose Google name is *name*."""
+    user = _as_owner(world, ("INSERT INTO users DEFAULT VALUES RETURNING id", ()))
+    _as_owner(
+        world,
+        (
+            "INSERT INTO workspace_members (workspace_id, user_id, role)"
+            " VALUES (%s, %s, 'admin')",
+            (world["ws"], user),
+        ),
+        (
+            "INSERT INTO user_identities (user_id, provider, external_id,"
+            " display_name) VALUES (%s, 'google', %s, %s)",
+            (user, f"sub-{user}", name),
+        ),
+    )
+    return user
+
+
 def _ids(rows):
     return [str(row["invitation_id"]) for row in rows]
 
@@ -1412,22 +1431,7 @@ class TestTheInviteeSeesTheirInvitations:
         assert _ids(_listed(world, user)) == [newer]
 
     def test_a_row_names_the_workspace_role_expiry_and_inviter_and_no_link(self, world):
-        inviter = _as_owner(
-            world, ("INSERT INTO users DEFAULT VALUES RETURNING id", ())
-        )
-        _as_owner(
-            world,
-            (
-                "INSERT INTO workspace_members (workspace_id, user_id, role)"
-                " VALUES (%s, %s, 'admin')",
-                (world["ws"], inviter),
-            ),
-            (
-                "INSERT INTO user_identities (user_id, provider, external_id,"
-                " display_name) VALUES (%s, 'google', 'sub-list-dana', ' Dana ')",
-                (inviter,),
-            ),
-        )
+        inviter = _admin_named(world, " Dana ")
         email = "list-shape@example.com"
         invitation_id, token = _invitation(world, email, by=inviter)
         [row] = _listed(world, _existing_user(world, email))
@@ -1445,6 +1449,82 @@ class TestTheInviteeSeesTheirInvitations:
             "Dana",
         )
         assert token not in str(row) and sessions.token_hash(token) not in str(row)
+
+
+def _by_link(world, user, token):
+    return asyncio.run(
+        in_user_plane(
+            world["ingress"],
+            lambda conn: invitations.for_link(conn, token=token, user_id=user),
+        )
+    )
+
+
+class TestALinkNamesItsInvitationToItsAddressee:
+    """The join page's read, through `fn_invitation_for_link` as `svc_ingress`:
+    who invited them and to what, for the person the link's invitation is
+    addressed to. Every other person and every other link get the same None."""
+
+    def test_it_names_the_workspace_role_expiry_and_inviter_and_no_id(self, world):
+        email = "link-shape@example.com"
+        inviter = _admin_named(world, "Dana")
+        _, token = _invitation(world, email, by=inviter)
+        user = _existing_user(world, email)
+        read = _by_link(world, user, token)
+        [listed] = _listed(world, user)
+        listed.pop("invitation_id")
+        assert read == listed
+        assert (read["workspace_name"], read["inviter_name"]) == ("signup", "Dana")
+
+    def test_the_link_decides_and_not_only_the_address(self, world):
+        mine, theirs = "link-mine@example.com", "link-theirs@example.com"
+        _, my_link = _invitation(world, mine)
+        _, their_link = _invitation(world, theirs)
+        me, them = _existing_user(world, mine), _existing_user(world, theirs)
+        assert _by_link(world, me, my_link) and _by_link(world, them, their_link)
+        assert _by_link(world, me, their_link) is None
+        assert _by_link(world, them, my_link) is None
+        assert _by_link(world, me, "no-such-link") is None
+
+    @pytest.mark.parametrize(
+        "seeded",
+        [
+            {"state": "revoked"},
+            {"state": "accepted"},
+            {"state": "expired", "expires": "-1 day"},
+            {"expires": "-1 minute"},  # past expiry, not yet reaped
+            {"channel": "telegram", "tg": 4343},
+        ],
+        ids=["revoked", "accepted", "expired", "lapsed", "telegram"],
+    )
+    def test_an_invitation_that_is_not_open_to_them_reads_as_none(self, world, seeded):
+        email = f"link-{uuid.uuid4().hex}@example.com"
+        _, token = _invitation(world, email, **seeded)
+        assert _by_link(world, _existing_user(world, email), token) is None
+
+    def test_a_member_and_an_unverified_address_read_none(self, world):
+        email = "link-member@example.com"
+        _, token = _invitation(world, email)
+        user = _existing_user(world, email)
+        assert _by_link(world, user, token)
+        _as_owner(
+            world,
+            ("UPDATE users SET email_verified_until = NULL WHERE id = %s", (user,)),
+        )
+        assert _by_link(world, user, token) is None
+        _as_owner(
+            world,
+            (
+                "UPDATE users SET email_verified_until = 'infinity' WHERE id = %s",
+                (user,),
+            ),
+            (
+                "INSERT INTO workspace_members (workspace_id, user_id, role)"
+                " VALUES (%s, %s, 'member')",
+                (world["ws"], user),
+            ),
+        )
+        assert _by_link(world, user, token) is None
 
 
 async def _reissue(world, user, invitation_id, sender, *, origin=ORIGIN):

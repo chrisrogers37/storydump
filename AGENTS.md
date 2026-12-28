@@ -216,8 +216,9 @@ Telegram card through the webhook
 (`src/services/target/telegram_dispatch.py::TelegramDispatcher._tap`).
 
 What is NOT a command is a resource with its own route: adding a destination
-or a Drive folder, the Drive grant, the category mix, API tokens, accepting an
-invitation, an invited person's own invitations with "Email me the link
+or a Drive folder, the Drive grant, the category mix, API tokens, reading and
+accepting the invitation behind a link (`/api/v1/invitations/{token}`), an
+invited person's own invitations with "Email me the link
 again" (`/api/v1/me/invitations`), and the owner's waitlist and an
 admission off it (`/api/v1/ops/waitlist`, `/api/v1/admissions`: an
 admission belongs to no workspace) (`src/api/routes/v1.py`,

@@ -23,6 +23,7 @@ from src.services.target import (
     email_sender,
     invitations,
     rate_counters,
+    sessions,
     vocabulary,
 )
 from src.services.target.email_sender import EmailRefused
@@ -328,3 +329,14 @@ class TestTheLinkSentAgain:
             await _reissue(sender)
         assert refused.value.reason == "not_acceptable"
         assert len(sender.sent) == 1
+
+
+async def test_a_link_is_asked_for_by_its_hash_and_its_reader(monkeypatch):
+    asked = {}
+
+    async def row(executor, sql, **params):
+        asked.update(params)
+
+    monkeypatch.setattr(invitations.readers, "row", row)
+    assert await invitations.for_link(None, token="the-link", user_id="u1") is None
+    assert asked == {"h": sessions.token_hash("the-link"), "u": "u1"}

@@ -584,6 +584,23 @@ async def list_for_invitee(executor, *, user_id: str) -> list[dict[str, Any]]:
     )
 
 
+async def for_link(executor, *, token: str, user_id: str) -> dict[str, Any] | None:
+    """What the invitation *token* opens says of itself, to the person it is
+    addressed to: its workspace name, role, expiry and the inviter's Google name
+    (or None), by the rule `list_for_invitee` lists by
+    (`fn_invitation_for_link`). None for any other link and any other person,
+    with nothing that tells the two apart. It reads only: `accept` accepts."""
+    return await readers.row(
+        executor,
+        "SELECT d.o_workspace_name AS workspace_name, d.o_role AS role,"
+        " d.o_expires_at AS expires_at,"
+        f" {identity.invitation_sender_name_sql('d.o_invited_by')} AS inviter_name"
+        f" FROM fn_invitation_for_link(:h, :u, {_THEIR_ADDRESS}) AS d",
+        h=sessions.token_hash(token),
+        u=str(user_id),
+    )
+
+
 async def reissue(
     engine,
     sender,

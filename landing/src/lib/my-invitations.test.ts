@@ -24,7 +24,7 @@ vi.mock("./target-api", () => ({
   },
 }));
 
-const { listMyInvitations } = await import("./workspaces");
+const { invitationForLink, listMyInvitations } = await import("./workspaces");
 
 beforeEach(() => {
   asked.length = 0;
@@ -64,5 +64,32 @@ describe("the invitations read", () => {
   ])("is null, never empty, after %s", async (_why, arrange) => {
     arrange();
     expect(await listMyInvitations()).toBeNull();
+  });
+});
+
+describe("the invitation a link opens", () => {
+  const NAMED = { workspace_name: "Acme", role: "admin", expires_at: "2026-10-18T12:00:00+00:00", inviter_name: "Dana" };
+
+  it("asks the API for this link and reads what it says of itself", async () => {
+    state.upstream = { ok: true, data: { invitation: NAMED } };
+    expect(await invitationForLink("a/b")).toEqual({ workspaceName: "Acme", role: "admin", inviterName: "Dana" });
+    expect(asked).toEqual(["/invitations/a%2Fb"]);
+  });
+
+  it.each([
+    ["the API's null", () => (state.upstream = { ok: true, data: { invitation: null } })],
+    ["a refusal, or an API without this read", () => (state.upstream = { ok: false, status: 404, error: "http_404" })],
+    ["an answer of another shape", () => (state.upstream = { ok: true, data: { invitation: { role: "admin" } } })],
+    ["no answer body", () => (state.upstream = { ok: true, data: undefined })],
+  ])("is null after %s", async (_why, arrange) => {
+    arrange();
+    expect(await invitationForLink("link")).toBeNull();
+  });
+
+  it("asks nothing without a session, or for what is no link", async () => {
+    expect(await invitationForLink("x".repeat(257))).toBeNull();
+    state.token = null;
+    expect(await invitationForLink("link")).toBeNull();
+    expect(asked).toEqual([]);
   });
 });
