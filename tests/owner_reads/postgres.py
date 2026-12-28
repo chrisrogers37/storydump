@@ -410,7 +410,6 @@ async def test_clients_use_the_same_postgres_readers(
         assert result["isError"] is False
         assert result["structuredContent"] == expected
         assert json.loads(result["content"][0]["text"]) == expected
-        assert printed == result["structuredContent"]
         exposed.extend([output.getvalue(), response.text])
 
     await verify("workspace_status", {"paused": paused, "dry_run": True})

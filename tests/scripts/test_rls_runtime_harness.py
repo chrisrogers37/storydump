@@ -2271,9 +2271,12 @@ class TestOwnerReadPolicies:
                 _refused(cur, f"UPDATE owner_read_connections SET {column}={column}")
             _refused(cur, "UPDATE owner_read_people SET user_id=user_id")
             _refused(cur, "UPDATE owner_read_calls SET outcome='changed'")
-            for sql in ("SELECT digest FROM", "UPDATE", "DELETE FROM"):
-                suffix = " SET digest=repeat('0',64)" if sql == "UPDATE" else ""
-                _refused(cur, f"{sql} owner_read_issued{suffix}")
+            for statement in (
+                "SELECT digest FROM owner_read_issued",
+                "UPDATE owner_read_issued SET digest=repeat('0',64)",
+                "DELETE FROM owner_read_issued",
+            ):
+                _refused(cur, statement)
             # The receipt satisfies RLS. The composite FK must independently
             # reject a connection from the wrong actor or the wrong workspace.
             for ref in (peer.approved[ws], actor.approved[other]):

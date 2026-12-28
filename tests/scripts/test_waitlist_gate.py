@@ -1729,8 +1729,9 @@ class TestTheTriggerIsNoDoor:
     def test_it_fires_after_a_user_is_created_with_an_address_and_never_else(
         self, world
     ):
-        """The three triggers on `users` include retirement on a state change, `identity_and_tenancy.py`'s touch before an update, and
-        `tg_users_consume_admission` after an insert of a row with an address, enabled, and running
+        """`users` carries three triggers: `identity_and_tenancy.py`'s touch before an update,
+        `tg_users_retire_owner_reads` after a state update, and `tg_users_consume_admission`
+        after an insert of a row with an address, enabled, and running
         `trg_users_consume_admission`. No other trigger fires after an insert, so no name
         order is in play."""
         rows = _rows(
