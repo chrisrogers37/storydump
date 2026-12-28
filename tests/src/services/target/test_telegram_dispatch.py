@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 import pytest
 import httpx
@@ -402,6 +403,8 @@ class TestABareStartInAGroupIsSpeechNotAGreeting:
 # ---------------------------------------------------------------------------
 
 INTENT = str(uuid.uuid4())
+#: When the review in these tests began: each of its buttons carries it.
+REVIEW = datetime(2026, 9, 12, tzinfo=timezone.utc)
 
 
 def _one_button(data):
@@ -508,6 +511,7 @@ class TestTheConfigureMenu:
 
     ROW = {
         "state": "awaiting_approval",
+        "entered_state_at": REVIEW,
         "cancel_requested": False,
         "publish_step": "none",
         "media_item_id": "m-1",
@@ -705,8 +709,8 @@ class TestTheConfigureMenu:
         assert r.answer_text == "This item can't post again."
         buttons = [b for row in r.edit_markup["inline_keyboard"] for b in row]
         assert [b["callback_data"] for b in buttons] == [
-            f"v1:itposted:{INTENT}",
-            f"v1:giveup:{INTENT}",
+            callback_tokens.token("itposted", INTENT, episode=REVIEW),
+            callback_tokens.token("giveup", INTENT, episode=REVIEW),
         ]
         assert menu["log"]["executed"] == []
 
@@ -1405,11 +1409,16 @@ class TestTheReviewTaps:
             "executed", {"intent_id": INTENT, "state": "approved"}
         )
         d = telegram_dispatch.TelegramDispatcher()
-        r = await d(None, tap(action))
+        data = callback_tokens.token(action, INTENT, episode=REVIEW)
+        r = await d(None, tap(data=data))
         assert r.outcome == "executed"
         cmd = seams["log"]["executed"][0]
         assert cmd.kind == "resolve_review"
-        expected = {"intent_id": INTENT, "resolution": resolution}
+        expected = {
+            "intent_id": INTENT,
+            "resolution": resolution,
+            "episode": REVIEW.isoformat(),
+        }
         if action == "notposted":
             # The button's label IS the member's verdict: "not on my story".
             # A plain Post again asked nobody, so it carries none.

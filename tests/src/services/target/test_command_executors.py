@@ -375,13 +375,22 @@ class TestDryRunAndPauseAtApprove:
         assert out.outcome == "enqueued" and out.data["paused"] is True
 
 
+#: When the review in these tests began: an answer carries it.
+REVIEW = datetime(2026, 9, 12, tzinfo=timezone.utc)
+
+
 def _review(resolution: str, **extra) -> Command:
     return Command(
         kind="resolve_review",
         workspace_id="ws",
         actor_user_id="u1",
         channel="telegram",
-        args={"intent_id": "i1", "resolution": resolution, **extra},
+        args={
+            "intent_id": "i1",
+            "resolution": resolution,
+            "episode": REVIEW.isoformat(),
+            **extra,
+        },
         actor_label="Sam",
     )
 
@@ -396,6 +405,7 @@ def parked(world):
     world["row"].update(
         {
             "state": "review_required",
+            "entered_state_at": REVIEW,
             "publish_step": "publish_called",
             "ig_container_id": "c-1",
             "attempts_by_step": {"v": 1},
@@ -416,6 +426,22 @@ class TestTheReviewCardIsTheTenantsToResolve:
     each an audited edge: `retry` re-approves debit-neutral and
     mints the publish job; `posted` confirms what a publish call did; `cancel`
     gives up and keeps the debit. `failed` (a refund) stays the operator's."""
+
+    @pytest.mark.parametrize("channel", ["web", "telegram"])
+    @pytest.mark.parametrize("resolution", command_executors.RESOLUTIONS)
+    async def test_an_answer_that_names_no_review_is_refused(
+        self, parked, channel, resolution
+    ):
+        """A button drawn before it carried its review: nobody can say which
+        review it answers."""
+        command = _review(resolution, **NOT_POSTED)
+        del command.args["episode"]
+        with pytest.raises(commands.CommandRefused) as exc:
+            await command_executors.resolve_review(
+                _Session(), replace(command, channel=channel)
+            )
+        assert exc.value.reason == "illegal_transition"
+        assert parked["verdicts"] == [] and parked["jobs"] == []
 
     async def test_retry_on_a_lost_answer_needs_the_members_verdict(self, parked):
         """The publish op is `ambiguous`: Instagram MAY have posted. A plain

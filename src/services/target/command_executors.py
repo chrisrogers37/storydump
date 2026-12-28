@@ -131,7 +131,6 @@ async def _intent_row(session, command: Command) -> dict[str, Any]:
         session,
         "SELECT i.id, i.workspace_id, i.state, i.media_item_id, i.ig_account_id,"
         "       i.provider_account_ref, i.cancel_requested, i.published_via, i.entered_state_at,"
-        f"      {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
         "       i.publish_step, i.ig_container_id, i.attempts_by_step,"
         "       i.origin, i.schedule_slot_at, i.transit_asset_ref, i.repeat_unit,"
         "       i.repeat_days,"
@@ -707,7 +706,9 @@ async def resolve_review(session, command: Command) -> CommandResult:
       published). Honoured even when a cancel was already requested; the op
       ends `failed` by verdict so it can retire.
 
-    A row in any other state answers (read-then-decide)."""
+    An answer from Telegram or the web names its review (`args.episode`, when the
+    review began); one that names another, or none, is refused. A row in any other
+    state answers (read-then-decide)."""
     resolution = _arg(command, "resolution")
     if resolution not in RESOLUTIONS:
         raise CommandRefused(
@@ -726,7 +727,8 @@ async def resolve_review(session, command: Command) -> CommandResult:
             raise CommandRefused("invalid_args", "invalid review episode") from exc
         if episode != intent["entered_state_at"]:
             raise CommandRefused("illegal_transition", "this review has changed")
-    elif intent.get("stopped_by_switch") and command.channel in ("web", "telegram"):
+    elif command.channel in ("web", "telegram"):
+        # A button drawn before it carried its review.
         raise CommandRefused("illegal_transition", "refresh this review")
     intent_id = str(intent["id"])
     op = await _latest_publish_op(session, intent_id)

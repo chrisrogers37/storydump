@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.services.target import (
+    callback_tokens,
     intent_ledger,
     prompt_rendering,
     prompts,
@@ -355,6 +356,14 @@ def test_a_posted_dry_run_row_words_as_a_dry_run_everywhere():
 
 
 INTENT = "0b6e5f1a-2f4d-4c1e-9a3b-7d8e9f0a1b2c"
+#: When the review in these tests began: each of its buttons carries it.
+REVIEW = datetime(2026, 9, 12, tzinfo=timezone.utc)
+
+
+def _of_review(action: str) -> str:
+    return callback_tokens.token(action, INTENT, episode=REVIEW)
+
+
 #: An item's link to add, which a person adds when they post the story.
 LINK = "https://example.com/spring"
 WORKSPACE = "8d1d3a3e-0000-4000-8000-000000000001"
@@ -416,13 +425,7 @@ class TestTheCardKeyboard:
         [
             ({}, ("itposted", "giveup", "cfg")),
             ({"not_posted": True}, ("itposted", "giveup", "cfg")),
-            (
-                {
-                    "stopped_by_switch": True,
-                    "entered_state_at": datetime(2026, 9, 12, tzinfo=timezone.utc),
-                },
-                ("giveup", "cfg"),
-            ),
+            ({"stopped_by_switch": True}, ("giveup", "cfg")),
         ],
     )
     def test_a_review_card_of_an_item_with_a_link_posts_nothing_again(
@@ -430,7 +433,12 @@ class TestTheCardKeyboard:
     ):
         """Whichever review it is: without the link the same card has the
         button that posts again."""
-        card = {"state": "review_required", "api_publishing_enabled": True, **facts}
+        card = {
+            "state": "review_required",
+            "entered_state_at": REVIEW,
+            "api_publishing_enabled": True,
+            **facts,
+        }
 
         def taps(**more):
             rows = self._datas(prompts.card_keyboard(INTENT, **card, **more))
@@ -459,12 +467,15 @@ class TestTheCardKeyboard:
         """A `review_required` card is the workspace's to resolve: the three
         resolutions a member may take, then Configure."""
         kb = prompts.card_keyboard(
-            INTENT, state="review_required", api_publishing_enabled=False
+            INTENT,
+            state="review_required",
+            entered_state_at=REVIEW,
+            api_publishing_enabled=False,
         )
         assert self._datas(kb) == [
-            [f"v1:itposted:{INTENT}"],
-            [f"v1:notposted:{INTENT}"],
-            [f"v1:giveup:{INTENT}"],
+            [_of_review("itposted")],
+            [_of_review("notposted")],
+            [_of_review("giveup")],
             [f"v1:cfg:{INTENT}"],
         ]
         # The retry button's label carries the member's verdict: it is the
@@ -485,19 +496,17 @@ class TestTheCardKeyboard:
             pytest.param(
                 {"item_state": "removed", "not_posted": True}, id="removed-item"
             ),
-            pytest.param(
-                {
-                    "stopped_by_switch": True,
-                    "entered_state_at": datetime(2026, 9, 12, tzinfo=timezone.utc),
-                },
-                id="stopped-by-the-switch",
-            ),
+            pytest.param({"stopped_by_switch": True}, id="stopped-by-the-switch"),
         ],
     )
     def test_every_button_in_review_has_a_row_of_its_own(self, facts):
         """In half a row a phone cuts these labels."""
         kb = prompts.card_keyboard(
-            INTENT, state="review_required", api_publishing_enabled=True, **facts
+            INTENT,
+            state="review_required",
+            entered_state_at=REVIEW,
+            api_publishing_enabled=True,
+            **facts,
         )
         rows = kb["inline_keyboard"]
         assert len(rows) > 1 and all(len(row) == 1 for row in rows)
@@ -513,6 +522,7 @@ class TestTheCardKeyboard:
         kb = prompts.card_keyboard(
             INTENT,
             state="review_required",
+            entered_state_at=REVIEW,
             api_publishing_enabled=True,
             publish_step=publish_step,
             not_posted=True,
@@ -524,9 +534,9 @@ class TestTheCardKeyboard:
             ["⚙️ Configure"],
         ]
         assert self._datas(kb) == [
-            [f"v1:itposted:{INTENT}"],
-            [f"v1:again:{INTENT}"],
-            [f"v1:giveup:{INTENT}"],
+            [_of_review("itposted")],
+            [_of_review("again")],
+            [_of_review("giveup")],
             [f"v1:cfg:{INTENT}"],
         ]
 
@@ -540,6 +550,7 @@ class TestTheCardKeyboard:
         kb = prompts.card_keyboard(
             INTENT,
             state="review_required",
+            entered_state_at=REVIEW,
             api_publishing_enabled=api_publishing_enabled,
             item_state="removed",
             not_posted=True,
@@ -549,10 +560,10 @@ class TestTheCardKeyboard:
                 [
                     {
                         "text": "✅ I posted it myself",
-                        "callback_data": f"v1:itposted:{INTENT}",
+                        "callback_data": _of_review("itposted"),
                     }
                 ],
-                [{"text": "🚫 Give up", "callback_data": f"v1:giveup:{INTENT}"}],
+                [{"text": "🚫 Give up", "callback_data": _of_review("giveup")}],
             ]
         }
 
@@ -581,13 +592,14 @@ class TestTheCardKeyboard:
         kb = prompts.card_keyboard(
             INTENT,
             state="review_required",
+            entered_state_at=REVIEW,
             api_publishing_enabled=api_publishing_enabled,
             item_state="removed",
             cancelling=cancelling,
             publish_step=publish_step,
             not_posted=not_posted,
         )
-        assert self._datas(kb) == [[f"v1:{a}:{INTENT}"] for a in actions]
+        assert self._datas(kb) == [[_of_review(a)] for a in actions]
 
     @pytest.mark.parametrize(
         "state",
@@ -641,10 +653,13 @@ class TestTheCardKeyboard:
         )
 
     def test_every_token_fits_and_parses_back(self):
-        from src.services.target import callback_tokens
-
         for state in ("awaiting_approval", "review_required", "posted"):
-            kb = prompts.card_keyboard(INTENT, state=state, api_publishing_enabled=True)
+            kb = prompts.card_keyboard(
+                INTENT,
+                state=state,
+                entered_state_at=REVIEW,
+                api_publishing_enabled=True,
+            )
             for row in kb["inline_keyboard"]:
                 for b in row:
                     if "callback_data" in b:
@@ -828,13 +843,7 @@ class TestARendersAgainForAResend:
         assert payload is not None, "a parked story still gets its card"
         assert "media" not in payload, "a review card asks for no past-posts bytes"
         assert payload["outcome_text"].startswith("👀 Needs review")
-        tokens = [
-            b.get("callback_data")
-            for r in payload["reply_markup"]["inline_keyboard"]
-            for b in r
-        ]
-        assert f"v1:giveup:{INTENT}" in tokens
-        assert f"v1:post:{INTENT}" not in tokens
+        assert "reply_markup" not in payload, "its buttons come with the edit after it"
         assert not any("has_login" in sql for sql, _ in s.sql), (
             "a parked story asks no approval rule and no media admission"
         )
