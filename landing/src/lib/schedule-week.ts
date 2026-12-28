@@ -91,6 +91,9 @@ export async function loadScheduleWeek(href: string, signal: AbortSignal): Promi
   return read.ok && Array.isArray(read.data.days) ? (read.data as ScheduleWeek) : null;
 }
 
+/** Only a fresh schedule receipt identifies a particular Story on the day. */
+export type SavedStory = { accountId: string; storyId: string };
+
 /**
  * Where a saved Story is on the Calendar, which reads every day in the
  * workspace's zone. `otherDay` is that day when the account's clock says another.
@@ -98,10 +101,16 @@ export async function loadScheduleWeek(href: string, signal: AbortSignal): Promi
 export function calendarPlace(
   slot: { at: string; tz: string },
   workspaceTz: string | null,
+  saved?: SavedStory,
 ): { href: string; otherDay: string | null } {
   const day = dateInZone(slot.at, workspaceTz ?? "UTC");
+  const query = new URLSearchParams({ day });
+  if (saved) {
+    query.set("account", saved.accountId);
+    query.set("story", saved.storyId);
+  }
   return {
-    href: `/dashboard/media/calendar?day=${day}`,
+    href: `/dashboard/media/calendar?${query}`,
     otherDay: day === dateInZone(slot.at, slot.tz) ? null : day,
   };
 }

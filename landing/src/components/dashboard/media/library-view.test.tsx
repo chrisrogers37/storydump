@@ -944,6 +944,7 @@ it("offers one Story only from a shortlist and retries an unanswered request wit
   expect(submissions()).toHaveLength(2);
   expect(submissions()[1]).toEqual(submissions()[0]);
   expect(dialog.textContent).toContain("One extra Story planned for Second account.");
+  expect(dialog.querySelector('a[href*="/calendar"]')).toBeNull();
   await press("Done");
   expect(refresh).toHaveBeenCalledOnce();
 });
@@ -999,7 +1000,21 @@ it("still lets an ordinary Library schedule repeat and asks separately to overri
   expect(submissions()[1]).toMatchObject({ repeat: submissions()[0].repeat, override_locks: true });
 });
 
-it("opens the existing Calendar link only for a confirmed pick and waits for fresh answers on return", async () => {
+it("links a fresh pick to the exact Story on the submitted account and the workspace's day", async () => {
+  const dialog = await openCheckedDialog("shortlist");
+  const id = "33333333-3333-4333-8333-333333333333";
+  contextRead.mockResolvedValueOnce(Response.json({
+    outcome: "executed", intent_id: id, schedule_slot_at: "2027-03-09T18:00:00Z", tz: "UTC",
+  }));
+  await press("Schedule");
+  expect(submissions()).toHaveLength(1);
+  expect(submissions()[0].ig_account_id).toBe(second.id);
+  expect(dialog.querySelector("a")?.getAttribute("href")).toBe(
+    `/dashboard/media/calendar?day=2027-03-09&account=${second.id}&story=${id}`,
+  );
+});
+
+it("keeps the day link without a receipt ID and waits for fresh answers on return", async () => {
   const rows = [item, drive("B")];
   await show("visible", rows, choices, usableOnly, { accounts, usable: { item: answer, B: answer } });
   await press("Show shortlist");

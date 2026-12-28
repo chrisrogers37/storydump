@@ -112,7 +112,7 @@ const PLANNED_UNDERWAY = NON_TERMINAL_STATES.filter((s) => s !== "scheduled").jo
 export default async function CalendarPage({
   searchParams,
 }: {
-  searchParams: Promise<{ month?: string; day?: string; account?: string }>;
+  searchParams: Promise<{ month?: string; day?: string; account?: string; story?: string | string[] }>;
 }) {
   const { workspaceId, context } = await requireWorkspacePage();
   const params = await searchParams;
@@ -142,7 +142,8 @@ export default async function CalendarPage({
   const { accounts } = accountsResult.data;
   // With one account there is nothing to choose. An address that names an
   // account the workspace doesn't list shows all of them, as the chooser says.
-  const account = (accounts.length > 1 && accounts.find(({ id }) => id === params.account)) || null;
+  const requestedAccount = accounts.find(({ id }) => id === params.account);
+  const account = accounts.length > 1 ? requestedAccount ?? null : null;
   const only = account ? `&account=${account.id}` : "";
   const tz = config.tz ?? "UTC";
   const today = dateInZone(new Date(), tz);
@@ -260,6 +261,13 @@ export default async function CalendarPage({
   );
 
   const dayIntents = dayResult?.ok ? (dayResult.data.intents ?? []) : [];
+  // A saved link can only mark an actual plan in this workspace's day read.
+  // Check its account even when the chooser is hidden. Never look up a URL id.
+  const selectedStoryId = requestedAccount && typeof params.story === "string"
+    ? dayIntents.find((row) =>
+        row.id === params.story && row.ig_account_id === requestedAccount.id && row.origin === "planned"
+      )?.id
+    : undefined;
 
   return screen(
     <>
@@ -302,6 +310,7 @@ export default async function CalendarPage({
         <CalendarDay
           date={day}
           intents={dayIntents}
+          selectedStoryId={selectedStoryId}
           predicted={slots.filter((slot) => slot.day === day)}
           predictedCut={cuts.predicted !== null && day >= cuts.predicted}
           repeating={repeating.filter((next) => next.day === day)}

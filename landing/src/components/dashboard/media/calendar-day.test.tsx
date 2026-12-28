@@ -325,14 +325,13 @@ describe("the day view's predicted slots (#1634)", () => {
 });
 
 describe("the day view on a phone", () => {
-  // At 390 px the picture, the time and "awaiting approval" left a name 22 px:
-  // "m…". A story's row and a predicted slot's are separate branches, so both are read.
+  // A long state used to squeeze the name to "m…" or wrap below the picture.
   const classOf = (el: ReactElement) =>
     String((el.props as { className?: string }).className ?? "").split(/\s+/);
-  const rows = () =>
-    [...walk(day([story("a")], [slot("2026-10-09T16:00:00+00:00")]))].filter(
-      (el) => el.type === "li",
-    );
+  const rows = () => {
+    const tree = day([story("a", { state: "awaiting_approval" })], [slot("2026-10-09T16:00:00+00:00")]);
+    return [...walk(tree)].filter((el) => el.type === "li");
+  };
   /** Each row's name: the one piece of the row that grows. */
   const names = () =>
     rows().map((row) =>
@@ -342,9 +341,15 @@ describe("the day view on a phone", () => {
         .filter((classes) => classes.includes("grow")),
     );
 
-  it("wraps a row, so its state drops below the name rather than squeezing it", () => {
+  it("stacks the name over the time with the picture and status spanning both lines", () => {
     expect(rows()).toHaveLength(2);
-    for (const row of rows()) expect(classOf(row)).toContain("flex-wrap");
+    for (const row of rows()) {
+      const [picture, time, name, status] = (row.props as { children: ReactElement[] }).children;
+      expect(classOf(picture)).toContain("row-span-2");
+      expect(classOf(name)).toContain("row-start-1");
+      expect(classOf(time)).toContain("row-start-2");
+      expect(classOf(status)).toContain("row-span-2");
+    }
   });
 
   it("cuts a name with an ellipsis from sm up, and never below it", () => {

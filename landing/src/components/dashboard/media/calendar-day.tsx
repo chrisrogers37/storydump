@@ -30,17 +30,17 @@ export type DayStory = Pick<Intent, "id" | "state" | "schedule_slot_at" | "file_
   Partial<Pick<Intent, "repeat" | "tz" | "ig_account_id">> &
   ThumbnailMedia;
 
-/**
- * A row's name, sized for a phone: the row wraps, so a state that does not fit
- * drops below the name instead of squeezing it to a letter, and a long name
- * takes a second line instead of being cut, since a phone has no hover to read
- * the rest. From `sm` up the name is one line, cut with an ellipsis.
- */
-const NAME = "min-w-0 grow basis-24 break-words sm:truncate";
-
-/** A row, and the badge that ends it: a story's state, or what a place is. */
-const ROW = "flex flex-wrap items-center gap-3 py-2 text-sm";
-const BADGE = "shrink-0 rounded px-1.5 py-0.5 text-xs";
+// On phones the picture and state flank the name and time. Only long names
+// need another line. Wider screens have room for all four side by side.
+const ROW = "grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 py-2 text-sm sm:flex sm:gap-3";
+const TILE = "row-span-2 h-10 w-10 rounded-md";
+const NAME = "col-start-2 row-start-1 min-w-0 grow self-end break-words sm:self-auto sm:truncate";
+// Extend the touch target over the time without pushing the time down.
+const LINK =
+  "max-sm:pointer-coarse:relative max-sm:pointer-coarse:-mb-6 max-sm:pointer-coarse:pb-6 sm:pointer-coarse:py-3";
+const STATUS =
+  "col-start-3 row-span-2 row-start-1 flex shrink-0 flex-col items-end gap-0.5 sm:flex-row sm:items-center sm:gap-3";
+const BADGE = "max-w-24 rounded px-1.5 py-0.5 text-center text-xs sm:max-w-none sm:whitespace-nowrap";
 
 /**
  * One day of the calendar, opened from its cell (#1634): every story the day
@@ -59,6 +59,7 @@ const BADGE = "shrink-0 rounded px-1.5 py-0.5 text-xs";
 export function CalendarDay({
   date,
   intents,
+  selectedStoryId,
   predicted,
   repeating,
   tz,
@@ -71,6 +72,7 @@ export function CalendarDay({
 }: {
   date: string;
   intents: DayStory[];
+  selectedStoryId?: string;
   /** The slots the cadence will open on the day (`GET …/upcoming`). */
   predicted: PredictedSlot[];
   /** The repeating series' later occurrences on the day (#485), from the same read. */
@@ -93,22 +95,34 @@ export function CalendarDay({
   repeatingCut: boolean;
 }) {
   const time = (at: string) => formatInZone(at, tz, { hour: "numeric", minute: "2-digit" });
-  const when = (at: string) => (
-    <span className="w-20 shrink-0 tabular-nums text-muted-foreground">{time(at)}</span>
-  );
-  // A rule's time is its story's own: the mark names that zone where the page reads another.
-  const mark = (rule: RepeatRule, zone: string | undefined) => (
-    <RepeatMark rule={rule} zone={zone !== tz ? zone : undefined} />
+  const when = (at: string, rule?: RepeatRule | null, zone?: string) => (
+    <span
+      className={cn(
+        "col-start-2 row-start-2 flex shrink-0 items-center gap-1 self-start sm:min-w-22 sm:self-auto",
+        "text-xs whitespace-nowrap tabular-nums text-muted-foreground sm:text-sm",
+      )}
+    >
+      {time(at)}
+      {rule && <RepeatMark rule={rule} zone={zone !== tz ? zone : undefined} />}
+    </span>
   );
 
-  const storyRow = (row: DayStory) => (
-    <li key={row.id} className={ROW}>
-      {mediaTile({ media: row, workspaceId, box: "h-10 w-10 rounded-md", glyph: "h-5 w-5" })}
-      {when(row.schedule_slot_at)}
+  const storyRow = (row: DayStory, selected: boolean) => (
+    <li
+      key={row.id}
+      className={cn(
+        ROW,
+        selected && "-mx-2 scroll-my-6 rounded-md bg-accent px-2 text-accent-foreground ring-2 ring-primary",
+      )}
+      aria-current={selected || undefined}
+      tabIndex={selected ? -1 : undefined}
+    >
+      {mediaTile({ media: row, workspaceId, box: TILE, glyph: "h-5 w-5" })}
+      {when(row.schedule_slot_at, isLive(row.state) ? row.repeat : null, row.tz)}
       {workspaceId !== null && isLive(row.state) && row.media_item_id && row.ig_account_id ? (
         <Link
           href={liveStoryHref(row.media_item_id, row.ig_account_id)}
-          className={cn(NAME, "underline underline-offset-2 pointer-coarse:py-3")}
+          className={cn(NAME, LINK, "underline underline-offset-2")}
           title={row.file_name}
         >
           {row.file_name}
@@ -119,9 +133,11 @@ export function CalendarDay({
           {row.file_name}
         </span>
       )}
-      {row.repeat && isLive(row.state) && mark(row.repeat, row.tz)}
-      <span className={cn(BADGE, TONE_CLASS[INTENT_STATE_TONE[row.state]])}>
-        {row.state.replaceAll("_", " ")}
+      <span className={STATUS}>
+        {selected && <span className="text-xs font-semibold">Selected Story</span>}
+        <span className={cn(BADGE, TONE_CLASS[INTENT_STATE_TONE[row.state]])}>
+          {row.state.replaceAll("_", " ")}
+        </span>
       </span>
     </li>
   );
@@ -131,32 +147,31 @@ export function CalendarDay({
       {mediaTile({
         media: row,
         workspaceId,
-        box: "h-10 w-10 rounded-md opacity-60",
+        box: cn(TILE, "opacity-60"),
         glyph: "h-5 w-5",
       })}
-      {when(row.schedule_slot_at)}
+      {when(row.schedule_slot_at, row.repeat, row.tz)}
       <Link
         href={plannedStoryHref(row.media_item_id, row.ig_account_id)}
-        className={cn(NAME, "text-muted-foreground hover:text-foreground hover:underline")}
+        className={cn(NAME, LINK, "text-muted-foreground hover:text-foreground hover:underline")}
         title={row.file_name}
       >
         {row.file_name}
         <span className="sr-only">: open its series in the Queue</span>
       </Link>
-      {mark(row.repeat, row.tz)}
-      <span className={cn(BADGE, TONE_CLASS.inert)}>repeats</span>
+      <span className={cn(STATUS, BADGE, TONE_CLASS.inert)}>repeats</span>
     </li>
   );
 
   const slotRow = (row: PredictedSlot) => (
     <li key={`${row.ig_account_id}@${row.schedule_slot_at}`} className={ROW}>
       <div
-        className="h-10 w-10 shrink-0 rounded-md border border-dashed border-muted-foreground/40"
+        className={cn(TILE, "shrink-0 border border-dashed border-muted-foreground/40")}
         aria-hidden
       />
       {when(row.schedule_slot_at)}
       <span className={cn(NAME, "text-muted-foreground")}>{accountOf(row)}</span>
-      <span className={cn(BADGE, TONE_CLASS.inert)}>predicted</span>
+      <span className={cn(STATUS, BADGE, TONE_CLASS.inert)}>predicted</span>
     </li>
   );
 
@@ -165,27 +180,27 @@ export function CalendarDay({
   // own name; the API sends it, and `withPastPostsName` is the guard for a row
   // that arrives without it.
   const rows = [
-    ...intents.map((row) => [row.schedule_slot_at, storyRow(withPastPostsName(row))] as const),
+    ...intents.map((row) => [row.schedule_slot_at, storyRow(withPastPostsName(row), row.id === selectedStoryId)] as const),
     ...repeating.map((row) => [row.schedule_slot_at, repeatRow(withPastPostsName(row))] as const),
     ...predicted.map((row) => [row.schedule_slot_at, slotRow(row)] as const),
   ].sort(([a], [b]) => instant(a).getTime() - instant(b).getTime());
 
   return (
     // The margin is the page's own padding, so the view comes to rest clear of the edge.
-    <Card className="scroll-my-6">
-      <CardHeader className="flex-row items-center justify-between pb-3">
-        <OpenedDayTitle date={date}>
+    <Card className="scroll-my-6 gap-3">
+      <CardHeader className="flex items-center justify-between px-4 sm:px-6">
+        <OpenedDayTitle date={date} selectedStoryId={selectedStoryId}>
           {formatCalendarDate(date, { weekday: "long", month: "long", day: "numeric" })}
         </OpenedDayTitle>
         <Link
           href={closeHref}
           scroll={false}
-          className="text-sm text-muted-foreground hover:text-foreground hover:underline"
+          className="relative text-sm text-muted-foreground hover:text-foreground hover:underline pointer-coarse:tap-area"
         >
           Close
         </Link>
       </CardHeader>
-      <CardContent>
+      <CardContent className="px-4 sm:px-6">
         {rows.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             {`No stories${accountName ? ` for ${accountName}` : ""} on this day.`}

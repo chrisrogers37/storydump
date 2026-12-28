@@ -6,6 +6,7 @@
   "outputDirectory": ".next",
   "git": {
     "deploymentEnabled": {
+      "codex/157-calendar-entry": false,
       "codex/storydump-owner-reads-pr": false
     }
   }
