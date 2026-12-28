@@ -16,7 +16,13 @@ import pytest
 from src.api.principal import Principal, current_principal
 from src.api.routes import v1
 from src.exceptions.tenancy import TenantResolutionError
-from src.services.target import commands, service_tokens, webhook_ingress, workspaces
+from src.services.target import (
+    commands,
+    service_tokens,
+    sessions,
+    webhook_ingress,
+    workspaces,
+)
 from src.services.target.commands import Command, CommandResult
 from tests.src.api.conftest import INTENT, PRINCIPAL, WS
 from tests.src.api.test_token_principal import (
@@ -56,6 +62,11 @@ def tokens(monkeypatch):
     log = {"mint": [], "revoke": [], "list_user": [], "list_ws": []}
     log["revoke_answer"] = True
     log["mint_refuse"] = None
+    log["asked"], log["recent"] = [], True
+
+    async def hold_for_mint(conn, **kw):
+        log["asked"].append(kw)
+        return log["recent"]
 
     async def mint(conn, **kw):
         log["mint"].append(kw)
@@ -83,6 +94,7 @@ def tokens(monkeypatch):
         log["revoke"].append(kw)
         return log["revoke_answer"]
 
+    monkeypatch.setattr(sessions, "hold_for_mint", hold_for_mint)
     monkeypatch.setattr(service_tokens, "mint", mint)
     monkeypatch.setattr(service_tokens, "list_for_user", list_for_user)
     monkeypatch.setattr(service_tokens, "list_for_workspace", list_for_workspace)
@@ -192,6 +204,32 @@ class TestMintingIsSessionOnly:
         resp = client.post(f"/api/v1/workspaces/{WS}/tokens", json={"name": "x"})
         assert resp.status_code == 403
         assert tokens["mint"] == []
+
+
+class TestARecentSignInToMintATokenThatCanWrite:
+    def test_an_older_sign_in_is_refused_by_name_and_mints_nothing(
+        self, client, signed_in, tokens
+    ):
+        tokens["recent"] = False
+        resp = client.post("/api/v1/me/tokens", json={"name": "x", "role": "operator"})
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["reason"] == "recent_signin_required"
+        assert tokens["mint"] == []
+
+    def test_a_readonly_token_does_not_need_one(self, client, signed_in, tokens):
+        tokens["recent"] = False
+        resp = client.post("/api/v1/me/tokens", json={"name": "x", "role": "readonly"})
+        assert resp.status_code == 201, resp.text
+
+    @pytest.mark.parametrize("role", ["operator", "readonly"])
+    def test_the_mint_holds_the_session_that_asks(
+        self, client, signed_in, tokens, role
+    ):
+        resp = client.post("/api/v1/me/tokens", json={"name": "x", "role": role})
+        assert resp.status_code == 201, resp.text
+        assert tokens["asked"] == [
+            {"session_id": PRINCIPAL.session_id, "user_id": PRINCIPAL.user_id}
+        ]
 
 
 class TestListingAndRevoking:

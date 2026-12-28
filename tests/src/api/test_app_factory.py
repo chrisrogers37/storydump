@@ -432,6 +432,13 @@ class TestRefusalMappingsAreTotal:
 
         assert set(module._CROSS_SITE_STATUS) == set(CrossSiteRefused.REASONS)
 
+    def test_a_recent_sign_in_reason(self):
+        """The one reason a signed-in person's mint is asked to sign in again."""
+        from src.api import app as module
+        from src.exceptions.tenancy import RecentSigninRequired
+
+        assert set(module._RECENT_SIGNIN_STATUS) == set(RecentSigninRequired.REASONS)
+
     def test_tenant_reasons_are_a_subset_of_the_closed_vocabulary(self):
         from src.api import app as module
         from src.exceptions.tenancy import TenantResolutionError

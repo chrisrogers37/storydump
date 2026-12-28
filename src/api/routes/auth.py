@@ -153,6 +153,14 @@ CLAIM_MAX_FIELDS = 4
 CLAIM_MAX_VALUE_BYTES = 1024
 MAILBOX_MAX_BODY_BYTES = 64
 
+#: Where a finished sign-in lands by default.
+SIGNIN_LANDING = "/welcome"
+#: Where `GET /auth/google?to=api-tokens` lands: one fixed word, never an
+#: address, carried through Google in the nonce cookie as ``verify`` is. Any
+#: other word, and a sign-in that still owes a mailbox proof, lands on
+#: `SIGNIN_LANDING`.
+API_TOKENS_LANDING = "/dashboard/settings?tab=tokens"
+
 #: The pre-auth guard's 429 (`principal.preauth_guard`).
 SIGNIN_LIMITED = "too many sign-in attempts"
 
@@ -195,7 +203,7 @@ def _fail(reason: str, *, flow: Optional[str] = None) -> Response:
     return _refuse("/auth/error", "reason", reason, **({"flow": flow} if flow else {}))
 
 
-def _landing(path: str = "/welcome") -> str:
+def _landing(path: str = SIGNIN_LANDING) -> str:
     """Where a finished leg lands on the front end: sign-in on `/welcome`, the
     Drive connect on the settings screen the button that started it lives on.
     `/` without a front end."""
@@ -321,7 +329,12 @@ def _clear_signin_cookie(response: Response, name: str) -> None:
 
 
 async def _start_signin(
-    request: Request, *, status_code: int, verify: str | None, visitor: str | None
+    request: Request,
+    *,
+    status_code: int,
+    verify: str | None,
+    visitor: str | None,
+    to: str | None = None,
 ) -> Response:
     """The start both sign-in routes share: the pre-auth debit and an
     anonymous `signin` state in one transaction, then the redirect to Google
@@ -334,6 +347,8 @@ async def _start_signin(
     cookie_nonce = new_state()
     if verify == "mailbox":
         cookie_nonce = "verify-" + cookie_nonce
+    elif to == "api-tokens":
+        cookie_nonce = "api-tokens-" + cookie_nonce
     async with engine.begin() as conn:
         await preauth_guard(conn, request, detail=SIGNIN_LIMITED, client=visitor)
         state = await issue_state(
@@ -354,9 +369,15 @@ async def _start_signin(
 
 
 @router.get("/google")
-async def google_signin(request: Request, verify: str | None = None) -> Response:
+async def google_signin(
+    request: Request, verify: str | None = None, to: str | None = None
+) -> Response:
     response = await _start_signin(
-        request, status_code=302, verify=verify, visitor=_signin_visitor(request)
+        request,
+        status_code=302,
+        verify=verify,
+        visitor=_signin_visitor(request),
+        to=to,
     )
     _clear_signin_cookie(response, CLAIM_COOKIE)
     return response
@@ -471,16 +492,20 @@ async def _signin_callback(
     # Existing subjects retain their accounts and memberships even when they
     # cannot receive email. Only continuing an invitation or explicitly
     # asking to verify requires proof on these sign-ins.
-    verify = request.cookies.get(NONCE_COOKIE, "").startswith("verify-") or bool(
+    nonce = request.cookies.get(NONCE_COOKIE, "")
+    verify = nonce.startswith("verify-") or bool(
         request.cookies.get(INVITE_MARKER_COOKIE)
     )
+    landing = API_TOKENS_LANDING if nonce.startswith("api-tokens-") else SIGNIN_LANDING
     sender = getattr(request.app.state, "email", None)
     signup_open = _local_signup_open(request)
     engine = require_engine(request)
     async with engine.begin() as conn:
         await signin_mailbox.retire_superseded(conn, who=who)
         if not who.email or who.email_authoritative:
-            return await _finish_signin(conn, who, claim=claim, signup_open=signup_open)
+            return await _finish_signin(
+                conn, who, claim=claim, signup_open=signup_open, path=landing
+            )
         user_id = await _subject_only_user(
             conn, who, claim, allow_signup=not verify, signup_open=signup_open
         )
@@ -488,7 +513,7 @@ async def _signin_callback(
             not verify
             or await identity.has_email_proof(conn, user_id=user_id, email=who.email)
         ):
-            return await _signin_session(conn, user_id)
+            return await _signin_session(conn, user_id, path=landing)
         challenge = None
         if sender is not None:
             needs_claim = not (
@@ -625,7 +650,9 @@ async def google_mailbox(request: Request) -> Response:
     return response
 
 
-async def _signin_session(conn, user_id: str, *, path: str = "/welcome") -> Response:
+async def _signin_session(
+    conn, user_id: str, *, path: str = SIGNIN_LANDING
+) -> Response:
     value = await sessions.issue(conn, user_id=user_id)
     response = RedirectResponse(_landing(path), status_code=302)
     set_session_cookie(response, value)
@@ -633,7 +660,13 @@ async def _signin_session(conn, user_id: str, *, path: str = "/welcome") -> Resp
 
 
 async def _finish_signin(
-    conn, who, *, claim, signup_open: bool, mailbox_proven: bool = False
+    conn,
+    who,
+    *,
+    claim,
+    signup_open: bool,
+    mailbox_proven: bool = False,
+    path: str = SIGNIN_LANDING,
 ) -> Response:
     try:
         user_id = await _signed_in_user(
@@ -649,7 +682,7 @@ async def _finish_signin(
         return _fail("identity_collision")
     if user_id is None:
         return _refuse("/login", "error", "claim_refused")
-    return await _signin_session(conn, user_id)
+    return await _signin_session(conn, user_id, path=path)
 
 
 async def _signed_in_user(

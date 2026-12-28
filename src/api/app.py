@@ -79,6 +79,7 @@ from src.config import release
 from src.config.settings import parse_ops_user_ids, settings
 from src.exceptions.tenancy import (
     CrossSiteRefused,
+    RecentSigninRequired,
     TenantResolutionError,
     TokenRefused,
 )
@@ -361,6 +362,10 @@ _TOKEN_STATUS = {
 #: post says why. Pinned total by the factory test.
 _CROSS_SITE_STATUS = {"cross_site": 403}
 
+#: `RecentSigninRequired.reason` → 403 WITH the reason, so the web can offer to
+#: sign in again. Pinned total by the factory test.
+_RECENT_SIGNIN_STATUS = {"recent_signin_required": 403}
+
 #: `CommandRefused.reason` → status. Pinned TOTAL over `commands.REASONS` by
 #: the factory test, so a new reason cannot ship without a row here.
 _COMMAND_STATUS = {
@@ -637,6 +642,10 @@ def _register_handlers(app: FastAPI) -> None:
 
     app.add_exception_handler(
         CrossSiteRefused, _mapped(_CROSS_SITE_STATUS, _reason_detail)
+    )
+
+    app.add_exception_handler(
+        RecentSigninRequired, _mapped(_RECENT_SIGNIN_STATUS, _reason_detail)
     )
 
     @app.exception_handler(TokenArgsInvalid)

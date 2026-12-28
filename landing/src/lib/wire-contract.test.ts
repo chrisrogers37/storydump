@@ -41,6 +41,7 @@ import {
   EXPIRY_DAYS_DEFAULT,
   EXPIRY_DAYS_MAX,
   EXPIRY_DAYS_MIN,
+  RECENT_SIGNIN_MINUTES,
   SECRET_PREFIX,
   TOKEN_NAME_MAX,
   TOKEN_ROLES,
@@ -164,6 +165,9 @@ describe("the wire spellings are the vocabulary's", () => {
     expect(EXPIRY_DAYS_MIN).toBe(scalar("TOKEN_EXPIRY_DAYS_MIN"));
     expect(EXPIRY_DAYS_DEFAULT).toBe(scalar("TOKEN_EXPIRY_DAYS_DEFAULT"));
     expect(EXPIRY_DAYS_MAX).toBe(scalar("TOKEN_EXPIRY_DAYS_MAX"));
+  });
+  it("how recent the sign-in behind a token that can write must be", () => {
+    expect(RECENT_SIGNIN_MINUTES).toBe(scalar("RECENT_SIGNIN_MINUTES"));
   });
   it("the idempotency key's bound", () => {
     expect(IDEMPOTENCY_KEY_MAX).toBe(scalar("IDEMPOTENCY_KEY_MAX"));

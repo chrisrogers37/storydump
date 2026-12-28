@@ -171,6 +171,36 @@ async def resolve(
     return Session(id=str(session_id), user_id=str(user_id))
 
 
+async def hold_for_mint(executor, *, session_id: str, user_id: str) -> bool:
+    """Hold the live session a token is minted from until the transaction
+    ends, and say whether its sign-in is recent
+    (`vocabulary.RECENT_SIGNIN_MINUTES`).
+
+    The row lock puts mints and sign-outs in a line. `revoke` and
+    `revoke_all_for_user` wait for the mint under way and then see its token.
+    A mint that comes after them waits for them, finds no live session and is
+    refused here as ``revoked_session``.
+    """
+    recent = (
+        await executor.execute(
+            text(
+                "SELECT created_at > now() - make_interval(mins => :mins)"
+                "  FROM session_tokens"
+                " WHERE id = :sid AND user_id = :uid AND revoked_at IS NULL"
+                " FOR NO KEY UPDATE"
+            ),
+            {
+                "sid": session_id,
+                "uid": user_id,
+                "mins": vocabulary.RECENT_SIGNIN_MINUTES,
+            },
+        )
+    ).scalar_one_or_none()
+    if recent is None:
+        raise TenantResolutionError("revoked_session")
+    return recent
+
+
 async def revoke(executor, *, token_hash: str) -> bool:
     """Sign out: set `revoked_at`. True if a live row was revoked, False if
     there was nothing live to revoke (already revoked, or unknown) — the
