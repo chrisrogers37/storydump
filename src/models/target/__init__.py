@@ -72,7 +72,18 @@ from src.models.target.instagram_catalog import (
     InstagramOperationProvenance,
 )
 
+from src.models.target.owner_connections import (
+    OwnerReadCall,
+    OwnerReadConnection,
+    OwnerReadIssued,
+    OwnerReadPerson,
+)
+
 __all__ = [
+    "OwnerReadCall",
+    "OwnerReadConnection",
+    "OwnerReadIssued",
+    "OwnerReadPerson",
     "MediaSourceDestination",
     "InstagramPastPostsGeneration",
     "InstagramSourcePolicy",

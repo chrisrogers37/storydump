@@ -406,3 +406,28 @@ CREATE POLICY p_enrollment_decisions_member ON enrollment_decisions TO svc_membe
   USING (true) WITH CHECK (true);
 
 ALTER TABLE meta_deletion_decisions ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.owner_read_issued ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.owner_read_people ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.owner_read_connections ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.owner_read_calls ENABLE ROW LEVEL SECURITY;
+
+-- The personal epoch spans workspaces. Every connection and call also
+-- requires the selected tenant. ALL policies check new rows with USING.
+CREATE POLICY p_owner_read_reserve ON public.owner_read_issued FOR INSERT TO svc_ingress WITH CHECK (true);
+
+CREATE POLICY p_owner_read_self ON public.owner_read_people TO svc_ingress USING (
+    user_id = nullif(current_setting('app.actor_user_id', true), '')::uuid
+);
+
+CREATE POLICY p_owner_read_bound ON public.owner_read_connections TO svc_ingress USING (
+    user_id = nullif(current_setting('app.actor_user_id', true), '')::uuid
+    AND workspace_id = nullif(current_setting('app.tenant_id', true), '')::uuid
+);
+
+CREATE POLICY p_owner_read_bound ON public.owner_read_calls TO svc_ingress USING (
+    user_id = nullif(current_setting('app.actor_user_id', true), '')::uuid
+    AND workspace_id = nullif(current_setting('app.tenant_id', true), '')::uuid
+);
+
+CREATE POLICY p_owner_read_internal ON public.owner_read_connections TO svc_membership USING (true);

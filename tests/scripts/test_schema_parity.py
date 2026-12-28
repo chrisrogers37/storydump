@@ -27,10 +27,13 @@ from tests.unreadable_urls import (
 def healthy_snapshot():
     catalog = {dimension: {} for dimension in parity.DIMENSIONS}
     catalog["relations"] = {
-        f"public.table_{n}": {"kind": "r", "rls_enabled": True} for n in range(47)
+        f"public.table_{n}": {"kind": "r", "rls_enabled": True}
+        for n in range(parity.FLOORS["tables"])
     }
-    for dimension, count in (("functions", 97), ("policies", 117), ("triggers", 55)):
-        catalog[dimension] = {f"public.object_{n}": {} for n in range(count)}
+    for dimension in ("functions", "policies", "triggers"):
+        catalog[dimension] = {
+            f"public.object_{n}": {} for n in range(parity.FLOORS[dimension])
+        }
     return {"format_version": parity.FORMAT_VERSION, "catalog": catalog, "reported": {}}
 
 

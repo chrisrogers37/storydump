@@ -89,7 +89,7 @@ def test_build_targets_public_and_restores_the_callers_search_path(
                 conn.execute(
                     text("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
                 ).scalar_one()
-                == 47
+                == 51
             )
             assert (
                 conn.execute(
@@ -98,7 +98,7 @@ def test_build_targets_public_and_restores_the_callers_search_path(
                         " ON n.oid = p.pronamespace WHERE n.nspname = 'public'"
                     )
                 ).scalar_one()
-                == 97
+                == 99
             )
             assert (
                 conn.execute(
@@ -143,7 +143,12 @@ def test_build_targets_public_and_restores_the_callers_search_path(
             13,
             14,
         ]
-        assert [migration.version for migration in report.adopted] == [*earlier, 15, 16]
+        assert [migration.version for migration in report.adopted] == [
+            *earlier,
+            15,
+            16,
+            17,
+        ]
         assert apply_pending(owner, MIGRATIONS_DIR).applied == []
         assert main(["init", "--database-url", owner]) == 0
     finally:

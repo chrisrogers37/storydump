@@ -3048,3 +3048,29 @@ BEGIN
   END LOOP;
   RETURN v_decision;
 END $$;
+
+-- Route only a digest. The tenant transaction rechecks the entire selection.
+CREATE FUNCTION fn_owner_read_route(text, text, text)
+RETURNS TABLE (id uuid, user_id uuid, workspace_id uuid, session_id uuid)
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+    SELECT c.id, c.user_id, c.workspace_id, c.session_id
+      FROM public.owner_read_connections c
+    WHERE c.access_hash = $1 AND c.audience = $2 AND c.resource = $3 AND c.revoked_at IS NULL
+$$;
+
+-- Retire pending and active grants even when a subject is later restored.
+CREATE FUNCTION trg_owner_read_connections_retire() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+    IF TG_TABLE_NAME = 'users' THEN
+        UPDATE public.owner_read_connections SET revoked_at = clock_timestamp()
+          WHERE user_id = NEW.id AND revoked_at IS NULL;
+    ELSIF TG_TABLE_NAME = 'workspaces' THEN
+        UPDATE public.owner_read_connections SET revoked_at = clock_timestamp()
+          WHERE workspace_id = NEW.id AND revoked_at IS NULL;
+    ELSE
+        UPDATE public.owner_read_connections SET revoked_at = clock_timestamp()
+          WHERE session_id = NEW.id AND revoked_at IS NULL;
+    END IF;
+    RETURN NULL;
+END $$;
