@@ -89,7 +89,7 @@ def test_build_targets_public_and_restores_the_callers_search_path(
                 conn.execute(
                     text("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
                 ).scalar_one()
-                == 51
+                == 54
             )
             assert (
                 conn.execute(
@@ -98,7 +98,7 @@ def test_build_targets_public_and_restores_the_callers_search_path(
                         " ON n.oid = p.pronamespace WHERE n.nspname = 'public'"
                     )
                 ).scalar_one()
-                == 99
+                == 102
             )
             assert (
                 conn.execute(
@@ -148,6 +148,7 @@ def test_build_targets_public_and_restores_the_callers_search_path(
             15,
             16,
             17,
+            18,
         ]
         assert apply_pending(owner, MIGRATIONS_DIR).applied == []
         assert main(["init", "--database-url", owner]) == 0

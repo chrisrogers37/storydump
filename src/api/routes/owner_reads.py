@@ -1,4 +1,4 @@
-"""Unmounted by design. One isolated ASGI surface, no browser or API token fallback."""
+"""Explicitly installed for local proofs. No browser or API token fallback."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ BODY_BYTES = 8192
 WIRE_BYTES = 16384
 BODY_SECONDS = 3
 VERSION = "2025-11-25"
+PATHS = {"mcp": "/mcp", "cli": "/owner"}
+METADATA = "/.well-known/oauth-protected-resource"
 HEADERS = {
     "Cache-Control": "private, no-store",
     "Vary": "Authorization, Origin",
@@ -41,7 +43,7 @@ class Access(Protocol):
     ) -> bool: ...
 
 
-def _unique(pairs):
+def unique_fields(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
@@ -52,6 +54,12 @@ def _unique(pairs):
 
 def _invalid(_):
     raise ValueError("non-finite number")
+
+
+def decode_json(raw):
+    return json.loads(
+        raw.decode("utf-8"), object_pairs_hook=unique_fields, parse_constant=_invalid
+    )
 
 
 def _json(data, status=200):
@@ -74,8 +82,6 @@ def _reply(request_id, result):
 
 def _refuse(status, reason="not_authorized"):
     response = _json(reads.failure(reason), status)
-    if status == 401:
-        response.headers["WWW-Authenticate"] = "Bearer"
     if status == 405:
         response.headers["Allow"] = "POST"
     return response
@@ -109,9 +115,7 @@ async def _body(request):
             if len(raw) + len(chunk) > BODY_BYTES:
                 raise OverflowError
             raw.extend(chunk)
-    return json.loads(
-        raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_invalid
-    )
+    return decode_json(raw)
 
 
 async def _call(access, grant, audience, name, arguments):
@@ -168,6 +172,18 @@ async def _dispatch(access, grant, audience, name, arguments, request_id=None):
             return _refuse(401)
     except TenantResolutionError:
         return _refuse(404, "not_found")
+    # A withdrawn connection above gets a fresh 401. Only a *current*
+    # connection gets a scope challenge, with the original normalized error.
+    operation = reads.BY_NAME.get(name)
+    if (
+        outcome == "not_authorized"
+        and operation
+        and operation.scope not in grant.scopes
+    ):
+        response.status_code = 403
+        response.headers["WWW-Authenticate"] = (
+            f'Bearer error="insufficient_scope", scope="{operation.scope}"'
+        )
     return response
 
 
@@ -261,16 +277,19 @@ async def _mcp(access, grant, message):
     return _rpc_error(-32601, "Method not found", rid)
 
 
-def adapter(access: Access, *, origin: str) -> Router:
+def invalid_origin(headers, origin):
+    return headers.getlist("origin") not in ([], [origin]) or any(
+        value.lower() == "cross-site" for value in headers.getlist("sec-fetch-site")
+    )
+
+
+def adapter(access: Access, *, origin: str, scopes=None) -> Router:
     """A stateless JSON-only Streamable HTTP server and its sibling CLI route."""
 
     async def handle(request: Request, audience: str, resource: str):
         h = request.headers
         mcp = audience == "mcp"
-        if (
-            h.getlist("origin") not in ([], [origin])
-            or h.get("sec-fetch-site") == "cross-site"
-        ):
+        if invalid_origin(h, origin):
             return _refuse(403)
         if request.method != "POST":
             return _refuse(405, "invalid_args")
@@ -341,17 +360,36 @@ def adapter(access: Access, *, origin: str) -> Router:
         # The configured route fixes the resource. Only headers and the JSON
         # body supply inputs. Never inspect the raw request target or query.
         resource = origin + path
+        metadata = f'resource_metadata="{origin}{METADATA}{path}"'
+        # Ask for just the first supported catalog read at initial discovery.
+        # The authenticated 403 names the exact additional scope instead.
+        supported = scopes(audience) if scopes else None
+        minimum = next(
+            (
+                op.scope
+                for op in reads.CATALOG
+                if audience in op.transports
+                and (supported is None or op.scope in supported)
+            ),
+            None,
+        )
+        challenge = f"Bearer {metadata}" + (f', scope="{minimum}"' if minimum else "")
 
         async def endpoint(request: Request):
             try:
-                return await handle(request, audience, resource)
+                response = await handle(request, audience, resource)
             except Exception:
                 return _refuse(503, "api_unreachable")
+            if response.status_code == 401:
+                response.headers["WWW-Authenticate"] = challenge
+            elif "WWW-Authenticate" in response.headers:
+                response.headers["WWW-Authenticate"] += f", {metadata}"
+            return response
 
         methods = ["GET", "POST", "DELETE", "PUT", "PATCH", "OPTIONS"]
         return Route(path, endpoint, methods=methods, name=audience)
 
     return Router(
-        [route("/mcp", "mcp"), route("/owner", "cli")],
+        [route(path, audience) for audience, path in PATHS.items()],
         redirect_slashes=False,
     )

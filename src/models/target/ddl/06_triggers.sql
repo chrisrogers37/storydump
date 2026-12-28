@@ -173,3 +173,6 @@ CREATE TRIGGER tg_workspaces_retire_owner_reads AFTER UPDATE OF state ON public.
     FOR EACH ROW WHEN (NEW.state <> 'active') EXECUTE FUNCTION trg_owner_read_connections_retire();
 CREATE TRIGGER tg_session_tokens_retire_owner_reads AFTER UPDATE OF revoked_at ON public.session_tokens
     FOR EACH ROW WHEN (NEW.revoked_at IS NOT NULL) EXECUTE FUNCTION trg_owner_read_connections_retire();
+
+CREATE TRIGGER tg_owner_read_epoch_retire AFTER UPDATE OF epoch ON public.owner_read_people
+    FOR EACH ROW EXECUTE FUNCTION public.trg_owner_read_epoch_retire();

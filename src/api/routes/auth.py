@@ -103,6 +103,7 @@ from src.services.target import (
     identity_mappings,
     ig_login_oauth,
     media_sync,
+    owner_connections,
     provisioning,
     sessions,
     signin_mailbox,
@@ -686,8 +687,9 @@ async def signout(request: Request, everywhere: bool = False) -> Response:
     signed out the same way, and nothing is disclosed either way.
 
     ``?everywhere=true`` revokes every live session of the presenting user —
-    every browser and device they are signed in on, this one included
-    (`sessions.revoke_all_for_user`). A dead presented session revokes
+    every browser and device they are signed in on, this one included —
+    and withdraws their delegated reads in the same transaction.
+    A dead presented session revokes
     nothing, so a stale cookie cannot reach its siblings, and the answer's
     ``revoked`` count says so: the front end shows 0 as not done.
 
@@ -703,7 +705,9 @@ async def signout(request: Request, everywhere: bool = False) -> Response:
         digest = sessions.session_hash(value)
         async with engine.begin() as conn:
             if everywhere:
-                revoked = await sessions.revoke_all_for_user(conn, token_hash=digest)
+                revoked = await owner_connections.sign_out_everywhere(
+                    conn, token_hash=digest
+                )
             else:
                 await sessions.revoke(conn, token_hash=digest)
     body = {"signed_out": True}

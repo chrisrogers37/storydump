@@ -17,20 +17,21 @@ ledger) and `archive` (built empty; `svc_maintenance` holds CREATE on it,
 
 ## The tables
 
-Fifty-one, in eight model modules (`src/models/target/__init__.py` imports
+Fifty-four, in nine model modules (`src/models/target/__init__.py` imports
 them all; the count is pinned at `tests/scripts/test_schema_builder.py:92`).
-Thirty-five are tenant-keyed with a `workspace_id` column, or `workspaces` itself.
+Thirty-seven are tenant-keyed with a `workspace_id` column, or `workspaces` itself.
 
 | Models | Tables |
 |---|---|
-| `identity_and_tenancy.py` | `users`, `user_identities`, `workspaces`, `workspace_members`, `workspace_member_removals`, `signup_admissions`, `waitlist_entries`, `workspace_invitations`, `channel_bindings`, `onboarding_sessions` |
+| `identity_and_tenancy.py` | `users`, `user_identities`, `workspaces`, `workspace_members`, `workspace_member_removals`, `signup_admissions`, `waitlist_entries`, `workspace_invitations`, `channel_bindings`, `onboarding_sessions`, `enrollment_policy`, `enrollment_decisions` |
 | `accounts_sources_media.py` | `ig_accounts`, `provider_quarantine`, `media_sources`, `oauth_credentials`, `media_items`, `post_locks` |
 | `intent_ledger.py` | `post_intents`, `post_intent_transitions`, `audit_events`, `daily_post_counts`, `category_post_case_mix` |
 | `machinery.py` | `jobs`, `channel_outbox`, `provider_operations`, `command_dedup`, `rate_counters` |
 | `owner_connections.py` | `owner_read_people`, `owner_read_connections`, `owner_read_calls`, `owner_read_issued` |
+| `owner_oauth.py` | `owner_read_exchanges`, `owner_read_refreshes`, `owner_read_retirements` |
 | `auth_plane.py` | `session_tokens`, `oauth_states`, `service_tokens`, `oauth_connection_results` |
 | `instagram_catalog.py` | `media_source_destinations`, `instagram_past_posts_generations`, `instagram_source_policies`, `instagram_media_index`, `instagram_media_assets`, `instagram_item_tombstones`, `instagram_artifacts`, `instagram_intent_provenance`, `instagram_operation_provenance` |
-| `meta_receipts.py` | `meta_identity_mappings`, `meta_deletion_receipts`, `meta_deletion_receipt_scopes`, `meta_deletion_receipt_generations`, `meta_deletion_receipt_capabilities` |
+| `meta_receipts.py` | `meta_identity_mappings`, `meta_deletion_receipts`, `meta_deletion_receipt_scopes`, `meta_deletion_receipt_generations`, `meta_deletion_receipt_capabilities`, `meta_deletion_decisions` |
 
 - **`workspaces` is the tenant** (`tenant_id == workspaces.id`). Product settings
   are its columns, never environment variables: `workspaces.SETTINGS_COLUMNS`

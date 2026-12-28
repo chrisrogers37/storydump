@@ -34,6 +34,7 @@ from src.services.target import (
     identity,
     ig_login_oauth,
     media_sync,
+    owner_connections,
     provisioning,
     rate_counters,
     sessions,
@@ -905,37 +906,41 @@ class TestSignout:
         monkeypatch.setattr(sessions, "revoke", revoke)
         assert client.post("/auth/signout").status_code == 200
 
+    @pytest.mark.parametrize("count", [0, 3])
     def test_everywhere_revokes_every_session_of_the_presenting_user(
-        self, client, monkeypatch
+        self, client, monkeypatch, count
     ):
-        """`?everywhere=true` goes to `revoke_all_for_user` with the presented
-        hash, never to the one-row `revoke`; the cookie is cleared either way."""
+        """Withdraw delegated reads with the sessions, preserving a stale zero."""
         seen = []
 
         async def revoke(conn, *, token_hash):
             raise AssertionError("everywhere must not revoke only this session")
 
-        async def revoke_all_for_user(conn, *, token_hash):
+        async def sign_out_everywhere(conn, *, token_hash):
             seen.append(token_hash)
-            return 3
+            return count
 
         monkeypatch.setattr(sessions, "revoke", revoke)
-        monkeypatch.setattr(sessions, "revoke_all_for_user", revoke_all_for_user)
+        monkeypatch.setattr(
+            owner_connections, "sign_out_everywhere", sign_out_everywhere
+        )
         resp = client.post(
             "/auth/signout?everywhere=true",
             headers={"Authorization": "Bearer opaque"},
         )
         assert resp.status_code == 200
-        assert resp.json() == {"signed_out": True, "revoked": 3}
+        assert resp.json() == {"signed_out": True, "revoked": count}
         assert seen == [sessions.session_hash("opaque")]
         cookie = cookie_header(resp, COOKIE)
         assert "Max-Age=0" in cookie or "expires=" in cookie.lower()
 
     def test_everywhere_without_a_session_touches_nothing(self, client, monkeypatch):
-        async def revoke_all_for_user(conn, *, token_hash):
+        async def sign_out_everywhere(conn, *, token_hash):
             raise AssertionError("nothing to revoke")
 
-        monkeypatch.setattr(sessions, "revoke_all_for_user", revoke_all_for_user)
+        monkeypatch.setattr(
+            owner_connections, "sign_out_everywhere", sign_out_everywhere
+        )
         resp = client.post("/auth/signout?everywhere=true")
         assert resp.status_code == 200
         assert resp.json() == {"signed_out": True, "revoked": 0}

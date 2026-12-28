@@ -78,12 +78,20 @@ from src.models.target.owner_connections import (
     OwnerReadIssued,
     OwnerReadPerson,
 )
+from src.models.target.owner_oauth import (
+    OwnerReadExchange,
+    OwnerReadRefresh,
+    OwnerReadRetirement,
+)
 
 __all__ = [
     "OwnerReadCall",
     "OwnerReadConnection",
+    "OwnerReadExchange",
     "OwnerReadIssued",
     "OwnerReadPerson",
+    "OwnerReadRefresh",
+    "OwnerReadRetirement",
     "MediaSourceDestination",
     "InstagramPastPostsGeneration",
     "InstagramSourcePolicy",

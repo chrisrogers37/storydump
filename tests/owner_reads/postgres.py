@@ -5,6 +5,9 @@ No URLs, credentials, existing clusters or network listeners are accepted.
 """
 
 import asyncio
+import base64
+import hashlib
+from urllib.parse import parse_qsl, urlsplit
 import io
 import json
 import os
@@ -24,6 +27,13 @@ import pytest
 from sqlalchemy import URL, create_engine, text
 
 from src.models.target import ddl
+from src.api.app import create_app
+from src.services.target.owner_oauth import (
+    Issuer,
+    IssuerProfile,
+    Registration,
+    OAuthError,
+)
 from src.api.routes.owner_reads import VERSION, adapter
 from src.exceptions.tenancy import TenantResolutionError
 from src.services.target import owner_connections as connections
@@ -366,8 +376,8 @@ async def test_clients_use_the_same_postgres_readers(
 ):
     p = cluster.people
     ws = getattr(p, alias)
-    cli, first = await connect(store, p.actor, ws, CLI)
-    mcp, second = await connect(store, p.actor, ws)
+    cli, first = await authorized_read(store, p.actor, ws, CLI)
+    mcp, second = await authorized_read(store, p.actor, ws, MCP)
     assert cli.ref != mcp.ref and cli.workspace_ref != mcp.workspace_ref
     status = await store.describe(p.actor, ws, mcp.ref)
     assert status["state"] == "unverified"
@@ -773,7 +783,8 @@ async def test_deadlines_and_membership_denial(access, cluster):
             ),
             {"id": pending.ref},
         )
-    assert (await store.describe(p.actor, p.studio, grant.ref))["state"] == "expired"
+    assert (await store.describe(p.actor, p.studio, grant.ref))["state"] == "unverified"
+    assert (await store.describe(p.actor, p.gallery, pending.ref))["state"] == "expired"
     assert not await store.finish(grant, "workspace_status", "ok")
     assert (await request(store, grant, handle)).status_code == 401
     assert not await store.bind(p.actor, pending, digest=handle_hash(uuid4().hex))
@@ -931,3 +942,572 @@ async def test_signout_fences_setup_from_a_session_outside_its_snapshot(
     renewed = await store.begin_setup(fresh, p.gallery, CLI, SCOPES)
     assert renewed.epoch == initial.epoch + 1
     assert await store.bind(p.peer, peer, digest=handle_hash(uuid4().hex))
+
+
+MANAGE = "/api/v1/me/owner-connections"
+CALLBACK = "https://client.invalid/complete"
+PROFILE = IssuerProfile(
+    ORIGIN,
+    "https://settings.invalid",
+    (
+        Registration(CLI.client_id, "cli", "http://127.0.0.1/callback", SCOPES),
+        Registration(MCP.client_id, "mcp", CALLBACK, SCOPES),
+    ),
+)
+
+
+def authorization(client):
+    verifier = sessions.new_token()
+    proof = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+        .decode()
+        .rstrip("=")
+    )
+    return {
+        "response_type": "code",
+        "resource": client.resource,
+        "client_id": client.client_id,
+        "scope": " ".join(sorted(SCOPES)),
+        "code_challenge_method": "S256",
+        "code_challenge": proof,
+        "redirect_uri": CALLBACK
+        if client == MCP
+        else "http://127.0.0.1:53214/callback",
+        "state": sessions.new_token(),
+    }, verifier
+
+
+def exchange_form(params, verifier, decision):
+    redirect = decision["redirect_uri"]
+    callback, query = redirect.split("?")
+    assert callback == params["redirect_uri"]
+    reply = dict(parse_qsl(query, strict_parsing=True))
+    assert reply["iss"] == ORIGIN and reply["state"] == params["state"]
+    return {
+        "grant_type": "authorization_code",
+        "code": reply["code"],
+        "code_verifier": verifier,
+        **{k: params[k] for k in ("redirect_uri", "client_id", "resource")},
+    }
+
+
+def refresh_form(client, pair):
+    return {
+        "grant_type": "refresh_token",
+        "client_id": client.client_id,
+        "resource": client.resource,
+        "refresh_token": pair["refresh_token"],
+    }
+
+
+async def approved_code(issuer, actor, ws, client=MCP):
+    params, verifier = authorization(client)
+    selection = await issuer.review(actor, ws, params)
+    ref = selection["connection_ref"]
+    result = await issuer.decide(actor, ws, ref, "allow", params["state"])
+    return ref, exchange_form(params, verifier, result)
+
+
+async def authorized_read(store, actor, ws, client):
+    issuer = Issuer(store, PROFILE)
+    ref, form = await approved_code(issuer, actor, ws, client)
+    pair = await issuer.exchange(form)
+    value = pair["access_token"]
+    grant = await store.resolve(value, client.audience, client.resource)
+    assert grant.ref == ref and grant.workspace_ref == pair["workspace_ref"]
+    return grant, value
+
+
+@pytest.fixture
+async def web(access):
+    store, p = access
+    app = create_app(engine=store.engine, env={}, owner_profile=PROFILE)
+    transport = httpx.ASGITransport(app=app, client=("192.0.2.55", 32100))
+    async with httpx.AsyncClient(transport=transport, base_url=ORIGIN) as http:
+        async with store.engine.begin() as tx:
+            session = await sessions.issue(tx, user_id=p.actor.user_id)
+            peer = await sessions.issue(tx, user_id=p.peer.user_id)
+        yield SimpleNamespace(
+            http=http,
+            actor={"Authorization": "Bearer " + session},
+            peer={"Authorization": "Bearer " + peer},
+            p=p,
+            store=store,
+        )
+
+
+async def api_read(web, client, pair, op="workspace_status"):
+    headers = {
+        "Authorization": "Bearer " + pair["access_token"],
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": VERSION,
+    }
+    data = {"name": op, "arguments": {"workspace": pair["workspace_ref"]}}
+    if client == MCP:
+        data = {"jsonrpc": "2.0", "method": "tools/call", "params": data, "id": 1}
+    return await web.http.post(client.resource, headers=headers, json=data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", [MCP, CLI], ids=["mcp", "cli"])
+async def test_injected_consent_and_rotation(web, client, caplog):
+    http, ws = web.http, web.p.gallery
+    params, verifier = authorization(client)
+    nav = await http.get("/oauth/authorize", params=params)
+    assert nav.status_code == 302
+    review_request = dict(parse_qsl(urlsplit(nav.headers["location"]).fragment))
+    assert review_request == params
+    setup = {"workspace_id": ws, "request": review_request}
+    review = await http.post(MANAGE + "/review", json=setup, headers=web.actor)
+    assert review.status_code == 200
+    selection = review.json()
+    assert set(selection) == {
+        "connection_ref",
+        "client_id",
+        "audience",
+        "resource",
+        "workspace_ref",
+        "scopes",
+        "redirect_uri",
+        "pending_until",
+    }
+    ref = selection["connection_ref"]
+    choice = {
+        "workspace_id": ws,
+        "connection_ref": ref,
+        "decision": "allow",
+        "state": params["state"],
+    }
+    for headers, edit, status in (
+        (web.peer, {}, 404),
+        (web.actor, {"workspace_id": web.p.studio}, 404),
+        (web.actor, {"state": sessions.new_token()}, 400),
+    ):
+        rejected = await http.post(
+            MANAGE + "/decision", headers=headers, json=choice | edit
+        )
+        assert rejected.status_code == status
+    decision = await http.post(MANAGE + "/decision", json=choice, headers=web.actor)
+    assert decision.status_code == 200
+    assert (
+        await http.post(MANAGE + "/decision", json=choice, headers=web.actor)
+    ).status_code == 400
+    form = exchange_form(params, verifier, decision.json())
+    for change in (
+        {"resource": (CLI if client == MCP else MCP).resource},
+        {
+            "redirect_uri": params["redirect_uri"].replace("53214", "53215")
+            if client == CLI
+            else CALLBACK + "/"
+        },
+        {"code_verifier": sessions.new_token()},
+    ):
+        refused = await http.post("/oauth/token", data=form | change)
+        assert refused.status_code == 400
+        assert set(refused.json()) == {"error"}
+    result = await http.post("/oauth/token", data=form)
+    assert result.status_code == 200
+    pair = result.json()
+    assert set(pair) == {
+        "access_token",
+        "refresh_token",
+        "expires_in",
+        "scope",
+        "workspace_ref",
+        "token_type",
+    }
+    assert pair["token_type"] == "Bearer" and 0 < pair["expires_in"] <= 900
+    assert pair["workspace_ref"] == selection["workspace_ref"]
+
+    async def status():
+        reply = await http.get(MANAGE, params={"workspace_id": ws}, headers=web.actor)
+        assert reply.status_code == 200
+        [item] = reply.json()["connections"]
+        assert item["connection_ref"] == ref
+        assert set(item) == (set(selection) - {"redirect_uri", "pending_until"}) | {
+            "first_read_at",
+            "last_read_at",
+            "expires_at",
+            "access_until",
+            "state",
+        }
+        return item
+
+    before = await status()
+    assert before["state"] == "unverified"
+    refresh = await http.post(
+        "/oauth/token", data=refresh_form(client, pair) | {"scope": "workspace:status"}
+    )
+    assert refresh.status_code == 200
+    current = refresh.json()
+    assert (await api_read(web, client, pair)).status_code == 401
+    denied = await api_read(web, client, current, "planned_stories")
+    assert (
+        denied.status_code == 403
+        and "insufficient_scope" in denied.headers["www-authenticate"]
+    )
+    assert (await status())["state"] == "unverified"
+    assert (
+        await http.post(
+            "/oauth/token",
+            data=refresh_form(client, current) | {"scope": params["scope"]},
+        )
+    ).status_code == 400
+    response = await api_read(web, client, current)
+    assert response.status_code == 200
+    payload = response.json()
+    if client == MCP:
+        payload = payload["result"]["structuredContent"]
+    assert payload == {
+        "v": 1,
+        "kind": "workspace_status",
+        "data": {"paused": True, "dry_run": True},
+        "error": None,
+    }
+    verified = await status()
+    assert (
+        verified["state"] == "verified"
+        and verified["expires_at"] == before["expires_at"]
+    )
+    assert verified["scopes"] == ["workspace:status"]
+    target = {"workspace_id": ws, "connection_ref": ref}
+    assert (
+        await http.post(MANAGE + "/revoke", headers=web.peer, json=target)
+    ).status_code == 404
+    assert (
+        await http.post(MANAGE + "/revoke", headers=web.actor, json=target)
+    ).json() == {"revoked": True}
+    assert (await status())["state"] == "revoked"
+    assert (await api_read(web, client, current)).status_code == 401
+    exposed = caplog.text + str(verified) + response.text + str(response.headers)
+    assert all(
+        v not in exposed
+        for v in (
+            verifier,
+            params["state"],
+            form["code"],
+            web.actor["Authorization"],
+            pair["access_token"],
+            pair["refresh_token"],
+            current["access_token"],
+            current["refresh_token"],
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_one_decision_per_review_and_session(access):
+    store, p = access
+    issuer = Issuer(store, PROFILE)
+    other, _ = await fresh_session(store, p.actor)
+    params, _ = authorization(CLI)
+    ref = (await issuer.review(p.actor, p.studio, params))["connection_ref"]
+    with pytest.raises(TenantResolutionError):
+        await issuer.decide(other, p.studio, ref, "allow", params["state"])
+    denied = await issuer.decide(p.actor, p.studio, ref, "deny", params["state"])
+    reply = dict(parse_qsl(urlsplit(denied["redirect_uri"]).query))
+    assert reply == {"iss": ORIGIN, "state": params["state"], "error": "access_denied"}
+    assert (await store.describe(other, p.studio, ref))["state"] == "revoked"
+    with pytest.raises(TenantResolutionError):
+        await issuer.decide(p.actor, p.studio, ref, "allow", params["state"])
+
+
+@pytest.mark.asyncio
+async def test_exchange_rollback_and_confirmed_replay(access, cluster, monkeypatch):
+    store, p = access
+    issuer = Issuer(store, PROFILE)
+    ref, form = await approved_code(issuer, p.actor, p.studio)
+    # Lose the transaction after code consumption and access reservation.
+    original = store.bind_in
+
+    async def interrupt(*args, **kwargs):
+        assert await original(*args, **kwargs)
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as m:
+        m.setattr(store, "bind_in", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await issuer.exchange(form)
+    assert (await store.describe(p.actor, p.studio, ref))["state"] == "pending"
+    pair = await issuer.exchange(form)
+
+    async def resolve():
+        return await store.resolve(pair["access_token"], "mcp", MCP.resource)
+
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        await issuer.exchange(form | {"code_verifier": sessions.new_token()})
+    assert await resolve()
+    with cluster.admin.connect() as db:
+        stored = db.scalar(
+            text(
+                "SELECT row_to_json(c)::text||row_to_json(x)::text||row_to_json(r)::text"
+                " FROM owner_read_connections c JOIN owner_read_exchanges x ON x.connection_id=c.id"
+                " JOIN owner_read_refreshes r ON r.connection_id=c.id WHERE c.id=:id"
+            ),
+            {"id": ref},
+        )
+        assert all(
+            value not in stored
+            for value in (
+                form["code"],
+                form["code_verifier"],
+                pair["access_token"],
+                pair["refresh_token"],
+            )
+        )
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        await issuer.exchange(form)
+    assert not await resolve()
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        await issuer.refresh(refresh_form(MCP, pair))
+
+
+@pytest.mark.asyncio
+async def test_refresh_race_with_expired_access_and_original_session_cap(
+    access, cluster
+):
+    store, p = access
+    issuer = Issuer(store, PROFILE)
+    with cluster.admin.begin() as conn:
+        end = conn.scalar(
+            text(
+                "UPDATE session_tokens SET created_at=clock_timestamp()-make_interval(secs=>:age)+interval '3 minutes',"
+                " last_seen_at=NULL WHERE id=:id RETURNING created_at+make_interval(secs=>:age)"
+            ),
+            {"id": p.actor.id, "age": connections.settings.SESSION_MAX_AGE_SECONDS},
+        )
+    ref, form = await approved_code(issuer, p.actor, p.studio)
+    old = await issuer.exchange(form)
+    with cluster.admin.begin() as conn:
+        assert conn.execute(
+            text(
+                "UPDATE owner_read_connections SET access_until=clock_timestamp() WHERE id=:id"
+                " RETURNING pending_until,expires_at"
+            ),
+            {"id": ref},
+        ).one() == (end, end)
+    assert not await store.resolve(old["access_token"], "mcp", MCP.resource)
+    results = await asyncio.gather(
+        *(issuer.refresh(refresh_form(MCP, old)) for _ in range(2)),
+        return_exceptions=True,
+    )
+    [issued] = [r for r in results if isinstance(r, dict)]
+    [error] = [r for r in results if isinstance(r, OAuthError)]
+    assert error.code == "invalid_grant" and issued["expires_in"] <= 180
+    assert (await store.describe(p.actor, p.studio, ref))["state"] == "revoked"
+    assert not await store.resolve(issued["access_token"], "mcp", MCP.resource)
+    with cluster.admin.connect() as conn:
+        assert (
+            conn.scalar(
+                text("SELECT last_seen_at FROM session_tokens WHERE id=:id"),
+                {"id": p.actor.id},
+            )
+            is None
+        )
+        assert conn.execute(
+            text(
+                "SELECT count(*),min(expires_at),max(expires_at) FROM owner_read_refreshes WHERE connection_id=:id"
+            ),
+            {"id": ref},
+        ).one() == (2, end, end)
+
+
+@pytest.mark.asyncio
+async def test_code_deadline_during_exchange_wait(access, cluster):
+    store, p = access
+    issuer = Issuer(store, PROFILE)
+    ref, form = await approved_code(issuer, p.actor, p.gallery)
+    with cluster.admin.begin() as blocker:
+        blocker.execute(
+            text(
+                "UPDATE owner_read_exchanges SET code_until=clock_timestamp()+interval '250 milliseconds'"
+                " WHERE connection_id=:id"
+            ),
+            {"id": ref},
+        )
+        job = asyncio.create_task(issuer.exchange(form))
+        await wait_for_blocked_ingress(cluster.admin)
+        await asyncio.sleep(0.26)
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        await job
+    assert (await store.describe(p.actor, p.gallery, ref))["state"] == "expired"
+    with cluster.admin.connect() as conn:
+        assert (
+            conn.scalar(
+                text(
+                    "SELECT consumed_at FROM owner_read_exchanges WHERE connection_id=:id"
+                ),
+                {"id": ref},
+            )
+            is None
+        )
+
+
+def stop_id(offset=0):
+    return f"{int(time.time() * 1000) + offset}.{uuid4()}"
+
+
+@pytest.mark.asyncio
+async def test_personal_stop_receipt_and_later_consent(web, cluster):
+    http, store, p = web.http, web.store, web.p
+    issuer = Issuer(store, PROFILE)
+    reads = [
+        await authorized_read(store, p.actor, p.studio, MCP),
+        await authorized_read(store, p.actor, p.gallery, CLI),
+    ]
+    peer = await authorized_read(store, p.peer, p.gallery, CLI)
+    _, form = await approved_code(issuer, p.actor, p.gallery)
+    setup, _ = authorization(CLI)
+    pending = await issuer.review(p.actor, p.studio, setup)
+    operation = {"operation_id": stop_id()}
+
+    async def post(path="stop", headers=web.actor, body=operation):
+        return await http.post(MANAGE + "/" + path, headers=headers, json=body)
+
+    assert (await post("stop-status")).status_code == 404
+    for offset in (-360_000, 360_000):
+        assert (await post(body={"operation_id": stop_id(offset)})).status_code == 400
+    for grant, handle in reads:
+        assert (await request(store, grant, handle)).status_code == 200
+    # Simulate losing both responses. Only the receipt identifies this stop.
+    await asyncio.gather(post(), post())
+    recovered = await post("stop-status")
+    assert recovered.status_code == 200
+    receipt = recovered.json()
+    assert receipt == operation | {"stopped": True, "retired_at": receipt["retired_at"]}
+    assert (await post("stop-status", headers=web.peer)).status_code == 404
+    for grant, handle in reads:
+        assert (await request(store, grant, handle)).status_code == 401
+    with pytest.raises(OAuthError):
+        await issuer.exchange(form)
+    with pytest.raises(TenantResolutionError):
+        await issuer.decide(
+            p.actor, p.studio, pending["connection_ref"], "allow", setup["state"]
+        )
+    later = await authorized_read(store, p.actor, p.gallery, MCP)
+    assert (await post()).json() == receipt
+    assert (await request(store, *later)).status_code == 200
+    assert (await request(store, *peer)).status_code == 200
+    with cluster.admin.begin() as db:
+        assert (
+            db.scalar(
+                text("SELECT count(*) FROM owner_read_retirements WHERE user_id=:u"),
+                {"u": p.actor.user_id},
+            )
+            == 1
+        )
+        db.execute(
+            text(
+                "UPDATE owner_read_retirements SET retired_at=now()-interval '31 days' WHERE user_id=:u"
+            ),
+            {"u": p.actor.user_id},
+        )
+    assert (await post("stop-status")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_signout_route_on_restricted_ingress(web):
+    store, p = web.store, web.p
+    grant = await authorized_read(store, p.actor, p.gallery, MCP)
+    peer = await authorized_read(store, p.peer, p.gallery, CLI)
+    url = "/auth/signout?everywhere=true"
+    for expected in (2, 0):
+        reply = await web.http.post(url, headers=web.actor)
+        assert reply.status_code == 200
+        assert reply.json() == {"signed_out": True, "revoked": expected}
+        assert "set-cookie" in reply.headers
+    assert (await request(store, *grant)).status_code == 401
+    assert (await request(store, *peer)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_actor_and_workspace_scoped_pages(access):
+    store, p = access
+    assert await store.list_connections(p.actor, p.studio) == {
+        "connections": [],
+        "next_cursor": None,
+    }
+    refs = [
+        (await store.begin_setup(p.actor, p.studio, CLI, SCOPES)).ref for _ in range(21)
+    ]
+    other = await store.begin_setup(p.peer, p.studio, MCP, SCOPES)
+    await store.begin_setup(p.actor, p.gallery, MCP, SCOPES)
+    page = await store.list_connections(p.actor, p.studio)
+    assert [r["connection_ref"] for r in page["connections"]] == refs[:0:-1]
+    tail = await store.list_connections(p.actor, p.studio, page["next_cursor"])
+    assert (
+        tail["next_cursor"] is None
+        and [r["connection_ref"] for r in tail["connections"]] == refs[:1]
+    )
+    assert (await store.list_connections(p.actor, p.studio, other.ref))[
+        "connections"
+    ] == []
+
+
+@pytest.mark.asyncio
+async def test_withdrawn_client_scope_blocks_existing_handles_and_delivery(access):
+    store, p = access
+    grant, handle = await authorized_read(store, p.actor, p.gallery, MCP)
+    restricted = replace(
+        PROFILE,
+        clients=(
+            Registration(
+                MCP.client_id, "mcp", CALLBACK, frozenset({"workspace:status"})
+            ),
+        ),
+    )
+    limited = PostgresAccess(store.engine, clients=restricted.read_clients)
+    assert not await limited.resolve(handle, "mcp", MCP.resource)
+    assert not await limited.finish(grant, "planned_stories", "ok")
+    assert (await store.describe(p.actor, p.gallery, grant.ref))[
+        "state"
+    ] == "unverified"
+
+
+@pytest.mark.asyncio
+async def test_stop_fences_inflight_review_and_failed_stop_rolls_back(
+    access, cluster, monkeypatch
+):
+    store, p = access
+    issuer = Issuer(store, PROFILE)
+    params, _ = authorization(CLI)
+    operation = stop_id()
+    with cluster.admin.begin() as blocker:
+        blocker.execute(
+            text("SELECT id FROM workspaces WHERE id=:id FOR UPDATE"), {"id": p.studio}
+        )
+        pending = asyncio.create_task(issuer.review(p.actor, p.studio, params))
+        await wait_for_blocked_ingress(cluster.admin)
+        stop = asyncio.create_task(store.stop(p.actor, operation))
+        async with asyncio.timeout(1.5):
+            while True:
+                with cluster.admin.connect() as db:
+                    blocked = db.scalar(
+                        text(
+                            "SELECT count(*) FROM pg_stat_activity WHERE usename='svc_ingress'"
+                            " AND cardinality(pg_blocking_pids(pid))>0"
+                        )
+                    )
+                if blocked >= 2:
+                    break
+                await asyncio.sleep(0.01)
+    review, receipt = await asyncio.gather(pending, stop)
+    assert receipt == await store.stop_status(p.actor, operation)
+    with pytest.raises(TenantResolutionError):
+        await issuer.decide(
+            p.actor, p.studio, review["connection_ref"], "allow", params["state"]
+        )
+    live = await authorized_read(store, p.actor, p.gallery, MCP)
+    original = connections._advance_epoch
+
+    async def fail_after_advance(*args):
+        await original(*args)
+        raise RuntimeError("interrupted")
+
+    attempt = stop_id()
+    with monkeypatch.context() as patch:
+        patch.setattr(connections, "_advance_epoch", fail_after_advance)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await store.stop(p.actor, attempt)
+    assert await store.stop_status(p.actor, attempt) is None
+    assert (await request(store, *live)).status_code == 200

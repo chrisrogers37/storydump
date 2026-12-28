@@ -1,0 +1,52 @@
+# Workspace read authorization
+
+The CLI and MCP share one authorization service and two product reads. **There is no live enrollment.** The default app mounts none of these endpoints. Only tests pass a synthetic profile and an injected engine to `create_app`. The factory refuses that profile in production. There is no runtime switch, registration endpoint or outbound callback request.
+
+One change applies to the normal app. `POST /auth/signout?everywhere=true` now revokes a member's sessions, retires pending account links and advances that member's connection epoch in one transaction. If any part fails the transaction rolls back. A stale session returns a zero count. Signing out of one session still retires only that session and its connections. Existing API tokens have a separate lifecycle.
+
+## Local contract
+
+Exercise this from a clean checkout with the test dependencies, PostgreSQL 17 server tools on PATH and no live environment or credentials. The explicit database proof creates and removes its own socket-only cluster. The HTTP client calls the app in process without startup hooks. It does not open a browser or contact a provider.
+
+```sh
+REQUIRE_TEST_DATABASE=1 python -m pytest --noconftest --no-cov \
+  tests/owner_reads/postgres.py tests/owner_reads/test_owner_oauth_http.py \
+  tests/owner_reads/test_owner_reads.py
+```
+
+Any current workspace member can review access for **one selected workspace**. CLI and MCP have separate client IDs, audiences, callbacks and credentials. The member may authorize either or both independently. A connection gets an opaque workspace reference. The resource accepts only its own access credential. Never substitute a session, API token or operator credential.
+
+| Actor | Request | Result |
+|---|---|---|
+| Client | Discover `/.well-known/oauth-protected-resource/owner` or `/mcp` under that prefix and `/.well-known/oauth-authorization-server` | Pinned issuer, exact resource and allowed scopes. Unknown clients cannot register. |
+| Client | `GET /oauth/authorize` with response type code, client ID, redirect URI, state, resource, scopes and S256 challenge | Review parameters in a fragment at the pinned Settings origin. Navigation grants nothing. |
+| Member | Session-only `POST /api/v1/me/owner-connections/review` with workspace ID and request | A pending selection, client, callback, workspace reference, expiry, resource, audience and scopes. |
+| Member | `POST …/decision` with workspace ID, connection reference, original state and allow or deny | A callback URI returned as JSON to the original session. Verify issuer and state before accepting the result. Denial retires the selection. |
+| Client | Form `POST /oauth/token` with the authorization code, verifier, client ID, resource and exact redirect URI | A short access credential and rotating refresh credential, granted scopes, lifetime and workspace reference. Only the CLI may use a loopback callback. The original port must match. |
+| Client | `POST /owner` or `POST /mcp` with the bearer | `workspace:status` reads paused and dry-run flags. `stories:planned` reads bounded times and states. Both use the same member gate and readers. |
+| Client | Form `POST /oauth/token` with refresh token, client ID, resource and optional narrower scope | Rotation invalidates old access immediately. Reusing a consumed credential with matching proof retires the connection. After a lost exchange or rotation response, obtain fresh consent. |
+| Member | Session-only `GET /api/v1/me/owner-connections?workspace_id=…` and optional cursor | Up to 20 personal connections in that workspace. Only a successful product read marks one verified. No results or secrets appear in history. |
+| Member | `POST …/revoke` with workspace ID and connection reference | Revoke one connection. Inaccessible and missing targets both return 404. |
+
+The management calls require an authenticated web session. A future same-origin Settings relay must check request provenance and forward only the session. Remove the review fragment before rendering, bind the displayed workspace and details to the decision and require a deliberate action. Never send query strings, fragments, form values, callback URIs or credentials to logging or analytics. The current Settings preview remains offline.
+
+### Stop all my connections
+
+Use `POST /api/v1/me/owner-connections/stop` once with an `operation_id` formed from UTC Unix milliseconds, a dot and a canonical random UUIDv4. A new ID must be within five minutes of database time. The stop retires this person's pending and active connections in every workspace. It leaves teammates, browser sessions, publishing settings and subsequent consents alone.
+
+After a lost response, send the same ID to `POST …/stop-status`. The matching personal receipt returns the original retirement time. Submitting the same stop twice advances once. Missing, foreign and expired receipts all return 404. Treat a missing receipt as unknown. Reconcile current connections and ask for a new decision before another stop. A receipt describes one withdrawal and says nothing about later approvals.
+
+## Installation and rollback
+
+- The issuer migration adds `owner_read_exchanges`, `owner_read_refreshes` and `owner_read_retirements` to the existing connection storage. Unexpected pre-issuer connections stop installation. Investigate their provenance before proceeding. Never fabricate dates, drop selections or edit an installed migration to make the checks pass.
+- The API requires the restricted `svc_ingress` login with row security active. Check that role and the existing sign-out path before rollout. Keep issuance closed across mixed releases. A failed migration leaves the previous schema and ledger in place.
+- To roll back app behavior after a successful migration, keep the migration files, epoch enforcement and sign-out transaction in the deployed tree. Keep the issuer unavailable. Correct schema issues with a forward migration. Removing recorded files can block the deployment runner.
+- The local profile uses ten minutes to review, up to five minutes to redeem a code, up to fifteen minutes per access credential and up to 30 days per family. The original session's sliding and absolute clocks also apply. Reads and refreshes never slide that session. Access expiry alone permits refresh. Keep the maximum session age consistent across processes and reconcile any changes before enabling clients.
+
+## Retention and rollout gates
+
+Session, user, workspace or membership deletion can cascade earlier. Otherwise cleanup starts 720 hours after the earliest applicable expiry, revocation or retirement of the connection's own epoch. Used refresh digests and minimal call records follow the connection. An epoch receipt is eligible only after 720 hours and removal of all its connections. Current epochs and permanent access digest reservations survive pruning. User erasure removes personal epochs.
+
+There is no scheduled pruning. Neither runtime login may invoke the maintenance function. In an isolated test database, use a new transaction for each batch, set local statement timeout to 10 seconds and lock timeout to 1 second, then assume `svc_maintenance` with `SET LOCAL ROLE` and call `public.fn_owner_read_prune()`. Commit only a successful batch of at most 100 combined connections and events. Roll back on error. The cap counts parents, not cascading rows.
+
+Before a live canary, agree on client registrations, callbacks, lifetimes, retention and an owner-operated cleanup procedure. Measure the permanent reservation table and indexes at projected issue and rotation volumes. Set alerts and a hard issuance cutoff that preserves withdrawal. Complete Settings, secure CLI storage and hosted client compatibility tests, including access-log controls and recovery. Require separate activation approval. No write, provider, publishing or scheduling capability is part of this contract.
