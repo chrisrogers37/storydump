@@ -217,7 +217,7 @@ it("checks only the signed-in actor’s saved operation after loss, never replay
   fetcher.mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce(reply({}, 404));
   await click("Confirm stop");
   const { operation_id } = body(1);
-  expect(paths().slice(1)).toEqual(["/stop", "/stop-status"]);
+  expect(paths().slice(1)).toEqual(["/stop", "/stop-status", "?workspace_id=" + context.workspaceId]);
   expect(body(2)).toEqual({ operation_id });
   expect(host.textContent).toContain("Stop unconfirmed");
   expect(button("Use this workspace")).toBeUndefined();
@@ -227,8 +227,8 @@ it("checks only the signed-in actor’s saved operation after loss, never replay
   const receipt = { operation_id, stopped: true, retired_at: stamp };
   fetcher.mockResolvedValueOnce(reply({ ...receipt, operation_id: Date.now() + "." + crypto.randomUUID() }));
   await show({ ...context, workspaceId: id(6), name: "Gallery" });
-  expect(paths()[4]).toBe("/stop-status");
-  expect(body(4)).toEqual({ operation_id });
+  expect(paths()[5]).toBe("/stop-status");
+  expect(body(5)).toEqual({ operation_id });
   expect(host.textContent).toContain("Stop unconfirmed");
   fetcher.mockResolvedValueOnce(reply({}, 503));
   await click("Check stop status");
@@ -236,9 +236,49 @@ it("checks only the signed-in actor’s saved operation after loss, never replay
   fetcher.mockResolvedValueOnce(reply(receipt)).mockResolvedValueOnce(reply({ connections: [pending], next_cursor: null }));
   await click("Check stop status");
   expect(paths().filter(path => path === "/stop")).toHaveLength(1);
-  expect(body(6)).toEqual({ operation_id });
+  const checks = paths().flatMap((path, i) => path === "/stop-status" ? [body(i).operation_id] : []);
+  expect(checks).toEqual(Array(4).fill(operation_id));
   expect(host.textContent).toContain("Connections stopped at 2026-01-05 09:45:00 UTC");
   expect(host.textContent).toContain("New permissions");
   expect(host.textContent).toContain("Pending");
+  expect(sessionStorage.length).toBe(0);
+});
+
+it("keeps management available when the first stop never committed, including after reload", async () => {
+  const active = { connections: [verified], next_cursor: null };
+  const stops: string[] = [];
+  const lookups: string[] = [];
+  fetcher.mockImplementation(async (path, init) => {
+    if (String(path).endsWith("/stop")) {
+      const { operation_id } = JSON.parse(String(init?.body));
+      stops.push(operation_id);
+      if (stops.length === 1) throw new Error("Not delivered");
+      return reply({ operation_id, stopped: true, retired_at: stamp });
+    }
+    if (String(path).endsWith("/stop-status")) {
+      lookups.push(JSON.parse(String(init?.body)).operation_id);
+      return reply({}, 404);
+    }
+    return reply(stops.length === 2 ? empty : active);
+  });
+  await show();
+  await click("Stop all my connections");
+  await click("Confirm stop");
+  expect(host.textContent).toContain("Stop unconfirmed");
+  expect(button("Revoke")).toBeDefined();
+  act(() => root.unmount());
+  root = createRoot(host);
+  await show();
+  expect(button("Revoke")).toBeDefined();
+  await click("Check stop status");
+  expect(lookups).toEqual([stops[0], stops[0], stops[0]]);
+  await click("Stop all my connections");
+  expect(host.textContent).toContain("new stop");
+  expect(stops).toHaveLength(1);
+  await click("Confirm stop");
+  expect(stops).toHaveLength(2);
+  expect(stops[1]).not.toBe(stops[0]);
+  expect(host.textContent).toContain("Connections stopped at");
+  expect(host.textContent).not.toContain("Stop unconfirmed");
   expect(sessionStorage.length).toBe(0);
 });

@@ -4,7 +4,7 @@ import { pageMetadata } from "@/lib/seo"
 import Link from "next/link"
 import { siteConfig } from "@/config/site"
 
-const LAST_UPDATED = "December 25, 2026"
+const LAST_UPDATED = "December 28, 2026"
 
 const linkClass = "underline underline-offset-4 hover:text-foreground"
 const email = siteConfig.contact.email
@@ -552,9 +552,10 @@ export default function PrivacyPolicy() {
             8. Cookies &amp; local storage
           </h2>
           <p className="mt-3">
-            Storydump uses six cookies and two browser-storage entries, each
-            needed for sign-in, invitations, remembering a choice or paging
-            through the Library, plus cookieless analytics:
+            This table lists six cookies and three browser-storage entries.
+            Two entries remember a choice or help you page through the Library.
+            The third is limited to isolated connection tests. We also use
+            cookieless analytics.
           </p>
           <div className="mt-4 overflow-x-auto max-md:scroll-hint">
             <table className="w-full min-w-[36rem] border-collapse text-left text-sm [&_td]:align-top">
@@ -656,6 +657,21 @@ export default function PrivacyPolicy() {
                   </td>
                   <td className="py-2">
                     Until that page opens or you close the tab
+                  </td>
+                </tr>
+                <tr className="border-b">
+                  <td className="py-2 pr-4">
+                    <Code>storydump.owner.stop</Code>
+                  </td>
+                  <td className="py-2 pr-4">sessionStorage</td>
+                  <td className="py-2 pr-4">
+                    In isolated tests only, remembers a request ID so Settings
+                    can check whether your connections stopped. The key includes
+                    the test issuer and your user ID. It holds no access token.
+                  </td>
+                  <td className="py-2">
+                    Until Settings confirms the stop, you replace the request
+                    or you close the tab
                   </td>
                 </tr>
                 <tr>

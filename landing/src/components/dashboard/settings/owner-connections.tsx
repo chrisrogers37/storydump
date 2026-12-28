@@ -222,7 +222,12 @@ function Panel(props: Props) {
     if (!isOwnerReceipt(data, operation_id)) data = await call("/stop-status", { operation_id });
     if (data === undefined) return;
     setChecking(false);
-    if (!isOwnerReceipt(data, operation_id)) return;
+    if (!isOwnerReceipt(data, operation_id)) {
+      // Missing proof must not lock the member out of withdrawal. Keep the
+      // original lookup independent of the list, even if it comes back empty.
+      void refresh();
+      return;
+    }
     setStoppedAt(timestamp(data.retired_at));
     setPending(null);
     try { sessionStorage.removeItem(storageKey); } catch { /* A later check is read-only. */ }
@@ -271,8 +276,8 @@ function Panel(props: Props) {
         <p>Assistants and CLI sessions for <strong>{name}</strong>. No media, captions, scheduling or publishing.</p>
       </CardHeader>
       <CardContent className="space-y-4">
-        {!pending && <>
-          {confirm !== "stop" && <Consent {...props} call={call} refresh={refresh} />}
+        {!checking && <>
+          {!pending && confirm !== "stop" && <Consent {...props} call={call} refresh={refresh} />}
           <section aria-label="Your connections">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
               <h3 className="font-semibold">Your connections</h3>
@@ -315,14 +320,16 @@ function Panel(props: Props) {
         </>}
         <div className="space-y-3 border-t pt-4">
           {stoppedAt && <p role="status">Connections stopped at {stoppedAt}. New permissions granted later still apply.</p>}
-          {pending ? <>
-            <p role="status">{checking ? "Checking stop…" : "Stop unconfirmed. Check the receipt before starting again."}</p>
-            {!checking && <Button type="button" variant="outline" onClick={() => checkStop(pending)}>Check stop status</Button>}
-          </> : confirm === "stop" ?
+          {pending && <p role="status">{checking ? "Checking stop…" : "Stop unconfirmed. Connections may still have access."}</p>}
+          {!checking && (confirm === "stop" ?
             <Confirmation label="Confirm stop" cancel={() => setConfirm(null)} confirm={() => submitStop(newStopId())}>
+              {pending && "A new stop replaces the previous receipt lookup and includes connections made since that request. "}
               Stop your active and pending connections across every workspace? Other members keep their access.
             </Confirmation> :
-            <Button type="button" variant="outline" onClick={() => setConfirm("stop")}>Stop all my connections</Button>}
+            <div className="flex flex-wrap gap-2">
+              {pending && <Button type="button" variant="outline" onClick={() => checkStop(pending)}>Check stop status</Button>}
+              <Button type="button" variant="outline" onClick={() => setConfirm("stop")}>Stop all my connections</Button>
+            </div>)}
         </div>
       </CardContent>
     </Card>

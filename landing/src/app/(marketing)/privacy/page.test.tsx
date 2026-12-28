@@ -75,7 +75,7 @@ describe("Privacy disclosures", () => {
     const writes = readdirSync(SRC, { recursive: true, encoding: "utf8" })
       .filter((file) => /(?<!\.test)\.tsx?$/.test(file))
       .flatMap((file) => readFileSync(path.join(SRC, file), "utf8").match(/Storage\.setItem\(/g) ?? [])
-    expect(entries).toEqual(["storydump-waitlist-registered", "storydump.library.next"])
+    expect(entries).toEqual(["storydump-waitlist-registered", "storydump.library.next", "storydump.owner.stop"])
     expect(writes).toHaveLength(entries.length)
 
     const number = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight"]
