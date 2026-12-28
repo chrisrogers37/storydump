@@ -78,7 +78,15 @@ def test_discovery_scopes_and_closed_schemas(f, capsys):
     assert not f.verified
     assert set(reads.BY_NAME) == {"workspace_status", "planned_stories"}
     assert set(reads.BY_NAME).isdisjoint(vocabulary.COMMANDS)
-    assert "owner" not in installed.commands
+    assert "owner" in installed.commands
+    assert (
+        installed.main(
+            args=["owner", "list", "--workspace", "studio", "--json"],
+            standalone_mode=False,
+        )
+        == vocabulary.EXIT_NOT_AUTHORIZED
+    )
+    assert json.loads(capsys.readouterr().out)["error"]["reason"] == "not_authorized"
     for tool in available["tools"]:
         assert tool["annotations"]["readOnlyHint"]
         assert not tool["inputSchema"]["additionalProperties"]

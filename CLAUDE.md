@@ -37,11 +37,20 @@ storydump approve <story>            # Posts a story to Instagram — the user's
 storydump cancel <story>             # Cancels a story: refunds its debit, destroys its upload
 storydump resolve <story> cancel     # Gives up on a story parked for review; its debit is retained
 storydump resolve <story> retry      # Posts the story again; --not-posted overrides the lost-answer guard
+storydump owner connect --alias <alias>  # Starts an authorization that only the member may approve
 storydump tokens revoke <id>         # Revokes an API token; it stops working at once
 storydump webhook register           # Re-points the production bot's webhook; --drop-pending discards queued taps
 storydump webhook deregister         # Detaches the bot's webhook — Telegram delivers nothing until it is registered again
 storydump admit <email>              # Admits a person and emails them a sign-up link — the owner's decision, never an agent's
 ```
+
+### Workspace read connections
+
+Only the member may start or approve a connection. The installed
+`storydump owner --help` works offline. Discovery with `storydump owner list`
+and the `workspace_status` and `planned_stories` reads require one explicit
+workspace alias or reference. Only isolated tests supply a client profile.
+Do not substitute an API token or operator credentials.
 
 ### Before ANY posting-related action
 

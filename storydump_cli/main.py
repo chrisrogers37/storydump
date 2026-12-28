@@ -56,6 +56,7 @@ from storydump_cli.config import (
     read_config,
 )
 from storydump_cli.output import Failure, emit, redact
+from storydump_cli.owner_client import OwnerProfile, installed_owner
 from storydump_cli.storage import (
     Backend,
     FileBackend,
@@ -100,6 +101,8 @@ class Runtime:
     #: Where `doctor` reads the repository's migration files; absent outside a
     #: checkout, and the comparison is then skipped.
     migrations_dir: Path = REPO_MIGRATIONS
+    # Injection only. Neither legacy login nor the environment can enable this.
+    owner_profile: Optional[OwnerProfile] = field(default=None, repr=False)
 
     def _host_and_port(self) -> tuple[str, Optional[int]]:
         parsed = urlparse(self.api_url)
@@ -343,7 +346,7 @@ def dispatch(
 #: The help's sections, in order: every verb belongs to exactly one.
 SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Auth", tuple(c.name for c in auth.COMMANDS)),
-    ("Reads", tuple(c.name for c in reads.COMMANDS)),
+    ("Reads", tuple(c.name for c in reads.COMMANDS) + ("owner",)),
     ("Writes", tuple(c.name for c in writes.COMMANDS)),
     ("Environment", tuple(c.name for c in env.COMMANDS)),
 )
@@ -404,8 +407,9 @@ def cli() -> None:
       storydump deploys --watch
       storydump doctor
 
-    A read answers for every workspace the token can see unless --workspace
-    names one. --watch re-reads on an interval and prints only what changed:
+    Owner reads always require one --workspace and a separate read-only
+    connection. Other reads answer for every workspace the token can see
+    unless --workspace names one. --watch re-reads on an interval and prints only what changed:
     it ends 0 on the verb's terminal condition (floating drained, a burst
     with nothing mid-flight, both deploys SUCCESS) or on Ctrl-C, and 6 when
     a read shows the verb's failure condition. A write goes to ONE workspace
@@ -424,6 +428,7 @@ def cli() -> None:
 
 for command in (*auth.COMMANDS, *reads.COMMANDS, *writes.COMMANDS, *env.COMMANDS):
     cli.add_command(command)
+cli.add_command(installed_owner())
 
 
 def main(argv: Optional[list[str]] = None) -> int:

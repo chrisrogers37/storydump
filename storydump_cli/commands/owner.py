@@ -12,6 +12,7 @@ import click
 import httpx
 
 from src.services.target import vocabulary
+from storydump_cli.commands import begin
 from storydump_cli.output import emit
 
 
@@ -34,26 +35,35 @@ class _Owner(click.Group):
 
 def owner_command(
     tools: Sequence[dict],
-    profiles: Mapping[str, str],
+    profiles: Mapping[str, str] | Callable[[], Mapping[str, str]],
     post: Callable[[str, dict], httpx.Response],
 ) -> click.Group:
     """Each profile selects exactly one pre-bound transport and opaque ref."""
-    if any(
-        alias in profiles.values() and alias != ref for alias, ref in profiles.items()
-    ):
-        raise ValueError("Ambiguous workspace alias")
 
     @click.group(name="owner", cls=_Owner)
     def owner():
-        """Read one explicitly selected workspace. No API tokens or writes."""
+        """Read one explicitly selected workspace. No API tokens or writes.
+
+        Requires a synthetic client profile. Disabled in ordinary installations.
+
+        \b
+        Example
+          storydump owner list --workspace studio --json
+        """
 
     def add(verb, name, help_text, fields):
         def run(workspace, json_mode, **options):
             if len(workspace) != 1:
                 raise click.UsageError("Select one workspace.")
+            runtime = begin(click.get_current_context(), name)
+            runtime.json_mode |= json_mode
+            aliases = profiles() if callable(profiles) else profiles
+            refs = set(aliases.values())
+            if len(refs) != len(aliases) or refs.intersection(aliases):
+                raise click.UsageError("Ambiguous workspace alias.")
             selection = workspace[0]
-            ref = profiles.get(selection, selection)
-            if ref not in profiles.values():
+            ref = aliases.get(selection, selection)
+            if ref not in refs:
                 answer = vocabulary.error_envelope(
                     name,
                     code=vocabulary.EXIT_NOT_FOUND,
@@ -80,7 +90,7 @@ def owner_command(
                         detail="Read unavailable.",
                         fix="Try again later.",
                     )
-            emit(answer, json_mode=json_mode)
+            emit(answer, json_mode=runtime.json_mode)
             return answer["error"]["code"] if answer["error"] else vocabulary.EXIT_OK
 
         params = [
@@ -113,8 +123,15 @@ def owner_command(
                     help=f"{spec['description']} ({spec['minimum']} to {maximum}).",
                 )
             )
+        example = f"storydump owner {verb} --workspace studio --json"
         owner.add_command(
-            click.Command(verb, callback=run, params=params, help=help_text)
+            click.Command(
+                verb,
+                callback=run,
+                params=params,
+                help=help_text,
+                epilog=f"\b\nExample\n  {example}",
+            )
         )
 
     add("list", "tools/list", "Discover reads allowed on this connection.", {})

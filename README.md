@@ -197,7 +197,8 @@ explains the account requirements and source controls.
 
 ## The `storydump` CLI
 
-`pip install -e '.[cli]'`, mint a token under Settings › API tokens, then:
+Install the CLI with `pip install -e '.[cli]'`. For the standard commands
+below, mint a token under Settings › API tokens.
 
 ```bash
 storydump login                        # the token from the prompt or stdin
@@ -216,6 +217,29 @@ environment).
 Everything goes over HTTP — the storydump API, and for `deploys`, `doctor` and
 `webhook` your own Railway login and Telegram's Bot API; the CLI never opens a
 database.
+
+### Read one workspace with a connection
+
+`storydump owner --help` works offline. **Live enrollment is disabled.**
+The ordinary installation has no connection profile. The following examples
+show the syntax exercised by the [isolated issuer tests](documentation/operations/owner-read-issuer.md).
+
+```sh
+storydump owner list --workspace studio --json
+storydump owner workspace_status --workspace studio --json
+storydump owner planned_stories --workspace studio --limit 1 --offset 0 --json
+```
+
+Only a member can start `storydump owner connect --alias studio` and review
+a single workspace in Settings › Connections. Each client has its own
+read-only permission. An API token cannot stand in for this permission.
+Discovery lists the permitted operations. Only a successful product read
+updates the last verified read time.
+
+Revoke one connection to end its access. **Stop all my connections** covers
+your active and pending connections across all workspaces and leaves teammates
+alone. If the reply is lost, check the original receipt in Settings before
+deciding whether to try again. An empty list alone cannot confirm the stop.
 
 ## Telegram
 
