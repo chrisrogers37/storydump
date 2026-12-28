@@ -47,7 +47,7 @@ const LOOPBACK = "http://127.0.0.1/callback";
 const CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback";
 // These pins constrain the server's public projection. They never select a participant.
 const registrations: readonly Client[] = [
-  { label: "CLI", client_id: "storydump-cli", audience: "cli", redirect_uri: LOOPBACK },
+  { label: "CLI", client_id: "storydump-workspace-cli", audience: "cli", redirect_uri: LOOPBACK },
   { label: "Claude", client_id: "storydump-claude", audience: "mcp", redirect_uri: CLAUDE_CALLBACK },
   { label: "Codex", client_id: "storydump-codex", audience: "mcp", redirect_uri: LOOPBACK },
 ];

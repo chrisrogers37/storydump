@@ -72,7 +72,7 @@ API origin `https://api.storydump.app`. Settings uses `https://storydump.app`.
 
 | Client | Public ID | Resource path | Callback |
 | --- | --- | --- | --- |
-| Installed CLI | `storydump-cli` | `/owner` | `http://127.0.0.1:<port>/callback` |
+| Installed CLI | `storydump-workspace-cli` | `/owner` | `http://127.0.0.1:<port>/callback` |
 | Claude | `storydump-claude` | `/mcp` | `https://claude.ai/api/mcp/auth_callback` |
 | Codex | `storydump-codex` | `/mcp` | `http://127.0.0.1:<port>/callback` |
 

@@ -19,7 +19,7 @@ const issuer = "https://api.storydump.app";
 const local = "http://127.0.0.1/callback";
 const claude = "https://claude.ai/api/mcp/auth_callback";
 const clients = [
-  { label: "CLI", client_id: "storydump-cli", audience: "cli", redirect_uri: local },
+  { label: "CLI", client_id: "storydump-workspace-cli", audience: "cli", redirect_uri: local },
   { label: "Claude", client_id: "storydump-claude", audience: "mcp", redirect_uri: claude },
   { label: "Codex", client_id: "storydump-codex", audience: "mcp", redirect_uri: local },
 ] as const;
@@ -126,7 +126,7 @@ it("checks the registered client, issuer and resource independently of a callbac
       expect(isOwnerRequest({ ...setup(client), redirect_uri })).toBe(false);
     }
   }
-  for (const change of [{ client_id: "other" }, { client_id: "storydump-cli" }, { client_id: "storydump-claude" },
+  for (const change of [{ client_id: "other" }, { client_id: "storydump-workspace-cli" }, { client_id: "storydump-claude" },
     { resource: issuer + "/owner" }, { resource: "https://other.invalid/mcp" }, { scope: "stories:write" }]) {
     expect(isOwnerRequest({ ...setup(), ...change })).toBe(false);
   }

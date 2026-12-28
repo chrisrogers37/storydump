@@ -69,7 +69,7 @@ it("keeps disabled distinct from management and rejects untrusted or identifying
   for (const malformed of [
     { ...profile, user: actor }, { ...profile, issuer: "https://issuer.invalid" },
     { issuer, clients: [client, client] },
-    ...[{ client_id: "storydump-cli" }, { audience: "cli" }, { label: "Claude" },
+    ...[{ client_id: "storydump-workspace-cli" }, { audience: "cli" }, { label: "Claude" },
       { workspace_id: workspace }, { redirect_uri: "https://client.invalid/callback" },
     ].map(change => ({ issuer, clients: [{ ...client, ...change }] })),
   ]) {
@@ -111,7 +111,7 @@ it("binds the hosted review to the session selection and accepts a registered MC
   const body = { workspace_id: workspace, request: setup };
   expect((await post("review", body, "https://other.invalid")).status).toBe(403);
   expect((await post("review", { ...body, workspace_id: crypto.randomUUID() })).status).toBe(403);
-  expect((await post("review", { ...body, request: { ...setup, client_id: "storydump-cli" } })).status).toBe(400);
+  expect((await post("review", { ...body, request: { ...setup, client_id: "storydump-workspace-cli" } })).status).toBe(400);
   expect(upstream).not.toHaveBeenCalled();
   reply(review);
   expect(await (await post("review", body)).json()).toEqual(review);

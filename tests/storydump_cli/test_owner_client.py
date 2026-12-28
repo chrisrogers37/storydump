@@ -274,7 +274,8 @@ def test_loopback_callback_without_a_listener(client, capsys, monkeypatch, mode)
     listener.getsockname.return_value = ("127.0.0.1", 54321)
     conn = MagicMock()
     listener.accept.return_value = (conn, None)
-    monkeypatch.setattr(owner_client.socket, "socket", sock)
+    # Keep asyncio's self-pipe on real local sockets.
+    monkeypatch.setattr(owner_client, "socket", MagicMock(socket=sock))
 
     def browser(url):
         redirect = client.authorize(url)
@@ -427,7 +428,7 @@ def test_hosted_binding_and_direct_http(hosted, monkeypatch, capsys, caplog, tmp
     profile = build_runtime().owner_profile
     assert profile is hosted.profile
     assert profile.binding == {
-        "client_id": "storydump-cli",
+        "client_id": "storydump-workspace-cli",
         "resource": "https://api.storydump.app/owner",
     }
     assert profile.scope == "stories:planned workspace:status"
@@ -450,7 +451,7 @@ def test_hosted_binding_and_direct_http(hosted, monkeypatch, capsys, caplog, tmp
     assert hosted.request["redirect_uri"] == "http://127.0.0.1:54321/callback"
     assert set(hosted.store.entries) == {
         (
-            f"storydump.owner.v1:{DEFAULT_API_URL}:storydump-cli:{DEFAULT_API_URL}/owner:{tmp_path.resolve()}",
+            f"storydump.owner.v1:{DEFAULT_API_URL}:storydump-workspace-cli:{DEFAULT_API_URL}/owner:{tmp_path.resolve()}",
             key,
         )
         for key in ("aliases", PROFILES["studio"])

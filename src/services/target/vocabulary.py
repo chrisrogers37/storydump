@@ -757,7 +757,7 @@ NOT_POSTED = "not_posted"
 # the variable that holds that project's id.
 API_URL = "https://api.storydump.app"
 #: Public client ID for workspace reads. Registration grants no access.
-OWNER_CLI_CLIENT_ID = "storydump-cli"
+OWNER_CLI_CLIENT_ID = "storydump-workspace-cli"
 RAILWAY_PROJECT_NAME = "storydump"
 #: The CLI's variable for the id of that project: a linked project whose id is
 #: not this variable's value is refused (`storydump_cli.railway`).
