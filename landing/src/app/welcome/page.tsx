@@ -5,6 +5,8 @@ import { verifiedMemberships } from "@/lib/workspace-context";
 import { CreateWorkspaceForm } from "@/components/workspace/create-workspace-form";
 import { InvitationsForYou } from "@/components/workspace/invitations-for-you";
 import { SignOutButton } from "@/components/auth/sign-out-button";
+import { HostedOwnerConnections } from "@/components/dashboard/settings/owner-connections";
+import { OwnerConnectionRestart } from "@/components/dashboard/settings/owner-connections-restart";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
 import { noindexMetadata } from "@/lib/seo";
 import { Card } from "@/components/ui/card";
@@ -25,6 +27,7 @@ export default async function WelcomePage() {
     // bounce that looks like a broken sign-in.
     return (
       <Screen width="md">
+        <OwnerConnectionRestart />
         <RouterUnavailable
           what="Your account"
           detail="Storydump is restarting or briefly unreachable — nothing was lost. Try again in a moment."
@@ -68,6 +71,7 @@ export default async function WelcomePage() {
           : "Create a workspace to connect Instagram, choose sources, and review waiting Stories in Queue."}
       />
 
+      <OwnerConnectionRestart />
       <InvitationsForYou mine={invitations} email={session.email ?? null} needsVerification={session.emailNeedsVerification} />
 
       {leadWithInvitation ? (
@@ -84,6 +88,7 @@ export default async function WelcomePage() {
         </Card>
       )}
 
+      <HostedOwnerConnections userId={session.userId} />
       <SignOutButton className="inline-block text-sm text-muted-foreground transition-colors hover:text-foreground" />
     </Screen>
   );

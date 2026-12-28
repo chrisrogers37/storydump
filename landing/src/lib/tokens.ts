@@ -331,9 +331,8 @@ export async function revokeServiceToken(
 /**
  * A sentence for a failed mint. Every branch says what did NOT happen.
  *
- * The 403 names the floor for a SERVICE identity, because that is the only
- * mint a session can be refused for its role: a person's own token has no
- * role check to fail.
+ * A personal operator token needs a recent session. The workspace role
+ * floor applies only to service identities.
  */
 export function mintTokenRefusalCopy(reason: unknown): string {
   switch (reason) {

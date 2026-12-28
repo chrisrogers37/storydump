@@ -231,7 +231,11 @@ class Fixture:
             return False
         self.history.append((grant.ref, grant.generation, operation, outcome))
         if outcome == "ok" and operation in reads.BY_NAME:
-            self.verified.add((grant.ref, grant.generation))
+
+            async def verified():
+                self.verified.add((grant.ref, grant.generation))
+
+            return reads.Handoff(None, verified)
         return True
 
     def post(self, ref, body, *, member="actor"):

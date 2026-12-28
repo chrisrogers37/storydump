@@ -1,0 +1,366 @@
+// @vitest-environment jsdom
+// @vitest-environment-options {"url":"https://storydump.app/"}
+
+import { act, StrictMode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { WorkspaceContext } from "@/lib/workspace-context";
+import { isOwnerRequest, synthetic } from "@/lib/owner-connections";
+import { HostedOwnerConnections, OwnerStopScope } from "./owner-connections";
+import { WorkspaceContextBoundary, WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
+import { OwnerConnectionRestart } from "./owner-connections-restart";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+
+const context: WorkspaceContext = {
+  role: "member", state: "active", name: "Studio", workspaceId: crypto.randomUUID(), userId: crypto.randomUUID(),
+};
+const issuer = "https://api.storydump.app";
+const local = "http://127.0.0.1/callback";
+const claude = "https://claude.ai/api/mcp/auth_callback";
+const clients = [
+  { label: "CLI", client_id: "storydump-cli", audience: "cli", redirect_uri: local },
+  { label: "Claude", client_id: "storydump-claude", audience: "mcp", redirect_uri: claude },
+  { label: "Codex", client_id: "storydump-codex", audience: "mcp", redirect_uri: local },
+] as const;
+const profile = { issuer, clients };
+const closed = { issuer, clients: [] };
+const settings = "/dashboard/settings?tab=connections";
+const list = "?workspace_id=" + context.workspaceId;
+const setup = (client = clients[2] as (typeof clients)[number]) => ({
+  client_id: client.client_id, resource: issuer + (client.audience === "cli" ? "/owner" : "/mcp"),
+  redirect_uri: client.redirect_uri === local ? "http://127.0.0.1:51432/callback" : client.redirect_uri,
+  scope: "workspace:status stories:planned", state: "fixture state", response_type: "code",
+  code_challenge_method: "S256", code_challenge: "A".repeat(43),
+});
+const empty = { connections: [], next_cursor: null };
+const api = "/api/me/owner-connections";
+const fetcher = vi.fn<typeof fetch>();
+const navigate = vi.fn();
+const paths = () => fetcher.mock.calls.map(([path]) => String(path).slice(api.length));
+const body = (index: number) => JSON.parse(String(fetcher.mock.calls[index][1]?.body));
+let host: HTMLDivElement;
+let root: Root;
+const button = (label: string) => [...host.querySelectorAll("button")].find(b => b.textContent === label);
+const click = (label: string) => act(async () => button(label)!.click());
+const show = () => act(async () => root.render(<StrictMode>
+  <HostedOwnerConnections context={context} navigate={navigate} />
+</StrictMode>));
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("fetch", fetcher.mockReset().mockImplementation(async () => Response.json(empty)));
+  navigate.mockReset();
+  history.replaceState(null, "", settings);
+  document.cookie = "storydump_workspace=" + context.workspaceId + "; path=/";
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  sessionStorage.clear();
+  document.cookie = "storydump_workspace=; Max-Age=0; path=/";
+  vi.unstubAllGlobals();
+});
+
+it("drops even a valid handoff before checking availability and hides an unconfigured release", async () => {
+  history.replaceState(null, "", settings + "#" + new URLSearchParams(setup()));
+  let hash;
+  fetcher.mockImplementationOnce(async () => {
+    hash = location.hash;
+    return Response.json({}, { status: 404 });
+  });
+  await show();
+  expect(hash).toBe("");
+  expect(paths()).toEqual(["/profile"]);
+  expect(host.textContent).toBe("");
+  expect(synthetic(profile)).toBe(false);
+  expect(fetcher.mock.calls[0][1]).toMatchObject({
+    headers: { "X-Owner-Actor": context.userId, "X-Owner-Workspace": context.workspaceId },
+    redirect: "error", referrerPolicy: "no-referrer", cache: "no-store",
+  });
+});
+
+it.each(clients)("requires explicit consent for $label with a client-specific callback and resource", async client => {
+  const request = setup(client);
+  history.replaceState(null, "", settings + "#" + new URLSearchParams(request));
+  fetcher.mockResolvedValueOnce(Response.json({ issuer, clients: [client] }));
+  await show();
+  expect(location.hash).toBe("");
+  expect(paths()).toEqual(["/profile", list]);
+  expect(host.textContent).not.toContain(request.state);
+  expect(host.textContent).toContain("Choose your workspace");
+  const review = {
+    connection_ref: crypto.randomUUID(), client_id: client.client_id, workspace_ref: "ws_" + "a".repeat(32),
+    scopes: request.scope.split(" ").sort(), resource: request.resource, audience: client.audience,
+    redirect_uri: request.redirect_uri, pending_until: new Date(Date.now() + 300000).toISOString(),
+  };
+  fetcher.mockResolvedValueOnce(Response.json(review));
+  await click("Use this workspace");
+  expect(body(2)).toEqual({ workspace_id: context.workspaceId, request });
+  for (const text of [client.client_id, request.resource, request.redirect_uri, "Studio only", "current Storydump session"]) {
+    expect(host.textContent).toContain(text);
+  }
+  expect(host.textContent?.includes("on this device")).toBe(client.redirect_uri === local);
+  expect(paths()).toEqual(["/profile", list, "/review"]);
+  const redirect_uri = request.redirect_uri + "?" + new URLSearchParams({
+    iss: issuer, state: request.state, code: "a".repeat(43),
+  });
+  fetcher.mockResolvedValueOnce(Response.json({ redirect_uri }));
+  await click("Allow read access");
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(redirect_uri);
+  expect(paths()).toEqual(["/profile", list, "/review", "/decision"]);
+});
+
+it("checks the registered client, issuer and resource independently of a callback's transport", () => {
+  for (const client of [clients[0], clients[2]]) {
+    for (const port of [1023, 1024, 65535, 65536]) {
+      const redirect_uri = "http://127.0.0.1:" + port + "/callback";
+      expect(isOwnerRequest({ ...setup(client), redirect_uri })).toBe(port >= 1024 && port <= 65535);
+    }
+    for (const redirect_uri of [local, claude, "http://localhost:5555/callback", "http://127.0.0.1:5555/callback/",
+      "http://127.0.0.1:5555/callback?x=1", "http://127.0.0.1:5555/other", "https://client.invalid/callback"]) {
+      expect(isOwnerRequest({ ...setup(client), redirect_uri })).toBe(false);
+    }
+  }
+  for (const change of [{ client_id: "other" }, { client_id: "storydump-cli" }, { client_id: "storydump-claude" },
+    { resource: issuer + "/owner" }, { resource: "https://other.invalid/mcp" }, { scope: "stories:write" }]) {
+    expect(isOwnerRequest({ ...setup(), ...change })).toBe(false);
+  }
+  expect(isOwnerRequest({ ...setup(clients[1]), redirect_uri: claude + "/" })).toBe(false);
+});
+
+it("rejects a valid registration outside the member's projection without starting review", async () => {
+  history.replaceState(null, "", settings + "#" + new URLSearchParams(setup()));
+  fetcher.mockResolvedValueOnce(Response.json({ issuer, clients: [clients[0]] }));
+  await show();
+  expect(host.textContent).toContain("Start again");
+  expect(button("Use this workspace")).toBeUndefined();
+  expect(paths()).toEqual(["/profile", list]);
+});
+
+it("with enrollment stopped, recovers a lost reply after losing the last workspace through the same operation ID", async () => {
+  const stamp = "2026-01-05T09:45:00Z";
+  const existing = {
+    connection_ref: crypto.randomUUID(), client_id: clients[2].client_id, workspace_ref: "ws_" + "a".repeat(32),
+    scopes: ["workspace:status"], resource: issuer + "/mcp", audience: "mcp",
+    state: "blocked", first_read_at: stamp, last_read_at: stamp, expires_at: stamp, access_until: stamp,
+  };
+  fetcher.mockResolvedValueOnce(Response.json(closed))
+    .mockResolvedValueOnce(Response.json({ connections: [existing], next_cursor: null }));
+  await show();
+  expect(host.textContent).toContain("Last verified read");
+  expect(host.textContent).toContain("Blocked");
+  expect(host.textContent).not.toContain("Expires");
+  expect(host.textContent).not.toContain("How to connect");
+  expect(button("Revoke")).toBeDefined();
+  await click("Stop all my connections");
+  fetcher.mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await click("Confirm stop");
+  const { operation_id } = body(2);
+  expect(host.textContent).toContain("Stop unconfirmed");
+  document.cookie = "storydump_workspace=; Max-Age=0; path=/";
+  history.replaceState(null, "", "/workspaces?context=connections");
+  fetcher.mockResolvedValueOnce(Response.json(closed))
+    .mockResolvedValueOnce(Response.json({ operation_id, stopped: true, retired_at: stamp }));
+  await act(async () => root.render(<HostedOwnerConnections userId={context.userId} />));
+  expect(paths()).toEqual(["/profile", list, "/stop", "/stop-status", list, "/profile", "/stop-status"]);
+  expect(fetcher.mock.calls[5][1]?.headers).toEqual({ "X-Owner-Actor": context.userId });
+  expect(body(6)).toEqual({ operation_id });
+  expect(host.textContent).toContain("Connections stopped at");
+  expect(button("Revoke")).toBeUndefined();
+  expect(sessionStorage.length).toBe(0);
+  await click("Stop all my connections");
+  fetcher.mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  await click("Confirm stop");
+  expect(paths().slice(7)).toEqual(["/stop", "/stop-status"]);
+  expect(body(8)).toEqual(body(7));
+  expect(body(8)).not.toEqual({ operation_id });
+  expect(host.textContent).toContain("Stop unconfirmed");
+  expect(button("Check stop status")).toBeDefined();
+});
+
+it.each(["/login", "/welcome", "/workspaces?context=lost"])("discards inherited fragments at %s with a restart path", async path => {
+  history.replaceState(null, "", path + "#" + new URLSearchParams(setup()));
+  await act(async () => root.render(<OwnerConnectionRestart />));
+  expect(location.hash).toBe("");
+  expect(host.textContent).toContain("start again from your client");
+  expect(host.textContent).not.toContain(setup().state);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(sessionStorage.length).toBe(0);
+});
+
+it("checks the pending stop in place from the account control when storage is blocked", async () => {
+  const blocked = vi.spyOn(Object.getPrototypeOf(sessionStorage), "setItem").mockImplementation(() => {
+    throw new DOMException("Storage blocked", "SecurityError");
+  });
+  try {
+    fetcher.mockResolvedValueOnce(Response.json(closed));
+    await show();
+    await click("Stop all my connections");
+    fetcher.mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce(Response.json({}, { status: 404 }));
+    await click("Confirm stop");
+    const { operation_id } = body(2);
+    expect(host.textContent).toContain("Stop unconfirmed");
+    fetcher.mockResolvedValueOnce(Response.json({ operation_id, stopped: true, retired_at: new Date().toISOString() }));
+    expect(host.querySelector('a[href="/workspaces?context=connections"]')).toBeNull();
+    await click("manage access for your account");
+    expect(paths()).toEqual(["/profile", list, "/stop", "/stop-status", list, "/stop-status"]);
+    expect(body(5)).toEqual({ operation_id });
+    expect(host.textContent).toContain("without selecting one");
+    expect(host.textContent).toContain("Connections stopped at");
+  } finally {
+    blocked.mockRestore();
+  }
+});
+
+it("recovers the same receipt after the keyed layout is replaced without storage", async () => {
+  const blocked = vi.spyOn(Object.getPrototypeOf(sessionStorage), "setItem").mockImplementation(() => {
+    throw new DOMException("Storage blocked", "SecurityError");
+  });
+  let lose!: (error: Error) => void;
+  try {
+    fetcher.mockResolvedValueOnce(Response.json(closed));
+    await act(async () => root.render(
+      <WorkspaceContextBoundary key={context.workspaceId} scope={context}>
+        <OwnerStopScope userId={context.userId}>
+          <WorkspacePageScope scope={context}><HostedOwnerConnections context={context} /></WorkspacePageScope>
+        </OwnerStopScope>
+      </WorkspaceContextBoundary>,
+    ));
+    await click("Stop all my connections");
+    fetcher.mockImplementationOnce(() => new Promise<Response>((_, reject) => { lose = reject; }));
+    await click("Confirm stop");
+    const { operation_id } = body(2);
+    document.cookie = "storydump_workspace=; Max-Age=0; path=/";
+    history.replaceState(null, "", "/welcome");
+    fetcher.mockResolvedValueOnce(Response.json(closed));
+    await act(async () => root.render(<HostedOwnerConnections userId={crypto.randomUUID()} />));
+    expect(paths().slice(3)).toEqual(["/profile"]);
+    await act(async () => { lose(new Error("response lost")); });
+    fetcher.mockResolvedValueOnce(Response.json(closed))
+      .mockResolvedValueOnce(Response.json({ operation_id, stopped: true, retired_at: new Date().toISOString() }));
+    await act(async () => root.render(<HostedOwnerConnections userId={context.userId} />));
+    expect(paths().slice(4)).toEqual(["/profile", "/stop-status"]);
+    expect(body(5)).toEqual({ operation_id });
+    expect(host.textContent).toContain("Connections stopped at");
+    expect(paths().filter(path => path === "/stop")).toHaveLength(1);
+  } finally {
+    blocked.mockRestore();
+  }
+});
+
+it("recovers a lost account receipt through a real workspace recheck without storage", async () => {
+  const blocked = vi.spyOn(Object.getPrototypeOf(sessionStorage), "setItem").mockImplementation(() => {
+    throw new DOMException("Storage blocked", "SecurityError");
+  });
+  let lost!: (error: Error) => void;
+  try {
+    fetcher.mockResolvedValueOnce(Response.json(closed));
+    await act(async () => root.render(
+      <WorkspaceContextBoundary scope={context}>
+        <OwnerStopScope userId={context.userId}>
+          <WorkspacePageScope scope={context}>
+            <HostedOwnerConnections context={context} />
+          </WorkspacePageScope>
+        </OwnerStopScope>
+      </WorkspaceContextBoundary>,
+    ));
+    await click("Stop all my connections");
+    fetcher.mockImplementationOnce(() => new Promise<Response>((_, reject) => { lost = reject; }));
+    await click("Confirm stop");
+    expect(paths()).toEqual(["/profile", list, "/stop"]);
+    const { operation_id } = body(2);
+    fetcher.mockResolvedValueOnce(Response.json({ user: { userId: context.userId, workspaces: [], activeWorkspaceId: null } }));
+    document.cookie = "storydump_workspace=; Max-Age=0; path=/";
+    await act(async () => { window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })); });
+    expect(host.textContent).toContain("Your workspace or role changed");
+    await act(async () => { lost(new Error("lost")); });
+    fetcher.mockResolvedValueOnce(Response.json({ operation_id, stopped: true, retired_at: new Date().toISOString() }));
+    await click("Check stop status");
+    expect(host.textContent).toContain("Connections stopped at");
+    expect(paths().filter(p => p === "/stop")).toHaveLength(1);
+    expect(paths().at(-1)).toBe("/stop-status");
+    expect(body(fetcher.mock.calls.length - 1)).toEqual({ operation_id });
+    expect(fetcher.mock.calls.at(-1)?.[1]?.headers).toMatchObject({ "X-Owner-Actor": context.userId });
+  } finally {
+    blocked.mockRestore();
+  }
+});
+
+it("keeps an account stop receipt when workspace selection changes mid-request and storage is blocked", async () => {
+  fetcher.mockResolvedValueOnce(Response.json(closed));
+  await show();
+  const blocked = vi.spyOn(Object.getPrototypeOf(sessionStorage), "setItem").mockImplementation(() => {
+    throw new DOMException("Storage blocked", "SecurityError");
+  });
+  try {
+    await click("Stop all my connections");
+    fetcher.mockImplementationOnce(async () => {
+      document.cookie = "storydump_workspace=; Max-Age=0; path=/";
+      throw new Error("lost");
+    }).mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    await click("Confirm stop");
+    expect(paths()).toEqual(["/profile", list, "/stop", "/stop-status"]);
+    expect(host.textContent).toContain("Stop unconfirmed");
+    expect(host.textContent).toContain("Keep this page open");
+    expect(button("Use this workspace")).toBeUndefined();
+    const { operation_id } = body(2);
+    fetcher.mockResolvedValueOnce(Response.json({ operation_id, stopped: true, retired_at: new Date().toISOString() }));
+    await click("Check stop status");
+    expect(paths()).toEqual(["/profile", list, "/stop", "/stop-status", "/stop-status"]);
+    for (const index of [2, 3, 4]) {
+      expect(body(index)).toEqual({ operation_id });
+      expect(fetcher.mock.calls[index][1]?.headers).toMatchObject({ "X-Owner-Actor": context.userId });
+    }
+    expect(host.textContent).toContain("Connections stopped at");
+    expect(button("Use this workspace")).toBeUndefined();
+  } finally {
+    blocked.mockRestore();
+  }
+});
+
+it("can stop and recover the receipt without a workspace or browser storage", async () => {
+  document.cookie = "storydump_workspace=; Max-Age=0; path=/";
+  history.replaceState(null, "", "/welcome");
+  fetcher.mockResolvedValueOnce(Response.json(closed));
+  const blocked = vi.spyOn(Object.getPrototypeOf(sessionStorage), "setItem").mockImplementation(() => {
+    throw new DOMException("Storage unavailable", "QuotaExceededError");
+  });
+  try {
+    await act(async () => root.render(<HostedOwnerConnections userId={context.userId} />));
+    await click("Stop all my connections");
+    fetcher.mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    await click("Confirm stop");
+    expect(blocked).toHaveBeenCalledOnce();
+    expect(paths()).toEqual(["/profile", "/stop", "/stop-status"]);
+    expect(host.textContent).toContain("Stop unconfirmed");
+    expect(host.textContent).toContain("Keep this page open");
+    const { operation_id } = body(1);
+    expect(body(2)).toEqual({ operation_id });
+    fetcher.mockResolvedValueOnce(Response.json({ operation_id, stopped: true, retired_at: new Date().toISOString() }));
+    await click("Check stop status");
+    expect(paths()).toEqual(["/profile", "/stop", "/stop-status", "/stop-status"]);
+    expect(body(3)).toEqual({ operation_id });
+    expect(host.textContent).toContain("Connections stopped at");
+    expect(host.textContent).not.toContain("Keep this page open");
+  } finally {
+    blocked.mockRestore();
+  }
+});
+
+it("a fresh sign-in without a workspace can start personal withdrawal on Welcome", async () => {
+  document.cookie = "storydump_workspace=; Max-Age=0; path=/";
+  history.replaceState(null, "", "/welcome");
+  expect(sessionStorage.length).toBe(0);
+  fetcher.mockResolvedValueOnce(Response.json(closed));
+  await act(async () => root.render(<HostedOwnerConnections userId={context.userId} />));
+  expect(paths()).toEqual(["/profile"]);
+  expect(fetcher.mock.calls[0][1]?.headers).toEqual({ "X-Owner-Actor": context.userId });
+  expect(button("Use this workspace")).toBeUndefined();
+  await click("Stop all my connections");
+  expect(button("Confirm stop")).toBeDefined();
+});

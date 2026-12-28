@@ -11,10 +11,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-const state: { token: string | null; apiOk: boolean; revoked: number } = {
+const state: { token: string | null; apiOk: boolean; data: unknown } = {
   token: "tok-test",
   apiOk: true,
-  revoked: 2,
+  data: null,
 };
 const captured: Array<{ path: string; init?: Record<string, unknown> }> = [];
 
@@ -32,7 +32,7 @@ vi.mock("@/lib/target-api", () => ({
   ) => {
     captured.push({ path, init });
     return state.apiOk
-      ? { ok: true, data: { signed_out: true, revoked: state.revoked } }
+      ? { ok: true, data: state.data }
       : { ok: false, status: 503, error: "target_router_unreachable" };
   },
 }));
@@ -53,18 +53,48 @@ function post(
 beforeEach(() => {
   state.token = "tok-test";
   state.apiOk = true;
-  state.revoked = 2;
+  state.data = { signed_out: true, revoked: 2, revoked_tokens: 3 };
   captured.length = 0;
 });
 
 describe("sign out of all devices", () => {
   it("asks the API to revoke every session when everywhere=1", async () => {
-    const response = await POST(post("?everywhere=1"));
+    const response = await POST(post("?everywhere=1", { accept: "application/json" }));
     expect(captured).toEqual([
-      { path: "/signout?everywhere=true", init: { method: "POST", plane: "auth" } },
+      { path: "/signout?everywhere=true", init: { method: "POST", plane: "auth", expectedStatus: 200 } },
     ]);
-    expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe("https://storydump.app/login");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("location")).toBeNull();
+    expect(await response.json()).toEqual({ revoked: 2, revoked_tokens: 3 });
+    expect(response.headers.getSetCookie().join(" ")).toMatch(/sd_session=;/);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+  });
+
+  it("reports zero tokens separately from zero sessions", async () => {
+    state.data = { signed_out: true, revoked: 1, revoked_tokens: 0 };
+    const response = await POST(post("?everywhere=1", { accept: "application/json" }));
+    expect(await response.json()).toEqual({ revoked: 1, revoked_tokens: 0 });
+  });
+
+  it("never places counts or a success claim in an older button's redirect", async () => {
+    const response = await POST(post("?everywhere=1"));
+    expect(response.headers.get("location")).toBe("https://storydump.app/login?signout=incomplete");
+  });
+
+  it.each([
+    null, {}, { signed_out: true, revoked: 2 },
+    { signed_out: false, revoked: 2, revoked_tokens: 1 },
+    { signed_out: true, revoked: 0, revoked_tokens: 1 },
+    { signed_out: true, revoked: true, revoked_tokens: 1 },
+    { signed_out: true, revoked: -1, revoked_tokens: 0 },
+    { signed_out: true, revoked: 1, revoked_tokens: "2" },
+    { signed_out: true, revoked: 1, revoked_tokens: 0.5 },
+    { signed_out: true, revoked: 1, revoked_tokens: -1 },
+    { signed_out: true, revoked: 1, revoked_tokens: Number.MAX_SAFE_INTEGER + 1 },
+  ])("treats an older or malformed receipt as incomplete (%j)", async (data) => {
+    state.data = data;
+    const response = await POST(post("?everywhere=1"));
+    expect(response.headers.get("location")).toBe("https://storydump.app/login?signout=incomplete");
   });
 
   it("says so when the API could not sign the other devices out", async () => {
@@ -93,8 +123,8 @@ describe("sign out of all devices", () => {
     expect(response.headers.get("location")).toBe("https://storydump.app/login");
   });
 
-  it("says nothing else was signed out when this session was already dead", async () => {
-    state.revoked = 0;
+  it.each([undefined, 0])("says nothing else was signed out when this session was already dead", async (count) => {
+    state.data = { signed_out: true, revoked: 0, revoked_tokens: count };
     const response = await POST(post("?everywhere=1"));
     expect(response.headers.get("location")).toBe(
       "https://storydump.app/login?signout=stale",

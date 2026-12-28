@@ -12,6 +12,17 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from src.exceptions.tenancy import TenantResolutionError
 from src.services.target import tenant_resolution, vocabulary, workspaces
 
+# A successful product decision may carry a server-side receipt to run only
+# after the response body has been handed to the ASGI server.
+AfterSend = Callable[[], Awaitable[None]]
+
+
+@dataclass(frozen=True)
+class Handoff:
+    deadline: float | None
+    verify: AfterSend | None = None
+
+
 MAX_RESULT_BYTES = 4096
 # Reserve one existing reader row for truthful look-ahead at the boundary.
 HORIZON = vocabulary.LIST_LIMIT_MAX - 1

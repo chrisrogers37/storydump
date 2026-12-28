@@ -39,8 +39,20 @@ storydump admit <email>              # Admits a person and emails them a sign-up
 Only the member may start or approve a connection. The installed
 `storydump owner --help` works offline. Discovery with `storydump owner list`
 and the `workspace_status` and `planned_stories` reads require one explicit
-workspace alias or reference. Only isolated tests supply a client profile.
-Do not substitute an API token or operator credentials.
+workspace alias or reference. The packaged CLI and API have no trial selected.
+Keep enrollment closed until the owner approves a separate trial. Do not
+substitute an API token or operator credentials.
+
+Signing out everywhere revokes personal API tokens and delegated reads across
+workspaces. Stopping read connections alone leaves API tokens intact. Neither
+action revokes a workspace service identity. Creating an operator token
+requires a sign-in within the last ten minutes.
+
+In production both services must verify their restricted database login before
+becoming ready. Keep the last healthy release serving if verification fails.
+Never substitute the migration login or disable the role check.
+The production API command includes `--no-proxy-headers` so Storydump alone
+processes trusted forwarding headers.
 
 ### Before ANY posting-related action
 
@@ -262,7 +274,8 @@ before this.
 environment — in the web service, the tests and the `storydump` CLI. A process
 needs what it reads: the worker refuses to boot without `TARGET_DATABASE_URL`,
 or with one that names a pooled host, no host, or cannot be read (exit 2,
-naming it), the API answers 503 on every data route without it, both
+naming it). Without it the API refuses production startup and answers 503 on
+every data route elsewhere. Both
 refuse to start without a credential key ring that loads (`ENCRYPTION_KEY`, or
 `ENCRYPTION_KEYS`), and the CLI imports from `src` only
 `src/services/target/vocabulary.py` and needs no variable but its token. Tests

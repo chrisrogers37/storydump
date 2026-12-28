@@ -15,9 +15,10 @@ import pytest
 
 from src.api.principal import Principal, current_principal
 from src.api.routes import v1
-from src.exceptions.tenancy import TenantResolutionError
+from src.exceptions.tenancy import RecentSigninRequired, TenantResolutionError
 from src.services.target import (
     commands,
+    owner_connections,
     service_tokens,
     sessions,
     webhook_ingress,
@@ -62,13 +63,24 @@ def tokens(monkeypatch):
     log = {"mint": [], "revoke": [], "list_user": [], "list_ws": []}
     log["revoke_answer"] = True
     log["mint_refuse"] = None
-    log["asked"], log["recent"] = [], True
+    log["locked"], log["recent"] = [], True
 
-    async def hold_for_mint(conn, **kw):
-        log["asked"].append(kw)
-        return log["recent"]
+    async def lock_personal_mint(conn, actor, *, role):
+        log["locked"].append((conn, actor, role))
+        if role == "operator" and not log["recent"]:
+            raise RecentSigninRequired("recent_signin_required")
 
     async def mint(conn, **kw):
+        if "user_id" in kw:
+            assert log["locked"] == [
+                (
+                    conn,
+                    sessions.Session(PRINCIPAL.session_id, PRINCIPAL.user_id),
+                    kw["role"],
+                )
+            ]
+        else:
+            assert not log["locked"]
         log["mint"].append(kw)
         if log["mint_refuse"] is not None:
             raise log["mint_refuse"]
@@ -94,7 +106,7 @@ def tokens(monkeypatch):
         log["revoke"].append(kw)
         return log["revoke_answer"]
 
-    monkeypatch.setattr(sessions, "hold_for_mint", hold_for_mint)
+    monkeypatch.setattr(owner_connections, "lock_personal_mint", lock_personal_mint)
     monkeypatch.setattr(service_tokens, "mint", mint)
     monkeypatch.setattr(service_tokens, "list_for_user", list_for_user)
     monkeypatch.setattr(service_tokens, "list_for_workspace", list_for_workspace)
@@ -132,7 +144,14 @@ class TestMintingIsSessionOnly:
     def test_a_person_mints_their_own_token(self, client, signed_in, tokens):
         resp = client.post(
             "/api/v1/me/tokens",
-            json={"name": "report-script", "role": "operator", "expires_in_days": 30},
+            json={
+                "name": "report-script",
+                "role": "operator",
+                "expires_in_days": 30,
+                "user_id": OTHER_WS,
+                "session_id": OTHER_WS,
+                "created_at": "2099-01-01T00:00:00Z",
+            },
         )
         assert resp.status_code == 201, resp.text
         body = resp.json()
@@ -227,9 +246,9 @@ class TestARecentSignInToMintATokenThatCanWrite:
     ):
         resp = client.post("/api/v1/me/tokens", json={"name": "x", "role": role})
         assert resp.status_code == 201, resp.text
-        assert tokens["asked"] == [
-            {"session_id": PRINCIPAL.session_id, "user_id": PRINCIPAL.user_id}
-        ]
+        ((_, actor, requested_role),) = tokens["locked"]
+        assert actor == sessions.Session(PRINCIPAL.session_id, PRINCIPAL.user_id)
+        assert requested_role == role
 
 
 class TestListingAndRevoking:

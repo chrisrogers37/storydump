@@ -44,7 +44,9 @@ def owner_command(
     def owner():
         """Read one explicitly selected workspace. No API tokens or writes.
 
-        Requires a synthetic client profile. Disabled in ordinary installations.
+        Connections are disabled by default. In a supported release, choose
+        one workspace in Settings and approve read-only access. Use that
+        connection's alias or workspace reference with --workspace.
 
         \b
         Example

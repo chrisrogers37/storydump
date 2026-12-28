@@ -153,8 +153,10 @@ Thirty-seven are tenant-keyed with a `workspace_id` column, or `workspaces` itse
   (`documentation/operations/schema-cutover.md`). One query says which login a
   process has and whether the policies bind it
   (`unit_of_work.CONNECTION_ROLE_SQL`): in the worker's log at boot, the API's
-  `db_role` and `storydump posture`. The API and the worker warn about one they
-  do not bind, and start all the same. The predicate is still the first
+  `db_role` and `storydump posture`. Production startup also verifies the
+  original login, ownership, grants and protected relations from the same
+  query. A wrong or unavailable verdict blocks readiness. Outside production
+  the sample remains diagnostic. The tenant predicate is still the first
   fence. Every query names its tenant with an explicit `workspace_id = :ws`
   predicate on each table it touches, as `ops_views.py` and
   `command_executors._intent_row` do, so a login that bypasses the policies

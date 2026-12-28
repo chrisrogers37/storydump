@@ -165,7 +165,7 @@ about 15 minutes after a merge. Merge on green.
 | Service | Start Command | Purpose |
 |---------|--------------|---------|
 | `worker` | `python -m src.main` | The target worker (`src.worker`): the clock, the job lanes — planning slots, sending Telegram cards, publishing to Instagram, syncing Drive, refreshing credentials — and its own `/health` listener |
-| `storydump` | `uvicorn src.api.app:app --host 0.0.0.0 --port ${PORT:-8000}` | The API: `/api/v1`, sign-in and the OAuth callbacks under `/auth`, the Telegram webhook, Meta's callbacks, the health surfaces |
+| `storydump` | `uvicorn src.api.app:app --no-proxy-headers --host 0.0.0.0 --port ${PORT:-8000}` | The API: `/api/v1`, sign-in and the OAuth callbacks under `/auth`, the Telegram webhook, Meta's callbacks, the health surfaces |
 
 Set each service's dashboard Start Command explicitly as described in the
 [required start-command settings](cloud-deployment.md#required-dashboard-start-commands).

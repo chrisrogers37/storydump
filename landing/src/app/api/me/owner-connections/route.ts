@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { isOwnerId, isOwnerPage } from "@/lib/owner-connections";
+import { isOwnerId, isOwnerPage, OWNER_ISSUER, OWNER_WEB } from "@/lib/owner-connections";
 import { requireSessionToken } from "@/lib/route-guards";
 import { bodyBytes, refusal, relay } from "./relay";
 
@@ -15,5 +15,7 @@ export async function GET(request: NextRequest) {
     || searchParams.size !== (cursor === null ? 1 : 2)) return refusal(400, "invalid_request");
 
   const query = `?workspace_id=${workspace}${cursor ? `&cursor=${cursor}` : ""}`;
-  return relay(request, token, query, isOwnerPage);
+  const hosted = request.nextUrl.origin === OWNER_WEB;
+  return relay(request, token, query, data => isOwnerPage(data)
+    && data.connections.every(row => row.resource.startsWith(OWNER_ISSUER + "/") === hosted), undefined, workspace);
 }

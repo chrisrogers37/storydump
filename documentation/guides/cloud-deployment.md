@@ -73,6 +73,24 @@ separate runtime connection string. Row-level security binds tenant work to
 The owner login applies schema changes. The API's operating details report
 `db_role`, and `src.worker.run` logs the worker's database role at boot.
 
+Production allows 20 seconds for checkout and role sampling together. The API
+waits before accepting traffic or starting webhook tasks. The worker's early
+health socket answers 503 until qualification. Both the original login and the
+effective role must match the service. Missing or inactive row security,
+table ownership, privileged membership, bypass, a missing permissive policy for a granted
+command on a protected table or unavailable evidence blocks startup. After a
+role refusal and resource cleanup, both production entry points exit with code 2
+before an outstanding name lookup can stall process shutdown. Outside
+production the sample remains diagnostic.
+
+Before rollout, verify the restricted identities on a disposable copy of the
+current schema. Have the owner confirm production configuration separately.
+If qualification fails, keep the last healthy release serving and inspect
+the service's runtime login and schema version privately. Restore the correct
+restricted configuration before retrying. Never fall back to the migration
+login. A health response from the existing deployment does not verify the
+replacement. Check each service's revision and readiness separately.
+
 **The direct host, never the pooled one.** Neon gives each endpoint two
 hosts: the direct one (`ep-<id>.<region>.aws.neon.tech`) and a pooled one
 whose first label ends in `-pooler` (PgBouncer in transaction mode). Use the
@@ -148,7 +166,7 @@ process the service runs. See [Railway's start-command configuration](https://do
 | Service | Start command | What it is |
 |---|---|---|
 | `worker` | `python -m src.main` | the target worker (`src.worker`) |
-| `storydump` | `uvicorn src.api.app:app --host 0.0.0.0 --port ${PORT:-8000}` | the API |
+| `storydump` | `uvicorn src.api.app:app --no-proxy-headers --host 0.0.0.0 --port ${PORT:-8000}` | the API |
 
 The names matter: `storydump deploys` reads exactly these two
 (`storydump_cli.railway.SERVICES`), and the runbooks address them with
@@ -230,7 +248,7 @@ reads. Variables are per service on Railway.
 | `OPS_USER_IDS` | Set after the first sign-in (Quick Start step 11); the user ids (comma-separated, the `user` line of `storydump whoami`) that may read the API's operating details at `GET /api/v1/ops/health` — usage counts, the database login, the pool, the webhook, the queue — and `GET /api/v1/ops/posture`, and so run `storydump health` and `storydump posture`. Unset, nobody can, and `storydump health` cannot exit 0: the webhook reads `not_checked`. Public `/health` says only ok, the version and the commit. Each person it names who has linked Telegram, while their account is active, also gets a direct message from the bot for every waitlist signup the API accepts (a repeat address too): "New waitlist signup!", the address and the time. It is sent after the answer, one at a time (at most 20 waiting; past that a ping is dropped and logged), and retried on a 429; best effort, so one still waiting when the API's process stops is lost. A refusal (`bot was blocked by the user`, say) is logged on a line starting `waitlist ping:`, and so is a signup when none of those people has linked Telegram. Since the message carries the address, adding someone here also shares the waitlist with them. The message also carries ✅ Admit, so a person named here can admit an address from it, and that emails the address a link to sign up. The same people can list the waitlist and admit any address, on it or not, from the CLI: `storydump waitlist` and `storydump admit <email>` (`GET /api/v1/ops/waitlist`, `POST /api/v1/admissions`), and on the site's owner page, `/ops/waitlist`, which the dashboard header links as Owner for them alone, and the ping as Open waitlist ↗ when `WEB_APP_URL` is https. To anyone else, `/ops` is the site's 404 | a user id (a UUID) |
 | `ENROLLMENT_OWNER_USER_ID`, `ENROLLMENT_PAUSE_USER_IDS` | Optional API settings. The owner must be one existing operator. That owner can pause, open a finite managed wave, resume an eligible wave, and issue its new admissions. Other designated operators can pause only. With no valid owner designation, the policy console is read-only. | Leave empty until an owner decision |
 | `WAITLIST_SITE_SECRET` | Required for production waitlist intake. Configure the matching value on Vercel before deploying the API. A missing API value closes intake with HTTP 503. Accepted signups always share an aggregate limit. | `openssl rand -hex 32` |
-| `TRUSTED_PROXY_HOSTS` | Optional; the proxies whose `X-Forwarded-For` the API believes (private ranges and `100.64.0.0/10`, the range Railway's edge connects from, by default). **Never `*`** — it lets a caller choose its own IP and defeats every IP-keyed control. Leave it unset on Railway: a value without `100.64.0.0/10` makes every visitor one address to the rate limits. Never set uvicorn's `FORWARDED_ALLOW_IPS` either: its own proxy layer runs first and, at `*`, takes the caller's leftmost entry | `10.0.0.0/8,…` |
+| `TRUSTED_PROXY_HOSTS` | Optional; the proxies whose `X-Forwarded-For` the API believes (private ranges and `100.64.0.0/10`, the range Railway's edge connects from, by default). **Never `*`** — it lets a caller choose its own IP and defeats every IP-keyed control. Leave it unset on Railway: a value without `100.64.0.0/10` makes every visitor one address to the rate limits. Leave `FORWARDED_ALLOW_IPS` unset. Verify the API dashboard Start Command includes `--no-proxy-headers`. Only the application's trusted peers may supply forwarding information | `10.0.0.0/8,…` |
 | `EDGE_HOP_HOSTS` | Optional, default `152.233.47.0/24`: the hop Railway appends after the visitor in `X-Forwarded-For`. When the header ends in one, the API removes that one entry and reads the visitor before it; never more than one, never the only entry, and never a trusted peer. A hop outside the list is kept, so its visitors share that hop's limits. **Never `*`** | `152.233.47.0/24` |
 | `TARGET_TELEGRAM_WEBHOOK_URL` | Optional; the URL the API registers with Telegram. **The default is production's** `https://api.storydump.app/webhooks/telegram` (`src/services/target/vocabulary.py`), so a staging or preview API that registers a webhook — by hand with `storydump webhook register`, or by autoregistering — must set its own, and needs its own bot: one bot holds one webhook | `https://staging.example.com/webhooks/telegram` |
 | `TARGET_TELEGRAM_WEBHOOK_AUTOREGISTER` | Optional; `0` stops the API registering the webhook at startup even where `RAILWAY_ENVIRONMENT_NAME` is `production` | `0` |

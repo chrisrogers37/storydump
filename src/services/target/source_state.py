@@ -75,9 +75,10 @@ async def source_savepoint(executor):
 
 async def lock_workspace_sources(
     executor, *, workspace_id: str, ig_account_ids=(), source_ids=()
-) -> None:
+) -> str | None:
     """Lock sources advisory, case mix advisory, workspace, accounts, sources.
 
+    Return the workspace state under that lock, or None for an absent row.
     Reentrant acquisition can reuse held rows; it cannot acquire new accounts
     after a source row. Credential/generation and item locks follow this helper.
     The caller may not enter with a later lock already held.
@@ -96,8 +97,8 @@ async def lock_workspace_sources(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": f"case_mix:{ws}"},
     )
-    await executor.execute(
-        text("SELECT id FROM workspaces WHERE id = :ws FOR UPDATE"), {"ws": ws}
+    workspace = await executor.execute(
+        text("SELECT state FROM workspaces WHERE id = :ws FOR UPDATE"), {"ws": ws}
     )
     for table, ids in (("ig_accounts", accounts), ("media_sources", sources)):
         if ids:
@@ -109,6 +110,7 @@ async def lock_workspace_sources(
             )
     held["accounts"].update(accounts)
     held["sources"].update(sources)
+    return workspace.scalar_one_or_none()
 
 
 async def lock_all_workspace_sources(

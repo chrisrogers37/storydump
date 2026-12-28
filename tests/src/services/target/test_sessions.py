@@ -92,15 +92,21 @@ class TestRevokeAllForUser:
             "uid": "user-1",
         }
         # And so are the API tokens that act as them.
-        assert "UPDATE service_tokens SET revoked_at = now()" in token_sql
+        assert "UPDATE service_tokens SET revoked_at = clock_timestamp()" in token_sql
         assert token_params == {"u": "user-1"}
         assert params == {"h": "h", "max_age": settings.SESSION_MAX_AGE_SECONDS}
         # The user is named only through a LIVE presented session, and rows
         # already revoked keep their first instant.
         for clause in (
             "p.token_hash = :h AND p.revoked_at IS NULL",
-            "p.expires_at > now()",
-            "p.created_at + make_interval(secs => :max_age) > now()",
+            "u.state = 'active'",
+            "FOR SHARE OF u FOR NO KEY UPDATE OF t",
+            "least(expires_at, created_at + make_interval(secs => :max_age))",
+            "clock_timestamp() AS checked_at",
+            "FILTER (WHERE presenting) AS presented_until",
+            "d.presented_until > d.checked_at",
+            "SET revoked_at = d.checked_at",
+            "make_interval(secs => :max_age)) > revoked_at",
             "t.user_id = p.user_id AND t.revoked_at IS NULL",
         ):
             assert clause in sql, clause

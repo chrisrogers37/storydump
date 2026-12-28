@@ -16,9 +16,9 @@ import signal
 import subprocess
 import tempfile
 import time
-from contextlib import redirect_stdout
+from contextlib import AsyncExitStack, asynccontextmanager, redirect_stdout
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -36,10 +36,16 @@ from src.services.target.owner_oauth import (
     OAuthError,
 )
 from src.api.routes.owner_reads import VERSION, adapter
-from src.exceptions.tenancy import TenantResolutionError
+from src.exceptions.tenancy import RecentSigninRequired, TenantResolutionError
 from src.services.target import owner_connections as connections
 from src.services.target.owner_connections import Client, PostgresAccess, handle_hash
-from src.services.target import sessions, unit_of_work as uow
+from src.services.target import (
+    owner_trial,
+    service_tokens,
+    sessions,
+    unit_of_work as uow,
+    vocabulary,
+)
 from tests.owner_reads import demo
 
 
@@ -260,6 +266,126 @@ def product_rows(conn):
         table: conn.execute(text(f"SELECT * FROM {table} ORDER BY id")).all()
         for table in ("media_sources", "ig_accounts", "media_items", "post_intents")
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("login", ["svc_ingress", "svc_worker"])
+async def test_startup_requires_a_policy_for_each_granted_command(cluster, login):
+    # The INSERT policy still exists. It cannot authorize SELECT. Run the
+    # change inside the private fixture only and always restore the schema.
+    engine = uow.create_engine(database(cluster.root, login))
+    try:
+        with cluster.admin.begin() as db:
+            db.execute(
+                text("ALTER POLICY p_audit_sel ON audit_events TO svc_maintenance")
+            )
+        async with engine.begin() as tx:
+            with pytest.raises(uow.RuntimeRoleRefused):
+                await uow.require_runtime_role(tx, expected=login)
+    finally:
+        with cluster.admin.begin() as db:
+            db.execute(
+                text(
+                    "ALTER POLICY p_audit_sel ON audit_events TO svc_ingress, svc_worker"
+                )
+            )
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_startup_checks_column_only_update_policy(cluster):
+    # Keep SELECT and INSERT on the private epoch table, but no UPDATE policy.
+    # The runtime has UPDATE(epoch), not a table-wide UPDATE grant.
+    engine = uow.create_engine(database(cluster.root, "svc_ingress"))
+    with cluster.admin.begin() as tx:
+        tx.execute(
+            text(
+                "ALTER POLICY p_owner_read_self ON owner_read_people TO svc_maintenance"
+            )
+        )
+        condition = (
+            "user_id = nullif(current_setting('app.actor_user_id', true), '')::uuid"
+        )
+        tx.execute(
+            text(
+                "CREATE POLICY fixture_select ON owner_read_people FOR SELECT TO svc_ingress USING ("
+                + condition
+                + ")"
+            )
+        )
+        tx.execute(
+            text(
+                "CREATE POLICY fixture_insert ON owner_read_people FOR INSERT TO svc_ingress WITH CHECK ("
+                + condition
+                + ")"
+            )
+        )
+    try:
+        async with engine.begin() as tx:
+            assert await tx.scalar(
+                text(
+                    "SELECT has_column_privilege('owner_read_people','epoch','UPDATE') "
+                    "AND NOT has_table_privilege('owner_read_people','UPDATE')"
+                )
+            )
+            with pytest.raises(uow.RuntimeRoleRefused):
+                await uow.require_runtime_role(tx, expected="svc_ingress")
+    finally:
+        with cluster.admin.begin() as tx:
+            tx.execute(text("DROP POLICY fixture_select ON owner_read_people"))
+            tx.execute(text("DROP POLICY fixture_insert ON owner_read_people"))
+            tx.execute(
+                text(
+                    "ALTER POLICY p_owner_read_self ON owner_read_people TO svc_ingress"
+                )
+            )
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("login", ["svc_ingress", "svc_worker", "setup"])
+async def test_production_role_qualification(cluster, login):
+    engine = uow.create_engine(database(cluster.root, login))
+    try:
+        if login == "setup":
+            with pytest.raises(uow.RuntimeRoleRefused):
+                await uow.qualify_runtime(engine, expected="svc_ingress")
+        else:
+            async with AsyncExitStack() as resources:
+                conn, role = await uow.qualify_runtime(
+                    engine,
+                    expected=login,
+                    retain=resources if login == "svc_worker" else None,
+                )
+                assert conn.closed == (login == "svc_ingress")
+                assert role == {"user": login, "bypassrls": False}
+            assert conn.closed
+        async with engine.begin() as tx:
+            diagnostic = await uow.connection_role(tx)
+            assert diagnostic == {"user": login, "bypassrls": login == "setup"}
+            if login == "setup":
+                with pytest.raises(uow.RuntimeRoleRefused):
+                    await uow.require_runtime_role(tx, expected="svc_ingress")
+                await tx.execute(text("SET LOCAL ROLE svc_ingress"))
+                # The effective role looks safe but the original login isn't.
+                assert await uow.connection_role(tx) == {
+                    "user": "svc_ingress",
+                    "bypassrls": False,
+                }
+                with pytest.raises(uow.RuntimeRoleRefused):
+                    await uow.require_runtime_role(tx, expected="svc_ingress")
+                return
+            assert await uow.require_runtime_role(tx, expected=login) == diagnostic
+            with pytest.raises(uow.RuntimeRoleRefused):
+                await uow.require_runtime_role(
+                    tx,
+                    expected="svc_worker" if login == "svc_ingress" else "svc_ingress",
+                )
+            await tx.execute(text("SET LOCAL row_security = off"))
+            with pytest.raises(uow.RuntimeRoleRefused):
+                await uow.require_runtime_role(tx, expected=login)
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
@@ -613,10 +739,11 @@ async def test_stop_serializes_with_delivery(
         return await finish(*args)
 
     async def hold_first(tx, actor):
-        await check(tx, actor)
+        session_end = await check(tx, actor)
         if asyncio.current_task() is winner and not locked.is_set():
             locked.set()
             await commit.wait()
+        return session_end
 
     monkeypatch.setattr(store, "finish", after_read)
     winner = None
@@ -649,6 +776,67 @@ async def test_stop_serializes_with_delivery(
             text("SELECT count(*) FROM public.owner_read_calls")
         ) == int(first == "delivery")
     assert (await request(store, grant, handle)).status_code == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", [MCP, CLI], ids=["mcp", "cli"])
+async def test_lost_body_does_not_verify_read(access, monkeypatch, client):
+    store, p = access
+    grant, handle = await connect(store, p.actor, p.studio, client)
+    from starlette.responses import JSONResponse
+
+    async def interrupted(self, scope, receive, send):
+        assert self.status_code == 200
+        raise ConnectionError("Response not handed off")
+
+    with monkeypatch.context() as m:
+        m.setattr(JSONResponse, "__call__", interrupted)
+        with pytest.raises(ConnectionError, match="not handed off"):
+            await request(store, grant, handle)
+    async with store.tenant(grant) as tx:
+        assert (
+            await tx.scalar(text("SELECT count(*) FROM public.owner_read_calls")) == 1
+        )
+    status = await store.describe(p.actor, p.studio, grant.ref)
+    assert status["first_read_at"] is None and status["last_read_at"] is None
+    assert status["state"] == "unverified"
+    assert (await request(store, grant, handle)).status_code == 200
+    assert (await store.describe(p.actor, p.studio, grant.ref))["state"] == "verified"
+
+
+@pytest.mark.asyncio
+async def test_handoff_receipts_do_not_reorder_or_replay(access, monkeypatch, caplog):
+    store, p = access
+    grant, handle = await connect(store, p.actor, p.studio)
+    first = await store.finish(grant, "workspace_status", "ok")
+    second = await store.finish(grant, "workspace_status", "ok")
+    assert first.verify and second.verify
+    assert (await store.describe(p.actor, p.studio, grant.ref))["state"] == "unverified"
+    await second.verify()
+    await first.verify()
+    status = await store.describe(p.actor, p.studio, grant.ref)
+    assert status["first_read_at"] < status["last_read_at"]
+    finish = store.finish
+
+    async def unavailable():
+        raise RuntimeError("private verification detail")
+
+    async def missing_receipt(*args):
+        receipt = await finish(*args)
+        assert receipt.verify
+        return replace(receipt, verify=unavailable)
+
+    monkeypatch.setattr(store, "finish", missing_receipt)
+    response = await request(store, grant, handle)
+    assert response.status_code == 200
+    assert "private verification detail" not in response.text + caplog.text
+    assert (await store.describe(p.actor, p.studio, grant.ref))[
+        "last_read_at"
+    ] == status["last_read_at"]
+    async with store.tenant(grant) as tx:
+        assert (
+            await tx.scalar(text("SELECT count(*) FROM public.owner_read_calls")) == 3
+        )
 
 
 async def assert_no_delivery(store, grant):
@@ -926,19 +1114,19 @@ async def test_signout_fences_setup_from_a_session_outside_its_snapshot(
     before, digest = await fresh_session(store, p.actor)
     initial = await store.begin_setup(before, p.studio, MCP, SCOPES)
     peer = await store.begin_setup(p.peer, p.studio, MCP, SCOPES)
-    original = sessions.revoke_all_for_user
+    original = sessions.retire_sessions
     started = []
 
     async def signout_then_select(tx, *, token_hash):
-        count = await original(tx, token_hash=token_hash)
+        count, user = await original(tx, token_hash=token_hash)
         # A separate connection signs in after the UPDATE selected its rows.
         if count:
             fresh, _ = await fresh_session(store, p.actor)
             pending = await store.begin_setup(fresh, p.gallery, CLI, SCOPES)
             started.append((fresh, pending))
-        return count
+        return count, user
 
-    monkeypatch.setattr(sessions, "revoke_all_for_user", signout_then_select)
+    monkeypatch.setattr(sessions, "retire_sessions", signout_then_select)
     async with store.engine.begin() as tx:
         assert await connections.sign_out_everywhere(tx, token_hash=digest) == 2
     fresh, pending = started.pop()
@@ -979,7 +1167,9 @@ def authorization(client):
         "scope": " ".join(sorted(SCOPES)),
         "code_challenge_method": "S256",
         "code_challenge": proof,
-        "redirect_uri": CALLBACK
+        "redirect_uri": owner_trial.CLAUDE_CALLBACK
+        if client.client_id == "storydump-claude"
+        else CALLBACK
         if client == MCP
         else "http://127.0.0.1:53214/callback",
         "state": sessions.new_token(),
@@ -991,7 +1181,8 @@ def exchange_form(params, verifier, decision):
     callback, query = redirect.split("?")
     assert callback == params["redirect_uri"]
     reply = dict(parse_qsl(query, strict_parsing=True))
-    assert reply["iss"] == ORIGIN and reply["state"] == params["state"]
+    assert reply["iss"] == params["resource"].rsplit("/", 1)[0]
+    assert reply["state"] == params["state"]
     return {
         "grant_type": "authorization_code",
         "code": reply["code"],
@@ -1027,17 +1218,49 @@ async def authorized_read(store, actor, ws, client):
     return grant, value
 
 
+PRODUCTION = {"RAILWAY_ENVIRONMENT_NAME": "production"}
+
+
+def release(p, client_id):
+    now = datetime.now(timezone.utc)
+    return owner_trial.Trial(
+        frozenset(
+            (p.actor.user_id, ws, client)
+            for ws in (p.studio, p.gallery)
+            for client in (vocabulary.OWNER_CLI_CLIENT_ID, client_id)
+        ),
+        now - timedelta(minutes=1),
+        now + timedelta(hours=1),
+        now + timedelta(hours=2),
+    )
+
+
 @pytest.fixture
-async def web(access):
+async def web(access, request, monkeypatch):
     store, p = access
-    app = create_app(engine=store.engine, env={}, owner_profile=PROFILE)
+    client_id = getattr(request, "param", None)
+    if client_id:
+        trial = release(p, client_id)
+        monkeypatch.setattr(owner_trial, "RELEASE", trial)
+        profile = IssuerProfile.hosted(trial)
+        app = create_app(engine=store.engine, env=PRODUCTION)
+        cli, mcp = (
+            next(c for c in profile.read_clients if c.client_id == name)
+            for name in (vocabulary.OWNER_CLI_CLIENT_ID, client_id)
+        )
+    else:
+        profile, cli, mcp = PROFILE, CLI, MCP
+        app = create_app(engine=store.engine, env={}, owner_profile=PROFILE)
     transport = httpx.ASGITransport(app=app, client=("192.0.2.55", 32100))
-    async with httpx.AsyncClient(transport=transport, base_url=ORIGIN) as http:
+    async with httpx.AsyncClient(transport=transport, base_url=profile.origin) as http:
         async with store.engine.begin() as tx:
             session = await sessions.issue(tx, user_id=p.actor.user_id)
             peer = await sessions.issue(tx, user_id=p.peer.user_id)
         yield SimpleNamespace(
             http=http,
+            profile=profile,
+            cli=cli,
+            mcp=mcp,
             actor={"Authorization": "Bearer " + session},
             peer={"Authorization": "Bearer " + peer},
             p=p,
@@ -1052,7 +1275,7 @@ async def api_read(web, client, pair, op="workspace_status", **window):
         "MCP-Protocol-Version": VERSION,
     }
     data = {"name": op, "arguments": {"workspace": pair["workspace_ref"], **window}}
-    if client == MCP:
+    if client.audience == "mcp":
         listing = op == "tools/list"
         data = {
             "jsonrpc": "2.0",
@@ -1445,7 +1668,11 @@ async def test_signout_route_on_restricted_ingress(web):
     for expected in (2, 0):
         reply = await web.http.post(url, headers=web.actor)
         assert reply.status_code == 200
-        assert reply.json() == {"signed_out": True, "revoked": expected}
+        assert reply.json() == {
+            "signed_out": True,
+            "revoked": expected,
+            "revoked_tokens": 0,
+        }
         assert "set-cookie" in reply.headers
     assert (await request(store, *grant)).status_code == 401
     assert (await request(store, *peer)).status_code == 200
@@ -1544,12 +1771,7 @@ async def test_stop_fences_inflight_review_and_failed_stop_rolls_back(
     assert (await request(store, *live)).status_code == 200
 
 
-@pytest.mark.asyncio
-@_workspace_examples
-@pytest.mark.parametrize("access", ["known_rows"], indirect=True)
-async def test_installed_cli_and_mcp_through_composed_app(
-    web, tmp_path, alias, paused, stories
-):
+def installed_clients(web, tmp_path, monkeypatch, alias):
     """Cross both client boundaries. Only the browser, keychain and wire are local doubles."""
     from storydump_cli.main import DEFAULT_API_URL, Runtime, cli
     from storydump_cli.owner_client import OwnerProfile
@@ -1587,7 +1809,10 @@ async def test_installed_cli_and_mcp_through_composed_app(
         return asyncio.run_coroutine_threadsafe(call, loop).result(timeout=5)
 
     def exchange(request):
-        assert str(request.url) in {ORIGIN + "/oauth/token", CLI.resource}
+        assert str(request.url) in {
+            web.profile.origin + "/oauth/token",
+            web.cli.resource,
+        }
         reply = sync(
             web.http.request(
                 request.method,
@@ -1613,29 +1838,88 @@ async def test_installed_cli_and_mcp_through_composed_app(
             self.entries[service, username] = value
 
     store = MemoryStore()
-    profile = OwnerProfile(
-        ORIGIN,
-        CLI.client_id,
-        SCOPES,
-        transport=httpx.MockTransport(exchange),
-        keyring=SimpleNamespace(get_keyring=lambda: store),
-        authorize=lambda url: sync(consent(url)),
-    )
+    keyring = SimpleNamespace(get_keyring=lambda: store)
+    if web.profile.trial:
+        import sys
+        from storydump_cli import owner_client
 
-    async def invoke(verb, *args, denied=False):
+        redirects = []
+
+        def browser(url):
+            redirects.append(sync(consent(url)))
+            return True
+
+        monkeypatch.setattr(owner_client, "_open_browser", browser)
+        monkeypatch.setattr(owner_client, "_receive", lambda *_: redirects.pop())
+        monkeypatch.setattr(
+            httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(exchange)
+        )
+        monkeypatch.setitem(sys.modules, "keyring", keyring)
+        profile = owner_client.HostedOwnerProfile()
+    else:
+        profile = OwnerProfile(
+            ORIGIN,
+            CLI.client_id,
+            SCOPES,
+            transport=httpx.MockTransport(exchange),
+            keyring=keyring,
+            authorize=lambda url: sync(consent(url)),
+        )
+
+    async def invoke(verb, *args, expected=0):
         runtime = Runtime(tmp_path, DEFAULT_API_URL, owner_profile=profile)
         argv = ["owner", verb, *args, "--json"]
         with redirect_stdout(io.StringIO()) as output:
             code = await asyncio.to_thread(
                 cli.main, args=argv, standalone_mode=False, obj=runtime
             )
-        assert code == (3 if denied else 0)
+        assert code == expected
         envelope = json.loads(output.getvalue())
-        assert bool(envelope["error"]) == denied
+        assert bool(envelope["error"]) == bool(expected)
         return envelope
 
+    return invoke, consent, receipts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("web", ["storydump-codex"], indirect=True)
+async def test_cli_withholds_late_exchange_without_retry(web, tmp_path, monkeypatch):
+    invoke, _, _ = installed_clients(web, tmp_path, monkeypatch, "studio")
+    rotate = Issuer._rotate
+    replies = []
+
+    async def elapsed(*args, **kwargs):
+        # The slow commit test below exercises real time. Here force its final
+        # budget to have elapsed at the HTTP handoff after a successful rotation.
+        pair, _ = await rotate(*args, **kwargs)
+        return pair, time.monotonic() - 1
+
+    async def observe(response):
+        if response.request.url.path == "/oauth/token":
+            await response.aread()
+            replies.append((response.status_code, response.json()))
+
+    monkeypatch.setattr(Issuer, "_rotate", elapsed)
+    web.http.event_hooks["response"].append(observe)
+    result = await invoke("connect", "--alias", "studio", expected=4)
+    assert replies == [(500, {"error": "server_error"})]
+    assert result["error"]["reason"] == "api_unreachable"
+    assert "unconfirmed" in result["error"]["detail"]
+
+
+@pytest.mark.asyncio
+@_workspace_examples
+@pytest.mark.parametrize("access", ["known_rows"], indirect=True)
+@pytest.mark.parametrize(
+    "web", [None, "storydump-codex", "storydump-claude"], indirect=True
+)
+async def test_installed_cli_and_mcp_through_composed_app(
+    web, tmp_path, monkeypatch, alias, paused, stories
+):
+    ws = getattr(web.p, alias)
+    invoke, consent, receipts = installed_clients(web, tmp_path, monkeypatch, alias)
     cli_pair = await invoke("connect", "--alias", alias)
-    params, verifier = authorization(MCP)
+    params, verifier = authorization(web.mcp)
     nav = web.http.build_request("GET", "/oauth/authorize", params=params)
     redirect = await consent(nav.url)
     form = exchange_form(params, verifier, {"redirect_uri": redirect})
@@ -1645,7 +1929,7 @@ async def test_installed_cli_and_mcp_through_composed_app(
     assert cli_pair["data"]["workspace_ref"] != pair["workspace_ref"]
     selected = ("--workspace", alias)
     listing = await invoke("list", *selected)
-    tools = (await api_read(web, MCP, pair, "tools/list")).json()["result"]["tools"]
+    tools = (await api_read(web, web.mcp, pair, "tools/list")).json()["result"]["tools"]
     for catalog in (tools, listing["data"]["tools"]):
         assert [op["name"] for op in catalog] == ["workspace_status", "planned_stories"]
 
@@ -1654,7 +1938,8 @@ async def test_installed_cli_and_mcp_through_composed_app(
             MANAGE, params={"workspace_id": ws}, headers=web.actor
         )
         assert reply.status_code == 200
-        rows = reply.json()["connections"]
+        refs = {selection["connection_ref"] for selection in receipts.values()}
+        rows = [r for r in reply.json()["connections"] if r["connection_ref"] in refs]
         assert len(rows) == 2
         return rows
 
@@ -1685,7 +1970,9 @@ async def test_installed_cli_and_mcp_through_composed_app(
         ]
         printed = await invoke(operation, *selected, *args)
         assert printed == expected
-        result = (await api_read(web, MCP, pair, operation, **window)).json()["result"]
+        result = (await api_read(web, web.mcp, pair, operation, **window)).json()[
+            "result"
+        ]
         assert result["structuredContent"] == expected
         assert json.loads(result["content"][0]["text"]) == printed
     assert all(r["state"] == "verified" and r["last_read_at"] for r in await statuses())
@@ -1694,8 +1981,8 @@ async def test_installed_cli_and_mcp_through_composed_app(
     assert (
         await web.http.post(MANAGE + "/revoke", headers=web.actor, json=revoke)
     ).status_code == 200
-    await invoke("workspace_status", *selected, denied=True)
-    assert (await api_read(web, MCP, pair)).status_code == 200
+    await invoke("workspace_status", *selected, expected=3)
+    assert (await api_read(web, web.mcp, pair)).status_code == 200
     operation = {"operation_id": stop_id()}
     await web.http.post(MANAGE + "/stop", headers=web.actor, json=operation)
     recovered = await web.http.post(
@@ -1705,4 +1992,841 @@ async def test_installed_cli_and_mcp_through_composed_app(
         recovered.status_code == 200
         and recovered.json()["operation_id"] == operation["operation_id"]
     )
-    assert (await api_read(web, MCP, pair)).status_code == 401
+    assert (await api_read(web, web.mcp, pair)).status_code == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("web", ["storydump-codex"], indirect=True)
+async def test_trial_eligibility_and_withdrawal(web, monkeypatch):
+    """Same origin and resource across releases, with synthetic trial inputs only."""
+    profile, p, http = web.profile, web.p, web.http
+    trial, engine = profile.trial, web.store.engine
+    endpoint = MANAGE + "/profile"
+    query = {"workspace_id": p.studio}
+    response = await http.get(endpoint, params=query, headers=web.actor)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert set(response.json()) == {"issuer", "clients"}
+    assert response.json()["issuer"] == vocabulary.API_URL
+    assert [c["client_id"] for c in response.json()["clients"]] == [
+        web.cli.client_id,
+        web.mcp.client_id,
+    ]
+    assert p.actor.user_id not in response.text and p.studio not in response.text
+    assert (await http.get(endpoint, headers=web.actor)).json()["clients"] == []
+    assert (await http.get(endpoint, params=query, headers=web.peer)).json()[
+        "clients"
+    ] == []
+    assert (await http.get(endpoint)).status_code == 401
+    assert (
+        await http.get(
+            endpoint, params={"workspace_id": str(uuid4())}, headers=web.actor
+        )
+    ).status_code == 404
+    for client in profile.read_clients:
+        if client != web.cli:
+            params, _ = authorization(client)
+            headers = web.actor if client != web.mcp else web.peer
+            denied = await http.post(
+                MANAGE + "/review", headers=headers, json={**query, "request": params}
+            )
+            assert denied.status_code == 404
+
+    def access_for(selection):
+        return PostgresAccess(engine, clients=profile.read_clients, trial=selection)
+
+    def deploy(selection):
+        monkeypatch.setattr(owner_trial, "RELEASE", selection)
+        app = create_app(engine=engine, env=PRODUCTION)
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=profile.origin
+        )
+
+    access = access_for(trial)
+    issuer = Issuer(access, profile)
+    ref, code = await approved_code(issuer, p.actor, p.studio, web.mcp)
+    pair = await issuer.exchange(code)
+    assert (await api_read(web, web.mcp, pair)).status_code == 200
+    grant = await access.resolve(pair["access_token"], "mcp", web.mcp.resource)
+    assert grant and grant.ref == ref
+
+    async def current(client):
+        page = await client.get(MANAGE, params=query, headers=web.actor)
+        (row,) = page.json()["connections"]
+        assert row["connection_ref"] == ref and row["last_read_at"]
+        assert "created_at" not in row
+        return row
+
+    paused = replace(trial, issue_until=trial.opens)
+    async with deploy(paused) as client:
+        active = await current(client)
+        assert (
+            active["state"] == "verified"
+            and active["expires_at"] == active["access_until"]
+        )
+        assert (await client.get(endpoint, params=query, headers=web.actor)).json()[
+            "clients"
+        ] == []
+        params, _ = authorization(web.mcp)
+        assert (await client.get("/oauth/authorize", params=params)).status_code == 503
+        refresh = await client.post("/oauth/token", data=refresh_form(web.mcp, pair))
+        assert refresh.status_code == 503
+        assert (
+            await api_read(SimpleNamespace(http=client), web.mcp, pair)
+        ).status_code == 200
+    for closed in (
+        replace(paused, read_until=trial.opens),
+        replace(trial, seats=frozenset(s for s in trial.seats if s[1] != p.studio)),
+        replace(
+            trial, seats=frozenset(s for s in trial.seats if s[2] != web.mcp.client_id)
+        ),
+        replace(trial, opens=datetime.now(timezone.utc)),
+    ):
+        assert not await access_for(closed).finish(grant, "workspace_status", "ok")
+        async with deploy(closed) as client:
+            assert (await current(client))["state"] == "blocked"
+            assert (
+                await api_read(SimpleNamespace(http=client), web.mcp, pair)
+            ).status_code == 401
+    async with deploy(replace(trial, seats=frozenset())) as client:
+        assert (await current(client))["state"] == "blocked"
+        assert (
+            await client.get("/.well-known/oauth-authorization-server")
+        ).status_code == 404
+        assert (
+            await api_read(SimpleNamespace(http=client), web.mcp, pair)
+        ).status_code == 404
+        assert (await client.get(endpoint, headers=web.actor)).json()["clients"] == []
+        stop = {"operation_id": stop_id()}
+        for path in ("/stop", "/stop-status"):
+            reply = await client.post(MANAGE + path, headers=web.actor, json=stop)
+            assert reply.status_code == 200
+            assert reply.json()["operation_id"] == stop["operation_id"]
+    assert (await api_read(web, web.mcp, pair)).status_code == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retire", ["storydump-claude", "storydump-codex"])
+async def test_hosted_discovery_and_independent_connections(
+    access, cluster, monkeypatch, retire
+):
+    store, p = access
+    seed_trial = release(p, retire)
+    trial = replace(
+        seed_trial,
+        seats=frozenset(
+            (user, ws, c.client_id)
+            for user in (p.actor.user_id, p.peer.user_id)
+            for ws in (p.studio, p.gallery)
+            for c in owner_trial.CLIENTS
+        ),
+    )
+    profile = IssuerProfile.hosted(trial)
+    monkeypatch.setattr(owner_trial, "RELEASE", trial)
+    app = create_app(engine=store.engine, env=PRODUCTION)
+    async with store.engine.begin() as tx:
+        session = await sessions.issue(tx, user_id=p.actor.user_id)
+    actor = {"Authorization": "Bearer " + session}
+    transport = httpx.ASGITransport(app=app, client=("192.0.2.23", 39700))
+    async with httpx.AsyncClient(transport=transport, base_url=profile.origin) as http:
+        web = SimpleNamespace(http=http)
+        receipts = {}
+        clients = {c.client_id: c for c in profile.read_clients}
+        for name, client in clients.items():
+            if client.audience != "mcp":
+                continue
+            initialize = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "capabilities": {},
+                    "protocolVersion": VERSION,
+                    "clientInfo": {"name": name, "version": "fixture"},
+                },
+            }
+            challenge = await http.post("/mcp", json=initialize)
+            assert challenge.status_code == 401 and "result" not in challenge.json()
+            url = (
+                challenge.headers["www-authenticate"]
+                .split('resource_metadata="')[1]
+                .split('"')[0]
+            )
+            metadata = (await http.get(url)).json()
+            assert metadata["resource"] == client.resource
+            assert metadata["authorization_servers"] == [profile.origin]
+            assert set(metadata["scopes_supported"]) == SCOPES
+            issuer_url = metadata["authorization_servers"][0]
+            discovery = (
+                await http.get(issuer_url + "/.well-known/oauth-authorization-server")
+            ).json()
+            assert discovery["issuer"] == issuer_url
+            params, verifier = authorization(client)
+            params["resource"] = metadata["resource"]
+            params["scope"] = (
+                challenge.headers["www-authenticate"].split('scope="')[1].split('"')[0]
+            )
+            assert set(params["scope"].split()) == set(metadata["scopes_supported"])
+            nav = await http.get(discovery["authorization_endpoint"], params=params)
+            assert nav.status_code == 302
+            assert nav.headers["location"].startswith(
+                owner_trial.WEB_ORIGIN + "/dashboard/settings?tab=connections#"
+            )
+            review = await http.post(
+                MANAGE + "/review",
+                headers=actor,
+                json={
+                    "workspace_id": p.studio,
+                    "request": dict(
+                        parse_qsl(urlsplit(nav.headers["location"]).fragment)
+                    ),
+                },
+            )
+            assert review.status_code == 200
+            selected = review.json()
+            assert (
+                selected["client_id"] == name
+                and selected["redirect_uri"] == params["redirect_uri"]
+            )
+            decision = await http.post(
+                MANAGE + "/decision",
+                headers=actor,
+                json={
+                    "workspace_id": p.studio,
+                    "connection_ref": selected["connection_ref"],
+                    "state": params["state"],
+                    "decision": "allow",
+                },
+            )
+            form = exchange_form(params, verifier, decision.json())
+            other = next(
+                c for c in clients.values() if c.audience == "mcp" and c != client
+            )
+            for wrong in (
+                {"client_id": other.client_id},
+                {"redirect_uri": authorization(other)[0]["redirect_uri"]},
+                {"resource": profile.origin + "/owner"},
+            ):
+                assert (
+                    await http.post(discovery["token_endpoint"], data=form | wrong)
+                ).status_code == 400
+            response = await http.post(discovery["token_endpoint"], data=form)
+            assert response.status_code == 200
+            old = response.json()
+            result = await http.post(
+                client.resource,
+                headers={"Authorization": "Bearer " + old["access_token"]},
+                json=initialize,
+            )
+            assert result.json()["result"]["protocolVersion"] == VERSION
+            tools = (await api_read(web, client, old, "tools/list")).json()["result"][
+                "tools"
+            ]
+            assert [t["name"] for t in tools] == ["workspace_status", "planned_stories"]
+            assert all(
+                t["inputSchema"]["properties"]["workspace"]["const"]
+                == old["workspace_ref"]
+                for t in tools
+            )
+            refreshed = await http.post(
+                discovery["token_endpoint"], data=refresh_form(client, old)
+            )
+            assert refreshed.status_code == 200
+            assert (await api_read(web, client, old)).status_code == 401
+            receipts[name] = (selected["connection_ref"], refreshed.json())
+        api = PostgresAccess(store.engine, clients=profile.read_clients, trial=trial)
+        issuer = Issuer(api, profile)
+        cli = clients[vocabulary.OWNER_CLI_CLIENT_ID]
+        for who in (p.actor, p.peer):
+            ref, form = await approved_code(issuer, who, p.gallery, cli)
+            pair = await issuer.exchange(form)
+            if who == p.actor:
+                receipts[cli.client_id] = (ref, pair)
+            else:
+                peer = pair
+        assert len({pair["workspace_ref"] for _, pair in receipts.values()}) == 3
+        assert (await api_read(web, cli, receipts[retire][1])).status_code == 401
+        for name, (_, pair) in receipts.items():
+            assert (await api_read(web, clients[name], pair)).status_code == 200
+        response = await http.post(
+            MANAGE + "/revoke",
+            headers=actor,
+            json={"workspace_id": p.studio, "connection_ref": receipts[retire][0]},
+        )
+        assert response.status_code == 200
+        for name, (_, pair) in receipts.items():
+            assert (await api_read(web, clients[name], pair)).status_code == (
+                401 if name == retire else 200
+            )
+        stop = {"operation_id": stop_id()}
+        await http.post(MANAGE + "/stop", headers=actor, json=stop)
+        for name, (_, pair) in receipts.items():
+            assert (await api_read(web, clients[name], pair)).status_code == 401
+        with cluster.admin.begin() as conn:
+            conn.execute(text("SET LOCAL app.actor_kind='migration'"))
+            conn.execute(
+                text("DELETE FROM workspace_members WHERE user_id=:u"),
+                {"u": p.actor.user_id},
+            )
+        assert (await http.get(MANAGE + "/profile", headers=actor)).json()[
+            "clients"
+        ] == []
+        receipt = await http.post(MANAGE + "/stop-status", headers=actor, json=stop)
+        assert receipt.json()["operation_id"] == stop["operation_id"]
+        assert (await api_read(web, cli, peer)).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("web", ["storydump-codex"], indirect=True)
+@pytest.mark.parametrize("channel", ["mcp", "cli", "token"])
+async def test_stalled_server_send_crosses_cutoff(web, monkeypatch, channel):
+    profile, p = web.profile, web.p
+    store = PostgresAccess(
+        web.store.engine, clients=profile.read_clients, trial=profile.trial
+    )
+    issuer = Issuer(store, profile)
+    client = web.mcp if channel == "mcp" else web.cli
+    ref, form = await approved_code(issuer, p.actor, p.studio, client)
+    if channel != "token":
+        pair = await issuer.exchange(form)
+    # Exercise the actual outermost server send, past every response middleware.
+    cutoff = datetime.now(timezone.utc) + timedelta(milliseconds=400)
+    monkeypatch.setattr(
+        owner_trial,
+        "RELEASE",
+        replace(
+            profile.trial,
+            issue_until=cutoff,
+            read_until=profile.trial.read_until if channel == "token" else cutoff,
+        ),
+    )
+    app = create_app(engine=store.engine, env=PRODUCTION)
+    stalled = released = False
+
+    async def transport(scope, receive, send):
+        async def blocked(message):
+            nonlocal stalled, released
+            if message["type"] == "http.response.start":
+                assert message["status"] == 200
+            if message["type"] == "http.response.body" and message.get("body"):
+                stalled = True
+                await asyncio.sleep(0.45)
+                released = True
+            await send(message)
+
+        await app(scope, receive, blocked)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=transport, client=("192.0.2.55", 32100)),
+        base_url=profile.origin,
+    ) as http:
+        try:
+            if channel == "token":
+                await http.post("/oauth/token", data=form)
+            else:
+                await api_read(SimpleNamespace(http=http), client, pair)
+        except TimeoutError:
+            pass
+    status = await store.describe(p.actor, p.studio, ref)
+    assert stalled and not released and status["last_read_at"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["issuance", "delivery"])
+async def test_trial_closes_during_lock_wait(access, cluster, mode):
+    store, p = access
+    trial = release(p, "storydump-codex")
+    profile = IssuerProfile.hosted(trial)
+    configured = PostgresAccess(store.engine, clients=profile.read_clients, trial=trial)
+    issuer = Issuer(configured, profile)
+    client = next(c for c in profile.read_clients if c.client_id == "storydump-codex")
+    ref, form = await approved_code(issuer, p.actor, p.gallery, client)
+    if mode == "delivery":
+        pair = await issuer.exchange(form)
+        grant = await configured.resolve(pair["access_token"], "mcp", client.resource)
+        assert grant
+    with cluster.admin.begin() as blocker:
+        deadline = blocker.scalar(
+            text(
+                "SELECT clock_timestamp()+interval '350 milliseconds' FROM owner_read_connections WHERE id=:id FOR UPDATE"
+            ),
+            {"id": ref},
+        )
+        cut = replace(
+            trial,
+            issue_until=deadline,
+            read_until=deadline if mode == "delivery" else trial.read_until,
+        )
+        limited = PostgresAccess(store.engine, clients=profile.read_clients, trial=cut)
+        if mode == "issuance":
+            task = asyncio.create_task(
+                Issuer(limited, replace(profile, trial=cut)).exchange(form)
+            )
+        else:
+            task = asyncio.create_task(limited.finish(grant, "workspace_status", "ok"))
+        await wait_for_blocked_ingress(cluster.admin)
+        while blocker.scalar(text("SELECT clock_timestamp()")) < deadline:
+            await asyncio.sleep(0.02)
+    if mode == "issuance":
+        with pytest.raises(OAuthError, match="invalid_grant"):
+            await task
+    else:
+        assert not await task
+    with cluster.admin.connect() as db:
+        assert db.scalar(
+            text("SELECT generation FROM owner_read_connections WHERE id=:id"),
+            {"id": ref},
+        ) == int(mode == "delivery")
+        assert not db.scalar(
+            text("SELECT count(*) FROM owner_read_calls WHERE connection_id=:id"),
+            {"id": ref},
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("issuance", [True, False])
+async def test_trial_withholds_after_slow_commit(access, monkeypatch, issuance):
+    store, p = access
+    trial = release(p, "storydump-codex")
+    profile = IssuerProfile.hosted(trial)
+    prepared = PostgresAccess(store.engine, clients=profile.read_clients, trial=trial)
+    client = next(c for c in profile.read_clients if c.client_id == "storydump-codex")
+    _, form = await approved_code(Issuer(prepared, profile), p.actor, p.gallery, client)
+    if not issuance:
+        pair = await Issuer(prepared, profile).exchange(form)
+        grant = await prepared.resolve(pair["access_token"], "mcp", client.resource)
+        assert grant
+    # The transaction succeeded, but proof of commit reached the process late.
+    cutoff = datetime.now(timezone.utc) + timedelta(milliseconds=350)
+    selected = replace(
+        trial, issue_until=cutoff, read_until=trial.read_until if issuance else cutoff
+    )
+    access = PostgresAccess(store.engine, clients=profile.read_clients, trial=selected)
+    original = access._tenant
+    committed = False
+
+    @asynccontextmanager
+    async def delayed(*args, **kwargs):
+        nonlocal committed
+        async with original(*args, **kwargs) as tx:
+            yield tx
+        committed = True
+        await asyncio.sleep(0.37)
+
+    monkeypatch.setattr(access, "_tenant", delayed)
+    if issuance:
+        with pytest.raises(OAuthError, match="server_error") as late:
+            await Issuer(access, replace(profile, trial=selected)).exchange(form)
+        assert late.value.status == 500
+    else:
+        assert not await access.finish(grant, "workspace_status", "ok")
+        status = await prepared.describe(p.actor, p.gallery, grant.ref)
+        assert status["first_read_at"] is None and status["last_read_at"] is None
+        assert status["state"] == "unverified"
+        async with prepared.tenant(grant) as tx:
+            assert (
+                await tx.scalar(text("SELECT count(*) FROM public.owner_read_calls"))
+                == 1
+            )
+    assert committed
+
+
+# Personal token withdrawal uses the same isolated login and ASGI composition.
+PERSONAL_TOKENS = "/api/v1/me/tokens"
+EVERYWHERE = "/auth/signout?everywhere=true"
+
+
+@pytest.fixture
+def token_web(web, cluster):
+    # Each access fixture owns fresh users and workspaces. Restore the module's
+    # no-service-tokens invariant without touching any other test's subjects.
+    try:
+        yield web
+    finally:
+        with cluster.admin.begin() as db:
+            db.execute(
+                text(
+                    "DELETE FROM service_tokens WHERE user_id IN (:actor,:peer)"
+                    " OR workspace_id=:ws"
+                ),
+                {
+                    "actor": web.p.actor.user_id,
+                    "peer": web.p.peer.user_id,
+                    "ws": web.p.studio,
+                },
+            )
+
+
+async def personal_token(web, role="readonly", *, peer=False):
+    response = await web.http.post(
+        PERSONAL_TOKENS,
+        headers=web.peer if peer else web.actor,
+        json={"name": "fixture", "role": role},
+    )
+    assert response.status_code == 201
+    return response.json()
+
+
+async def token_status(web, token):
+    reply = await web.http.get(
+        "/api/v1/me/principal", headers={"Authorization": "Bearer " + token["secret"]}
+    )
+    return reply.status_code
+
+
+@pytest.mark.asyncio
+async def test_personal_signout_subjects_and_counts(token_web, cluster):
+    web = token_web
+    p = web.p
+    owner_token = await personal_token(web, "operator")
+    read_token = await personal_token(web)
+    live = (owner_token, read_token, await personal_token(web))
+    peer_token = await personal_token(web, peer=True)
+    expired = await personal_token(web)
+    revoked = await personal_token(web)
+    with cluster.admin.begin() as db:
+        db.execute(text("SET LOCAL app.actor_kind='migration'"))
+        db.execute(
+            text(
+                "UPDATE workspace_members SET role='admin' WHERE workspace_id=:ws AND user_id=:u"
+            ),
+            {"ws": p.studio, "u": p.actor.user_id},
+        )
+        db.execute(
+            text("UPDATE service_tokens SET expires_at=NULL WHERE id=:id"),
+            {"id": read_token["id"]},
+        )
+        db.execute(
+            text("UPDATE service_tokens SET expires_at=clock_timestamp() WHERE id=:id"),
+            {"id": expired["id"]},
+        )
+        first = db.scalar(
+            text(
+                "UPDATE service_tokens SET revoked_at=clock_timestamp() WHERE id=:id RETURNING revoked_at"
+            ),
+            {"id": revoked["id"]},
+        )
+    workspace = await web.http.post(
+        f"/api/v1/workspaces/{p.studio}/tokens",
+        headers=web.actor,
+        json={"name": "fixture", "role": "operator"},
+    )
+    assert workspace.status_code == 201 and workspace.json()["role"] == "readonly"
+    await web.store.stop(p.actor)
+    # Signing out just one browser preserves personal tokens as well.
+    async with web.store.engine.begin() as tx:
+        other = await sessions.issue(tx, user_id=p.actor.user_id)
+    single = await web.http.post(
+        "/auth/signout", headers={"Authorization": "Bearer " + other}
+    )
+    assert single.json() == {"signed_out": True}
+    for token in live:
+        assert await token_status(web, token) == 200
+    # Both sliding and absolute expiry end a session before the receipt.
+    with cluster.admin.begin() as db:
+        for created, ends in (("1 hour", "-1 second"), ("366 days", "1 day")):
+            db.execute(
+                text(
+                    "INSERT INTO session_tokens(user_id,token_hash,created_at,expires_at) "
+                    "VALUES (:u,:h,clock_timestamp()-CAST(CAST(:age AS text) AS interval),clock_timestamp()+CAST(CAST(:life AS text) AS interval))"
+                ),
+                {
+                    "u": p.actor.user_id,
+                    "h": sessions.session_hash(uuid4().hex),
+                    "age": created,
+                    "life": ends,
+                },
+            )
+    for count, removed in ((2, 3), (0, 0)):
+        answer = await web.http.post(EVERYWHERE, headers=web.actor)
+        assert answer.status_code == 200
+        assert answer.json() == {
+            "signed_out": True,
+            "revoked": count,
+            "revoked_tokens": removed,
+        }
+    for token in live:
+        assert await token_status(web, token) == 401
+        with pytest.raises(TenantResolutionError) as failure:
+            async with web.store.engine.begin() as tx:
+                await service_tokens.resolve(
+                    tx, token_hash=service_tokens.token_hash(token["secret"])
+                )
+        assert failure.value.reason == "revoked_token"
+    for token in (peer_token, workspace.json()):
+        assert await token_status(web, token) == 200
+    with cluster.admin.connect() as db:
+        when = text("SELECT revoked_at FROM service_tokens WHERE id=:id")
+        assert db.scalar(when, {"id": expired["id"]}) is None
+        assert db.scalar(when, {"id": revoked["id"]}) == first
+
+
+@pytest.mark.asyncio
+async def test_personal_operator_age_is_since_signin(token_web, cluster):
+    web = token_web
+    assert vocabulary.RECENT_SIGNIN_MINUTES == 10
+    for age in (590, 600):
+        with cluster.admin.begin() as db:
+            db.execute(
+                text(
+                    "UPDATE session_tokens SET created_at=clock_timestamp()-make_interval(secs=>:age),"
+                    " last_seen_at=NULL WHERE user_id=:u"
+                ),
+                {"age": age, "u": web.p.actor.user_id},
+            )
+        # The resolver refreshes last_seen_at. Neither that nor a claimed
+        # subject/session/timestamp changes the operator recency check.
+        reply = await web.http.post(
+            PERSONAL_TOKENS,
+            headers=web.actor,
+            json={
+                "name": "fixture",
+                "role": "operator",
+                "user_id": web.p.peer.user_id,
+                "session_id": web.p.peer.id,
+                "created_at": "2099-01-01T00:00:00Z",
+            },
+        )
+        if age < 600:
+            assert reply.status_code == 201
+        else:
+            assert reply.status_code == 403
+            assert reply.json()["reason"] == "recent_signin_required"
+    await personal_token(web)
+    answer = await web.http.post(EVERYWHERE, headers=web.actor)
+    assert answer.json() == {"signed_out": True, "revoked": 2, "revoked_tokens": 2}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["disabled", "revoked", "sliding", "absolute"])
+async def test_personal_mint_rechecks_after_resolution(
+    token_web, cluster, monkeypatch, change
+):
+    web = token_web
+    existing = await personal_token(web)
+    actor = web.p.actor
+    original = connections.lock_personal_mint
+
+    async def after_resolution(tx, resolved, *, role):
+        assert resolved.user_id == actor.user_id
+        statement = {
+            "disabled": "UPDATE users SET state='disabled' WHERE id=:id",
+            "revoked": "UPDATE session_tokens SET revoked_at=clock_timestamp() WHERE id=:id",
+            "sliding": "UPDATE session_tokens SET expires_at=clock_timestamp() WHERE id=:id",
+            "absolute": "UPDATE session_tokens SET created_at=clock_timestamp()-interval '1 year' WHERE id=:id",
+        }[change]
+        with cluster.admin.begin() as db:
+            db.execute(
+                text(statement),
+                {"id": actor.user_id if change == "disabled" else resolved.id},
+            )
+        await original(tx, resolved, role=role)
+
+    monkeypatch.setattr(connections, "lock_personal_mint", after_resolution)
+    reply = await web.http.post(
+        PERSONAL_TOKENS, headers=web.actor, json={"name": "fixture", "role": "readonly"}
+    )
+    assert reply.status_code == 401
+    stale = await web.http.post(EVERYWHERE, headers=web.actor)
+    assert stale.json() == {"signed_out": True, "revoked": 0, "revoked_tokens": 0}
+    with cluster.admin.connect() as db:
+        assert db.scalar(
+            text("SELECT revoked_at IS NULL FROM session_tokens WHERE id=:id"),
+            {"id": actor.id},
+        )
+        assert db.execute(
+            text("SELECT id::text,revoked_at FROM service_tokens WHERE user_id=:u"),
+            {"u": actor.user_id},
+        ).all() == [(existing["id"], None)]
+
+
+async def mint_in(tx, actor):
+    await connections.lock_personal_mint(tx, actor, role="readonly")
+    value, _ = await service_tokens.mint(
+        tx, user_id=actor.user_id, role="readonly", name="fixture"
+    )
+    return {"secret": value}
+
+
+async def withdraw(store, digest):
+    async with store.engine.begin() as tx:
+        return await connections.sign_out_counts(tx, token_hash=digest)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["mint", "signout"])
+async def test_personal_mint_on_old_session_serializes(token_web, cluster, first):
+    web = token_web
+    store = web.store
+    actor, digest = await fresh_session(store, web.p.actor)
+
+    async def late_mint():
+        with pytest.raises(TenantResolutionError):
+            async with store.engine.begin() as tx:
+                await mint_in(tx, actor)
+
+    async with asyncio.TaskGroup() as tasks:
+        async with store.engine.begin() as tx:
+            if first == "mint":
+                token = await mint_in(tx, actor)
+                signout = tasks.create_task(withdraw(store, digest))
+            else:
+                counts = await connections.sign_out_counts(tx, token_hash=digest)
+                tasks.create_task(late_mint())
+            await wait_for_blocked_ingress(cluster.admin)
+    if first == "mint":
+        assert signout.result() == connections.SignOutCounts(3, 1)
+        assert await token_status(web, token) == 401
+    else:
+        assert counts == connections.SignOutCounts(3, 0)
+
+
+@pytest.mark.asyncio
+async def test_personal_mint_on_fresh_session_orders_at_epoch(
+    token_web, cluster, monkeypatch
+):
+    web = token_web
+    store = web.store
+    _, digest = await fresh_session(store, web.p.actor)
+    # Give the actor an existing epoch. The first mint will hold a shared
+    # lock, not an uncommitted INSERT that conflicts with ensure_person.
+    await store.begin_setup(web.p.actor, web.p.studio, CLI, SCOPES)
+    sessions_done, may_advance = asyncio.Event(), asyncio.Event()
+    tokens_done, may_commit = asyncio.Event(), asyncio.Event()
+    advance = connections._advance_epoch
+    sweep = service_tokens.revoke_all_for_user
+
+    async def before_epoch(tx, user_id):
+        sessions_done.set()
+        await may_advance.wait()
+        await advance(tx, user_id)
+
+    async def after_sweep(tx, *, user_id):
+        removed = await sweep(tx, user_id=user_id)
+        tokens_done.set()
+        await may_commit.wait()
+        return removed
+
+    async def later(actor):
+        async with store.engine.begin() as tx:
+            return await mint_in(tx, actor)
+
+    monkeypatch.setattr(connections, "_advance_epoch", before_epoch)
+    monkeypatch.setattr(service_tokens, "revoke_all_for_user", after_sweep)
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        signout = tasks.create_task(withdraw(store, digest))
+        await sessions_done.wait()
+        fresh, _ = await fresh_session(store, web.p.actor)
+        async with store.engine.begin() as tx:
+            before = await mint_in(tx, fresh)
+            may_advance.set()
+            await wait_for_blocked_ingress(cluster.admin)
+        await tokens_done.wait()
+        after = tasks.create_task(later(fresh))
+        await wait_for_blocked_ingress(cluster.admin)
+        may_commit.set()
+    assert signout.result() == connections.SignOutCounts(3, 1)
+    assert await token_status(web, before) == 401
+    assert await token_status(web, after.result()) == 200
+    assert await withdraw(store, digest) == connections.SignOutCounts()
+    assert await token_status(web, after.result()) == 200
+
+
+@pytest.mark.asyncio
+async def test_personal_signout_rolls_back_all_withdrawals(
+    token_web, cluster, monkeypatch
+):
+    web = token_web
+    store, p = web.store, web.p
+    actor, digest = await fresh_session(store, p.actor)
+    grant, value = await connect(store, actor, p.studio)
+    token = await personal_token(web)
+    link = uuid4().hex
+    with cluster.admin.begin() as db:
+        db.execute(
+            text(
+                "INSERT INTO oauth_states(state,user_id,provider,purpose,expires_at)"
+                " VALUES (:state,:u,'telegram','link',clock_timestamp()+interval '10 minutes')"
+            ),
+            {"state": link, "u": actor.user_id},
+        )
+    sweep = service_tokens.revoke_all_for_user
+
+    async def fail_after_sweep(tx, *, user_id):
+        assert await sweep(tx, user_id=user_id) == 1
+        raise RuntimeError("fixture rollback")
+
+    monkeypatch.setattr(service_tokens, "revoke_all_for_user", fail_after_sweep)
+    with pytest.raises(RuntimeError, match="fixture rollback"):
+        await withdraw(store, digest)
+    assert await token_status(web, token) == 200
+    assert (await request(store, grant, value)).status_code == 200
+    with cluster.admin.connect() as db:
+        assert db.scalar(
+            text("SELECT consumed_at IS NULL FROM oauth_states WHERE state=:s"),
+            {"s": link},
+        )
+        assert (
+            db.scalar(
+                text("SELECT epoch FROM owner_read_people WHERE user_id=:u"),
+                {"u": actor.user_id},
+            )
+            == grant.epoch
+        )
+        assert (
+            db.scalar(
+                text(
+                    "SELECT count(*) FROM session_tokens WHERE user_id=:u AND revoked_at IS NULL"
+                ),
+                {"u": actor.user_id},
+            )
+            == 3
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["operator", "readonly"])
+async def test_personal_mint_rechecks_wall_time_after_epoch_wait(
+    token_web, cluster, role
+):
+    web, store = token_web, token_web.store
+    actor = web.p.actor
+    await store.begin_setup(actor, web.p.studio, CLI, SCOPES)
+    expected = RecentSigninRequired if role == "operator" else TenantResolutionError
+
+    async def attempt(tx):
+        with pytest.raises(expected):
+            await connections.lock_personal_mint(tx, actor, role=role)
+
+    async with store.engine.begin() as tx:
+        # Anchor transaction time before both deadlines. Wall time must be
+        # sampled after the blocked epoch lock, even for an otherwise live session.
+        await tx.scalar(text("SELECT now()"))
+        with cluster.admin.begin() as db:
+            deadline = db.scalar(
+                text(
+                    "UPDATE session_tokens SET"
+                    " expires_at=clock_timestamp()+interval '150 milliseconds'"
+                    " WHERE id=:id RETURNING expires_at"
+                )
+                if role == "readonly"
+                else text(
+                    "UPDATE session_tokens SET"
+                    " created_at=clock_timestamp()-interval '10 minutes'+interval '150 milliseconds'"
+                    " WHERE id=:id RETURNING created_at+interval '10 minutes'"
+                ),
+                {"id": actor.id},
+            )
+        async with asyncio.TaskGroup() as tasks:
+            with cluster.admin.begin() as db:
+                db.execute(
+                    text(
+                        "SELECT epoch FROM owner_read_people WHERE user_id=:u FOR UPDATE"
+                    ),
+                    {"u": actor.user_id},
+                )
+                tasks.create_task(attempt(tx))
+                await wait_for_blocked_ingress(cluster.admin)
+                db.execute(
+                    text("SELECT pg_sleep_until(:deadline)"), {"deadline": deadline}
+                )

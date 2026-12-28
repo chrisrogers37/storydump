@@ -40,7 +40,7 @@ export type SigninReason = SharedReason | "identity_collision" | "mailbox_unavai
 
 /** Drive only: `google_drive_oauth.REDIRECT_REASON` maps
  *  `no_refresh_token` and `scope_not_granted` onto it. */
-export type DriveReason = SharedReason | "grant_incomplete" | "unavailable";
+export type DriveReason = SharedReason | "grant_incomplete" | "workspace_closing" | "unavailable";
 
 /** Instagram-specific permission, destination and history outcomes. */
 export type InstagramReason =
@@ -190,6 +190,11 @@ export const DRIVE: Record<DriveReason | "generic", Content> = {
   exchange_failed: {
     heading: "We could not finish connecting Drive.",
     body: "Google accepted the request but the last step did not complete. Nothing was connected. This one is on us — try again in a moment.",
+    ...driveStatus,
+  },
+  workspace_closing: {
+    heading: "This workspace is inactive.",
+    body: "Storydump didn’t save this Google Drive connection. Ask the workspace owner to check the workspace status before trying again.",
     ...driveStatus,
   },
   grant_incomplete: {

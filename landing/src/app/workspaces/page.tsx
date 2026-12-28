@@ -6,6 +6,8 @@ import { WorkspaceList } from "@/components/workspace/workspace-list";
 import { InvitationsForYou } from "@/components/workspace/invitations-for-you";
 import { NewWorkspace } from "@/components/workspace/new-workspace";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
+import { HostedOwnerConnections } from "@/components/dashboard/settings/owner-connections";
+import { OwnerConnectionRestart } from "@/components/dashboard/settings/owner-connections-restart";
 import { noindexMetadata } from "@/lib/seo";
 import { PageHeader } from "@/design/page-header";
 import { Screen } from "@/design/screen";
@@ -33,23 +35,38 @@ export default async function WorkspacesPage({ searchParams }: {
 }) {
   // Asked beside the session rather than after it: it needs only the cookie,
   // and it never rejects, so a redirect below wastes one call and no more.
-  const invitationsRead = listMyInvitations();
+  const recovery = (await searchParams).context;
+  const invitationsRead = recovery === "connections" ? null : listMyInvitations();
   const entry = await resolveEntrySession();
   if (entry.kind === "signed_out") redirect("/login");
   if (entry.kind === "unavailable") {
     return (
       <Screen width="md" align="top">
+        <OwnerConnectionRestart />
         <RouterUnavailable what="Your account" detail="Storydump is restarting or briefly unreachable — nothing was lost. Try again in a moment." retryHref="/workspaces" />
       </Screen>
     );
   }
   const session = entry.session;
 
+  // A personal stop needs a live session even after the last workspace is
+  // gone. Never gate it on a successful workspace or invitation read.
+  if (!invitationsRead) {
+    return (
+      <Screen width="md" align="top">
+        <PageHeader title="Your account" />
+        <OwnerConnectionRestart />
+        <HostedOwnerConnections userId={session.userId} />
+        <a className="text-sm underline" href="/workspaces">Back to workspaces</a>
+      </Screen>
+    );
+  }
   const workspaces = verifiedMemberships(session.workspaces);
 
   if (!workspaces) {
     return (
       <Screen width="md" align="top">
+        <OwnerConnectionRestart />
         <RouterUnavailable
           what="Your workspace list"
           detail="We couldn’t verify which workspaces you can access. Try again in a moment."
@@ -59,7 +76,6 @@ export default async function WorkspacesPage({ searchParams }: {
     );
   }
 
-  const recovery = (await searchParams).context;
   if (workspaces.length === 0 && recovery !== "lost" && !session.activeWorkspaceId) redirect("/welcome");
 
   // An invitation to another workspace, for someone who signed in without the
@@ -73,6 +89,9 @@ export default async function WorkspacesPage({ searchParams }: {
         description="Each workspace has its own media, schedule and connected accounts."
       />
 
+      <OwnerConnectionRestart />
+      {(recovery === "lost" || !workspaces.length) &&
+        <HostedOwnerConnections userId={session.userId} />}
       <InvitationsForYou mine={invitations} email={session.email ?? null} needsVerification={session.emailNeedsVerification} />
 
       {workspaces.length > 0 ? (

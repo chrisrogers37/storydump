@@ -8,16 +8,29 @@ import {
 import { refuseCrossSite } from "@/lib/route-guards";
 import { targetFetch, type TargetResult } from "@/lib/target-api";
 
-/** The `?signout=` notice a sign-out lands on, or null when it fully worked (see `signOut`). */
+type Receipt = { signed_out?: unknown; revoked?: unknown; revoked_tokens?: unknown };
+
+function count(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Success counts travel only on the direct, private response to the button. */
 function signOutNotice(
   everywhere: boolean,
-  result: TargetResult<{ revoked?: number }> | null,
-): string | null {
+  result: TargetResult<Receipt> | null,
+): string | { revoked: number; revoked_tokens: number } | null {
   if (!result) return everywhere ? "stale" : null;
-  // For "Sign out of all devices" the remote half IS the point: a person
-  // securing a lost phone must not be told it worked when it did not.
-  if (!result.ok) return everywhere ? "incomplete" : "unconfirmed";
-  return everywhere && result.data.revoked === 0 ? "stale" : null;
+  if (!result.ok || result.data?.signed_out !== true) {
+    return everywhere ? "incomplete" : "unconfirmed";
+  }
+  if (!everywhere) return null;
+  const { revoked, revoked_tokens } = result.data;
+  // Older APIs report a stale session, but cannot confirm token revocation.
+  if (revoked === 0 && (revoked_tokens === 0 || revoked_tokens === undefined)) {
+    return "stale";
+  }
+  if (!count(revoked) || !revoked || !count(revoked_tokens)) return "incomplete";
+  return { revoked, revoked_tokens };
 }
 
 /**
@@ -39,15 +52,15 @@ function signOutNotice(
  * rather than kept signed in.
  *
  * `?everywhere=1` is "Sign out of all devices" (Account › Signed-in devices): the API
- * revokes every live session of this person, this one included, and their API tokens
+ * revokes this person's sessions, delegated reads and live personal API tokens
  * (`POST /auth/signout?everywhere=true`). The local half is the same either
  * way: this browser's cookies go too.
  *
  * When the durable half did not happen, the browser lands on
  * `/login?signout=<why>` and the page says so (`SIGNOUT_NOTICES`):
  * `unconfirmed` — the API never confirmed this session ended, so a copy of the
- * cookie may still work; `incomplete` — the other devices could not be signed
- * out; `stale` — this browser's session was already dead, so the API could not
+ * cookie may still work; `incomplete` — withdrawal was not confirmed;
+ * `stale` — this browser's session was already dead, so the API could not
  * tell whose devices to sign out and revoked nothing.
  */
 async function signOut(request: NextRequest) {
@@ -58,10 +71,10 @@ async function signOut(request: NextRequest) {
   const everywhere = request.nextUrl.searchParams.get("everywhere") === "1";
 
   const result = token
-    ? await targetFetch<{ revoked?: number }>(
+    ? await targetFetch<Receipt>(
         everywhere ? "/signout?everywhere=true" : "/signout",
         token,
-        { method: "POST", plane: "auth" },
+        { method: "POST", plane: "auth", expectedStatus: 200 },
       )
     : null;
   const notice = signOutNotice(everywhere, result);
@@ -70,10 +83,14 @@ async function signOut(request: NextRequest) {
   // `fetch` follows it with a POST to `/login`, a static page Vercel answers
   // with 405: the cookies are already cleared, but the button sees a failed
   // response and says "Couldn't sign out". A 303 is followed with a GET.
-  const response = NextResponse.redirect(
-    new URL(notice ? `/login?signout=${notice}` : "/login", request.url),
-    { status: 303, headers: privateHeaders },
-  );
+  const counts = typeof notice === "object" && notice !== null;
+  const reason = counts ? "incomplete" : notice;
+  const response = counts && request.headers.get("accept") === "application/json"
+    ? NextResponse.json(notice, { headers: privateHeaders })
+    : NextResponse.redirect(
+        new URL(reason ? `/login?signout=${reason}` : "/login", request.url),
+        { status: 303, headers: privateHeaders },
+      );
   response.cookies.set(SESSION_COOKIE, "", expiredCookie);
   response.cookies.delete(WORKSPACE_COOKIE);
   return response;

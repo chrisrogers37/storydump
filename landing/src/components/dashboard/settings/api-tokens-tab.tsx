@@ -39,6 +39,7 @@ import {
   EXPIRY_DAYS_DEFAULT,
   EXPIRY_DAYS_MAX,
   EXPIRY_DAYS_MIN,
+  RECENT_SIGNIN_MINUTES,
   SIGN_IN_AGAIN_HREF,
   TOKEN_NAME_MAX,
   createdCopy,
@@ -295,8 +296,8 @@ function MintDialog({
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                Never more than your own role in a workspace, whichever you
-                pick.
+                Your workspace role still applies. You can mint an operator
+                token within {RECENT_SIGNIN_MINUTES} minutes of signing in.
               </p>
             </div>
           ) : (
@@ -536,7 +537,7 @@ export function ApiTokensTab({
 
       <TokenCard
         title="Your API tokens"
-        description="A token acts as you, in every workspace you belong to, at your role there at most. Mint one per machine or agent, and revoke it when that machine goes away. Signing out of all devices revokes all your tokens."
+        description="A token acts as you in every workspace you belong to, within your role. Signing out of all devices ends your sessions, revokes your personal API tokens and stops your workspace read connections. Workspace service identities keep working."
         rows={personalTokens}
         unavailableCopy="Your tokens could not be loaded just now. Reload to try again."
         emptyCopy="No tokens yet. Mint one to use the storydump CLI as yourself."

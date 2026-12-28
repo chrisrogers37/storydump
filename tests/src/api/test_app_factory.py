@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -31,7 +32,9 @@ from src.services.target import (
     health_reads,
     posting_health,
     scheduling_health,
+    unit_of_work as uow,
 )
+from tests.src.runtime_role import RoleProbe
 from tests.src.api.conftest import FakeEngine, api_routes
 from tests.src.services.target.test_delivery_health import _Doors
 from tests.unreadable_urls import (
@@ -1131,6 +1134,149 @@ class TestHealthReportsTheDatabaseRole:
         assert role is None
 
 
+class TestProductionRole:
+    @pytest.fixture
+    def services(self, monkeypatch):
+        from src.api import app as api
+
+        engine = RoleProbe("svc_ingress")
+        register, live = AsyncMock(), AsyncMock()
+        bot, media = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(api, "_telegram_transport", lambda env: bot)
+        monkeypatch.setattr(api, "_engine_from_env", lambda env: engine)
+        monkeypatch.setattr(api, "_require_key_ring", lambda: None)
+        monkeypatch.setattr(api, "_register_webhook", register)
+        monkeypatch.setattr(api, "_sample_webhook_live", live)
+        app = create_app(env={"RAILWAY_ENVIRONMENT_NAME": " Production "})
+        app.state.past_posts_client = media
+        yield app, engine, register, live
+        for close in (bot.aclose, media.aclose, engine.dispose):
+            close.assert_awaited_once()
+
+    async def test_success_precedes_yield_and_both_webhook_tasks(self, services):
+        app, engine, register, live = services
+        engine.checkout.release.clear()
+        engine.sample.release.clear()
+        entered = asyncio.Event()
+
+        async def lifespan():
+            async with app.router.lifespan_context(app):
+                entered.set()
+                await asyncio.sleep(0)
+
+        task = asyncio.create_task(lifespan())
+        for stage in (engine.checkout, engine.sample):
+            await asyncio.wait_for(stage.started.wait(), 2)
+            assert not entered.is_set()
+            assert app.state.db_role is None
+            register.assert_not_called()
+            live.assert_not_called()
+            stage.release.set()
+        await asyncio.wait_for(task, 2)
+        assert entered.is_set()
+        assert app.state.db_role == {"user": "svc_ingress", "bypassrls": False}
+        engine.close.assert_awaited_once()
+        register.assert_awaited_once()
+        live.assert_awaited_once()
+
+    @pytest.mark.parametrize(
+        "failure", ["absent", "wrong", "query", "checkout", "sample", "cancel"]
+    )
+    async def test_failure_never_yields_or_starts_webhooks(
+        self, services, monkeypatch, failure, caplog
+    ):
+        app, engine, register, live = services
+        if failure == "absent":
+            engine.row = None
+        elif failure == "wrong":
+            engine.row["login"] = "owner"
+        elif failure == "query":
+            engine.row = RuntimeError("private driver detail")
+        elif failure == "cancel":
+            engine.sample.release.clear()
+        else:
+            monkeypatch.setattr(uow, "ROLE_CHECK_SECONDS", 0.05)
+            getattr(engine, failure).release.clear()
+
+        async def lifespan():
+            async with app.router.lifespan_context(app):
+                pytest.fail("unverified lifespan yielded")
+
+        task = asyncio.create_task(lifespan())
+        if failure == "cancel":
+            await asyncio.wait_for(engine.sample.started.wait(), 2)
+            task.cancel()
+        expected = (
+            asyncio.CancelledError if failure == "cancel" else uow.RuntimeRoleRefused
+        )
+        with pytest.raises(expected) as caught:
+            await asyncio.wait_for(task, 2)
+        assert "private driver detail" not in str(caught.value) + caplog.text
+        assert app.state.db_role is None
+        assert engine.checkout.finished.is_set()
+        assert engine.sample.finished.is_set() == (failure != "checkout")
+        assert engine.close.await_count == int(failure != "checkout")
+        register.assert_not_called()
+        live.assert_not_called()
+
+    @pytest.mark.parametrize("slow_sample", [True, False])
+    async def test_blocked_close_is_bounded_even_after_a_sample_timeout(
+        self, services, monkeypatch, slow_sample
+    ):
+        app, engine, register, live = services
+        monkeypatch.setattr(uow, "ROLE_CHECK_SECONDS", 0.05)
+        monkeypatch.setattr(uow, "_FAILED_STARTUP_CLOSE_SECONDS", 0.05)
+        if slow_sample:
+            engine.sample.release.clear()
+        close_ended = asyncio.Event()
+
+        async def blocked_close():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                close_ended.set()
+
+        engine.close.side_effect = blocked_close
+        async with asyncio.timeout(1):
+            with pytest.raises(uow.RuntimeRoleRefused, match="timed out"):
+                async with app.router.lifespan_context(app):
+                    pytest.fail("startup was allowed before the probe closed")
+        assert close_ended.is_set()
+        engine.close.assert_awaited_once()
+        register.assert_not_called()
+        live.assert_not_called()
+
+    @pytest.mark.parametrize("stage", ["sample", "close"])
+    async def test_unresponsive_driver_cannot_hold_startup(
+        self, services, monkeypatch, stage
+    ):
+        app, engine, register, live = services
+        monkeypatch.setattr(uow, "ROLE_CHECK_SECONDS", 0.05)
+        monkeypatch.setattr(uow, "_FAILED_STARTUP_CLOSE_SECONDS", 0.05)
+        if stage == "sample":
+            engine.sample.wait = engine.stalled_driver
+        else:
+            engine.close.side_effect = engine.stalled_driver
+        async with asyncio.timeout(1):
+            with pytest.raises(uow.RuntimeRoleRefused, match="timed out"):
+                async with app.router.lifespan_context(app):
+                    pytest.fail("startup was allowed")
+        engine.terminate.assert_called_once()
+        engine.close.assert_awaited_once()
+        assert app.state.db_role is None
+        register.assert_not_called()
+        live.assert_not_called()
+
+    def test_an_absent_engine_refuses_startup(self, monkeypatch):
+        from src.api import app as api
+
+        monkeypatch.setattr(api, "_require_key_ring", lambda: None)
+        app = create_app(env={"RAILWAY_ENVIRONMENT_NAME": "production"})
+        with pytest.raises(uow.RuntimeRoleRefused):
+            with TestClient(app):
+                pytest.fail("absent engine was accepted")
+
+
 class TestTheApiRegistersItsOwnWebhook:
     """With the bot token and the webhook secret set, startup registers the
     door on the bot and `/health` reports what Telegram holds — never a
@@ -1193,7 +1339,12 @@ class TestTheApiRegistersItsOwnWebhook:
             "RAILWAY_ENVIRONMENT_NAME": "production",
             **(env_extra or {}),
         }
-        return create_app(env=env), calls
+        engine = (
+            RoleProbe("svc_ingress")
+            if env["RAILWAY_ENVIRONMENT_NAME"] == "production"
+            else _RoleEngine()
+        )
+        return create_app(engine=engine, env=env), calls
 
     def _wait_for_webhook(self, client, timeout=3.0):
         import time as _time
@@ -1247,7 +1398,10 @@ class TestTheApiRegistersItsOwnWebhook:
         from fastapi.testclient import TestClient
 
         with TestClient(
-            create_app(env={"RAILWAY_ENVIRONMENT_NAME": "production"})
+            create_app(
+                engine=RoleProbe("svc_ingress"),
+                env={"RAILWAY_ENVIRONMENT_NAME": "production"},
+            )
         ) as client:
             report = self._wait_for_webhook(client)
         assert report["ok"] is False and "not set" in report["skipped"]

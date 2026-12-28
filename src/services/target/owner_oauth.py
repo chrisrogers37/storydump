@@ -1,4 +1,4 @@
-"""Code and rotating refresh issuer for explicitly injected synthetic clients.
+"""Code and rotating refresh issuer for pinned workspace read clients.
 
 Only session-authenticated review selects a workspace. Exchange recovers the
 original session from the database and uses the locked selection from delivery.
@@ -17,9 +17,9 @@ from sqlalchemy import text
 
 from src.exceptions.tenancy import TenantResolutionError
 from src.services.target import owner_connections as connections
-from src.services.target import readers, sessions
+from src.services.target import owner_trial, readers, sessions, vocabulary
 
-_LOOPBACK = "http://127.0.0.1/callback"
+_LOOPBACK = owner_trial.LOOPBACK
 _ORIGIN = r"https://(?:[a-z0-9-]+\.)+invalid"
 _AUTHORIZE = {
     "response_type",
@@ -47,7 +47,7 @@ class Registration:
     scopes: frozenset[str]
 
     def accepts(self, uri: str) -> bool:
-        if self.audience == "mcp":
+        if self.redirect_uri != _LOOPBACK:
             return uri == self.redirect_uri
         match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{3,4})/callback", uri)
         return bool(match and 1024 <= int(match[1]) <= 65535)
@@ -62,8 +62,44 @@ class IssuerProfile:
     origin: str
     web_origin: str
     clients: tuple[Registration, ...]
+    trial: owner_trial.Trial | None = None
+
+    @classmethod
+    def hosted(cls, trial):
+        clients = tuple(
+            Registration(
+                c.client_id,
+                c.audience,
+                c.redirect_uri,
+                connections.catalog_scopes(c.audience),
+            )
+            for c in owner_trial.CLIENTS
+        )
+        return cls(vocabulary.API_URL, owner_trial.WEB_ORIGIN, clients, trial)
 
     def __post_init__(self):
+        if self.trial is not None:
+            if (
+                type(self.trial) is not owner_trial.Trial
+                or self.origin != vocabulary.API_URL
+                or self.web_origin != owner_trial.WEB_ORIGIN
+                or not isinstance(self.clients, tuple)
+                or tuple(
+                    (c.client_id, c.audience, c.redirect_uri) for c in self.clients
+                )
+                != tuple(
+                    (c.client_id, c.audience, c.redirect_uri)
+                    for c in owner_trial.CLIENTS
+                )
+                or any(
+                    not isinstance(c.scopes, frozenset)
+                    or not c.scopes
+                    or not c.scopes <= connections.catalog_scopes(c.audience)
+                    for c in self.clients
+                )
+            ):
+                raise ValueError("Invalid hosted registration")
+            return
         if not all(
             re.fullmatch(_ORIGIN, url) for url in (self.origin, self.web_origin)
         ):
@@ -107,6 +143,14 @@ class IssuerProfile:
             }
         )
 
+    def initial_scopes(self, audience):
+        # The initial 401 precedes client identification. Only suggest a
+        # scope that every registration on that resource may request.
+        return frozenset.intersection(
+            connections.catalog_scopes(audience),
+            *(c.scopes for c in self.clients if c.audience == audience),
+        )
+
     def registration(self, client_id, resource):
         for c in self.clients:
             if c.client_id == client_id:
@@ -148,9 +192,17 @@ def _proof(grant, exchange):
         raise OAuthError("invalid_grant")
 
 
+class TimedReply(dict):
+    """Only the HTTP adapter needs the deadline. Keep it out of the payload."""
+
+    def __init__(self, payload, deadline):
+        super().__init__(payload)
+        self.deadline = deadline
+
+
 class Issuer:
     def __init__(self, access: connections.PostgresAccess, profile: IssuerProfile):
-        if access.clients != profile.read_clients:
+        if access.clients != profile.read_clients or access.trial is not profile.trial:
             raise ValueError("Issuer and resource client registries must agree")
         self.access, self.profile = access, profile
 
@@ -200,26 +252,29 @@ class Issuer:
                     "challenge": request["code_challenge"],
                 },
             )
-            await connections._check_time(tx, actor)
-            if row["pending_until"] <= await tx.scalar(
-                text("SELECT clock_timestamp()")
-            ):
-                raise OAuthError("invalid_request")
-        return {
-            "connection_ref": str(row["id"]),
-            "redirect_uri": request["redirect_uri"],
-            **{
-                k: row[k]
-                for k in (
-                    "client_id",
-                    "audience",
-                    "resource",
-                    "workspace_ref",
-                    "scopes",
-                    "pending_until",
-                )
+            session_end = await connections._check_time(tx, actor)
+            handoff = await self.access.check_window(
+                tx, row, issuing=True, expires=min(session_end, row["pending_until"])
+            )
+        connections.require_handoff(handoff)
+        return TimedReply(
+            {
+                "connection_ref": str(row["id"]),
+                "redirect_uri": request["redirect_uri"],
+                **{
+                    k: row[k]
+                    for k in (
+                        "client_id",
+                        "audience",
+                        "resource",
+                        "workspace_ref",
+                        "scopes",
+                        "pending_until",
+                    )
+                },
             },
-        }
+            handoff,
+        )
 
     async def _exchange_row(self, tx, row):
         if not row:
@@ -275,10 +330,17 @@ class Issuer:
                     "pending": row["pending_until"],
                 },
             )
-            await connections._check_time(tx, actor)
-            if deadline <= await tx.scalar(text("SELECT clock_timestamp()")):
+            session_end = await connections._check_time(tx, actor)
+            if decision == "allow":
+                handoff = await self.access.check_window(
+                    tx, row, issuing=True, expires=min(session_end, deadline)
+                )
+            elif deadline <= await tx.scalar(text("SELECT clock_timestamp()")):
                 raise OAuthError("invalid_request")
-        return {"redirect_uri": x["redirect_uri"] + "?" + urlencode(reply)}
+        if decision == "allow":
+            connections.require_handoff(handoff)
+        payload = {"redirect_uri": x["redirect_uri"] + "?" + urlencode(reply)}
+        return TimedReply(payload, handoff) if decision == "allow" else payload
 
     async def exchange(self, params):
         _fields(
@@ -332,14 +394,22 @@ class Issuer:
                     or row["resource"] != params["resource"]
                 ):
                     raise OAuthError("invalid_grant")
-                pair = await self._rotate(tx, actor, row, x, params, kind, digest)
+                await self.access.check_window(tx, row, issuing=True)
+                pair, handoff = await self._rotate(
+                    tx, actor, row, x, params, kind, digest
+                )
         except TenantResolutionError:
             raise OAuthError("invalid_grant") from None
         # A confirmed replay commits withdrawal before returning an error.
-        # Other failures roll back, including failed reservation or expiry.
+        # A late commit also withholds secrets. Never retry a consumed exchange.
         if pair is None:
             raise OAuthError("invalid_grant")
-        return pair
+        try:
+            connections.require_handoff(handoff)
+        except TenantResolutionError:
+            # Rotation committed. Do not describe it as an invalid credential.
+            raise OAuthError("server_error", status=500) from None
+        return TimedReply(pair, handoff)
 
     async def _rotate(self, tx, actor, row, x, params, kind, digest):
         ref = row["id"]
@@ -350,7 +420,7 @@ class Issuer:
             _proof(params, x)
             if x["consumed_at"]:
                 await connections._revoke_locked(tx, ref)
-                return None
+                return None, None
             if row["generation"] != 0:
                 raise OAuthError("invalid_grant")
             deadline = x["code_until"]
@@ -372,7 +442,7 @@ class Issuer:
                 raise OAuthError("invalid_grant")
             if refresh["used_at"]:
                 await connections._revoke_locked(tx, ref)
-                return None
+                return None, None
             if refresh["generation"] != row["generation"]:
                 raise OAuthError("invalid_grant")
             if "scope" in params:
@@ -405,7 +475,13 @@ class Issuer:
                 "expires": bound["expires_at"],
             },
         )
-        await connections._check_time(tx, actor)
+        session_end = await connections._check_time(tx, actor)
+        handoff = await self.access.check_window(
+            tx,
+            row,
+            issuing=True,
+            expires=min(session_end, deadline, bound["access_until"]),
+        )
         now = await tx.scalar(text("SELECT clock_timestamp()"))
         seconds = int((bound["access_until"] - now).total_seconds())
         if now >= deadline or seconds <= 0:
@@ -417,4 +493,4 @@ class Issuer:
             "refresh_token": refresh_token,
             "scope": " ".join(sorted(scopes)),
             "workspace_ref": row["workspace_ref"],
-        }
+        }, handoff

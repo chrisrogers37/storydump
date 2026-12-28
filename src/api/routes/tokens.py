@@ -28,8 +28,8 @@ from src.api.principal import (
     require_session,
 )
 from src.api import principal as principal_mod
-from src.exceptions.tenancy import RecentSigninRequired, TokenRefused
-from src.services.target import service_tokens, sessions, workspaces
+from src.exceptions.tenancy import TokenRefused
+from src.services.target import owner_connections, service_tokens, sessions, workspaces
 
 router = APIRouter(tags=["tokens"])
 
@@ -127,19 +127,14 @@ async def mint_my_token(
     sign-in."""
     body = await principal_mod.json_object(request)
     engine = require_engine(request)
+    actor = sessions.Session(principal.session_id, principal.user_id)
     async with engine.begin() as conn:
-        recent = await sessions.hold_for_mint(
-            conn, session_id=principal.session_id, user_id=principal.user_id
-        )
-        if body.get("role") == "operator" and not recent:
-            raise RecentSigninRequired(
-                "recent_signin_required", "sign in again to mint an operator token"
-            )
+        await owner_connections.lock_personal_mint(conn, actor, role=body.get("role"))
         secret, row = await service_tokens.mint(
             conn,
             name=body.get("name"),
             role=body.get("role"),
-            user_id=principal.user_id,
+            user_id=actor.user_id,
             expires_in_days=_days(body),
         )
     return _created(_minted(row, secret, workspace=False))

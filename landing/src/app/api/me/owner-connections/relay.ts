@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { privateHeaders } from "@/lib/browser-auth";
-import { isOwnerId } from "@/lib/owner-connections";
+import { isOwnerId, isSyntheticIssuer, OWNER_ISSUER, OWNER_WEB } from "@/lib/owner-connections";
 import { resolveSessionToken } from "@/lib/session";
-import { targetFetch } from "@/lib/target-api";
+import { targetFetch, TARGET_API_URL } from "@/lib/target-api";
+import { isSelectedWorkspace } from "@/lib/workspace-selection";
 
 export const bodyBytes = 8192;
 
@@ -16,7 +17,20 @@ export async function relay(
   suffix: string,
   accepts: (data: unknown) => boolean,
   body?: Record<string, unknown>,
+  workspace: string | null = null,
 ) {
+  // Both ends are pinned. Local fixtures remain confined to their own origins.
+  const web = request.nextUrl.origin;
+  const origin = request.headers.get("origin");
+  if (origin !== null && origin !== web) return refusal(403);
+  if (web === OWNER_WEB) {
+    if (TARGET_API_URL !== OWNER_ISSUER && TARGET_API_URL !== OWNER_ISSUER + "/") return refusal(503);
+    if (body && origin !== web) return refusal(403);
+    if (workspace && !isSelectedWorkspace(request.headers.get("cookie") ?? "", workspace)) return refusal(403);
+  } else {
+    const fixture = (url: string) => isSyntheticIssuer(url) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(url);
+    if (!fixture(web) || !fixture(TARGET_API_URL)) return refusal(403);
+  }
   // A tab left open across a change of person must not stop the new person's
   // connections. Check exactly the session we forward. The API still checks
   // the session, membership and selection independently on every operation.

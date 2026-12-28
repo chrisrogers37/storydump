@@ -22,6 +22,7 @@ const DRIVE_REASONS = [
   "state_refused",
   "exchange_failed",
   "grant_incomplete",
+  "workspace_closing",
 ] as const;
 
 describe("the error page knows which leg it is rendering for", () => {
@@ -68,6 +69,13 @@ describe("the error page knows which leg it is rendering for", () => {
         `${reason} fell through to the generic fallback`,
       ).not.toBe(DRIVE.generic);
     }
+  });
+
+  it("explains why a Drive grant could not be saved while the workspace was inactive", () => {
+    const result = asRendered("workspace_closing");
+    expect(result.heading).toMatch(/workspace.*inactive/i);
+    expect(result.body).toMatch(/didn’t save.*Google Drive/i);
+    expect(result.body).not.toContain("Instagram");
   });
 
   it("still renders sign-in copy for the sign-in leg", () => {

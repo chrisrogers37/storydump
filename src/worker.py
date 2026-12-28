@@ -33,9 +33,11 @@ that cannot read a single credential; refusing keeps the old one.
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from typing import Optional
 import logging
 
+from src.runtime_startup import exit_for_unverified_role
 from src.config import release
 from src.config.settings import settings
 import os
@@ -68,7 +70,11 @@ from src.services.target import (
 )
 from src.services.target import backpressure as _backpressure
 from src.services.target import prompts as prompts_mod
-from src.services.target.vocabulary import PROVIDER_GDRIVE, PUBLISH_MAX_BYTES
+from src.services.target.vocabulary import (
+    PROVIDER_GDRIVE,
+    PUBLISH_MAX_BYTES,
+    is_production,
+)
 from src.services.target.work_loop import (
     assert_concurrency_fits,
     Parked,
@@ -348,6 +354,8 @@ class WorkerApp:
     mix_conversion_evidence: object = None
     source_mix_capability: dict = None
     health_server: object = None
+    is_production: bool = False
+    role_ready: bool = False
     #: Set by run(): the event-loop watchdog (`loop_watchdog`), armed for the
     #: whole of the run.
     watchdog: object = None
@@ -550,6 +558,7 @@ def compose(
     ]
     return WorkerApp(
         registry=registry,
+        is_production=is_production(env),
         mix_conversion_evidence=conversion_evidence,
         source_mix_capability=mix_capability,
         loops=loops,
@@ -892,11 +901,9 @@ async def run(app: WorkerApp, *, stop: asyncio.Event | None = None) -> None:
 
     The watchdog is armed before the first startup step and disarmed after the
     last step of the stop. Its condition is the loop not turning, which is as
-    true of a startup or a teardown that blocks as of a tick that does, and
-    nothing else times either: the health listener answers from before the
-    first connection, so the deploy's check says nothing about the rest of
-    startup, and a stop the worker begins by itself, after a task death, has no
-    drain window behind it. The `finally` holds nothing else, so the thread
+    true of a startup or a teardown that blocks as of a tick that does. The
+    production role check separately bounds the first connection and sample.
+    The `finally` holds nothing else, so the thread
     cannot outlive the run whichever way the run ends.
 
     *stop* is the test seam: signals set the same event, so a harness can end
@@ -950,19 +957,29 @@ async def _run(app: WorkerApp, *, stop: asyncio.Event | None) -> None:
         except NotImplementedError:  # pragma: no cover - non-unix
             pass
 
-    # BEFORE the first database connection, deliberately. Railway times the
-    # SOCKET, not the program: a listener bound after the slow startup steps
-    # cannot answer during them, and Railway can mark a healthy deploy FAILED.
-    # Binding here means the endpoint answers for the whole of
-    # startup however slow the connections and the election turn out to be,
-    # which is also why this root needs no startup-grace constant.
-    health_server = app.health_server = await worker_health.serve_health(app)
+    async with AsyncExitStack() as resources:
+        unit_of_work.register_runtime_close(resources, engine.dispose)
+        for client in (app.deps.transport, app.deps.past_posts_client):
+            if client is not None:
+                unit_of_work.register_runtime_close(resources, client.aclose)
+        # Set the hold before bind: the first probe can precede checkout.
+        app.role_ready = False
+        app.health_server = await worker_health.serve_health(app)
+        await resources.enter_async_context(app.health_server)
+        if app.is_production:
+            election_conn, role = await unit_of_work.qualify_runtime(
+                engine, expected="svc_worker", stop=stop, retain=resources
+            )
+            app.role_ready = True
+        else:
+            election_conn = await engine.connect()
+            unit_of_work.register_runtime_close(resources, election_conn.close)
+            role = await unit_of_work.connection_role(election_conn)
+        logger.info("worker database role: %s", role if role is not None else "unknown")
+        await _run_qualified(app, stop, election_conn)
 
-    election_conn = await engine.connect()
-    # Who the worker connects as, and whether that login bypasses RLS:
-    # the runtime posture is verified from this line after a deploy.
-    role = await unit_of_work.connection_role(election_conn)
-    logger.info("worker database role: %s", role if role is not None else "unknown")
+
+async def _run_qualified(app: WorkerApp, stop: asyncio.Event, election_conn) -> None:
     # No pinned claim connections: each loop checks one out per
     # claim through `connect` and returns it at once.
 
@@ -1034,17 +1051,9 @@ async def _run(app: WorkerApp, *, stop: asyncio.Event | None) -> None:
             ):
                 logger.error("lane raised during shutdown: %r", result)
         await clock.stop()
-        health_server.close()
-        await health_server.wait_closed()
         await app.heartbeat.stop()
         hb_task.cancel()
         await asyncio.gather(hb_task, return_exceptions=True)
-        await election_conn.close()
-        if app.deps.transport is not None:
-            await app.deps.transport.aclose()
-        if app.deps.past_posts_client is not None:
-            await app.deps.past_posts_client.aclose()
-        await engine.dispose()
         logger.info(
             "worker stopped %s; final %s",
             "after a task death" if died is not None else "cleanly",
@@ -1178,6 +1187,14 @@ def _card_media_fetch(
     return fetch
 
 
+async def _process_lifetime(lifetime):
+    """Production entry point only. Refusal has already unwound owned resources."""
+    try:
+        await lifetime
+    except unit_of_work.RuntimeRoleRefused:
+        exit_for_unverified_role()
+
+
 def main() -> None:
     logging.basicConfig(
         level=os.environ.get("WORKER_LOG_LEVEL", "INFO"),
@@ -1304,7 +1321,8 @@ def main() -> None:
         conversion_evidence=conversion_evidence,
     )
     try:
-        asyncio.run(run(app))
+        lifetime = run(app)
+        asyncio.run(_process_lifetime(lifetime) if is_production(env) else lifetime)
     except WorkerTaskDied:
         raise SystemExit(1) from None
 

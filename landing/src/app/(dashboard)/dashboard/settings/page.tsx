@@ -31,7 +31,8 @@ import { SourceMixCard } from "@/components/dashboard/settings/source-mix-card";
 import type { CategoryMixResponse } from "@/lib/category-mix";
 import { parseSourceMix } from "@/lib/source-mix";
 import { IntegrationsTab } from "@/components/dashboard/settings/integrations-tab";
-import { OwnerConnections } from "@/components/dashboard/settings/owner-connections";
+import { HostedOwnerConnections, OwnerStopScope } from "@/components/dashboard/settings/owner-connections";
+import { OwnerConnectionRestart } from "@/components/dashboard/settings/owner-connections-restart";
 import { ApiTokensTab } from "@/components/dashboard/settings/api-tokens-tab";
 import { tokenRowsFrom } from "@/lib/tokens";
 import { InviteMember } from "@/components/dashboard/settings/invite-member";
@@ -182,7 +183,11 @@ export default async function SettingsPage({
         </MixDrafts>
       </ScheduleDraftProvider>
     );
-    return <WorkspacePageScope key={workspaceEditorKey(context)} scope={context}>{editor}</WorkspacePageScope>;
+    return (
+      <OwnerStopScope key={session.userId} userId={session.userId}>
+        <WorkspacePageScope key={workspaceEditorKey(context)} scope={context}>{editor}</WorkspacePageScope>
+      </OwnerStopScope>
+    );
   }
 
   const config = configResult?.ok
@@ -232,6 +237,10 @@ export default async function SettingsPage({
   ) : (
     <div className="space-y-6">
       <SettingsHeader />
+      {initialTab === "connections" && <>
+        <OwnerConnectionRestart />
+        <HostedOwnerConnections userId={session.userId} />
+      </>}
       {initialTab === "general" && (
         <>
           <ScrollToHash />
@@ -354,7 +363,7 @@ export default async function SettingsPage({
               telegramDisplayName={session.telegramDisplayName}
               isAdmin={isAdmin && ready}
             />
-            <OwnerConnections key={workspaceEditorKey(context)} context={context} />
+            <HostedOwnerConnections context={context} />
           </VisitedSettingsPanel>
 
           <VisitedSettingsPanel value="team">

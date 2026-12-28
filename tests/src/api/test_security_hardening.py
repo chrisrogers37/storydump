@@ -625,7 +625,7 @@ class TestCookieOriginCheck:
             raise AssertionError("a forged sign-out must revoke nothing")
 
         monkeypatch.setattr(sessions, "revoke", never)
-        monkeypatch.setattr(owner_connections, "sign_out_everywhere", never)
+        monkeypatch.setattr(owner_connections, "sign_out_counts", never)
         client, _ = world
         resp = client.post(
             "/auth/signout?everywhere=true", headers={"Origin": FOREIGN_ORIGIN}
