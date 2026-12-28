@@ -3074,3 +3074,93 @@ BEGIN
     END IF;
     RETURN NULL;
 END $$;
+
+-- Route a credential to its tenant transaction. Used refresh digests still
+-- resolve so the issuer can recognize reuse and retire the family atomically.
+CREATE FUNCTION public.fn_owner_read_exchange_route(text, text, text, text)
+RETURNS TABLE (id uuid, user_id uuid, workspace_id uuid, session_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+    SELECT c.id, c.user_id, c.workspace_id, c.session_id
+      FROM public.owner_read_connections c
+      JOIN (
+          SELECT connection_id FROM public.owner_read_exchanges
+           WHERE $1 = 'code' AND code_hash = $2
+          UNION ALL
+          SELECT connection_id FROM public.owner_read_refreshes
+           WHERE $1 = 'refresh' AND digest = $2
+      ) credential ON credential.connection_id = c.id
+     WHERE c.client_id = $3 AND c.resource = $4 AND c.revoked_at IS NULL
+$$;
+
+-- The personal stop and sign-out everywhere both advance the epoch. The
+-- latter leaves the transaction-local operation id empty. Failure to record
+-- the original termination instant also rolls back the advance.
+CREATE FUNCTION public.trg_owner_read_epoch_retire() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+    IF NEW.epoch <> OLD.epoch + 1 THEN
+        RAISE EXCEPTION 'Expected one owner read epoch advance' USING ERRCODE = '23514';
+    END IF;
+    INSERT INTO public.owner_read_retirements (user_id, epoch, operation_id)
+    VALUES (OLD.user_id, OLD.epoch, nullif(current_setting('app.owner_stop_id', true), ''));
+    RETURN NULL;
+END $$;
+
+-- Owner-only maintenance. The caller sets statement_timeout before issuing
+-- the SELECT so PostgreSQL arms its timer for the outer statement too.
+-- The issuer caps both parent deadlines at the session's absolute
+-- maximum. Include sliding expiry, either revocation and the exact epoch.
+-- Binding replaces the pending and code clocks with the family deadline.
+-- Access expiry alone leaves the family refreshable.
+-- A separate DELETE sees which epochs lost their final parent.
+CREATE FUNCTION public.fn_owner_read_prune() RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp
+SET lock_timeout = '1s' SET statement_timeout = '10s' AS $$
+DECLARE
+    cutoff constant timestamptz := clock_timestamp() - interval '720 hours';
+    spent integer := coalesce(nullif(current_setting('app.owner_read_pruned', true), '')::integer, 0);
+    parents integer;
+    events integer;
+BEGIN
+    IF spent < 0 OR spent >= 100 THEN
+        RETURN 0;
+    END IF;
+
+    WITH deadlines AS (
+        SELECT c.id, c.revoked_at, c.expires_at, c.pending_until, x.code_until,
+               least(s.expires_at, s.revoked_at, r.retired_at) AS stopped_at
+          FROM public.owner_read_connections c
+          JOIN public.session_tokens s ON s.id = c.session_id
+          LEFT JOIN public.owner_read_exchanges x ON x.connection_id = c.id
+          LEFT JOIN public.owner_read_retirements r ON r.user_id = c.user_id AND r.epoch = c.epoch
+    ), oldest AS (
+        SELECT id, stopped_at, code_until FROM deadlines
+         ORDER BY least(stopped_at, revoked_at, coalesce(expires_at, least(pending_until, code_until))), id
+         LIMIT 100 - spent
+    )
+    DELETE FROM public.owner_read_connections c USING oldest d
+     WHERE c.id = d.id
+       AND least(d.stopped_at, c.revoked_at,
+                 coalesce(c.expires_at, least(c.pending_until, d.code_until))) <= cutoff;
+    GET DIAGNOSTICS parents = ROW_COUNT;
+
+    WITH oldest AS (
+        SELECT r.user_id, r.epoch FROM public.owner_read_retirements r
+         WHERE r.retired_at <= cutoff
+           AND NOT EXISTS (SELECT 1 FROM public.owner_read_connections c
+                            WHERE c.user_id = r.user_id AND c.epoch = r.epoch)
+         ORDER BY r.retired_at, r.user_id, r.epoch
+         LIMIT 100 - spent - parents
+    )
+    DELETE FROM public.owner_read_retirements r USING oldest d
+     WHERE r.user_id = d.user_id AND r.epoch = d.epoch AND r.retired_at <= cutoff
+       AND NOT EXISTS (SELECT 1 FROM public.owner_read_connections c
+                        WHERE c.user_id = r.user_id AND c.epoch = r.epoch);
+    GET DIAGNOSTICS events = ROW_COUNT;
+
+    IF clock_timestamp() > statement_timestamp() + interval '10 seconds' THEN
+        RAISE EXCEPTION 'Owner read maintenance exceeded its time limit' USING ERRCODE = '57014';
+    END IF;
+    PERFORM set_config('app.owner_read_pruned', (spent + parents + events)::text, true);
+    RETURN parents + events;
+END $$;

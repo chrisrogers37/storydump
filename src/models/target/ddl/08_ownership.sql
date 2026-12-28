@@ -127,5 +127,8 @@ ALTER FUNCTION trg_meta_generation_guard() OWNER TO svc_maintenance;
 
 ALTER FUNCTION fn_owner_read_route(text, text, text) OWNER TO svc_membership;
 ALTER FUNCTION trg_owner_read_connections_retire() OWNER TO svc_membership;
+ALTER FUNCTION public.fn_owner_read_exchange_route(text, text, text, text) OWNER TO svc_membership;
+ALTER FUNCTION public.trg_owner_read_epoch_retire() OWNER TO svc_membership;
+ALTER FUNCTION public.fn_owner_read_prune() OWNER TO svc_maintenance;
 
 REVOKE CREATE ON SCHEMA public FROM svc_claim, svc_clock, svc_maintenance, svc_membership;

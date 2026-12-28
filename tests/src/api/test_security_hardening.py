@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from src.api.principal import COOKIE, current_principal
 from src.config.settings import settings
-from src.services.target import service_tokens, sessions
+from src.services.target import owner_connections, service_tokens, sessions
 from tests.src.api.conftest import api_routes, post_body, post_messages
 
 
@@ -625,7 +625,7 @@ class TestCookieOriginCheck:
             raise AssertionError("a forged sign-out must revoke nothing")
 
         monkeypatch.setattr(sessions, "revoke", never)
-        monkeypatch.setattr(sessions, "revoke_all_for_user", never)
+        monkeypatch.setattr(owner_connections, "sign_out_everywhere", never)
         client, _ = world
         resp = client.post(
             "/auth/signout?everywhere=true", headers={"Origin": FOREIGN_ORIGIN}

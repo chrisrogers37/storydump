@@ -7,8 +7,12 @@ currently issues handles. No live client is registered here.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from types import MappingProxyType
+from uuid import UUID
 
 from sqlalchemy import text
 
@@ -50,10 +54,8 @@ def _selection(row):
     )
 
 
-def _allowed(client, scopes):
-    return bool(scopes) and scopes <= {
-        op.scope for op in reads.CATALOG if client.audience in op.transports
-    }
+def catalog_scopes(audience):
+    return frozenset(op.scope for op in reads.CATALOG if audience in op.transports)
 
 
 class _Expired(Exception):
@@ -69,6 +71,9 @@ async def _guard(tx):
             " AND row_security_active('public.owner_read_connections')"
             " AND row_security_active('public.owner_read_calls')"
             " AND row_security_active('public.owner_read_issued')"
+            " AND row_security_active('public.owner_read_exchanges')"
+            " AND row_security_active('public.owner_read_refreshes')"
+            " AND row_security_active('public.owner_read_retirements')"
             " AND row_security_active('public.workspace_members')"
             " AND row_security_active('public.workspaces')"
             " AND row_security_active('public.post_intents')"
@@ -110,11 +115,34 @@ async def _lock_person(tx, actor, *, create=False):
     )
 
 
-async def _advance_epoch(tx, user_id):
+def _operation_time(operation_id):
+    if not re.fullmatch(r"[0-9]{13}\.[a-f0-9-]{36}", operation_id):
+        raise ValueError("Invalid operation")
+    stamp, nonce = operation_id.split(".")
+    if str(UUID(nonce, version=4)) != nonce:
+        raise ValueError("Invalid operation")
+    return int(stamp)
+
+
+async def _receipt(tx, actor, operation_id):
+    return await readers.row(
+        tx,
+        "SELECT operation_id,true AS stopped,retired_at FROM public.owner_read_retirements"
+        " WHERE user_id=:u AND operation_id=:op AND retired_at>clock_timestamp()-interval '720 hours'",
+        u=actor.user_id,
+        op=operation_id,
+    )
+
+
+async def _advance_epoch(tx, user_id, operation_id=""):
     # The caller holds the authenticated session row(s). Never lock the epoch
     # for share before updating it, even for two concurrent stop requests.
     await tx.execute(
         text("SELECT set_config('app.actor_user_id',:u,true)"), {"u": user_id}
+    )
+    await tx.execute(
+        text("SELECT set_config('app.owner_stop_id',:operation,true)"),
+        {"operation": operation_id},
     )
     await _ensure_person(tx, user_id)
     result = await tx.execute(
@@ -146,15 +174,18 @@ async def sign_out_everywhere(tx, *, token_hash: str) -> int:
 
 
 async def _check_time(tx, actor):
-    if not await tx.scalar(
+    expires = await tx.scalar(
         text(
-            "SELECT expires_at>clock_timestamp()"
+            "SELECT least(expires_at,created_at+make_interval(secs => :age))"
+            " FROM session_tokens WHERE id=:sid AND user_id=:u AND revoked_at IS NULL"
+            " AND expires_at>clock_timestamp()"
             " AND created_at+make_interval(secs => :age)>clock_timestamp()"
-            " FROM session_tokens WHERE id=:sid AND user_id=:u"
         ),
         {"sid": actor.id, "u": actor.user_id, "age": settings.SESSION_MAX_AGE_SECONDS},
-    ):
+    )
+    if not expires:
         raise TenantResolutionError("expired_session")
+    return expires
 
 
 async def _member(tx, actor, workspace_id, floor="member"):
@@ -171,10 +202,35 @@ async def _member(tx, actor, workspace_id, floor="member"):
     await reads.active_workspace_for(tx, workspace_id, actor.user_id, floor)
 
 
+async def _revoke_locked(tx, ref):
+    await tx.execute(
+        text(
+            "UPDATE public.owner_read_connections SET revoked_at=clock_timestamp(),"
+            " generation=generation+CASE WHEN approved_at IS NULL THEN 0 ELSE 1 END"
+            " WHERE id=:id AND revoked_at IS NULL"
+        ),
+        {"id": ref},
+    )
+
+
 class PostgresAccess:
-    def __init__(self, engine, *, clients: frozenset[Client]):
+    def __init__(
+        self, engine, *, clients: frozenset[Client] | Mapping[Client, frozenset[str]]
+    ):
         self.engine = engine
-        self.clients = frozenset(clients)
+        # The storage-only fixture passes a set. The installed adapters also
+        # enforce each registration's current ceiling at resolution and delivery.
+        self.clients = MappingProxyType(
+            {
+                c: catalog_scopes(c.audience) & clients[c]
+                if isinstance(clients, Mapping)
+                else catalog_scopes(c.audience)
+                for c in clients
+            }
+        )
+
+    def _allowed(self, client, scopes):
+        return bool(scopes) and scopes <= self.clients.get(client, frozenset())
 
     @asynccontextmanager
     async def _tenant(self, actor, workspace_id):
@@ -202,27 +258,32 @@ class PostgresAccess:
         client: Client,
         scopes: frozenset[str],
     ) -> Selection:
-        if client not in self.clients or not _allowed(client, scopes):
-            raise ValueError("Unsupported client or scope")
         async with self._tenant(actor, workspace_id) as tx:
-            epoch = await _lock_person(tx, actor, create=True)
-            await _member(tx, actor, workspace_id)
-            await _check_time(tx, actor)
-            row = await readers.row(
-                tx,
-                "INSERT INTO public.owner_read_connections"
-                " (user_id,workspace_id,session_id,epoch,client_id,audience,resource,scopes)"
-                " VALUES (:u,:ws,:sid,:epoch,:client,:audience,:resource,:scopes) RETURNING *",
-                u=actor.user_id,
-                ws=workspace_id,
-                sid=actor.id,
-                epoch=epoch,
-                client=client.client_id,
-                audience=client.audience,
-                resource=client.resource,
-                scopes=sorted(scopes),
-            )
+            row = await self.begin_setup_in(tx, actor, workspace_id, client, scopes)
             return _selection(row)
+
+    async def begin_setup_in(self, tx, actor, workspace_id, client, scopes):
+        """Create the selection in the same transaction as the issuer review."""
+        if not self._allowed(client, scopes):
+            raise ValueError("Unsupported client or scope")
+        epoch = await _lock_person(tx, actor, create=True)
+        await _member(tx, actor, workspace_id)
+        end = await _check_time(tx, actor)
+        return await readers.row(
+            tx,
+            "INSERT INTO public.owner_read_connections"
+            " (user_id,workspace_id,session_id,epoch,client_id,audience,resource,scopes,pending_until)"
+            " VALUES (:u,:ws,:sid,:epoch,:client,:audience,:resource,:scopes,least(:end_at,clock_timestamp()+interval '10 minutes')) RETURNING *",
+            u=actor.user_id,
+            ws=workspace_id,
+            sid=actor.id,
+            epoch=epoch,
+            client=client.client_id,
+            audience=client.audience,
+            resource=client.resource,
+            scopes=sorted(scopes),
+            end_at=end,
+        )
 
     async def _locked(self, tx, actor, ws, ref, *, floor="member"):
         epoch = await _lock_person(tx, actor)
@@ -243,9 +304,7 @@ class PostgresAccess:
         await _check_time(tx, actor)
         if row:
             selected = _selection(row)
-            if selected.client in self.clients and _allowed(
-                selected.client, selected.scopes
-            ):
+            if self._allowed(selected.client, selected.scopes):
                 return row
         return None
 
@@ -270,31 +329,38 @@ class PostgresAccess:
             row = await self._locked(tx, actor, selected.workspace_id, selected.ref)
             if not row or _selection(row) != selected:
                 return None
-            reserved = await tx.execute(
-                text(
-                    "INSERT INTO public.owner_read_issued(digest) SELECT :digest FROM public.owner_read_connections"
-                    " WHERE id=:id AND coalesce(expires_at,pending_until)>clock_timestamp()"
-                    " ON CONFLICT DO NOTHING"
-                ),
-                {"id": selected.ref, "digest": digest},
-            )
-            if reserved.rowcount != 1:
-                return None
-            await _check_time(tx, actor)
-            bound = await readers.row(
-                tx,
-                "UPDATE public.owner_read_connections SET generation=generation+1,"
-                " scopes=:scopes,access_hash=:digest,"
-                " approved_at=coalesce(approved_at,clock_timestamp()),"
-                " expires_at=coalesce(expires_at,clock_timestamp()+interval '30 days'),"
-                " access_until=least(expires_at,clock_timestamp()+interval '15 minutes')"
-                " WHERE id=:id AND coalesce(expires_at,pending_until)>clock_timestamp()"
-                " RETURNING *",
-                scopes=sorted(scopes),
-                digest=digest,
-                id=selected.ref,
-            )
+            bound = await self.bind_in(tx, actor, row, digest=digest, scopes=scopes)
             return _selection(bound) if bound else None
+
+    async def bind_in(self, tx, actor, row, *, digest, scopes):
+        """Bind the locked selection, without committing the exchange early."""
+        if not scopes or not scopes <= frozenset(row["scopes"]):
+            return None
+        reserved = await tx.execute(
+            text(
+                "INSERT INTO public.owner_read_issued(digest) SELECT :digest FROM public.owner_read_connections"
+                " WHERE id=:id AND coalesce(expires_at,pending_until)>clock_timestamp()"
+                " ON CONFLICT DO NOTHING"
+            ),
+            {"id": row["id"], "digest": digest},
+        )
+        if reserved.rowcount != 1:
+            return None
+        end = await _check_time(tx, actor)
+        return await readers.row(
+            tx,
+            "UPDATE public.owner_read_connections SET generation=generation+1,"
+            " scopes=:scopes,access_hash=:digest,"
+            " approved_at=coalesce(approved_at,clock_timestamp()),"
+            " expires_at=coalesce(expires_at,least(:end_at,clock_timestamp()+interval '720 hours')),"
+            " access_until=least(:end_at,expires_at,clock_timestamp()+interval '15 minutes')"
+            " WHERE id=:id AND coalesce(expires_at,pending_until)>clock_timestamp()"
+            " RETURNING *",
+            scopes=sorted(scopes),
+            digest=digest,
+            id=row["id"],
+            end_at=end,
+        )
 
     async def revoke(
         self, actor: sessions.Session, workspace_id: str, ref: str
@@ -314,54 +380,111 @@ class PostgresAccess:
             )
             await _check_time(tx, actor)
             if row:
-                await tx.execute(
-                    text(
-                        "UPDATE public.owner_read_connections SET revoked_at=clock_timestamp(),"
-                        " generation=generation+CASE WHEN approved_at IS NULL THEN 0 ELSE 1 END"
-                        " WHERE id=:id AND revoked_at IS NULL"
-                    ),
-                    {"id": ref},
-                )
+                await _revoke_locked(tx, ref)
             return row is not None
 
-    async def stop(self, actor: sessions.Session) -> None:
-        # An actor-only auth-plane update needs no tenant enumeration.
+    @asynccontextmanager
+    async def _personal(self, actor):
+        # Neither withdrawal nor recovery enumerates a member's workspaces.
         async with self.engine.begin() as tx:
             await _guard(tx)
             await tx.execute(text("SET LOCAL lock_timeout='2s'"))
             await _lock_session(tx, actor)
-            await _advance_epoch(tx, actor.user_id)
+            await tx.execute(
+                text("SELECT set_config('app.actor_user_id',:u,true)"),
+                {"u": actor.user_id},
+            )
+            yield tx
             await _check_time(tx, actor)
 
+    async def stop(self, actor: sessions.Session, operation_id: str | None = None):
+        async with self._personal(actor) as tx:
+            if operation_id is not None:
+                stamp = _operation_time(operation_id)
+                await _ensure_person(tx, actor.user_id)
+                # Concurrent duplicates must see the winner's receipt before
+                # considering a new advance, even if consent has since resumed.
+                await tx.execute(
+                    text(
+                        "SELECT epoch FROM public.owner_read_people WHERE user_id=:u FOR UPDATE"
+                    ),
+                    {"u": actor.user_id},
+                )
+                receipt = await _receipt(tx, actor, operation_id)
+                if receipt:
+                    return receipt
+                now = await tx.scalar(
+                    text("SELECT extract(epoch FROM clock_timestamp()) * 1000")
+                )
+                if abs(now - stamp) > 300_000:
+                    raise ValueError("Stale operation")
+            await _advance_epoch(tx, actor.user_id, operation_id or "")
+            if operation_id is not None:
+                receipt = await _receipt(tx, actor, operation_id)
+                if not receipt:
+                    raise RuntimeError("Missing retirement")
+                return receipt
+
+    async def stop_status(self, actor: sessions.Session, operation_id: str):
+        _operation_time(operation_id)
+        async with self._personal(actor) as tx:
+            return await _receipt(tx, actor, operation_id)
+
     async def describe(self, actor: sessions.Session, workspace_id: str, ref: str):
-        """Read back one management decision. No bearer, digest or result content."""
+        rows = await self._statuses(actor, workspace_id, ref=ref)
+        return rows[0] if rows else None
+
+    async def list_connections(
+        self, actor: sessions.Session, workspace_id: str, cursor=None
+    ):
+        if cursor is not None and str(UUID(cursor)) != cursor:
+            raise ValueError("Invalid cursor")
+        rows = await self._statuses(actor, workspace_id, cursor=cursor)
+        return {
+            "connections": rows[:20],
+            "next_cursor": rows[19]["connection_ref"] if len(rows) > 20 else None,
+        }
+
+    async def _statuses(self, actor, workspace_id, *, ref=None, cursor=None):
+        """Report the family deadline separately from the renewable access clock."""
         async with self._tenant(actor, workspace_id) as tx:
             epoch = await _lock_person(tx, actor)
-            if epoch is None:
-                return None
             await _member(tx, actor, workspace_id)
-            status = await readers.row(
+            page = await readers.rows(
                 tx,
-                "SELECT c.workspace_ref,c.client_id,c.audience,c.scopes,"
-                " c.first_read_at,c.last_read_at,"
-                " least(coalesce(c.access_until,c.pending_until),s.expires_at,"
-                " s.created_at+make_interval(secs => :age)) AS expires_at,"
-                " CASE WHEN c.epoch<>:epoch OR c.revoked_at IS NOT NULL OR s.revoked_at IS NOT NULL THEN 'revoked'"
-                " WHEN least(coalesce(c.access_until,c.pending_until),s.expires_at,"
-                " s.created_at+make_interval(secs => :age))<=clock_timestamp() THEN 'expired'"
-                " WHEN c.approved_at IS NULL THEN 'pending'"
-                " WHEN c.last_read_at IS NULL THEN 'unverified' ELSE 'verified' END AS state"
-                " FROM public.owner_read_connections c JOIN session_tokens s"
-                " ON s.id=c.session_id AND s.user_id=c.user_id"
-                " WHERE c.id=:id AND c.workspace_id=:ws AND c.user_id=:u",
+                """
+                SELECT c.id::text AS connection_ref, c.workspace_ref,c.client_id,
+                       c.audience,c.resource,c.scopes,c.first_read_at,c.last_read_at,
+                       least(lifetime.deadline,c.revoked_at,s.revoked_at,r.retired_at) AS expires_at,
+                       c.access_until,
+                       CASE WHEN least(c.revoked_at,s.revoked_at,r.retired_at) <= lifetime.deadline
+                                 OR (c.epoch<>:epoch AND r.retired_at IS NULL) THEN 'revoked'
+                            WHEN lifetime.deadline <= clock_timestamp() THEN 'expired'
+                            WHEN c.approved_at IS NULL THEN 'pending'
+                            WHEN c.last_read_at IS NULL THEN 'unverified'
+                            ELSE 'verified' END AS state
+                FROM public.owner_read_connections c
+                JOIN session_tokens s ON s.id=c.session_id AND s.user_id=c.user_id
+                LEFT JOIN public.owner_read_exchanges x ON x.connection_id=c.id
+                LEFT JOIN public.owner_read_retirements r ON r.user_id=c.user_id AND r.epoch=c.epoch
+                CROSS JOIN LATERAL (SELECT least(coalesce(c.expires_at,least(c.pending_until,x.code_until)),
+                                    s.expires_at,s.created_at+make_interval(secs => :age)) AS deadline) lifetime
+                WHERE c.workspace_id=:ws AND c.user_id=:u
+                  AND (CAST(:ref AS uuid) IS NULL OR c.id=:ref)
+                  AND (CAST(:cursor AS uuid) IS NULL OR (c.created_at,c.id) < (
+                     SELECT previous.created_at,previous.id FROM public.owner_read_connections previous
+                     WHERE previous.id=:cursor AND previous.user_id=:u AND previous.workspace_id=:ws))
+                ORDER BY c.created_at DESC,c.id DESC LIMIT 21
+                """,
+                u=actor.user_id,
+                ws=workspace_id,
                 epoch=epoch,
                 age=settings.SESSION_MAX_AGE_SECONDS,
-                id=ref,
-                ws=workspace_id,
-                u=actor.user_id,
+                ref=ref,
+                cursor=cursor,
             )
             await _check_time(tx, actor)
-            return status
+            return page
 
     async def resolve(self, bearer, audience, resource) -> Selection | None:
         digest = handle_hash(bearer)

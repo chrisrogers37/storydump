@@ -71,7 +71,7 @@ from src.api.routes.v1 import IDEMPOTENCY_HEADER, LibraryReadTimedOut
 from src.api.routes.v1 import router as v1_router
 from src.api.routes.tokens import router as tokens_router
 from src.api.routes.ops import router as ops_router
-from src.api.routes import webhooks
+from src.api.routes import owner_oauth, webhooks
 from src.api.routes.meta import router as meta_router
 from src.api.routes.public import WaitlistSlots, full_notices
 from src.api.routes.public import router as public_router
@@ -127,9 +127,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Strict-Transport-Security"] = (
             "max-age=63072000; includeSubDomains"
         )
-        if loggable_path(request.scope).startswith("/auth/"):
-            response.headers["Cache-Control"] = "no-store"
-            response.headers["Referrer-Policy"] = "no-referrer"
+        if loggable_path(request.scope).startswith(
+            ("/auth/", *owner_oauth.PRIVATE_PREFIXES)
+        ):
+            response.headers.update(owner_oauth.PRIVATE_HEADERS)
         else:
             response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["X-Frame-Options"] = "DENY"
@@ -311,6 +312,8 @@ class BodySizeLimitMiddleware:
             content={"detail": BODY_TOO_LARGE_DETAIL},
             headers={"Connection": "close"},
         )
+        if loggable_path(scope).startswith(owner_oauth.PRIVATE_PREFIXES):
+            response.headers.update(owner_oauth.PRIVATE_HEADERS)
         await response(scope, receive, send)
 
 
@@ -873,6 +876,7 @@ def create_app(
     engine: Optional[AsyncEngine] = None,
     env: Optional[Mapping[str, str]] = None,
     past_posts_client=None,
+    owner_profile: owner_oauth.IssuerProfile | None = None,
 ) -> FastAPI:
     """Assemble the app. *engine* injects the target engine (tests, or a
     composition root that owns the pool); otherwise it comes from *env*
@@ -884,6 +888,8 @@ def create_app(
     # seam is a single place. The `_lifespan` closure below captures the
     # resolved mapping, not the decision.
     env = os.environ if env is None else env
+    if owner_profile is not None and (engine is None or is_production(env)):
+        raise ValueError("Owner reads require an injected engine outside production")
 
     @asynccontextmanager
     async def _lifespan(app_: FastAPI):
@@ -1101,6 +1107,9 @@ def create_app(
         allow_headers=["Content-Type", "Authorization", IDEMPOTENCY_HEADER],
     )
 
+    if owner_profile is not None:
+        # The resource Origin check must run before CORS answers a preflight.
+        owner_oauth.install(app, owner_profile)
     app.include_router(auth_router, prefix="/auth")
     app.include_router(v1_router, prefix="/api/v1")
     # The token routes and `/me/principal` share the

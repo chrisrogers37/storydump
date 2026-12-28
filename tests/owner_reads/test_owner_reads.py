@@ -10,7 +10,7 @@ from src.api.routes import owner_reads as http
 from src.services.target import owner_reads as reads, vocabulary
 from storydump_cli.main import cli as installed
 from tests.owner_reads.demo import cli, proof
-from tests.owner_reads.fixture import Fixture, PRIVATE, PROFILES
+from tests.owner_reads.fixture import Fixture, ORIGIN, PRIVATE, PROFILES
 
 
 @pytest.fixture
@@ -93,8 +93,58 @@ def test_discovery_scopes_and_closed_schemas(f, capsys):
     assert [t["name"] for t in f.rpc("tools/list").json()["result"]["tools"]] == [
         "workspace_status"
     ]
-    assert document(call(f))["error"]["reason"] == "not_authorized"
+    denied = call(f)
+    assert document(denied)["error"]["reason"] == "not_authorized"
+    assert denied.status_code == 403
+    assert denied.headers["www-authenticate"] == (
+        'Bearer error="insufficient_scope", scope="stories:planned", '
+        f'resource_metadata="{ORIGIN}/.well-known/oauth-protected-resource/mcp"'
+    )
+    assert f.history[-1][-2:] == ("planned_stories", "not_authorized")
     assert not f.verified
+
+
+@pytest.mark.parametrize(("path", "audience"), [("/mcp", "mcp"), ("/owner", "cli")])
+def test_challenge_requires_current_grant_before_requesting_more_scope(
+    f, monkeypatch, path, audience
+):
+    initial = f.client.post(path, json={})
+    assert initial.status_code == 401
+    challenge = (
+        f'Bearer resource_metadata="{ORIGIN}/.well-known/oauth-protected-resource{path}", '
+        'scope="workspace:status"'
+    )
+    assert initial.headers["www-authenticate"] == challenge
+    ref = f"{audience}-0"
+    conn = f.connections[ref]
+    conn.grant = replace(conn.grant, scopes=frozenset({"workspace:status"}))
+    f.rotate(ref)
+    payload = {
+        "name": "planned_stories",
+        "arguments": {"workspace": PROFILES["studio"]},
+    }
+
+    def attempt():
+        if audience == "cli":
+            return f.post(PROFILES["studio"], payload)
+        return f.rpc("tools/call", payload)
+
+    denied = attempt()
+    assert denied.status_code == 403
+    assert (
+        'error="insufficient_scope", scope="stories:planned"'
+        in denied.headers["www-authenticate"]
+    )
+    finish = f.finish
+
+    async def withdrawn(*args):
+        f.stop("actor")
+        return await finish(*args)
+
+    monkeypatch.setattr(f, "finish", withdrawn)
+    stale = attempt()
+    assert stale.status_code == 401 and stale.headers["www-authenticate"] == challenge
+    assert not f.verified and len(f.history) == 1
 
 
 @pytest.mark.parametrize("role", ["member", "admin", "owner"])

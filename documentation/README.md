@@ -18,6 +18,7 @@ Guides for using, developing and operating Storydump.
 
 ## Operations
 
+- [Workspace read authorization](operations/owner-read-issuer.md) — isolated CLI and MCP consent, withdrawal, retention and rollout gates
 - [Instagram App Review](operations/instagram-app-review.md) — reviewer access, permission walkthroughs, deletion evidence and owner decisions
 - [Instagram past posts](operations/instagram-past-posts-review.md) — local tests, open provider questions, operation, Meta permissions, the key ring and its limits
 - [Instagram source gate, run in isolation](operations/instagram-source-isolated-gate.md) — the contributor recipe for the full-composition gate

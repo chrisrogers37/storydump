@@ -5,16 +5,15 @@ login confined, the schema gate structurally blind, tenant context leaks
 across connection reuse). This module is the other half: the DECLARED RUNTIME
 LOGINS against the schema built from code under its non-superuser owner.
 
-EXERCISED, not asserted-present: the policy census below includes all 122 rows of
+EXERCISED, not asserted-present: the policy census below includes all 131 rows of
 `pg_policies`, asserted equal to the live catalog at (table, cmd, roles)
 grain — so a smuggled permissive policy on an already-covered table is a red
 test — and every census row carries a DISPOSITION naming how this module
 drives it (matrix read+write as both logins, a door's definer body, a direct
 machinery probe) or disclosing that it is evaluated-but-not-effect-driven in
 this world (the zero-row sweeps). Maintenance witnesses identify their exercised
-commands and explicitly disclose granted commands they do not exercise. Owner
-sessions assume the maintenance role for isolated probes and roll back their
-writes; runtime logins do not assume that role. Every zero/denial assertion is
+commands and explicitly disclose granted commands they do not exercise. Only
+owner sessions assume the maintenance role for isolated probes. Every zero/denial assertion is
 paired with a positive control on its own axis.
 
 Two schema truths asserted rather than assumed:
@@ -74,7 +73,8 @@ T = ("svc_ingress", "svc_worker")  # the tenant-policy TO-list, alphabetical
 #: door:<fn> — evaluated inside that SECURITY DEFINER body; "armed" doors
 #: move rows under it, the rest evaluate it over this world
 #: door-read:<fn> — SELECT driven by an allowed login through a definer
-#: maintenance — read or write driven as svc_maintenance, then rolled back
+#: maintenance — read or write driven as svc_maintenance
+#: trigger-only:<fn> — driven by a trigger through its definer
 #: unevaluated — retained policy without an exercised command in this module
 #: machinery — driven by a direct probe as the granted login
 #: auth — driven by the auth-plane sweep and owner-read policy tests
@@ -387,6 +387,45 @@ POLICY_CENSUS = {
         "ALL",
         ("svc_membership",),
     ): "door:fn_owner_read_route",
+    ("p_owner_read_bound", "owner_read_exchanges", "ALL", ("svc_ingress",)): "auth",
+    ("p_owner_read_bound", "owner_read_refreshes", "ALL", ("svc_ingress",)): "auth",
+    ("p_owner_read_self", "owner_read_retirements", "SELECT", ("svc_ingress",)): "auth",
+    (
+        "p_owner_read_lookup",
+        "owner_read_exchanges",
+        "SELECT",
+        ("svc_membership",),
+    ): "door:fn_owner_read_exchange_route",
+    (
+        "p_owner_read_lookup",
+        "owner_read_refreshes",
+        "SELECT",
+        ("svc_membership",),
+    ): "door:fn_owner_read_exchange_route",
+    (
+        "p_owner_read_retire",
+        "owner_read_retirements",
+        "INSERT",
+        ("svc_membership",),
+    ): "trigger-only:trg_owner_read_epoch_retire",
+    (
+        "p_owner_read_prune",
+        "owner_read_connections",
+        "ALL",
+        ("svc_maintenance",),
+    ): "maintenance",
+    (
+        "p_owner_read_prune",
+        "owner_read_exchanges",
+        "SELECT",
+        ("svc_maintenance",),
+    ): "maintenance",
+    (
+        "p_owner_read_prune",
+        "owner_read_retirements",
+        "ALL",
+        ("svc_maintenance",),
+    ): "maintenance",
     # OAuth past-posts choice: an Instagram connect's applied result, the API's alone — its
     # callback inserts one and the initiating member session reads it.
     (
@@ -563,6 +602,12 @@ MAINTENANCE_COMMAND_COVERAGE = {
 #: Doors: name -> (permitted login, exercising call). One registry, so the
 #: pairing cannot drift; the catalog census asserts the keyset and grants.
 DOORS = {
+    "fn_owner_read_exchange_route": (
+        "svc_ingress",
+        "SELECT * FROM fn_owner_read_exchange_route('code',repeat('0',64),'fixture','https://fixture.invalid/mcp')",
+    ),
+    # Owner only. The empty set denies both runtime logins.
+    "fn_owner_read_prune": ((), "SELECT fn_owner_read_prune()"),
     "fn_owner_read_route": (
         "svc_ingress",
         "SELECT * FROM fn_owner_read_route(repeat('0', 64), 'mcp', 'https://fixture.invalid/mcp')",
@@ -855,10 +900,10 @@ DOORS = {
 #: SECURITY DEFINER functions that are no door: a trigger runs them, and
 #: EXECUTE on them is granted to no role. name -> (owner, tables whose
 #: triggers run it). Kept apart from `DOORS` rather than added to it, because
-#: every check made of a door assumes a login that holds EXECUTE: PostgreSQL
-#: asks for EXECUTE on a trigger's function when the trigger is created, never
+#: PostgreSQL asks for EXECUTE on a trigger's function when the trigger is created, never
 #: when a write fires it.
 TRIGGER_DEFINERS = {
+    "trg_owner_read_epoch_retire": ("svc_membership", ("owner_read_people",)),
     "trg_meta_generation_guard": (
         "svc_maintenance",
         ("instagram_past_posts_generations",),
@@ -1322,7 +1367,7 @@ class TestRuntimeTenantIsolationMatrix:
         # `fn_source_asset_suitability` adds two selected-proof maintenance reads; OAuth past-posts choice the API's
         # connection results; `meta_identity_mappings` has' three, the receipt tables have'
         # nine, the redaction function has five, and `instagram_media_assets` has two.
-        assert len(POLICY_CENSUS) == 122
+        assert len(POLICY_CENSUS) == 131
 
     def test_every_census_row_has_a_disposition_and_the_split_is_honest(self):
         by_kind = {}
@@ -1336,6 +1381,7 @@ class TestRuntimeTenantIsolationMatrix:
             "door",
             "door-read",
             "maintenance",
+            "trigger-only",
             "unevaluated",
             "machinery",
             "auth",
@@ -1349,15 +1395,18 @@ class TestRuntimeTenantIsolationMatrix:
         # doors' two writes and their read of the waitlist; the identity mapping functions'
         # two reads; the receipt functions' nine; the redaction function's five;
         # enrollment policy's singleton and decision history, and owner-read routing.
-        assert len(by_kind["door"]) == 71
+        assert len(by_kind["door"]) == 73
         assert len(by_kind["door-read"]) == 3
-        assert len(by_kind["maintenance"]) == 2
+        assert len(by_kind["maintenance"]) == 5
+        assert len(by_kind["trigger-only"]) == 1
         assert len(by_kind["unevaluated"]) == 1
-        assert len(by_kind["auth"]) == 9
+        assert len(by_kind["auth"]) == 12
         # every door named in a disposition exists in the DOORS registry
         for row, disp in POLICY_CENSUS.items():
             if disp.startswith(("door:", "door-read:")):
                 assert disp.split(":", 1)[1] in DOORS, row
+            if disp.startswith("trigger-only:"):
+                assert disp.split(":", 1)[1] in TRIGGER_DEFINERS, row
 
 
 class TestMaintenancePolicyWitnesses:
@@ -2060,6 +2109,9 @@ _READ_TABLES = (
     "owner_read_connections",
     "owner_read_calls",
     "owner_read_issued",
+    "owner_read_exchanges",
+    "owner_read_refreshes",
+    "owner_read_retirements",
 )
 _ADD_PERSON = "INSERT INTO owner_read_people(user_id) VALUES (%s)"
 _ADD_CONNECTION = (
@@ -2075,6 +2127,27 @@ _ADD_CALL = (
 )
 _RESERVE = "INSERT INTO owner_read_issued(digest) VALUES (%s)"
 _ROUTE = "SELECT * FROM fn_owner_read_route(%s,%s,%s)"
+_ADD_EXCHANGE = (
+    "INSERT INTO owner_read_exchanges"
+    " (connection_id,user_id,workspace_id,issuer,redirect_uri,state_hash,code_challenge)"
+    " VALUES (%s,%s,%s,'https://fixture.invalid','https://client.invalid/callback',"
+    " %s,repeat('A',43))"
+)
+_DECIDE = (
+    "UPDATE owner_read_exchanges SET decided_at=now(), code_hash=%s,"
+    " code_until=now()+interval '5 minutes' WHERE connection_id=%s"
+)
+_ADD_REFRESH = (
+    "INSERT INTO owner_read_refreshes"
+    " (connection_id,user_id,workspace_id,digest,generation,expires_at)"
+    " VALUES (%s,%s,%s,%s,%s,now()+interval '1 day')"
+)
+_EXCHANGE_ROUTE = "SELECT * FROM fn_owner_read_exchange_route(%s,%s,%s,%s)"
+_ADVANCE = "UPDATE owner_read_people SET epoch=epoch+1 WHERE user_id=%s"
+
+
+def _random_digest():
+    return sessions.token_hash(uuid.uuid4().hex)
 
 
 @dataclass
@@ -2082,8 +2155,10 @@ class _ReadSession:
     user: str
     id: str
     token_hash: str
+    pending: dict[str, str] = field(default_factory=dict)
     approved: dict[str, str] = field(default_factory=dict)
     digests: dict[str, str] = field(default_factory=dict)
+    refreshes: dict[str, str] = field(default_factory=dict)
 
 
 def _read_context(cur, actor=None, tenant=None):
@@ -2109,12 +2184,53 @@ def _refused(
     cur.execute("RELEASE SAVEPOINT refusal")
 
 
+def _seed_read_pair(cur, member, ws):
+    _read_context(cur, member.user, ws)
+    params = (member.user, ws, member.id)
+    cur.execute(_ADD_CONNECTION, params)
+    pending = member.pending[ws] = cur.fetchone()[0]
+    cur.execute(_ADD_CONNECTION, params)
+    ref = member.approved[ws] = cur.fetchone()[0]
+    for connection in (pending, ref):
+        cur.execute(
+            _ADD_EXCHANGE,
+            (connection, member.user, ws, _random_digest()),
+        )
+    cur.execute(_DECIDE, (_random_digest(), ref))
+    cur.execute(
+        "UPDATE owner_read_exchanges SET consumed_at=now() WHERE connection_id=%s",
+        (ref,),
+    )
+    assert cur.rowcount == 1
+    digest = member.digests[ws] = _random_digest()
+    cur.execute(_RESERVE, (digest,))
+    cur.execute(
+        "UPDATE owner_read_connections SET generation=1, approved_at=now(),"
+        " expires_at=now()+interval '1 day', access_until=now()+interval '5 minutes',"
+        " access_hash=%s WHERE id=%s",
+        (digest, ref),
+    )
+    assert cur.rowcount == 1
+    refresh = member.refreshes[ws] = _random_digest()
+    cur.execute(_ADD_REFRESH, (ref, member.user, ws, refresh, 1))
+    cur.execute(_ADD_CALL, (ref, member.user, ws))
+
+
+def _prune(cur):
+    cur.execute("SET LOCAL ROLE svc_maintenance")
+    cur.execute("SET LOCAL statement_timeout='10s'")
+    cur.execute(DOORS["fn_owner_read_prune"][1])
+    count = cur.fetchone()[0]
+    cur.execute("RESET ROLE")
+    return count
+
+
 class TestOwnerReadPolicies:
     """Two ordinary members of both workspaces, one with a second session.
 
     Every session has a pending and an approved connection in each workspace.
-    Only the members, memberships and sessions need owner seeding. All four
-    new tables are populated using the real ingress login and column grants.
+    Only the members, memberships and sessions need owner seeding. The real
+    ingress login creates selections, exchanges, refreshes and receipts.
     """
 
     @pytest.fixture
@@ -2174,21 +2290,7 @@ class TestOwnerReadPolicies:
                 cur.execute(_ADD_PERSON, (user,))
             for member in members:
                 for ws in workspaces:
-                    _read_context(cur, member.user, ws)
-                    params = (member.user, ws, member.id)
-                    cur.execute(_ADD_CONNECTION, params)  # remains pending
-                    cur.execute(_ADD_CONNECTION, params)
-                    ref = member.approved[ws] = cur.fetchone()[0]
-                    digest = member.digests[ws] = sessions.token_hash(uuid.uuid4().hex)
-                    cur.execute(_RESERVE, (digest,))
-                    cur.execute(
-                        "UPDATE owner_read_connections SET generation=1, approved_at=now(),"
-                        " expires_at=now()+interval '1 day', access_until=now()+interval '5 minutes',"
-                        " access_hash=%s WHERE id=%s",
-                        (digest, ref),
-                    )
-                    assert cur.rowcount == 1
-                    cur.execute(_ADD_CALL, (ref, member.user, ws))
+                    _seed_read_pair(cur, member, ws)
             conn.commit()
 
     def test_actor_and_tenant_visibility_and_writes(self, target, members):
@@ -2211,11 +2313,12 @@ class TestOwnerReadPolicies:
                 bound = own and tenant == ws
                 cur.execute("SELECT user_id FROM owner_read_people")
                 assert cur.fetchall() == ([(user,)] if user else [])
-                cur.execute(
-                    "UPDATE owner_read_people SET epoch=epoch+1 WHERE user_id=%s",
-                    (actor.user,),
-                )
+                cur.execute(_ADVANCE, (actor.user,))
                 assert cur.rowcount == int(own)
+                cur.execute(
+                    "SELECT user_id,epoch,operation_id FROM owner_read_retirements"
+                )
+                assert cur.fetchall() == ([(actor.user, 0, None)] if own else [])
                 if not own:
                     _refused(
                         cur, _ADD_PERSON, (actor.user,), match="row-level security"
@@ -2223,6 +2326,8 @@ class TestOwnerReadPolicies:
                 for table, key, expected in (
                     ("owner_read_connections", "id", 4),
                     ("owner_read_calls", "connection_id", 2),
+                    ("owner_read_exchanges", "connection_id", 4),
+                    ("owner_read_refreshes", "connection_id", 2),
                 ):
                     cur.execute(
                         f"SELECT {key} FROM {table} WHERE user_id=%s AND workspace_id=%s",
@@ -2239,7 +2344,27 @@ class TestOwnerReadPolicies:
                     (actor.user, ws),
                 )
                 assert cur.rowcount == (4 if bound else 0)
+                cur.execute(_DECIDE, (_random_digest(), actor.pending[ws]))
+                assert cur.rowcount == int(bound)
+                cur.execute(
+                    "UPDATE owner_read_refreshes SET used_at=now() WHERE digest=%s",
+                    (actor.refreshes[ws],),
+                )
+                assert cur.rowcount == int(bound)
                 if not bound:
+                    subject = (actor.pending[ws], actor.user, ws)
+                    _refused(
+                        cur,
+                        _ADD_EXCHANGE,
+                        (*subject, _random_digest()),
+                        match="row-level security",
+                    )
+                    _refused(
+                        cur,
+                        _ADD_REFRESH,
+                        (*subject, _random_digest(), 1),
+                        match="row-level security",
+                    )
                     _refused(
                         cur,
                         _ADD_CONNECTION,
@@ -2267,6 +2392,7 @@ class TestOwnerReadPolicies:
                 "audience",
                 "resource",
                 "workspace_ref",
+                "pending_until",
             ):
                 _refused(cur, f"UPDATE owner_read_connections SET {column}={column}")
             _refused(cur, "UPDATE owner_read_people SET user_id=user_id")
@@ -2275,6 +2401,17 @@ class TestOwnerReadPolicies:
                 "SELECT digest FROM owner_read_issued",
                 "UPDATE owner_read_issued SET digest=repeat('0',64)",
                 "DELETE FROM owner_read_issued",
+                "UPDATE owner_read_exchanges SET state_hash=state_hash",
+                "UPDATE owner_read_exchanges SET redirect_uri=redirect_uri",
+                "UPDATE owner_read_exchanges SET code_challenge=code_challenge",
+                "UPDATE owner_read_refreshes SET digest=digest",
+                "UPDATE owner_read_refreshes SET generation=generation+1",
+                "UPDATE owner_read_refreshes SET expires_at=now()",
+                "INSERT INTO owner_read_retirements DEFAULT VALUES",
+                "UPDATE owner_read_retirements SET retired_at=now()",
+                "DELETE FROM owner_read_retirements",
+                "DELETE FROM owner_read_exchanges",
+                "DELETE FROM owner_read_refreshes",
             ):
                 _refused(cur, statement)
             # The receipt satisfies RLS. The composite FK must independently
@@ -2288,6 +2425,24 @@ class TestOwnerReadPolicies:
                 )
             cur.execute(_ADD_CALL, (actor.approved[ws], actor.user, ws))
             assert cur.rowcount == 1
+            # Fresh parent keys isolate the composite FK from duplicate-key errors.
+            for member, tenant in ((peer, ws), (actor, other)):
+                _read_context(cur, member.user, tenant)
+                cur.execute(_ADD_CONNECTION, (member.user, tenant, member.id))
+                subject = (cur.fetchone()[0], actor.user, ws, _random_digest())
+                _read_context(cur, actor.user, ws)
+                _refused(
+                    cur,
+                    _ADD_EXCHANGE,
+                    subject,
+                    error=psycopg2.errors.ForeignKeyViolation,
+                )
+                _refused(
+                    cur,
+                    _ADD_REFRESH,
+                    (*subject, 1),
+                    error=psycopg2.errors.ForeignKeyViolation,
+                )
         with txn(target["worker"], "svc_worker") as conn, conn.cursor() as cur:
             _read_context(cur, actor.user, ws)
             for table in _READ_TABLES:
@@ -2298,6 +2453,344 @@ class TestOwnerReadPolicies:
                 )
                 assert cur.fetchone() == (False,)
             _refused(cur, _RESERVE, (sessions.token_hash(uuid.uuid4().hex),))
+
+    def test_credential_lookup_only_routes_the_right_subject(self, target, members):
+        actor, sibling, _ = members
+        ws = target["a"]["ws"]
+        ref, refresh = actor.approved[ws], actor.refreshes[ws]
+        code, replacement = _random_digest(), _random_digest()
+        resource = "https://fixture.invalid/mcp"
+        with txn(target["ingress"], "svc_ingress") as conn, conn.cursor() as cur:
+            _read_context(cur, actor.user, ws)
+            cur.execute(_DECIDE, (code, actor.pending[ws]))
+            _refused(
+                cur,
+                _DECIDE,
+                (code, sibling.pending[ws]),
+                error=psycopg2.errors.UniqueViolation,
+            )
+            # An unused digest prevents a second live generation. Once used, it
+            # must still route to this connection so reuse can revoke the family.
+            next_generation = (ref, actor.user, ws, replacement, 2)
+            _refused(
+                cur,
+                _ADD_REFRESH,
+                next_generation,
+                error=psycopg2.errors.UniqueViolation,
+            )
+            cur.execute(
+                "UPDATE owner_read_refreshes SET used_at=now() WHERE digest=%s",
+                (refresh,),
+            )
+            assert cur.rowcount == 1
+            cur.execute(_ADD_REFRESH, next_generation)
+            conn.commit()
+
+        # Pre-tenant lookup has neither actor nor tenant context.
+        with txn(target["ingress"], "svc_ingress") as conn, conn.cursor() as cur:
+            for kind, digest, connection in (
+                ("code", code, actor.pending[ws]),
+                ("refresh", refresh, ref),
+                ("refresh", replacement, ref),
+            ):
+                cur.execute(_EXCHANGE_ROUTE, (kind, digest, "fixture", resource))
+                assert [c.name for c in cur.description] == [
+                    "id",
+                    "user_id",
+                    "workspace_id",
+                    "session_id",
+                ]
+                assert cur.fetchall() == [(connection, actor.user, ws, actor.id)]
+                for args in (
+                    (
+                        "refresh" if kind == "code" else "code",
+                        digest,
+                        "fixture",
+                        resource,
+                    ),
+                    ("unknown", digest, "fixture", resource),
+                    (kind, _random_digest(), "fixture", resource),
+                    (kind, digest, "other", resource),
+                    (kind, digest, "fixture", resource + "/other"),
+                ):
+                    cur.execute(_EXCHANGE_ROUTE, args)
+                    assert cur.fetchall() == []
+            _read_context(cur, actor.user, ws)
+            cur.execute(
+                "UPDATE owner_read_connections SET revoked_at=now() WHERE session_id=%s",
+                (actor.id,),
+            )
+            assert cur.rowcount == 2
+            for kind, digest in (
+                ("code", code),
+                ("refresh", refresh),
+                ("refresh", replacement),
+            ):
+                cur.execute(_EXCHANGE_ROUTE, (kind, digest, "fixture", resource))
+                assert cur.fetchall() == []
+
+    def test_retirement_is_atomic_and_personal_across_workspaces(self, target, members):
+        actor, _, peer = members
+        stop_id = str(uuid.uuid4())
+        with txn(target["ingress"], "svc_ingress") as conn, conn.cursor() as cur:
+            _read_context(cur, actor.user)
+            cur.execute("SET LOCAL app.owner_stop_id=%s", (stop_id,))
+            cur.execute(_ADVANCE, (actor.user,))
+            assert cur.rowcount == 1
+            conn.rollback()
+            _read_context(cur, actor.user)
+            cur.execute("SELECT epoch FROM owner_read_people")
+            assert cur.fetchall() == [(0,)]
+            cur.execute("SELECT * FROM owner_read_retirements")
+            assert cur.fetchall() == []
+            cur.execute("SET LOCAL app.owner_stop_id=%s", (stop_id,))
+            for member in (actor, peer):
+                _read_context(cur, member.user)
+                cur.execute(_ADVANCE, (member.user,))
+                assert cur.rowcount == 1
+                _refused(
+                    cur, _ADVANCE, (member.user,), error=psycopg2.errors.UniqueViolation
+                )
+                _refused(
+                    cur,
+                    "UPDATE owner_read_people SET epoch=epoch+2",
+                    error=psycopg2.errors.CheckViolation,
+                )
+                cur.execute("SELECT epoch FROM owner_read_people")
+                assert cur.fetchall() == [(1,)]
+            conn.commit()
+            cur.execute("SELECT * FROM owner_read_retirements")
+            assert cur.fetchall() == []
+            for tenant in (target["a"]["ws"], target["b"]["ws"]):
+                _read_context(cur, actor.user, tenant)
+                cur.execute(
+                    "SELECT user_id,epoch,operation_id,retired_at <= clock_timestamp()"
+                    " FROM owner_read_retirements"
+                )
+                assert cur.fetchall() == [(actor.user, 0, stop_id, True)]
+            cur.execute("SET LOCAL app.owner_stop_id=''")
+            cur.execute(_ADVANCE, (actor.user,))
+            cur.execute(
+                "SELECT epoch,operation_id FROM owner_read_retirements ORDER BY epoch"
+            )
+            assert cur.fetchall() == [(0, stop_id), (1, None)]
+
+    def test_prune_uses_the_earliest_termination_and_preserves_refresh(
+        self, target, members
+    ):
+        actor, sibling, peer = members
+        ws, other = target["a"]["ws"], target["b"]["ws"]
+        retained = peer.approved[other]
+        with txn(target["owner_stream"]) as conn, conn.cursor() as cur:
+            # Only the first session's sliding clock has elapsed. The sibling's
+            # old revocation predates the eligibility trigger's recent update.
+            cur.execute(
+                "UPDATE session_tokens SET expires_at=now()-interval '720 hours' WHERE id=%s",
+                (actor.id,),
+            )
+            cur.execute(
+                "UPDATE session_tokens SET revoked_at=now()-interval '721 hours' WHERE id=%s",
+                (sibling.id,),
+            )
+            # The other member has a pending deadline, an earlier unconsumed
+            # code deadline and a family expiry. Binding replaces both pending
+            # clocks, and an expired access handle alone permits refresh.
+            cur.execute(
+                "UPDATE owner_read_connections SET pending_until=now()-interval '721 hours'"
+                " WHERE id IN (%s,%s)",
+                (peer.pending[ws], retained),
+            )
+            cur.execute(_DECIDE, (_random_digest(), peer.pending[other]))
+            cur.execute(
+                "UPDATE owner_read_exchanges SET code_until=now()-interval '721 hours'"
+                " WHERE connection_id IN (%s,%s)",
+                (peer.pending[other], retained),
+            )
+            cur.execute(
+                "UPDATE owner_read_connections SET access_until=now()-interval '722 hours',"
+                " expires_at=CASE WHEN id=%s THEN now()-interval '721 hours' ELSE expires_at END"
+                " WHERE id IN (%s,%s)",
+                (peer.approved[ws], peer.approved[ws], retained),
+            )
+            # Isolate the connection's own revocation around the 30-day boundary.
+            cur.execute(
+                "INSERT INTO owner_read_connections"
+                " (user_id,workspace_id,session_id,epoch,client_id,audience,resource,scopes,revoked_at)"
+                " SELECT %s,%s,%s,0,'fixture','mcp','https://fixture.invalid/mcp',"
+                " ARRAY['workspace:status'],now()-n*interval '1 hour'"
+                " FROM generate_series(719,720) n RETURNING id,revoked_at > now()-interval '720 hours'",
+                (peer.user, ws, peer.id),
+            )
+            recent = next(ref for ref, keep in cur if keep)
+            assert _prune(cur) == 12
+            cur.execute("SELECT id FROM owner_read_connections")
+            assert {row[0] for row in cur} == {retained, recent}
+            for table in (
+                "owner_read_calls",
+                "owner_read_exchanges",
+                "owner_read_refreshes",
+            ):
+                cur.execute(f"SELECT connection_id FROM {table}")
+                assert cur.fetchall() == [(retained,)]
+            assert _prune(cur) == 0
+
+    def test_prune_counts_parents_and_events_once_per_transaction(
+        self, target, members
+    ):
+        actor, _, peer = members
+        ws = target["a"]["ws"]
+        last = actor.pending[ws]
+        with txn(target["owner_stream"]) as conn, conn.cursor() as cur:
+            # Eight existing parents and 93 extras. Only the youngest parent
+            # lacks a prior revocation and relies on the exact epoch's clock.
+            cur.execute(
+                "INSERT INTO owner_read_connections"
+                " (user_id,workspace_id,session_id,epoch,client_id,audience,resource,scopes)"
+                " SELECT %s,%s,%s,0,'fixture','mcp','https://fixture.invalid/mcp',"
+                " ARRAY['workspace:status'] FROM generate_series(1,93)",
+                (actor.user, ws, actor.id),
+            )
+            cur.execute(
+                "UPDATE owner_read_connections SET revoked_at=now()-interval '744 hours'"
+                " WHERE user_id=%s AND id<>%s",
+                (actor.user, last),
+            )
+            assert cur.rowcount == 100
+            cur.execute(_ADVANCE, (actor.user,))
+            cur.execute(_ADVANCE, (actor.user,))  # an unreferenced old event
+            cur.execute(
+                "UPDATE owner_read_retirements SET retired_at=now()-interval '720 hours'"
+                " WHERE user_id=%s",
+                (actor.user,),
+            )
+            # A new selection and a later stop must not restart either clock.
+            cur.execute(
+                "INSERT INTO owner_read_connections"
+                " (user_id,workspace_id,session_id,epoch,client_id,audience,resource,scopes)"
+                " VALUES (%s,%s,%s,2,'fixture','mcp','https://fixture.invalid/mcp',"
+                " ARRAY['workspace:status']) RETURNING id",
+                (actor.user, ws, actor.id),
+            )
+            later = cur.fetchone()[0]
+            cur.execute(_ADVANCE, (actor.user,))
+            conn.commit()
+            assert _prune(cur) == 100
+            assert _prune(cur) == 0
+            cur.execute(
+                "SELECT id FROM owner_read_connections WHERE user_id=%s", (actor.user,)
+            )
+            assert {row[0] for row in cur} == {last, later}
+            cur.execute("SELECT epoch FROM owner_read_retirements ORDER BY epoch")
+            assert cur.fetchall() == [(0,), (1,), (2,)]
+            conn.commit()
+            assert _prune(cur) == 3  # final parent and both old events
+            conn.rollback()
+            assert _prune(cur) == 3
+            conn.commit()
+            assert _prune(cur) == 0
+            cur.execute("SELECT epoch FROM owner_read_retirements")
+            assert cur.fetchall() == [(2,)]
+            cur.execute("SELECT user_id,epoch FROM owner_read_people")
+            assert dict(cur.fetchall()) == {actor.user: 3, peer.user: 0}
+            cur.execute("SELECT id FROM owner_read_connections")
+            assert {row[0] for row in cur} == {
+                later,
+                *peer.approved.values(),
+                *peer.pending.values(),
+            }
+        with txn(target["ingress"], "svc_ingress") as conn, conn.cursor() as cur:
+            resource = "https://fixture.invalid/mcp"
+            cur.execute(_ROUTE, (actor.digests[ws], "mcp", resource))
+            assert cur.fetchall() == []
+            cur.execute(
+                _EXCHANGE_ROUTE, ("refresh", actor.refreshes[ws], "fixture", resource)
+            )
+            assert cur.fetchall() == []
+            _refused(
+                cur,
+                _RESERVE,
+                (actor.digests[ws],),
+                error=psycopg2.errors.UniqueViolation,
+            )
+            cur.execute(_ROUTE, (peer.digests[ws], "mcp", resource))
+            assert cur.fetchall() == [(peer.approved[ws], peer.user, ws, peer.id)]
+
+    def test_maintenance_sees_only_pruning_columns(self, target, members):
+        actor, _, _ = members
+        with txn(target["owner_stream"]) as conn, conn.cursor() as cur:
+            cur.execute(_ADVANCE, (actor.user,))
+            cur.execute("SET LOCAL ROLE svc_maintenance")
+            cur.execute(
+                "SELECT current_user,rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user"
+            )
+            assert cur.fetchone() == ("svc_maintenance", False, False)
+            for table, allowed, private in (
+                (
+                    "owner_read_connections",
+                    "id,pending_until,expires_at",
+                    "access_hash",
+                ),
+                ("owner_read_exchanges", "connection_id,code_until", "code_hash"),
+                ("owner_read_retirements", "user_id,epoch,retired_at", "operation_id"),
+            ):
+                cur.execute("SELECT row_security_active(%s)", (table,))
+                assert cur.fetchone() == (True,)
+                cur.execute(f"SELECT {allowed} FROM {table}")
+                assert cur.fetchall()
+                _refused(cur, f"SELECT {private} FROM {table}")
+            _refused(cur, "DELETE FROM owner_read_exchanges")
+            _refused(cur, "SELECT digest FROM owner_read_refreshes")
+
+    @pytest.mark.parametrize("subject", ["session", "membership", "workspace", "user"])
+    def test_erasure_cascades_before_the_retention_window(
+        self, target, members, subject
+    ):
+        actor, _, peer = members
+        ws, other = target["a"]["ws"], target["b"]["ws"]
+        with txn(target["owner_stream"]) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL app.actor_kind='migration'")
+            if subject == "workspace":
+                # Keep unrelated catalog deletion rules out of this cascade.
+                cur.execute(
+                    "INSERT INTO workspaces(name) VALUES ('erase-reads') RETURNING id"
+                )
+                ws = cur.fetchone()[0]
+                cur.execute(
+                    "INSERT INTO workspace_members(workspace_id,user_id,role)"
+                    " VALUES (%s,%s,'owner')",
+                    (ws, actor.user),
+                )
+                _seed_read_pair(cur, actor, ws)
+            cur.execute(_ADVANCE, (actor.user,))
+            delete, args = {
+                "session": ("DELETE FROM session_tokens WHERE id=%s", (actor.id,)),
+                "membership": (
+                    "DELETE FROM workspace_members WHERE workspace_id=%s AND user_id=%s",
+                    (ws, actor.user),
+                ),
+                "workspace": ("DELETE FROM workspaces WHERE id=%s", (ws,)),
+                "user": ("DELETE FROM users WHERE id=%s", (actor.user,)),
+            }[subject]
+            cur.execute(delete, args)
+            assert cur.rowcount == 1
+            for table, key in (
+                ("owner_read_connections", "id"),
+                ("owner_read_exchanges", "connection_id"),
+                ("owner_read_refreshes", "connection_id"),
+                ("owner_read_calls", "connection_id"),
+            ):
+                cur.execute(
+                    f"SELECT {key} FROM {table} WHERE {key} IN (%s,%s,%s)",
+                    (actor.approved[ws], actor.pending[ws], peer.approved[other]),
+                )
+                assert cur.fetchall() == [(peer.approved[other],)]
+            cur.execute("SELECT user_id FROM owner_read_retirements")
+            assert cur.fetchall() == ([] if subject == "user" else [(actor.user,)])
+            cur.execute(
+                "SELECT count(*) FROM owner_read_issued WHERE digest=%s",
+                (actor.digests[ws],),
+            )
+            assert cur.fetchone() == (1,)
 
     def test_route_and_permanent_reservation(self, target, members):
         actor, _, _ = members

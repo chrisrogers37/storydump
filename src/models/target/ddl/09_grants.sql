@@ -543,3 +543,25 @@ GRANT SELECT (id, user_id, workspace_id, session_id, access_hash, audience, reso
 REVOKE ALL ON FUNCTION fn_owner_read_route(text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION fn_owner_read_route(text, text, text) TO svc_ingress;
 REVOKE ALL ON FUNCTION trg_owner_read_connections_retire() FROM PUBLIC;
+
+GRANT INSERT (pending_until) ON public.owner_read_connections TO svc_ingress;
+GRANT SELECT, INSERT (connection_id, user_id, workspace_id, issuer, redirect_uri, state_hash, code_challenge),
+    UPDATE (decided_at, code_hash, code_until, consumed_at) ON public.owner_read_exchanges TO svc_ingress;
+GRANT SELECT, INSERT (digest, connection_id, user_id, workspace_id, generation, expires_at),
+    UPDATE (used_at) ON public.owner_read_refreshes TO svc_ingress;
+GRANT SELECT ON public.owner_read_retirements TO svc_ingress;
+
+GRANT SELECT (client_id) ON public.owner_read_connections TO svc_membership;
+GRANT SELECT (connection_id, code_hash) ON public.owner_read_exchanges TO svc_membership;
+GRANT SELECT (connection_id, digest) ON public.owner_read_refreshes TO svc_membership;
+GRANT INSERT (user_id, epoch, operation_id) ON public.owner_read_retirements TO svc_membership;
+
+GRANT SELECT (id, user_id, session_id, epoch, pending_until, expires_at, revoked_at), DELETE
+    ON public.owner_read_connections TO svc_maintenance;
+GRANT SELECT (user_id, epoch, retired_at), DELETE ON public.owner_read_retirements TO svc_maintenance;
+GRANT SELECT (connection_id, code_until) ON public.owner_read_exchanges TO svc_maintenance;
+
+REVOKE ALL ON FUNCTION public.fn_owner_read_exchange_route(text, text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.fn_owner_read_exchange_route(text, text, text, text) TO svc_ingress;
+REVOKE ALL ON FUNCTION public.trg_owner_read_epoch_retire() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.fn_owner_read_prune() FROM PUBLIC;
