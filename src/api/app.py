@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import signal
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Mapping, Optional
 
@@ -53,6 +54,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 # `_TrustedHosts` and `_parse_host_port` are uvicorn's private parsing, used so
 # the edge-hop removal reads entries exactly as the walk does; the tests drive
 # both through `create_app`, so a uvicorn change that moves them fails there.
+from uvicorn import Server
 from uvicorn.middleware.proxy_headers import (
     ProxyHeadersMiddleware,
     _parse_host_port,
@@ -799,10 +801,32 @@ async def _sample_db_role(app: FastAPI) -> None:
         logger.warning("database role not sampled at startup")
 
 
+class _ServerStop:
+    """Observe Uvicorn's stop flag until ASGI startup finishes.
+
+    The pinned server owns SIGTERM and SIGINT. Its handler sets should_exit
+    but never cancels a pending lifespan. Leave signal handling with Uvicorn.
+    """
+
+    def __init__(self, server: Server):
+        self.server = server
+
+    def is_set(self) -> bool:
+        return self.server.should_exit
+
+    async def wait(self) -> None:
+        while not self.is_set():
+            await asyncio.sleep(0.1)
+
+
 async def _qualify_ingress(engine: AsyncEngine | None) -> dict:
     if engine is None:
         raise RuntimeRoleRefused("Production API requires a database connection")
-    _, role = await wait_for_runtime(engine, expected="svc_ingress")
+    # Server.capture_signals installs its bound handle_exit before lifespan.
+    # Embedded factories still take cancellation from the calling task.
+    server = getattr(signal.getsignal(signal.SIGTERM), "__self__", None)
+    stop = _ServerStop(server) if isinstance(server, Server) else None
+    _, role = await wait_for_runtime(engine, expected="svc_ingress", stop=stop)
     return role
 
 

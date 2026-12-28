@@ -77,7 +77,8 @@ In production each attempt gets 20 seconds to check out a connection and
 verify its role. The API waits before accepting traffic or starting webhook
 tasks. The worker's early health socket answers 503 and no work starts.
 Temporary connection failures and timeouts retry in the same process after
-1, 2, 4, 8, 16 and then 30 seconds between attempts. A deployment health
+1, 2, 4, 8, 16 and then 30 seconds between attempts. A shutdown signal
+interrupts the wait and closes startup resources. A deployment health
 deadline can still reject the replacement. Outside production the sample
 remains diagnostic.
 

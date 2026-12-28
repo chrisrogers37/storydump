@@ -789,6 +789,11 @@ def register_runtime_close(resources: AsyncExitStack, close, *, terminate=None) 
     resources.push_async_exit(release)
 
 
+def _check_startup_stop(stop) -> None:
+    if stop is not None and stop.is_set():
+        raise RuntimeRoleRefused("Service stopped during database role check")
+
+
 async def qualify_runtime(engine, *, expected: str, stop=None, retain=None):
     """One deadline for checkout, query and API release. Only a verified worker
     keeps the connection for its election. No late result can grant readiness.
@@ -820,8 +825,7 @@ async def qualify_runtime(engine, *, expected: str, stop=None, retain=None):
                 await cleanup.aclose()
             return conn, role
 
-        if stop is not None and stop.is_set():
-            raise RuntimeRoleRefused("Worker stopped during database role check")
+        _check_startup_stop(stop)
         probe = asyncio.create_task(sample())
         stopped = asyncio.create_task(stop.wait()) if stop is not None else None
         try:
@@ -830,10 +834,7 @@ async def qualify_runtime(engine, *, expected: str, stop=None, retain=None):
                     (probe, stopped) if stopped else (probe,),
                     return_when=asyncio.FIRST_COMPLETED,
                 )
-                if stop is not None and stop.is_set():
-                    raise RuntimeRoleRefused(
-                        "Worker stopped during database role check"
-                    )
+                _check_startup_stop(stop)
                 result = probe.result()
             if retain is not None:
                 retain.push_async_exit(cleanup.pop_all())
@@ -857,9 +858,11 @@ async def wait_for_runtime(engine, *, expected: str, stop=None, retain=None):
     delay = 1
     while True:
         try:
-            return await qualify_runtime(
+            result = await qualify_runtime(
                 engine, expected=expected, stop=stop, retain=retain
             )
+            _check_startup_stop(stop)
+            return result
         except _DatabaseUnavailable as failure:
             logger.warning(
                 "Database role check pending: %s. Retrying in %s seconds.",
@@ -873,8 +876,6 @@ async def wait_for_runtime(engine, *, expected: str, stop=None, retain=None):
                 await asyncio.wait_for(stop.wait(), timeout=delay)
             except TimeoutError:
                 pass
-            if stop.is_set():
-                raise RuntimeRoleRefused("Worker stopped during database role check")
         delay = min(delay * 2, 30)
 
 

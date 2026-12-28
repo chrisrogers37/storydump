@@ -1134,6 +1134,67 @@ class TestHealthReportsTheDatabaseRole:
         assert role is None
 
 
+@pytest.mark.parametrize("stage", ["outage", "checkout", "recovery"])
+def test_production_stop_during_qualification(tmp_path, stage):
+    """Run Uvicorn's own signal capture and lifespan without a listener or providers."""
+    program = """
+import asyncio, os, signal, sys
+import uvicorn
+from src.api import app as api
+from tests.src.runtime_role import RoleProbe
+
+stage = sys.argv[1]
+probe = RoleProbe("svc_ingress")
+
+async def forbidden(*args):
+    os.write(2, b"unexpected serving work")
+    os._exit(5)
+
+async def dispose():
+    os.write(2, b"pool closed")
+
+async def connect():
+    if stage == "recovery":
+        if not probe.checkout.started.is_set():
+            probe.checkout.started.set()
+            raise ConnectionRefusedError("private endpoint")
+        # A valid answer racing a stop must not release the startup gate.
+        signal.raise_signal(signal.SIGINT)
+        return probe
+    asyncio.get_running_loop().call_later(0.05, signal.raise_signal, signal.SIGTERM)
+    if stage == "checkout":
+        await asyncio.Event().wait()
+    raise ConnectionRefusedError("private endpoint")
+
+probe.connect = connect
+probe.dispose = dispose
+api._require_key_ring = lambda: None
+api._register_webhook = api._sample_webhook_live = forbidden
+api.app.state.engine = probe
+config = uvicorn.Config(api.app, proxy_headers=False, log_config=None, ws="none")
+server = uvicorn.Server(config)
+asyncio.run(asyncio.wait_for(server.serve(sockets=[]), 3))
+"""
+    child = subprocess.run(
+        [sys.executable, "-B", "-c", program, stage],
+        cwd=tmp_path,
+        env={
+            "HOME": str(tmp_path),
+            "PYTHONPATH": str(Path(__file__).resolve().parents[3]),
+            "PATH": os.defpath,
+            "RAILWAY_ENVIRONMENT_NAME": "production",
+        },
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert child.returncode == 2
+    assert child.stderr.count(b"pool closed") == 1
+    assert b"stopped during database role check" in child.stderr
+    assert b"unexpected serving work" not in child.stderr
+    assert b"private endpoint" not in child.stderr
+
+
 class TestProductionRole:
     @pytest.fixture
     def services(self, monkeypatch):
