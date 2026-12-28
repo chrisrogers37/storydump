@@ -58,9 +58,11 @@ from storydump_cli.config import (
 from storydump_cli.output import Failure, emit, redact
 from storydump_cli.storage import (
     Backend,
+    FileBackend,
     KeychainBackend,
     StorageUnavailable,
     resolve_token,
+    token_path,
 )
 
 PROG = "storydump"
@@ -99,11 +101,14 @@ class Runtime:
     #: checkout, and the comparison is then skipped.
     migrations_dir: Path = REPO_MIGRATIONS
 
+    def _host_and_port(self) -> tuple[str, Optional[int]]:
+        parsed = urlparse(self.api_url)
+        return parsed.hostname or self.api_url, parsed.port
+
     @property
     def api_host(self) -> str:
-        parsed = urlparse(self.api_url)
-        host = parsed.hostname or self.api_url
-        return f"{host}:{parsed.port}" if parsed.port else host
+        host, port = self._host_and_port()
+        return f"{host}:{port}" if port else host
 
     def backend(self) -> Backend:
         """The secure store: the OS keychain keyed by the API host, unless a
@@ -112,6 +117,16 @@ class Runtime:
             self.token_backend = KeychainBackend(self.api_host)
         return self.token_backend
 
+    def file_backend(self) -> FileBackend:
+        # Keep existing keychain names stable. In the new file format, brackets
+        # distinguish an IPv6 address's final group from an explicit port.
+        host, port = self._host_and_port()
+        if ":" in host:
+            host = f"[{host}]"
+        if port is not None:
+            host = f"{host}:{port}"
+        return FileBackend(token_path(self.config_dir), host)
+
     def config(self) -> Config:
         return read_config(self.config_dir)
 
@@ -119,7 +134,7 @@ class Runtime:
         """``STORYDUMP_TOKEN``, else the store the config names."""
         return resolve_token(
             env=self.env,
-            config_dir=self.config_dir,
+            file_store=self.file_backend(),
             token_storage=self.config().token_storage,
             keychain=self.backend(),
         )
