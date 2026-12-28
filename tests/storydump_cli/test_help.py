@@ -59,7 +59,11 @@ def test_every_verbs_help_carries_an_example(tmp_path, name):
 
 @pytest.mark.parametrize(
     "group,subcommands",
-    [("tokens", {"list", "revoke"}), ("webhook", {"status", "register", "deregister"})],
+    [
+        ("tokens", {"list", "revoke"}),
+        ("webhook", {"status", "register", "deregister"}),
+        ("owner", {"connect", "list", "workspace_status", "planned_stories"}),
+    ],
 )
 def test_groups_list_their_subcommands(tmp_path, group, subcommands):
     command = cli.commands[group]

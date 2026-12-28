@@ -296,7 +296,12 @@ async def store(cluster):
 
 
 @pytest.fixture
-def access(store, cluster):
+def access(store, cluster, request):
+    if getattr(request, "param", None) == "known_rows":
+        # The other member can see the same plans without sharing the adapter
+        # test's prior connections or retiring those grants during stop.
+        people = cluster.people
+        return store, replace(people, actor=people.peer, peer=people.actor)
     # Revocation and race tests own fresh subjects, apart from the known rows.
     return store, seed(cluster.admin)
 
@@ -357,8 +362,7 @@ async def request(
         return await client.post(grant.client.resource, json=body, headers=headers)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
+_workspace_examples = pytest.mark.parametrize(
     "alias,paused,stories",
     [
         (
@@ -372,6 +376,10 @@ async def request(
         ("gallery", True, []),
     ],
 )
+
+
+@pytest.mark.asyncio
+@_workspace_examples
 async def test_clients_use_the_same_postgres_readers(
     store, cluster, monkeypatch, caplog, alias, paused, stories
 ):
@@ -1037,15 +1045,21 @@ async def web(access):
         )
 
 
-async def api_read(web, client, pair, op="workspace_status"):
+async def api_read(web, client, pair, op="workspace_status", **window):
     headers = {
         "Authorization": "Bearer " + pair["access_token"],
         "Accept": "application/json, text/event-stream",
         "MCP-Protocol-Version": VERSION,
     }
-    data = {"name": op, "arguments": {"workspace": pair["workspace_ref"]}}
+    data = {"name": op, "arguments": {"workspace": pair["workspace_ref"], **window}}
     if client == MCP:
-        data = {"jsonrpc": "2.0", "method": "tools/call", "params": data, "id": 1}
+        listing = op == "tools/list"
+        data = {
+            "jsonrpc": "2.0",
+            "method": "tools/list" if listing else "tools/call",
+            "params": {} if listing else data,
+            "id": 1,
+        }
     return await web.http.post(client.resource, headers=headers, json=data)
 
 
@@ -1528,3 +1542,167 @@ async def test_stop_fences_inflight_review_and_failed_stop_rolls_back(
             await store.stop(p.actor, attempt)
     assert await store.stop_status(p.actor, attempt) is None
     assert (await request(store, *live)).status_code == 200
+
+
+@pytest.mark.asyncio
+@_workspace_examples
+@pytest.mark.parametrize("access", ["known_rows"], indirect=True)
+async def test_installed_cli_and_mcp_through_composed_app(
+    web, tmp_path, alias, paused, stories
+):
+    """Cross both client boundaries. Only the browser, keychain and wire are local doubles."""
+    from storydump_cli.main import DEFAULT_API_URL, Runtime, cli
+    from storydump_cli.owner_client import OwnerProfile
+
+    ws = getattr(web.p, alias)
+    loop = asyncio.get_running_loop()
+    receipts = {}
+
+    async def consent(url):
+        nav = await web.http.get(url)
+        assert nav.status_code == 302
+        params = dict(parse_qsl(urlsplit(nav.headers["location"]).fragment))
+        review = await web.http.post(
+            MANAGE + "/review",
+            headers=web.actor,
+            json={"workspace_id": ws, "request": params},
+        )
+        assert review.status_code == 200
+        selected = review.json()
+        receipts[selected["audience"]] = selected
+        answer = await web.http.post(
+            MANAGE + "/decision",
+            headers=web.actor,
+            json={
+                "workspace_id": ws,
+                "connection_ref": selected["connection_ref"],
+                "decision": "allow",
+                "state": params["state"],
+            },
+        )
+        assert answer.status_code == 200
+        return answer.json()["redirect_uri"]
+
+    def sync(call):
+        return asyncio.run_coroutine_threadsafe(call, loop).result(timeout=5)
+
+    def exchange(request):
+        assert str(request.url) in {ORIGIN + "/oauth/token", CLI.resource}
+        reply = sync(
+            web.http.request(
+                request.method,
+                request.url,
+                headers=request.headers,
+                content=request.content,
+            )
+        )
+        return httpx.Response(
+            reply.status_code, headers=reply.headers, content=reply.content
+        )
+
+    class MemoryStore:
+        __module__ = "keyring.backends.macOS"
+
+        def __init__(self):
+            self.entries = {}
+
+        def get_password(self, service, username):
+            return self.entries.get((service, username))
+
+        def set_password(self, service, username, value):
+            self.entries[service, username] = value
+
+    store = MemoryStore()
+    profile = OwnerProfile(
+        ORIGIN,
+        CLI.client_id,
+        SCOPES,
+        transport=httpx.MockTransport(exchange),
+        keyring=SimpleNamespace(get_keyring=lambda: store),
+        authorize=lambda url: sync(consent(url)),
+    )
+
+    async def invoke(verb, *args, denied=False):
+        runtime = Runtime(tmp_path, DEFAULT_API_URL, owner_profile=profile)
+        argv = ["owner", verb, *args, "--json"]
+        with redirect_stdout(io.StringIO()) as output:
+            code = await asyncio.to_thread(
+                cli.main, args=argv, standalone_mode=False, obj=runtime
+            )
+        assert code == (3 if denied else 0)
+        envelope = json.loads(output.getvalue())
+        assert bool(envelope["error"]) == denied
+        return envelope
+
+    cli_pair = await invoke("connect", "--alias", alias)
+    params, verifier = authorization(MCP)
+    nav = web.http.build_request("GET", "/oauth/authorize", params=params)
+    redirect = await consent(nav.url)
+    form = exchange_form(params, verifier, {"redirect_uri": redirect})
+    response = await web.http.post("/oauth/token", data=form)
+    assert response.status_code == 200
+    pair = response.json()
+    assert cli_pair["data"]["workspace_ref"] != pair["workspace_ref"]
+    selected = ("--workspace", alias)
+    listing = await invoke("list", *selected)
+    tools = (await api_read(web, MCP, pair, "tools/list")).json()["result"]["tools"]
+    for catalog in (tools, listing["data"]["tools"]):
+        assert [op["name"] for op in catalog] == ["workspace_status", "planned_stories"]
+
+    async def statuses():
+        reply = await web.http.get(
+            MANAGE, params={"workspace_id": ws}, headers=web.actor
+        )
+        assert reply.status_code == 200
+        rows = reply.json()["connections"]
+        assert len(rows) == 2
+        return rows
+
+    assert all(
+        r["state"] == "unverified" and r["last_read_at"] is None
+        for r in await statuses()
+    )
+    for operation, expected_data, window in (
+        ("workspace_status", {"paused": paused, "dry_run": True}, {}),
+        (
+            "planned_stories",
+            {
+                "stories": stories[:1],
+                "next_offset": 1 if stories else None,
+                "truncated": False,
+            },
+            {"limit": 1, "offset": 0},
+        ),
+        (
+            "planned_stories",
+            {"stories": stories[1:], "next_offset": None, "truncated": False},
+            {"limit": 1, "offset": 1},
+        ),
+    ):
+        expected = {"v": 1, "kind": operation, "data": expected_data, "error": None}
+        args = [
+            part for key, value in window.items() for part in ("--" + key, str(value))
+        ]
+        printed = await invoke(operation, *selected, *args)
+        assert printed == expected
+        result = (await api_read(web, MCP, pair, operation, **window)).json()["result"]
+        assert result["structuredContent"] == expected
+        assert json.loads(result["content"][0]["text"]) == printed
+    assert all(r["state"] == "verified" and r["last_read_at"] for r in await statuses())
+
+    revoke = {"workspace_id": ws, "connection_ref": receipts["cli"]["connection_ref"]}
+    assert (
+        await web.http.post(MANAGE + "/revoke", headers=web.actor, json=revoke)
+    ).status_code == 200
+    await invoke("workspace_status", *selected, denied=True)
+    assert (await api_read(web, MCP, pair)).status_code == 200
+    operation = {"operation_id": stop_id()}
+    await web.http.post(MANAGE + "/stop", headers=web.actor, json=operation)
+    recovered = await web.http.post(
+        MANAGE + "/stop-status", headers=web.actor, json=operation
+    )
+    assert (
+        recovered.status_code == 200
+        and recovered.json()["operation_id"] == operation["operation_id"]
+    )
+    assert (await api_read(web, MCP, pair)).status_code == 401

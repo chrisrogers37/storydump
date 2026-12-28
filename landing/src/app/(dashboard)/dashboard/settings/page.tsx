@@ -31,6 +31,7 @@ import { SourceMixCard } from "@/components/dashboard/settings/source-mix-card";
 import type { CategoryMixResponse } from "@/lib/category-mix";
 import { parseSourceMix } from "@/lib/source-mix";
 import { IntegrationsTab } from "@/components/dashboard/settings/integrations-tab";
+import { OwnerConnections } from "@/components/dashboard/settings/owner-connections";
 import { ApiTokensTab } from "@/components/dashboard/settings/api-tokens-tab";
 import { tokenRowsFrom } from "@/lib/tokens";
 import { InviteMember } from "@/components/dashboard/settings/invite-member";
@@ -353,6 +354,7 @@ export default async function SettingsPage({
               telegramDisplayName={session.telegramDisplayName}
               isAdmin={isAdmin && ready}
             />
+            <OwnerConnections key={workspaceEditorKey(context)} context={context} />
           </VisitedSettingsPanel>
 
           <VisitedSettingsPanel value="team">
