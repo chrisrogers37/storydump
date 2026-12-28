@@ -37,6 +37,10 @@ export const EXPIRY_DAYS_MIN = 1;
 export const EXPIRY_DAYS_MAX = 365;
 /** The API's own default (`service_tokens.mint`, `expires_in_days=90`). */
 export const EXPIRY_DAYS_DEFAULT = 90;
+/** The API refuses a token that can write from a sign-in older than this. */
+export const RECENT_SIGNIN_MINUTES = 10;
+/** Signs in again and lands on Settings › API tokens. */
+export const SIGN_IN_AGAIN_HREF = "/auth/google?to=api-tokens";
 
 /** Shape only; the API refuses by name what this lets through. */
 export function tokenNameValid(name: string): boolean {
@@ -339,6 +343,8 @@ export function mintTokenRefusalCopy(reason: unknown): string {
     case "invalid_expiry":
     case "malformed_body":
       return `Give the token a name of 1–${TOKEN_NAME_MAX} characters and an expiry of ${EXPIRY_DAYS_MIN}–${EXPIRY_DAYS_MAX} days. Nothing was created.`;
+    case "recent_signin_required":
+      return `An Operator token needs a sign-in from the last ${RECENT_SIGNIN_MINUTES} minutes. Nothing was created.`;
     case "insufficient_role":
     case "http_403":
       return "You need to be an admin or owner of this workspace to mint a service identity. Nothing was created.";

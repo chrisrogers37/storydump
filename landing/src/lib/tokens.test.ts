@@ -482,6 +482,12 @@ describe("the sentences", () => {
     expect(copy).toMatch(/365/);
   });
 
+  it("mint: an older sign-in is named with the limit", () => {
+    expect(mintTokenRefusalCopy("recent_signin_required")).toBe(
+      "An Operator token needs a sign-in from the last 10 minutes. Nothing was created.",
+    );
+  });
+
   it("mint: a role refusal names the floor", () => {
     expect(mintTokenRefusalCopy("insufficient_role")).toMatch(/admin or owner/);
     expect(mintTokenRefusalCopy("http_403")).toMatch(/admin or owner/);

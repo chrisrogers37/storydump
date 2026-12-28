@@ -87,6 +87,38 @@ describe("browser auth route handlers over HTTP", () => {
     expect(response.headers.getSetCookie()[0]).not.toMatch(/Domain=/i);
   });
 
+  it("carries one fixed word for the way back to the API tokens tab, and nothing else", async () => {
+    const { GET } = await import("../app/auth/google/route");
+    upstream(google, [setCookie(nonce, "new")]);
+    for (const [asked, sent] of [
+      ["?to=api-tokens", "?to=api-tokens"],
+      ["?to=api-tokens&extra=ignored", "?to=api-tokens"],
+      ["?to=%2Fdashboard%2Fsettings", ""],
+      ["?to=https%3A%2F%2Felsewhere.example.test", ""],
+      ["?to=", ""],
+    ]) {
+      await GET(get("/auth/google" + asked));
+      expect(incoming.at(-1)?.url, asked).toBe("/auth/google" + sent);
+    }
+  });
+
+  it("lands a sign-in on the API tokens tab only together with its session", async () => {
+    const { resolveSettingsDestination } = await import("./dashboard-links");
+    const { GET } = await import("../app/auth/google/callback/route");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    // The API's own spelling of where the word leads.
+    const path = /^API_TOKENS_LANDING = "(\/[^"]+)"$/m.exec(apiAuth)?.[1] ?? "missing in auth.py";
+    const search = Object.fromEntries(new URL(path, origin).searchParams);
+    expect(resolveSettingsDestination(search)).toMatchObject({ kind: "legacy", tab: "tokens" });
+    upstream(origin + path, [setCookie(session, "new")]);
+    const done = await GET(get("/auth/google/callback?code=c&state=s"));
+    expect(done.headers.get("location")).toBe(path);
+    expect(done.headers.getSetCookie()).toEqual([expect.stringContaining(`${session}=new;`)]);
+    upstream(origin + path, []);
+    const without = await GET(get("/auth/google/callback?code=c&state=s"));
+    expect(without.headers.get("location")).toBe("/auth/error?reason=unavailable");
+  });
+
   it("rejects an automatic HEAD probe before the callback reaches the API", async () => {
     const { GET } = await import("../app/auth/google/callback/route");
     const response = await GET(new NextRequest(origin + "/auth/google/callback", { method: "HEAD" }));

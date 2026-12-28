@@ -97,3 +97,21 @@ class CrossSiteRefused(RefusalError):
         if reason not in self.REASONS:
             raise ValueError(f"not a cross-site refusal: {reason!r}")
         super().__init__(reason, detail)
+
+
+class RecentSigninRequired(RefusalError):
+    """A signed-in person asked for something that needs a recent sign-in.
+
+    ``reason``: recent_signin_required (minting a token that can write from a
+    sign-in older than `vocabulary.RECENT_SIGNIN_MINUTES`). The session is
+    live, so this is not a 401: the web offers to sign in again.
+    """
+
+    _prefix = "recent sign-in required"
+
+    REASONS: tuple[str, ...] = ("recent_signin_required",)
+
+    def __init__(self, reason: str, detail: str = ""):
+        if reason not in self.REASONS:
+            raise ValueError(f"not a recent sign-in refusal: {reason!r}")
+        super().__init__(reason, detail)

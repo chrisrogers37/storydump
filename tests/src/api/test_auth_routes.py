@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from cryptography.fernet import Fernet
@@ -412,6 +412,64 @@ class TestCallback:
             assert attr in cookie, attr
         assert state_store["consumed"] is True
         assert state_store["mailbox_subject"] == seen["upsert"][0]
+
+    def _landing_after(self, client, monkeypatch, start: str) -> str:
+        """Sign in from *start*, a path with its query, and say where it lands."""
+        resp = client.get(start, follow_redirects=False)
+        assert resp.status_code == 302, resp.text
+        state = parse_qs(urlsplit(resp.headers["location"]).query)["state"][0]
+
+        async def exchange_code(client_, **kw):
+            return unsigned_id_token(state)
+
+        async def upsert(conn, **kw):
+            return "user-uuid"
+
+        async def issue(conn, *, user_id):
+            return "opaque-value"
+
+        monkeypatch.setattr(google_oidc, "exchange_code", exchange_code)
+        monkeypatch.setattr(identity, "upsert_google_identity", upsert)
+        monkeypatch.setattr(sessions, "issue", issue)
+        done = client.get(
+            f"/auth/google/callback?state={state}&code=c",
+            cookies={auth.NONCE_COOKIE: cookie_value(resp, auth.NONCE_COOKIE)},
+            follow_redirects=False,
+        )
+        assert "opaque-value" in cookie_header(done, COOKIE)
+        return done.headers["location"]
+
+    def test_a_sign_in_from_the_api_tokens_tab_comes_back_to_it(
+        self, client, configured, counter, state_store, monkeypatch
+    ):
+        landed = self._landing_after(client, monkeypatch, "/auth/google?to=api-tokens")
+        assert landed == f"{FRONT}/dashboard/settings?tab=tokens"
+
+    @pytest.mark.parametrize(
+        "to",
+        [
+            "",
+            "tokens",
+            "API-TOKENS",
+            "api-tokens-",
+            "/dashboard/settings",
+            "https://elsewhere.example.test/",
+            "//elsewhere.example.test",
+        ],
+    )
+    def test_any_other_word_lands_where_a_sign_in_lands(
+        self, client, configured, counter, state_store, monkeypatch, to
+    ):
+        """`to` is one fixed word and never an address."""
+        start = f"/auth/google?{urlencode({'to': to})}"
+        landed = self._landing_after(client, monkeypatch, start)
+        assert landed == f"{FRONT}/welcome"
+
+    def test_a_requested_mailbox_proof_keeps_its_own_way(
+        self, client, configured, counter, state_store
+    ):
+        client.get("/auth/google?verify=mailbox&to=api-tokens", follow_redirects=False)
+        assert state_store["nonce"].startswith("verify-")
 
     def test_a_nonce_mismatch_in_the_token_is_refused(
         self, client, configured, counter, state_store, monkeypatch

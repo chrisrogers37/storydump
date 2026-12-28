@@ -415,6 +415,9 @@ TOKEN_NAME_MAX = 80
 TOKEN_EXPIRY_DAYS_MIN = 1
 TOKEN_EXPIRY_DAYS_DEFAULT = 90
 TOKEN_EXPIRY_DAYS_MAX = 365
+#: How recent the sign-in behind a new token that can write must be
+#: (`sessions.hold_for_mint`), in minutes: the web names it in its refusal.
+RECENT_SIGNIN_MINUTES = 10
 
 #: The range of a workspace's TTL settings (`workspaces.SETTINGS_RANGES`): at
 #: least one of the setting's unit, at most a year.

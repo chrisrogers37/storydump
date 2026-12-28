@@ -39,6 +39,7 @@ import {
   EXPIRY_DAYS_DEFAULT,
   EXPIRY_DAYS_MAX,
   EXPIRY_DAYS_MIN,
+  SIGN_IN_AGAIN_HREF,
   TOKEN_NAME_MAX,
   createdCopy,
   expiryCopy,
@@ -191,8 +192,10 @@ export const DEFAULT_MINT_ROLE: TokenRole = "readonly";
 /**
  * The mint form, in a dialog (the `accounts-tab` pattern). The fields reset
  * on open, so a second mint does not start with the first one's name. The
- * dialog closes on submit either way: the banner that reports a refusal
- * lives outside it, and a refusal behind an overlay is one nobody reads.
+ * dialog closes on submit, and the banner that reports a refusal lives outside
+ * it, because a refusal behind an overlay is one nobody reads. One refusal
+ * stays in the form: signing in again leaves the page, so what was typed is
+ * still there to copy.
  */
 function MintDialog({
   withRole,
@@ -208,13 +211,15 @@ function MintDialog({
   triggerLabel: string;
   title: string;
   description: string;
-  onMint: (input: MintInput) => Promise<void>;
+  /** Resolves true when the mint needs a recent sign-in: the form stays open. */
+  onMint: (input: MintInput) => Promise<boolean | void>;
 }) {
   const ids = useId();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [role, setRole] = useState<TokenRole>(DEFAULT_MINT_ROLE);
   const [days, setDays] = useState(String(EXPIRY_DAYS_DEFAULT));
+  const [signInAgain, setSignInAgain] = useState(false);
   const valid = mintFormValid({ name, days });
 
   function onOpenChange(next: boolean) {
@@ -222,18 +227,20 @@ function MintDialog({
       setName("");
       setRole(DEFAULT_MINT_ROLE);
       setDays(String(EXPIRY_DAYS_DEFAULT));
+      setSignInAgain(false);
     }
     setOpen(next);
   }
 
   async function submit() {
     if (!valid || busy) return;
-    await onMint({
+    const needsSignIn = await onMint({
       name: name.trim(),
       role: withRole ? role : "readonly",
       expiresInDays: daysFrom(days),
     });
-    setOpen(false);
+    if (needsSignIn) setSignInAgain(true);
+    else setOpen(false);
   }
 
   return (
@@ -313,6 +320,14 @@ function MintDialog({
             </p>
           </div>
         </div>
+        {signInAgain && role === "operator" && (
+          <Notice tone="error">
+            {mintTokenRefusalCopy("recent_signin_required")}{" "}
+            <a href={SIGN_IN_AGAIN_HREF} className="underline underline-offset-2">
+              Sign in again and come back here
+            </a>
+          </Notice>
+        )}
         <DialogFooter>
           <DialogClose asChild>
             <Button type="button" variant="outline" disabled={busy}>
@@ -453,6 +468,7 @@ export function ApiTokensTab({
     try {
       const result = await mintMyToken(input);
       if (!result.ok) {
+        if (result.error === "recent_signin_required") return true;
         setError(mintTokenRefusalCopy(result.error));
         return;
       }
