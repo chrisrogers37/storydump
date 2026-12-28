@@ -27,7 +27,7 @@ from src.services.target.vocabulary import (
 )
 from storydump_cli.config import DEFAULT_API_URL, read_config
 from storydump_cli.main import Runtime, build_runtime, cli, main
-from storydump_cli.storage import FileBackend, MemoryBackend, token_path
+from storydump_cli.storage import MemoryBackend, token_path
 
 SECRET = "sdt_" + "a" * 43
 WS = "11111111-1111-4111-8111-111111111111"
@@ -407,18 +407,68 @@ def test_login_insecure_storage_writes_a_0600_file_and_records_it(tmp_path):
     assert result.exit_code == EXIT_OK, result.output
     path = token_path(tmp_path)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert path.read_text().strip() == SECRET
+    assert json.loads(path.read_text()) == {"host": "api.test", "token": SECRET}
     assert read_config(tmp_path).token_storage == "file"
     assert rt.token_backend.get() is None, "the keychain is untouched"
     # and the file is where the next verb reads from
-    result = run(rt, "whoami")
+    result = run(rt, "--api", "https://API.test/", "whoami")
     assert result.exit_code == EXIT_OK, result.output
     assert api.calls[-1].headers["authorization"] == f"Bearer {SECRET}"
 
 
+@pytest.mark.parametrize(
+    "login_url, override, args",
+    [
+        ("https://api.test", "https://other.test", []),
+        ("https://api.test", "https://api.test", ["--api", "https://api.test:8443"]),
+        ("https://[2001:db8::1]:8443", "https://[2001:db8::1:8443]", []),
+    ],
+)
+def test_file_login_refuses_another_api_before_any_request(
+    tmp_path, login_url, override, args
+):
+    login = runtime(tmp_path, person_api(), token=None)
+    login.api_url = login_url
+    assert run(login, "login", "--insecure-storage", input=SECRET).exit_code == EXIT_OK
+
+    api = person_api()
+    rt = build_runtime(
+        {"STORYDUMP_CONFIG_DIR": str(tmp_path), "STORYDUMP_API": override}
+    )
+    rt.token_backend = MemoryBackend()
+    rt.transport = api.transport
+    result = run(rt, *args, "--json", "whoami")
+    assert api.calls == []
+    assert result.exit_code == EXIT_NOT_AUTHORIZED
+    error = one_envelope(result)["error"]
+    assert error["reason"] == "storage_unavailable"
+    assert rt.api_host in error["detail"]
+    assert SECRET not in result.output
+    assert login.token() == SECRET
+
+
+def test_legacy_file_requires_login_even_at_the_configured_api(tmp_path):
+    api = person_api()
+    rt = runtime(tmp_path, api, token=None)
+    (tmp_path / "config.json").write_text(
+        json.dumps({"api_url": rt.api_url, "token_storage": "file"})
+    )
+    path = token_path(tmp_path)
+    path.touch(mode=0o600)
+    path.write_text(SECRET + "\n")
+    result = run(rt, "--json", "whoami")
+    assert api.calls == []
+    assert result.exit_code == EXIT_NOT_AUTHORIZED
+    assert "login" in one_envelope(result)["error"]["fix"]
+    assert SECRET not in result.output
+    assert path.read_text() == SECRET + "\n"
+    assert run(rt, "login", "--insecure-storage", input=SECRET).exit_code == EXIT_OK
+    assert rt.token() == SECRET
+
+
 def test_login_to_the_keychain_removes_a_stale_file(tmp_path):
     rt = runtime(tmp_path, person_api(), token=None)
-    FileBackend(token_path(tmp_path)).set("sdt_" + "o" * 43)
+    rt.file_backend().set("sdt_" + "o" * 43)
     result = run(rt, "login", input=SECRET)
     assert result.exit_code == EXIT_OK, result.output
     assert not token_path(tmp_path).exists()
@@ -645,7 +695,7 @@ def test_there_is_no_mint_verb(tmp_path):
 def test_logout_forgets_the_token_and_the_file(tmp_path):
     api = person_api()
     rt = runtime(tmp_path, api)
-    FileBackend(token_path(tmp_path)).set(SECRET)
+    rt.file_backend().set(SECRET)
     result = run(rt, "logout")
     assert result.exit_code == EXIT_OK, result.output
     assert "signed out" in result.stdout
@@ -707,7 +757,7 @@ def test_a_file_login_retires_the_keychain_copy(tmp_path):
     result = run(rt, "login", "--insecure-storage", input=f"{SECRET}\n")
     assert result.exit_code == EXIT_OK, result.output
     assert rt.token_backend.get() is None
-    assert FileBackend(token_path(tmp_path)).get() == SECRET
+    assert rt.file_backend().get() == SECRET
     assert read_config(tmp_path).token_storage == "file"
 
 

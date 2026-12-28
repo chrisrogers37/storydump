@@ -29,9 +29,7 @@ from storydump_cli.output import Failure, emit
 from storydump_cli.storage import (
     TOKEN_ENV,
     EnvBackend,
-    FileBackend,
     StorageUnavailable,
-    token_path,
 )
 
 MINT_HINT = "mint one on the web under Settings › API tokens"
@@ -129,7 +127,7 @@ def login(ctx: click.Context, insecure_storage: bool) -> None:
             f" as expected ({exc.status})",
             fix="check --api / STORYDUMP_API points at the storydump API",
         ) from exc
-    file_store = FileBackend(token_path(runtime.config_dir))
+    file_store = runtime.file_backend()
     if insecure_storage:
         file_store.set(secret)
         storage = "file"
@@ -158,7 +156,7 @@ def logout(ctx: click.Context) -> None:
       storydump logout
     """
     runtime = begin(ctx, "logout")
-    FileBackend(token_path(runtime.config_dir)).delete()
+    runtime.file_backend().delete()
     if runtime.config().token_storage == "keychain":
         runtime.backend().delete()
     else:
