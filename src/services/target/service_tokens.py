@@ -336,3 +336,18 @@ async def revoke_minted_by(executor, *, workspace_id: str, user_id: str) -> int:
         {"ws": workspace_id, "u": user_id},
     )
     return result.rowcount
+
+
+async def revoke_all_for_user(executor, *, user_id: str) -> int:
+    """Revoke every live token that acts as *user_id*: signing out of all
+    devices (`sessions.revoke_all_for_user`) ends them with the sessions. A
+    workspace's service identities name no person and stay. Returns how many
+    were revoked."""
+    result = await executor.execute(
+        text(
+            "UPDATE service_tokens SET revoked_at = now()"
+            " WHERE user_id = :u AND revoked_at IS NULL"
+        ),
+        {"u": user_id},
+    )
+    return result.rowcount

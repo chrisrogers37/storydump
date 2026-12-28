@@ -2,7 +2,7 @@
 
 The CLI and MCP share one authorization service and two product reads. **There is no live enrollment.** The default app mounts none of these endpoints. Only tests pass a synthetic profile and an injected engine to `create_app`. The factory refuses that profile in production. There is no runtime switch, registration endpoint or outbound callback request.
 
-One change applies to the normal app. `POST /auth/signout?everywhere=true` now revokes a member's sessions, retires pending account links and advances that member's connection epoch in one transaction. If any part fails the transaction rolls back. A stale session returns a zero count. Signing out of one session still retires only that session and its connections. Existing API tokens have a separate lifecycle.
+One change applies to the normal app. `POST /auth/signout?everywhere=true` now revokes a member's sessions and the API tokens that act as that member, retires pending account links and advances that member's connection epoch in one transaction. If any part fails the transaction rolls back. A stale session returns a zero count. Signing out of one session still retires only that session and its connections, and no API token. Workspace service identities have a separate lifecycle.
 
 ## Local contract
 

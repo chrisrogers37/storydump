@@ -293,7 +293,7 @@ client, never a database connection. Install it with
 
 1. Mint a token on the web: **Settings › API tokens**. A person-bound token
    acts as you in every workspace you belong to, never above your role; the
-   secret is shown once.
+   secret is shown once. "Sign out of all devices" on the web ends it.
 2. `storydump login` — paste the secret at the prompt (or pipe it on stdin).
    It is kept in the OS keychain; `--insecure-storage` writes a 0600 file
    instead; agents and CI set `STORYDUMP_TOKEN` and never run `login`.

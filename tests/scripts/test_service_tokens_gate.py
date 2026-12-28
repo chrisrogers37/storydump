@@ -34,7 +34,7 @@ from tests.scripts.conftest import (
     seed_intent_chain,
 )
 from tests.src.api import conftest as api_conftest
-from tests.src.api.conftest import api_client, sign_in
+from tests.src.api.conftest import api_client, owned_workspace, sign_in
 
 google_configured = api_conftest.google_configured
 
@@ -465,6 +465,59 @@ def test_a_disabled_person_token_dies_at_the_door(
                 (minted.json()["id"],),
             )
             assert not stamped, "a refused authentication is not a use"
+
+    _run(main())
+
+
+def test_signing_out_of_all_devices_ends_every_token_of_the_person(
+    world, google_configured, monkeypatch
+):
+    """Their tokens stop with their sessions. The workspace's service
+    identity they minted goes on, and so does somebody else's token. Signing
+    out of one browser ends none."""
+
+    async def main():
+        async with api_client(world["ingress"]) as (client, engine):
+            here, _, ws = await owned_workspace(client, monkeypatch, tag="all-devices")
+            there = await sign_in(
+                client,
+                monkeypatch,
+                sub="sub-all-devices",
+                email="all-devices@example.test",
+            )
+            somebody = await sign_in(
+                client, monkeypatch, sub="sub-somebody", email="somebody@example.test"
+            )
+
+            async def mint(headers, role, path="/api/v1/me/tokens"):
+                minted = await client.post(
+                    path, json={"name": role, "role": role}, headers=headers
+                )
+                assert minted.status_code == 201, minted.text
+                return minted.json()["secret"]
+
+            secrets = [
+                await mint(here, "operator"),
+                await mint(there, "readonly"),
+                await mint(here, "readonly", f"/api/v1/workspaces/{ws}/tokens"),
+                await mint(somebody, "operator"),
+            ]
+
+            async def answers():
+                return [
+                    (
+                        await client.get("/api/v1/me/principal", headers=_bearer(s))
+                    ).status_code
+                    for s in secrets
+                ]
+
+            one = await client.post("/auth/signout", headers=there)
+            assert one.status_code == 200, one.text
+            assert await answers() == [200, 200, 200, 200]
+
+            out = await client.post("/auth/signout?everywhere=true", headers=here)
+            assert out.json() == {"signed_out": True, "revoked": 1}
+            assert await answers() == [401, 401, 200, 200]
 
     _run(main())
 

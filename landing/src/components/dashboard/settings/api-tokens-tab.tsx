@@ -520,7 +520,7 @@ export function ApiTokensTab({
 
       <TokenCard
         title="Your API tokens"
-        description="A token acts as you, in every workspace you belong to, at your role there at most. Mint one per machine or agent, and revoke it when that machine goes away."
+        description="A token acts as you, in every workspace you belong to, at your role there at most. Mint one per machine or agent, and revoke it when that machine goes away. Signing out of all devices revokes all your tokens."
         rows={personalTokens}
         unavailableCopy="Your tokens could not be loaded just now. Reload to try again."
         emptyCopy="No tokens yet. Mint one to use the storydump CLI as yourself."
