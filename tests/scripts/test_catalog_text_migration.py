@@ -603,6 +603,10 @@ def test_owner_issuer_probes_reject_role_and_policy_drift(world_db):
             "GRANT SELECT (digest) ON owner_read_refreshes TO svc_worker",
             "GRANT EXECUTE ON FUNCTION fn_owner_read_prune() TO PUBLIC",
             "DROP POLICY p_owner_read_bound ON owner_read_exchanges",
+            "DROP POLICY p_owner_read_bound ON owner_read_exchanges;"
+            " CREATE POLICY p_owner_read_bound ON owner_read_exchanges AS RESTRICTIVE"
+            " TO svc_ingress USING (user_id=nullif(current_setting('app.actor_user_id',true),'')::uuid"
+            " AND workspace_id=nullif(current_setting('app.tenant_id',true),'')::uuid)",
             "ALTER TABLE owner_read_refreshes DISABLE ROW LEVEL SECURITY",
         ):
             cur.execute(mutation)
