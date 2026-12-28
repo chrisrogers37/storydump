@@ -531,3 +531,15 @@ REVOKE ALL ON FUNCTION fn_meta_review_queue(uuid, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION fn_meta_finish_review(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION fn_meta_review(uuid, uuid, text, uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION fn_meta_erase(uuid, uuid, uuid, uuid[]) FROM PUBLIC;
+
+GRANT INSERT ON public.owner_read_issued TO svc_ingress;
+GRANT SELECT, INSERT (user_id), UPDATE (epoch) ON public.owner_read_people TO svc_ingress;
+GRANT SELECT, INSERT (user_id, workspace_id, session_id, epoch, client_id, audience, resource, scopes),
+    UPDATE (scopes, generation, approved_at, revoked_at, expires_at, access_hash, access_until,
+            first_read_at, last_read_at) ON public.owner_read_connections TO svc_ingress;
+GRANT SELECT, INSERT ON public.owner_read_calls TO svc_ingress;
+GRANT SELECT (id, user_id, workspace_id, session_id, access_hash, audience, resource, revoked_at),
+    UPDATE (revoked_at) ON public.owner_read_connections TO svc_membership;
+REVOKE ALL ON FUNCTION fn_owner_read_route(text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION fn_owner_read_route(text, text, text) TO svc_ingress;
+REVOKE ALL ON FUNCTION trg_owner_read_connections_retire() FROM PUBLIC;

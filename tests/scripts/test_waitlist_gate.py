@@ -1729,7 +1729,7 @@ class TestTheTriggerIsNoDoor:
     def test_it_fires_after_a_user_is_created_with_an_address_and_never_else(
         self, world
     ):
-        """The two triggers on `users`: `identity_and_tenancy.py`'s touch before an update, and
+        """The three triggers on `users` include retirement on a state change, `identity_and_tenancy.py`'s touch before an update, and
         `tg_users_consume_admission` after an insert of a row with an address, enabled, and running
         `trg_users_consume_admission`. No other trigger fires after an insert, so no name
         order is in play."""
@@ -1744,8 +1744,10 @@ class TestTheTriggerIsNoDoor:
         assert [(name, enabled) for name, enabled, _ in rows] == [
             ("tg_touch_users", "O"),
             ("tg_users_consume_admission", "O"),
+            ("tg_users_retire_owner_reads", "O"),
         ]
-        assert rows[1][2] == (
+        definitions = {name: definition for name, _, definition in rows}
+        assert definitions["tg_users_consume_admission"] == (
             "CREATE TRIGGER tg_users_consume_admission AFTER INSERT ON public.users"
             " FOR EACH ROW WHEN ((new.primary_email IS NOT NULL))"
             " EXECUTE FUNCTION trg_users_consume_admission()"

@@ -17,9 +17,9 @@ ledger) and `archive` (built empty; `svc_maintenance` holds CREATE on it,
 
 ## The tables
 
-Forty-four, in seven model modules (`src/models/target/__init__.py` imports
+Fifty-one, in eight model modules (`src/models/target/__init__.py` imports
 them all; the count is pinned at `tests/scripts/test_schema_builder.py:92`).
-Thirty-three are tenant-keyed: a `workspace_id` column, or `workspaces` itself.
+Thirty-five are tenant-keyed with a `workspace_id` column, or `workspaces` itself.
 
 | Models | Tables |
 |---|---|
@@ -27,6 +27,7 @@ Thirty-three are tenant-keyed: a `workspace_id` column, or `workspaces` itself.
 | `accounts_sources_media.py` | `ig_accounts`, `provider_quarantine`, `media_sources`, `oauth_credentials`, `media_items`, `post_locks` |
 | `intent_ledger.py` | `post_intents`, `post_intent_transitions`, `audit_events`, `daily_post_counts`, `category_post_case_mix` |
 | `machinery.py` | `jobs`, `channel_outbox`, `provider_operations`, `command_dedup`, `rate_counters` |
+| `owner_connections.py` | `owner_read_people`, `owner_read_connections`, `owner_read_calls`, `owner_read_issued` |
 | `auth_plane.py` | `session_tokens`, `oauth_states`, `service_tokens`, `oauth_connection_results` |
 | `instagram_catalog.py` | `media_source_destinations`, `instagram_past_posts_generations`, `instagram_source_policies`, `instagram_media_index`, `instagram_media_assets`, `instagram_item_tombstones`, `instagram_artifacts`, `instagram_intent_provenance`, `instagram_operation_provenance` |
 | `meta_receipts.py` | `meta_identity_mappings`, `meta_deletion_receipts`, `meta_deletion_receipt_scopes`, `meta_deletion_receipt_generations`, `meta_deletion_receipt_capabilities` |
@@ -99,10 +100,18 @@ Thirty-three are tenant-keyed: a `workspace_id` column, or `workspaces` itself.
   never the secret. Do not select either ciphertext column into a log or a
   view.
 
+- **Delegated workspace reads are inactive.** Only the synthetic tests issue
+  handles. Ingress needs the actor for a personal stop and both actor and
+  workspace for connections and call history. It can reserve a digest only
+  once. The membership role owns the lookup function and retirement trigger.
+  A lookup returns routing IDs. The service checks membership and authorization
+  again before recording an outcome and releasing a read. The worker has no
+  access to these tables.
+
 ## Tenancy: RLS, the GUC, and the gate
 
 - Every table has RLS enabled (`src/models/target/ddl/07_row_security.sql`,
-  forty-four `ENABLE` lines). The tenant policy is
+  fifty-one `ENABLE` lines). The tenant policy is
   `workspace_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid`
   (`07_row_security.sql:95`; `workspaces` keys on `id`, `:91`), so an unset GUC
   reads nothing. The exceptions are deliberate classes: `jobs` also exposes

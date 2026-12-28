@@ -35,6 +35,7 @@ from tests.scripts.conftest import (
 
 _REVIEW_VERSION = 15
 _ERASURE_VERSION = 16
+_OWNER_READ_VERSION = 17
 
 
 def _definitions(sql):
@@ -428,6 +429,58 @@ def _through_002(dsn):
     assert [m.version for m in report.applied] == [2]
 
 
+def test_owner_read_storage_upgrades_atomically(base_world, monkeypatch):
+    """A busy session table must leave neither a partial schema nor a ledger row."""
+    _through_002(base_world)
+    apply_pending(base_world, MIGRATIONS_DIR, max_version=_ERASURE_VERSION)
+    with psycopg2.connect(base_world) as conn:
+        chain = seed_workspace_chain(conn, "storage-upgrade")
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO session_tokens (user_id, token_hash, expires_at)"
+                " VALUES (%s, gen_random_uuid()::text, now() + interval '1 day')"
+                " RETURNING id",
+                (chain["user"],),
+            )
+            session_id = cur.fetchone()[0]
+        conn.commit()
+        with conn.cursor() as cur, monkeypatch.context() as settings:
+            cur.execute("LOCK TABLE session_tokens IN ACCESS EXCLUSIVE MODE")
+            settings.setattr("scripts.migration_runner.LOCK_TIMEOUT", "100ms")
+            settings.setattr("scripts.migration_runner.LOCK_RETRY_DELAYS_S", ())
+            with pytest.raises(MigrationRunnerError) as failed:
+                apply_pending(base_world, MIGRATIONS_DIR)
+            assert isinstance(failed.value.__cause__, psycopg2.errors.LockNotAvailable)
+
+    assert fetch_one(
+        base_world,
+        "SELECT to_regclass('public.owner_read_people'),"
+        " to_regclass('public.owner_read_issued'), max(version)"
+        " FROM runner.schema_migrations",
+    ) == (None, None, _ERASURE_VERSION)
+    applied = apply_pending(base_world, MIGRATIONS_DIR, max_version=_OWNER_READ_VERSION)
+    assert [m.version for m in applied.applied] == [_OWNER_READ_VERSION]
+    assert not apply_pending(
+        base_world, MIGRATIONS_DIR, max_version=_OWNER_READ_VERSION
+    ).applied
+    assert fetch_one(
+        base_world,
+        "SELECT (SELECT count(*) FROM owner_read_people),"
+        " (SELECT count(*) FROM owner_read_connections),"
+        " (SELECT count(*) FROM owner_read_calls),"
+        " (SELECT count(*) FROM owner_read_issued),"
+        " (SELECT count(*) FROM workspace_members WHERE user_id=%s AND workspace_id=%s)",
+        (chain["user"], chain["ws"]),
+    ) == (0, 0, 0, 0, 1)
+    with psycopg2.connect(as_user(base_world, "svc_ingress")) as upgraded:
+        with upgraded.cursor() as cur:
+            cur.execute(
+                "UPDATE session_tokens SET revoked_at=now() WHERE id=%s AND revoked_at IS NULL",
+                (session_id,),
+            )
+            assert cur.rowcount == 1
+
+
 @pytest.fixture
 def before_review(base_world):
     _through_002(base_world)
@@ -565,7 +618,12 @@ def test_the_rename_carries_stored_jobs_to_the_new_kinds(base_world):
         13,
         14,
     ]
-    assert [m.version for m in applied] == [*earlier, _REVIEW_VERSION, _ERASURE_VERSION]
+    assert [m.version for m in applied] == [
+        *earlier,
+        _REVIEW_VERSION,
+        _ERASURE_VERSION,
+        _OWNER_READ_VERSION,
+    ]
 
     assert fetch_all(
         base_world,
@@ -598,7 +656,12 @@ def test_base_with_catalog_refresh_equals_current_code(
         13,
         14,
     ]
-    assert [m.version for m in applied] == [*earlier, _REVIEW_VERSION, _ERASURE_VERSION]
+    assert [m.version for m in applied] == [
+        *earlier,
+        _REVIEW_VERSION,
+        _ERASURE_VERSION,
+        _OWNER_READ_VERSION,
+    ]
     lifecycle = _scratch(admin_conn, owner=owner_actor)
     database = next(lifecycle)
     try:

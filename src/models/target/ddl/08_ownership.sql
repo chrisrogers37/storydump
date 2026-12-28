@@ -125,4 +125,7 @@ ALTER FUNCTION fn_signup_admit(text, boolean, integer) OWNER TO svc_membership;
 
 ALTER FUNCTION trg_meta_generation_guard() OWNER TO svc_maintenance;
 
+ALTER FUNCTION fn_owner_read_route(text, text, text) OWNER TO svc_membership;
+ALTER FUNCTION trg_owner_read_connections_retire() OWNER TO svc_membership;
+
 REVOKE CREATE ON SCHEMA public FROM svc_claim, svc_clock, svc_maintenance, svc_membership;

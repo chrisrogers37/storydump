@@ -1,8 +1,8 @@
 """Unregistered PostgreSQL access for owner reads.
 
 Management takes an already authenticated web Session, never a caller's user ID.
-An issuer supplies only a digest. The private test composition is the only
-issuer and the only installer of the proposed storage contract.
+An issuer supplies only a digest. Only the isolated test composition
+currently issues handles. No live client is registered here.
 """
 
 from __future__ import annotations
@@ -61,14 +61,14 @@ class _Expired(Exception):
 
 
 async def _guard(tx):
-    # Inspect the actual transaction, including the proposed schema outside public.
+    # Inspect the actual transaction, including the protected connection tables.
     role = await readers.row(tx, uow.CONNECTION_ROLE_SQL)
     if role != {"user": "svc_ingress", "bypassrls": False} or not await tx.scalar(
         text(
-            "SELECT row_security_active('owner_read.people')"
-            " AND row_security_active('owner_read.connections')"
-            " AND row_security_active('owner_read.calls')"
-            " AND row_security_active('owner_read.issued')"
+            "SELECT row_security_active('public.owner_read_people')"
+            " AND row_security_active('public.owner_read_connections')"
+            " AND row_security_active('public.owner_read_calls')"
+            " AND row_security_active('public.owner_read_issued')"
             " AND row_security_active('public.workspace_members')"
             " AND row_security_active('public.workspaces')"
             " AND row_security_active('public.post_intents')"
@@ -94,7 +94,7 @@ async def _lock_session(tx, actor):
 async def _ensure_person(tx, user_id):
     await tx.execute(
         text(
-            "INSERT INTO owner_read.people(user_id) VALUES (:u) ON CONFLICT DO NOTHING"
+            "INSERT INTO public.owner_read_people(user_id) VALUES (:u) ON CONFLICT DO NOTHING"
         ),
         {"u": user_id},
     )
@@ -105,7 +105,7 @@ async def _lock_person(tx, actor, *, create=False):
     if create:
         await _ensure_person(tx, actor.user_id)
     return await tx.scalar(
-        text("SELECT epoch FROM owner_read.people WHERE user_id=:u FOR SHARE"),
+        text("SELECT epoch FROM public.owner_read_people WHERE user_id=:u FOR SHARE"),
         {"u": actor.user_id},
     )
 
@@ -118,7 +118,7 @@ async def _advance_epoch(tx, user_id):
     )
     await _ensure_person(tx, user_id)
     result = await tx.execute(
-        text("UPDATE owner_read.people SET epoch=epoch+1 WHERE user_id=:u"),
+        text("UPDATE public.owner_read_people SET epoch=epoch+1 WHERE user_id=:u"),
         {"u": user_id},
     )
     if result.rowcount != 1:
@@ -210,7 +210,7 @@ class PostgresAccess:
             await _check_time(tx, actor)
             row = await readers.row(
                 tx,
-                "INSERT INTO owner_read.connections"
+                "INSERT INTO public.owner_read_connections"
                 " (user_id,workspace_id,session_id,epoch,client_id,audience,resource,scopes)"
                 " VALUES (:u,:ws,:sid,:epoch,:client,:audience,:resource,:scopes) RETURNING *",
                 u=actor.user_id,
@@ -231,7 +231,7 @@ class PostgresAccess:
         await _member(tx, actor, ws, floor)
         row = await readers.row(
             tx,
-            "SELECT * FROM owner_read.connections"
+            "SELECT * FROM public.owner_read_connections"
             " WHERE id=:id AND user_id=:u AND workspace_id=:ws AND session_id=:sid"
             " AND epoch=:epoch AND revoked_at IS NULL FOR UPDATE",
             id=ref,
@@ -272,7 +272,7 @@ class PostgresAccess:
                 return None
             reserved = await tx.execute(
                 text(
-                    "INSERT INTO owner_read.issued(digest) SELECT :digest FROM owner_read.connections"
+                    "INSERT INTO public.owner_read_issued(digest) SELECT :digest FROM public.owner_read_connections"
                     " WHERE id=:id AND coalesce(expires_at,pending_until)>clock_timestamp()"
                     " ON CONFLICT DO NOTHING"
                 ),
@@ -283,7 +283,7 @@ class PostgresAccess:
             await _check_time(tx, actor)
             bound = await readers.row(
                 tx,
-                "UPDATE owner_read.connections SET generation=generation+1,"
+                "UPDATE public.owner_read_connections SET generation=generation+1,"
                 " scopes=:scopes,access_hash=:digest,"
                 " approved_at=coalesce(approved_at,clock_timestamp()),"
                 " expires_at=coalesce(expires_at,clock_timestamp()+interval '30 days'),"
@@ -306,7 +306,7 @@ class PostgresAccess:
             await _member(tx, actor, workspace_id)
             row = await readers.row(
                 tx,
-                "SELECT id FROM owner_read.connections WHERE id=:id AND user_id=:u"
+                "SELECT id FROM public.owner_read_connections WHERE id=:id AND user_id=:u"
                 " AND workspace_id=:ws FOR UPDATE",
                 id=ref,
                 u=actor.user_id,
@@ -316,7 +316,7 @@ class PostgresAccess:
             if row:
                 await tx.execute(
                     text(
-                        "UPDATE owner_read.connections SET revoked_at=clock_timestamp(),"
+                        "UPDATE public.owner_read_connections SET revoked_at=clock_timestamp(),"
                         " generation=generation+CASE WHEN approved_at IS NULL THEN 0 ELSE 1 END"
                         " WHERE id=:id AND revoked_at IS NULL"
                     ),
@@ -351,7 +351,7 @@ class PostgresAccess:
                 " s.created_at+make_interval(secs => :age))<=clock_timestamp() THEN 'expired'"
                 " WHEN c.approved_at IS NULL THEN 'pending'"
                 " WHEN c.last_read_at IS NULL THEN 'unverified' ELSE 'verified' END AS state"
-                " FROM owner_read.connections c JOIN session_tokens s"
+                " FROM public.owner_read_connections c JOIN session_tokens s"
                 " ON s.id=c.session_id AND s.user_id=c.user_id"
                 " WHERE c.id=:id AND c.workspace_id=:ws AND c.user_id=:u",
                 epoch=epoch,
@@ -369,7 +369,7 @@ class PostgresAccess:
             await _guard(tx)
             route = await readers.row(
                 tx,
-                "SELECT * FROM owner_read.route(:h,:a,:r)",
+                "SELECT * FROM public.fn_owner_read_route(:h,:a,:r)",
                 h=digest,
                 a=audience,
                 r=resource,
@@ -398,7 +398,7 @@ class PostgresAccess:
         return await tx.scalar(
             text(
                 "SELECT access_until>clock_timestamp() AND expires_at>clock_timestamp()"
-                " FROM owner_read.connections WHERE id=:id"
+                " FROM public.owner_read_connections WHERE id=:id"
             ),
             {"id": ref},
         )
@@ -442,14 +442,14 @@ class PostgresAccess:
                     return False
                 await tx.execute(
                     text(
-                        "UPDATE owner_read.connections SET first_read_at=coalesce(first_read_at,clock_timestamp()),"
+                        "UPDATE public.owner_read_connections SET first_read_at=coalesce(first_read_at,clock_timestamp()),"
                         " last_read_at=clock_timestamp() WHERE id=:id"
                     ),
                     {"id": grant.ref},
                 )
             await tx.execute(
                 text(
-                    "INSERT INTO owner_read.calls"
+                    "INSERT INTO public.owner_read_calls"
                     " (connection_id,user_id,workspace_id,generation,operation,version,outcome)"
                     " VALUES (:id,:u,:ws,:gen,:op,:v,:result)"
                 ),

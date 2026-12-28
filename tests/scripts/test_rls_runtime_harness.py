@@ -5,7 +5,7 @@ login confined, the schema gate structurally blind, tenant context leaks
 across connection reuse). This module is the other half: the DECLARED RUNTIME
 LOGINS against the schema built from code under its non-superuser owner.
 
-EXERCISED, not asserted-present: the policy census below includes all 117 rows of
+EXERCISED, not asserted-present: the policy census below includes all 122 rows of
 `pg_policies`, asserted equal to the live catalog at (table, cmd, roles)
 grain — so a smuggled permissive policy on an already-covered table is a red
 test — and every census row carries a DISPOSITION naming how this module
@@ -36,18 +36,23 @@ suite does not hold.
 
 import hashlib
 import uuid
+from dataclasses import dataclass, field
 
 import psycopg2
 import psycopg2.errors
 import pytest
+from sqlalchemy import text
 
+from src.services.target import sessions
 from tests.scripts.conftest import (
     NOLOGIN_ROLES,
     SERVICE_ROLES,
     _scratch,
     as_user,
     build_world,
+    ingress_engine,
     seed_workspace_chain,
+    txn,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
@@ -72,7 +77,7 @@ T = ("svc_ingress", "svc_worker")  # the tenant-policy TO-list, alphabetical
 #: maintenance — read or write driven as svc_maintenance, then rolled back
 #: unevaluated — retained policy without an exercised command in this module
 #: machinery — driven by a direct probe as the granted login
-#: auth — driven by the auth-plane tests (ingress inserts + sweep)
+#: auth — driven by the auth-plane sweep and owner-read policy tests
 POLICY_CENSUS = {
     ("p_tenant_workspaces", "workspaces", "ALL", T): "matrix",
     ("p_clock_ws", "workspaces", "SELECT", ("svc_clock",)): "door:fn_clock_tick",
@@ -372,6 +377,16 @@ POLICY_CENSUS = {
     ("p_auth_ingress_states", "oauth_states", "ALL", ("svc_ingress",)): "auth",
     ("p_auth_sweep_states", "oauth_states", "ALL", ("svc_maintenance",)): "auth",
     ("p_auth_ingress_svctok", "service_tokens", "ALL", ("svc_ingress",)): "auth",
+    ("p_owner_read_self", "owner_read_people", "ALL", ("svc_ingress",)): "auth",
+    ("p_owner_read_bound", "owner_read_connections", "ALL", ("svc_ingress",)): "auth",
+    ("p_owner_read_bound", "owner_read_calls", "ALL", ("svc_ingress",)): "auth",
+    ("p_owner_read_reserve", "owner_read_issued", "INSERT", ("svc_ingress",)): "auth",
+    (
+        "p_owner_read_internal",
+        "owner_read_connections",
+        "ALL",
+        ("svc_membership",),
+    ): "door:fn_owner_read_route",
     # OAuth past-posts choice: an Instagram connect's applied result, the API's alone — its
     # callback inserts one and the initiating member session reads it.
     (
@@ -502,8 +517,8 @@ for _table in (
         "door:fn_claim_job"
     )
 
-#: The tenant-GUC tables (policies whose predicate reads app.tenant_id),
-#: derived from the census so there is one oracle, not two.
+#: The shared tenant-GUC tables. Ingress-only owner reads require an actor
+#: as well as a tenant and have their own matrix in TestOwnerReadPolicies.
 GUC_TABLES = sorted(
     {
         table
@@ -548,6 +563,10 @@ MAINTENANCE_COMMAND_COVERAGE = {
 #: Doors: name -> (permitted login, exercising call). One registry, so the
 #: pairing cannot drift; the catalog census asserts the keyset and grants.
 DOORS = {
+    "fn_owner_read_route": (
+        "svc_ingress",
+        "SELECT * FROM fn_owner_read_route(repeat('0', 64), 'mcp', 'https://fixture.invalid/mcp')",
+    ),
     "fn_selected_preparation_due": (
         "svc_worker",
         "SELECT * FROM fn_selected_preparation_due(0)",
@@ -834,19 +853,23 @@ DOORS = {
 }
 
 #: SECURITY DEFINER functions that are no door: a trigger runs them, and
-#: EXECUTE on them is granted to no role. name -> (owner, the table whose
-#: trigger runs it). Kept apart from `DOORS` rather than added to it, because
+#: EXECUTE on them is granted to no role. name -> (owner, tables whose
+#: triggers run it). Kept apart from `DOORS` rather than added to it, because
 #: every check made of a door assumes a login that holds EXECUTE: PostgreSQL
 #: asks for EXECUTE on a trigger's function when the trigger is created, never
 #: when a write fires it.
 TRIGGER_DEFINERS = {
     "trg_meta_generation_guard": (
         "svc_maintenance",
-        "instagram_past_posts_generations",
+        ("instagram_past_posts_generations",),
     ),
     # `trg_signup_admission_consume`: an account created at an admitted address uses
     # the admission up, whichever login inserts the user.
-    "trg_users_consume_admission": ("svc_membership", "users"),
+    "trg_users_consume_admission": ("svc_membership", ("users",)),
+    "trg_owner_read_connections_retire": (
+        "svc_membership",
+        ("session_tokens", "users", "workspaces"),
+    ),
 }
 
 
@@ -1299,7 +1322,7 @@ class TestRuntimeTenantIsolationMatrix:
         # `fn_source_asset_suitability` adds two selected-proof maintenance reads; OAuth past-posts choice the API's
         # connection results; `meta_identity_mappings` has' three, the receipt tables have'
         # nine, the redaction function has five, and `instagram_media_assets` has two.
-        assert len(POLICY_CENSUS) == 117
+        assert len(POLICY_CENSUS) == 122
 
     def test_every_census_row_has_a_disposition_and_the_split_is_honest(self):
         by_kind = {}
@@ -1325,12 +1348,12 @@ class TestRuntimeTenantIsolationMatrix:
         # unlink; the activation funnel's two reads; the admission
         # doors' two writes and their read of the waitlist; the identity mapping functions'
         # two reads; the receipt functions' nine; the redaction function's five;
-        # and enrollment policy's singleton and decision history.
-        assert len(by_kind["door"]) == 70
+        # enrollment policy's singleton and decision history, and owner-read routing.
+        assert len(by_kind["door"]) == 71
         assert len(by_kind["door-read"]) == 3
         assert len(by_kind["maintenance"]) == 2
         assert len(by_kind["unevaluated"]) == 1
-        assert len(by_kind["auth"]) == 5
+        assert len(by_kind["auth"]) == 9
         # every door named in a disposition exists in the DOORS registry
         for row, disp in POLICY_CENSUS.items():
             if disp.startswith(("door:", "door-read:")):
@@ -1813,7 +1836,7 @@ class TestDoorsAreExercisedAndExclusive:
         EXECUTE held by the owner alone. A NULL ACL would be PostgreSQL's
         default, which lets PUBLIC execute; a grant to a login would make it a
         door."""
-        owner, table = TRIGGER_DEFINERS[function]
+        owner, tables = TRIGGER_DEFINERS[function]
         rows = _exec(
             target["owner_stream"],
             "SELECT r.rolname, format_type(p.prorettype, NULL), p.pronargs,"
@@ -1841,7 +1864,7 @@ class TestDoorsAreExercisedAndExclusive:
                 ["search_path=pg_catalog, public, pg_temp"],
                 False,
                 [owner],
-                [table],
+                sorted(tables),
             )
         ], rows
         for login in LOGINS:
@@ -2030,6 +2053,424 @@ class TestAuthPlaneMaintenanceOnlyThroughTheSweep:
             )
             == 1
         ), "service_tokens sits outside the sweep by design (060's asymmetry)"
+
+
+_READ_TABLES = (
+    "owner_read_people",
+    "owner_read_connections",
+    "owner_read_calls",
+    "owner_read_issued",
+)
+_ADD_PERSON = "INSERT INTO owner_read_people(user_id) VALUES (%s)"
+_ADD_CONNECTION = (
+    "INSERT INTO owner_read_connections"
+    " (user_id,workspace_id,session_id,epoch,client_id,audience,resource,scopes)"
+    " VALUES (%s,%s,%s,0,'fixture','mcp','https://fixture.invalid/mcp',"
+    " ARRAY['workspace:status']) RETURNING id"
+)
+_ADD_CALL = (
+    "INSERT INTO owner_read_calls"
+    " (connection_id,user_id,workspace_id,generation,operation,version,outcome)"
+    " VALUES (%s,%s,%s,1,'workspace_status',1,'ok')"
+)
+_RESERVE = "INSERT INTO owner_read_issued(digest) VALUES (%s)"
+_ROUTE = "SELECT * FROM fn_owner_read_route(%s,%s,%s)"
+
+
+@dataclass
+class _ReadSession:
+    user: str
+    id: str
+    token_hash: str
+    approved: dict[str, str] = field(default_factory=dict)
+    digests: dict[str, str] = field(default_factory=dict)
+
+
+def _read_context(cur, actor=None, tenant=None):
+    # None deliberately leaves the setting absent on a fresh connection.
+    if actor is not None:
+        cur.execute("SET LOCAL app.actor_user_id = %s", (actor,))
+    if tenant is not None:
+        cur.execute("SET LOCAL app.tenant_id = %s", (tenant,))
+
+
+def _refused(
+    cur,
+    statement,
+    params=(),
+    *,
+    error=psycopg2.errors.InsufficientPrivilege,
+    match=None,
+):
+    cur.execute("SAVEPOINT refusal")
+    with pytest.raises(error, match=match):
+        cur.execute(statement, params)
+    cur.execute("ROLLBACK TO SAVEPOINT refusal")
+    cur.execute("RELEASE SAVEPOINT refusal")
+
+
+class TestOwnerReadPolicies:
+    """Two ordinary members of both workspaces, one with a second session.
+
+    Every session has a pending and an approved connection in each workspace.
+    Only the members, memberships and sessions need owner seeding. All four
+    new tables are populated using the real ingress login and column grants.
+    """
+
+    @pytest.fixture
+    def populated(self):
+        return True
+
+    @pytest.fixture
+    def members(self, target, populated):
+        workspaces = (target["a"]["ws"], target["b"]["ws"])
+        with txn(target["owner_stream"]) as owner, owner.cursor() as cur:
+            cur.execute("SET LOCAL app.actor_kind = 'migration'")
+            cur.execute("INSERT INTO users DEFAULT VALUES RETURNING id")
+            user = cur.fetchone()[0]
+            cur.execute("INSERT INTO users DEFAULT VALUES RETURNING id")
+            other = cur.fetchone()[0]
+            for ws in workspaces:
+                cur.execute(
+                    "INSERT INTO workspace_members(workspace_id,user_id,role)"
+                    " VALUES (%s,%s,'member'),(%s,%s,'member')",
+                    (ws, user, ws, other),
+                )
+            members = []
+            for uid in (user, user, other):
+                digest = sessions.session_hash(uuid.uuid4().hex)
+                cur.execute(
+                    "INSERT INTO session_tokens(user_id,token_hash,expires_at)"
+                    " VALUES (%s,%s,now()+interval '1 day') RETURNING id",
+                    (uid, digest),
+                )
+                members.append(_ReadSession(uid, cur.fetchone()[0], digest))
+            owner.commit()
+            try:
+                if populated:
+                    self._connect(target, members, workspaces)
+                yield members
+            finally:
+                # Leave the module's other tests and empty-storage cases independent.
+                cur.execute("SET LOCAL app.actor_kind = 'migration'")
+                cur.execute("DELETE FROM users WHERE id IN (%s,%s)", (user, other))
+                cur.execute(
+                    "DELETE FROM owner_read_issued WHERE digest = ANY(%s)",
+                    ([d for member in members for d in member.digests.values()],),
+                )
+                owner.commit()
+
+    def _connect(self, target, members, workspaces):
+        with txn(target["ingress"], "svc_ingress") as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname=current_user"
+            )
+            assert cur.fetchone() == (False, False)
+            for table in _READ_TABLES:
+                cur.execute("SELECT row_security_active(%s)", (table,))
+                assert cur.fetchone() == (True,)
+            for user in {m.user for m in members}:
+                _read_context(cur, user)
+                cur.execute(_ADD_PERSON, (user,))
+            for member in members:
+                for ws in workspaces:
+                    _read_context(cur, member.user, ws)
+                    params = (member.user, ws, member.id)
+                    cur.execute(_ADD_CONNECTION, params)  # remains pending
+                    cur.execute(_ADD_CONNECTION, params)
+                    ref = member.approved[ws] = cur.fetchone()[0]
+                    digest = member.digests[ws] = sessions.token_hash(uuid.uuid4().hex)
+                    cur.execute(_RESERVE, (digest,))
+                    cur.execute(
+                        "UPDATE owner_read_connections SET generation=1, approved_at=now(),"
+                        " expires_at=now()+interval '1 day', access_until=now()+interval '5 minutes',"
+                        " access_hash=%s WHERE id=%s",
+                        (digest, ref),
+                    )
+                    assert cur.rowcount == 1
+                    cur.execute(_ADD_CALL, (ref, member.user, ws))
+            conn.commit()
+
+    def test_actor_and_tenant_visibility_and_writes(self, target, members):
+        actor, sibling, peer = members
+        ws, other = target["a"]["ws"], target["b"]["ws"]
+        # Each negative changes just one axis. A different member or workspace
+        # has valid rows of its own, so count only the intended subject's rows.
+        for user, tenant in (
+            (actor.user, ws),
+            (None, ws),
+            ("", ws),
+            (peer.user, ws),
+            (actor.user, None),
+            (actor.user, ""),
+            (actor.user, other),
+        ):
+            with txn(target["ingress"], "svc_ingress") as conn, conn.cursor() as cur:
+                _read_context(cur, user, tenant)
+                own = user == actor.user
+                bound = own and tenant == ws
+                cur.execute("SELECT user_id FROM owner_read_people")
+                assert cur.fetchall() == ([(user,)] if user else [])
+                cur.execute(
+                    "UPDATE owner_read_people SET epoch=epoch+1 WHERE user_id=%s",
+                    (actor.user,),
+                )
+                assert cur.rowcount == int(own)
+                if not own:
+                    _refused(
+                        cur, _ADD_PERSON, (actor.user,), match="row-level security"
+                    )
+                for table, key, expected in (
+                    ("owner_read_connections", "id", 4),
+                    ("owner_read_calls", "connection_id", 2),
+                ):
+                    cur.execute(
+                        f"SELECT {key} FROM {table} WHERE user_id=%s AND workspace_id=%s",
+                        (actor.user, ws),
+                    )
+                    visible = cur.fetchall()
+                    assert len(visible) == (expected if bound else 0)
+                    if bound:
+                        for member in (actor, sibling):
+                            assert (member.approved[ws],) in visible
+                cur.execute(
+                    "UPDATE owner_read_connections SET last_read_at=now()"
+                    " WHERE user_id=%s AND workspace_id=%s",
+                    (actor.user, ws),
+                )
+                assert cur.rowcount == (4 if bound else 0)
+                if not bound:
+                    _refused(
+                        cur,
+                        _ADD_CONNECTION,
+                        (actor.user, ws, actor.id),
+                        match="row-level security",
+                    )
+                    _refused(
+                        cur,
+                        _ADD_CALL,
+                        (actor.approved[ws], actor.user, ws),
+                        match="row-level security",
+                    )
+
+    def test_column_grants_and_receipt_subject(self, target, members):
+        actor, _, peer = members
+        ws, other = target["a"]["ws"], target["b"]["ws"]
+        with txn(target["ingress"], "svc_ingress") as conn, conn.cursor() as cur:
+            _read_context(cur, actor.user, ws)
+            for column in (
+                "user_id",
+                "workspace_id",
+                "session_id",
+                "epoch",
+                "client_id",
+                "audience",
+                "resource",
+                "workspace_ref",
+            ):
+                _refused(cur, f"UPDATE owner_read_connections SET {column}={column}")
+            _refused(cur, "UPDATE owner_read_people SET user_id=user_id")
+            _refused(cur, "UPDATE owner_read_calls SET outcome='changed'")
+            for sql in ("SELECT digest FROM", "UPDATE", "DELETE FROM"):
+                suffix = " SET digest=repeat('0',64)" if sql == "UPDATE" else ""
+                _refused(cur, f"{sql} owner_read_issued{suffix}")
+            # The receipt satisfies RLS. The composite FK must independently
+            # reject a connection from the wrong actor or the wrong workspace.
+            for ref in (peer.approved[ws], actor.approved[other]):
+                _refused(
+                    cur,
+                    _ADD_CALL,
+                    (ref, actor.user, ws),
+                    error=psycopg2.errors.ForeignKeyViolation,
+                )
+            cur.execute(_ADD_CALL, (actor.approved[ws], actor.user, ws))
+            assert cur.rowcount == 1
+        with txn(target["worker"], "svc_worker") as conn, conn.cursor() as cur:
+            _read_context(cur, actor.user, ws)
+            for table in _READ_TABLES:
+                _refused(cur, f"SELECT * FROM {table}")
+                cur.execute(
+                    "SELECT has_any_column_privilege(current_user, %s, 'SELECT,INSERT,UPDATE,REFERENCES')",
+                    (table,),
+                )
+                assert cur.fetchone() == (False,)
+            _refused(cur, _RESERVE, (sessions.token_hash(uuid.uuid4().hex),))
+
+    def test_route_and_permanent_reservation(self, target, members):
+        actor, _, _ = members
+        ws = target["a"]["ws"]
+        ref, digest = actor.approved[ws], actor.digests[ws]
+        resource = "https://fixture.invalid/mcp"
+        rotated = actor.digests["rotation"] = sessions.token_hash(uuid.uuid4().hex)
+        with txn(target["ingress"], "svc_ingress") as conn, conn.cursor() as cur:
+            cur.execute(_ROUTE, (digest, "mcp", resource))
+            assert [c.name for c in cur.description] == [
+                "id",
+                "user_id",
+                "workspace_id",
+                "session_id",
+            ]
+            keys = [(ref, actor.user, ws, actor.id)]
+            assert cur.fetchall() == keys
+            for args in (
+                (digest, "cli", resource),
+                (digest, "mcp", resource + "/other"),
+                (rotated, "mcp", resource),
+            ):
+                cur.execute(_ROUTE, args)
+                assert cur.fetchall() == []
+            _read_context(cur, actor.user, ws)
+            cur.execute(_RESERVE, (rotated,))
+            cur.execute(
+                "UPDATE owner_read_connections SET generation=generation+1, access_hash=%s WHERE id=%s",
+                (rotated, ref),
+            )
+            assert cur.rowcount == 1
+            conn.commit()
+            _refused(cur, _RESERVE, (digest,), error=psycopg2.errors.UniqueViolation)
+            cur.execute(_ROUTE, (digest, "mcp", resource))
+            assert cur.fetchall() == []
+            cur.execute(_ROUTE, (rotated, "mcp", resource))
+            assert cur.fetchall() == keys
+            _read_context(cur, actor.user, ws)
+            cur.execute(
+                "UPDATE owner_read_connections SET revoked_at=now() WHERE id=%s", (ref,)
+            )
+            assert cur.rowcount == 1
+            conn.commit()
+            cur.execute(_ROUTE, (rotated, "mcp", resource))
+            assert cur.fetchall() == []
+        assert (
+            _exec(
+                target["owner_stream"],
+                "DELETE FROM owner_read_connections WHERE id=%s",
+                (ref,),
+            )
+            == 1
+        )
+        for old in (digest, rotated):
+            with pytest.raises(psycopg2.errors.UniqueViolation):
+                _exec(target["ingress"], _RESERVE, (old,))
+
+    def _assert_retired(self, target, members, retired):
+        """Observe committed state outside the caller's actor/tenant filter.
+
+        Check the full set, including every still-live peer and pending row.
+        """
+        rows = _exec(
+            target["owner_stream"],
+            "SELECT session_id, workspace_id, approved_at IS NOT NULL, revoked_at IS NOT NULL"
+            " FROM owner_read_connections",
+            fetch=True,
+        )
+        expected = {
+            (m.id, ws, approved, (m.id, ws) in retired)
+            for m in members
+            for ws in m.approved
+            for approved in (False, True)
+        }
+        assert len(rows) == len(expected)
+        assert set(rows) == expected
+
+    @pytest.mark.parametrize("subject", ["user", "workspace", "session"])
+    def test_restoration_does_not_revive_read_access(self, target, members, subject):
+        actor, sibling, _ = members
+        ws = target["a"]["ws"]
+        if subject == "user":
+            sql = "UPDATE users SET state=%s WHERE id=%s"
+            key, inactive, active = actor.user, "disabled", "active"
+            retired = {(m.id, w) for m in (actor, sibling) for w in m.approved}
+        elif subject == "workspace":
+            sql = "UPDATE workspaces SET state=%s WHERE id=%s"
+            key, inactive, active = ws, "suspended", "active"
+            retired = {(m.id, ws) for m in members}
+        else:
+            sql = "UPDATE session_tokens SET revoked_at=%s WHERE id=%s"
+            key, inactive, active = actor.id, "now", None
+            retired = {(actor.id, w) for w in actor.approved}
+        self._assert_retired(target, members, set())
+        for state in (inactive, active):
+            with txn(target["ingress"], "svc_ingress") as conn, conn.cursor() as cur:
+                _read_context(cur, actor.user, ws)
+                cur.execute("SET LOCAL app.actor_kind = 'user'")
+                cur.execute(sql, (state, key))
+                assert cur.rowcount == 1
+                conn.commit()
+            self._assert_retired(target, members, retired)
+
+    @pytest.mark.parametrize("populated", [False, True], ids=["empty", "connected"])
+    @pytest.mark.parametrize("everywhere", [False, True], ids=["single", "all"])
+    async def test_ordinary_sign_out(self, target, members, populated, everywhere):
+        """The existing session functions run without either GUC. Trigger
+        retirement must commit or roll back with the session UPDATE.
+        """
+        actor, sibling, peer = members
+        if not populated:
+            for table in _READ_TABLES:
+                assert (
+                    _scalar(target["owner_stream"], f"SELECT count(*) FROM {table}")
+                    == 0
+                )
+        affected = {actor.id, sibling.id} if everywhere else {actor.id}
+        self._assert_retired(target, members, set())
+        async with (
+            ingress_engine(target["ingress"]) as engine,
+            engine.connect() as conn,
+        ):
+            assert await conn.scalar(text("SELECT current_user")) == "svc_ingress"
+            await conn.execute(
+                text(
+                    "UPDATE session_tokens SET expires_at=now()-interval '1 day' WHERE id=:id"
+                ),
+                {"id": actor.id},
+            )
+            assert (
+                await sessions.revoke_all_for_user(conn, token_hash=actor.token_hash)
+                == 0
+            )
+            await conn.rollback()
+            for rollback in (True, False):
+                if everywhere:
+                    assert (
+                        await sessions.revoke_all_for_user(
+                            conn, token_hash=actor.token_hash
+                        )
+                        == 2
+                    )
+                else:
+                    assert (
+                        await sessions.revoke(conn, token_hash=actor.token_hash) is True
+                    )
+                # A dead session cannot revoke again or reach its live sibling.
+                assert await sessions.revoke(conn, token_hash=actor.token_hash) is False
+                assert (
+                    await sessions.revoke_all_for_user(
+                        conn, token_hash=actor.token_hash
+                    )
+                    == 0
+                )
+                if rollback:
+                    await conn.rollback()
+                else:
+                    await conn.commit()
+                revoked = set() if rollback else affected
+                rows = _exec(
+                    target["owner_stream"],
+                    "SELECT id, revoked_at IS NOT NULL FROM session_tokens WHERE user_id IN (%s,%s)",
+                    (actor.user, peer.user),
+                    fetch=True,
+                )
+                assert dict(rows) == {m.id: m.id in revoked for m in members}
+                self._assert_retired(
+                    target,
+                    members,
+                    {
+                        (m.id, ws)
+                        for m in members
+                        if m.id in revoked
+                        for ws in m.approved
+                    },
+                )
 
 
 class TestZeroNullGates:

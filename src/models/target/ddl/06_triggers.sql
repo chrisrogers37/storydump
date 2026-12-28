@@ -166,3 +166,10 @@ FOR EACH ROW WHEN (NEW.disposition = 'in_scope') EXECUTE FUNCTION trg_meta_undat
 
 CREATE TRIGGER tg_meta_generation_guard BEFORE INSERT ON instagram_past_posts_generations
 FOR EACH ROW EXECUTE FUNCTION trg_meta_generation_guard();
+
+CREATE TRIGGER tg_users_retire_owner_reads AFTER UPDATE OF state ON public.users
+    FOR EACH ROW WHEN (NEW.state <> 'active') EXECUTE FUNCTION trg_owner_read_connections_retire();
+CREATE TRIGGER tg_workspaces_retire_owner_reads AFTER UPDATE OF state ON public.workspaces
+    FOR EACH ROW WHEN (NEW.state <> 'active') EXECUTE FUNCTION trg_owner_read_connections_retire();
+CREATE TRIGGER tg_session_tokens_retire_owner_reads AFTER UPDATE OF revoked_at ON public.session_tokens
+    FOR EACH ROW WHEN (NEW.revoked_at IS NOT NULL) EXECUTE FUNCTION trg_owner_read_connections_retire();

@@ -121,23 +121,17 @@ def cluster():
                 assert Path(conn.scalar(text("SHOW data_directory"))).samefile(data)
             with admin.connect() as conn:
                 ddl.build(conn)
-            overlay = Path(__file__).with_name("authorization.sql").read_text()
+            people = seed(admin)
+            seed_planned(admin, people.studio)
             with admin.connect() as conn:
-                with conn.connection.driver_connection.cursor() as cursor:
-                    cursor.execute(overlay)
-                    cursor.execute("SELECT count(*) FROM owner_read.connections")
-                    assert cursor.fetchone() == (0,)
-                conn.connection.driver_connection.rollback()
-            seed(admin)  # Apply the proposed overlay to an already populated schema.
-            with admin.begin() as conn:
-                with conn.connection.driver_connection.cursor() as cursor:
-                    cursor.execute(overlay)
-            yield root, admin
+                baseline = product_rows(conn)
+                assert len(baseline["post_intents"]) == 2
+            yield SimpleNamespace(root=root, admin=admin, people=people)
             with admin.connect() as conn:
+                assert product_rows(conn) == baseline
                 for table in (
                     "jobs",
                     "channel_outbox",
-                    "post_intents",
                     "command_dedup",
                     "service_tokens",
                 ):
@@ -208,11 +202,59 @@ def seed(admin):
         return People(*people, *workspaces)
 
 
+def seed_planned(admin, workspace):
+    """Only synthetic metadata. Insert later slot first to exercise reader order."""
+    with admin.begin() as conn:
+        conn.execute(text("SET LOCAL app.actor_kind = 'migration'"))
+        params = {"ws": workspace}
+        params["source"] = conn.scalar(
+            text(
+                "INSERT INTO media_sources (workspace_id,provider,config)"
+                """ VALUES (:ws,'gdrive','{"v": 1}') RETURNING id"""
+            ),
+            params,
+        )
+        params["account"] = conn.scalar(
+            text(
+                "INSERT INTO ig_accounts (workspace_id,provider_account_ref)"
+                " VALUES (:ws,'fixture-account') RETURNING id"
+            ),
+            params,
+        )
+        for state, slot in (
+            ("awaiting_approval", "2026-12-27T13:00:00Z"),
+            ("scheduled", "2026-12-27T12:00:00Z"),
+        ):
+            item = conn.scalar(
+                text(
+                    "INSERT INTO media_items (workspace_id,source_id,content_hash,"
+                    " file_name,media_kind,provider_file_ref)"
+                    " VALUES (:ws,:source,:ref,'fixture.jpg','image',:ref) RETURNING id"
+                ),
+                {**params, "ref": "fixture-" + state},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO post_intents (workspace_id,ig_account_id,media_item_id,"
+                    " provider_account_ref,approval_mode,origin,state,schedule_slot_at)"
+                    " VALUES (:ws,:account,:item,'fixture-account','manual','planned',:state,:slot)"
+                ),
+                {**params, "item": item, "state": state, "slot": slot},
+            )
+
+
+def product_rows(conn):
+    """Catch changes to the seeded rows as well as additional or missing rows."""
+    return {
+        table: conn.execute(text(f"SELECT * FROM {table} ORDER BY id")).all()
+        for table in ("media_sources", "ig_accounts", "media_items", "post_intents")
+    }
+
+
 @pytest.mark.asyncio
 async def test_existing_schema(cluster):
-    root, admin = cluster
-    people = seed(admin)
-    engine = uow.create_engine(database(root, "svc_ingress"))
+    people = cluster.people
+    engine = uow.create_engine(database(cluster.root, "svc_ingress"))
     try:
         async with uow.unit_of_work(
             engine, people.studio, actor_user_id=people.actor.user_id
@@ -234,13 +276,18 @@ SCOPES = frozenset({"workspace:status", "stories:planned"})
 
 
 @pytest.fixture
-async def access(cluster):
-    root, admin = cluster
-    engine = uow.create_engine(database(root, "svc_ingress"))
+async def store(cluster):
+    engine = uow.create_engine(database(cluster.root, "svc_ingress"))
     try:
-        yield PostgresAccess(engine, clients=frozenset({MCP, CLI})), seed(admin)
+        yield PostgresAccess(engine, clients=frozenset({MCP, CLI}))
     finally:
         await engine.dispose()
+
+
+@pytest.fixture
+def access(store, cluster):
+    # Revocation and race tests own fresh subjects, apart from the known rows.
+    return store, seed(cluster.admin)
 
 
 async def connect(store, actor, ws, client=MCP):
@@ -268,7 +315,14 @@ ORIGIN = "https://fixture.invalid"
 
 
 async def request(
-    store, grant, handle, operation="workspace_status", *, workspace=None, cli_body=None
+    store,
+    grant,
+    handle,
+    operation="workspace_status",
+    *,
+    workspace=None,
+    cli_body=None,
+    **window,
 ):
     headers = {
         "Authorization": "Bearer " + handle,
@@ -277,7 +331,7 @@ async def request(
     }
     body = cli_body or {
         "name": operation,
-        "arguments": {"workspace": workspace or grant.workspace_ref},
+        "arguments": {"workspace": workspace or grant.workspace_ref, **window},
     }
     if grant.client == MCP:
         listing = operation == "tools/list"
@@ -293,61 +347,110 @@ async def request(
 
 
 @pytest.mark.asyncio
-async def test_clients_use_the_same_postgres_readers(access, monkeypatch, caplog):
-    store, p = access
-    cli, first = await connect(store, p.actor, p.studio, CLI)
-    mcp, second = await connect(store, p.actor, p.studio)
-    status = await store.describe(p.actor, p.studio, mcp.ref)
+@pytest.mark.parametrize(
+    "alias,paused,stories",
+    [
+        (
+            "studio",
+            False,
+            [
+                {"state": "scheduled", "at": "2026-12-27T12:00:00Z"},
+                {"state": "awaiting_approval", "at": "2026-12-27T13:00:00Z"},
+            ],
+        ),
+        ("gallery", True, []),
+    ],
+)
+async def test_clients_use_the_same_postgres_readers(
+    store, cluster, monkeypatch, caplog, alias, paused, stories
+):
+    p = cluster.people
+    ws = getattr(p, alias)
+    cli, first = await connect(store, p.actor, ws, CLI)
+    mcp, second = await connect(store, p.actor, ws)
+    assert cli.ref != mcp.ref and cli.workspace_ref != mcp.workspace_ref
+    status = await store.describe(p.actor, ws, mcp.ref)
     assert status["state"] == "unverified"
     listing = await request(store, mcp, second, "tools/list")
-    assert len(listing.json()["result"]["tools"]) == 2
-    assert (await store.describe(p.actor, p.studio, mcp.ref))["first_read_at"] is None
-    monkeypatch.setattr(demo, "PROFILES", {"studio": cli.workspace_ref})
+    assert listing.status_code == 200
+    tools = listing.json()["result"]["tools"]
+    assert [tool["name"] for tool in tools] == ["workspace_status", "planned_stories"]
+    for tool in tools:
+        assert (
+            tool["inputSchema"]["properties"]["workspace"]["const"] == mcp.workspace_ref
+        )
+    assert (await store.describe(p.actor, ws, mcp.ref))["first_read_at"] is None
+    monkeypatch.setattr(demo, "PROFILES", {alias: cli.workspace_ref})
     loop = asyncio.get_running_loop()
+    exposed = [listing.text]
 
     def post(ref, body):
         assert body["arguments"]["workspace"] == ref == cli.workspace_ref
-        return asyncio.run_coroutine_threadsafe(
+        reply = asyncio.run_coroutine_threadsafe(
             request(store, cli, first, cli_body=body), loop
         ).result(timeout=5)
+        assert reply.status_code == 200
+        return reply
 
-    for operation in ("workspace_status", "planned_stories"):
+    async def verify(operation, data, **window):
+        expected = {"v": 1, "kind": operation, "data": data, "error": None}
+        argv = ["owner", operation, "--workspace", alias, "--json"]
+        for key, value in window.items():
+            argv.extend(["--" + key, str(value)])
         with redirect_stdout(io.StringIO()) as output:
             exit_code = await asyncio.to_thread(
-                demo.cli,
-                SimpleNamespace(post=post),
-                ["owner", operation, "--workspace", "studio", "--json"],
+                demo.cli, SimpleNamespace(post=post), argv
             )
-        response = await request(store, mcp, second, operation)
-        assert response.status_code == 200 and exit_code == 0
+        assert exit_code == 0
+        printed = json.loads(output.getvalue())
+        assert printed == expected
+        response = await request(store, mcp, second, operation, **window)
+        assert response.status_code == 200
         result = response.json()["result"]
-        assert (
-            json.loads(output.getvalue())
-            == result["structuredContent"]
-            == json.loads(result["content"][0]["text"])
-        )
         assert result["isError"] is False
-    status = await store.describe(p.actor, p.studio, mcp.ref)
-    assert (
-        status["state"] == "verified"
-        and status["last_read_at"] >= status["first_read_at"]
+        assert result["structuredContent"] == expected
+        assert json.loads(result["content"][0]["text"]) == expected
+        assert printed == result["structuredContent"]
+        exposed.extend([output.getvalue(), response.text])
+
+    await verify("workspace_status", {"paused": paused, "dry_run": True})
+    await verify(
+        "planned_stories", {"stories": stories, "next_offset": None, "truncated": False}
     )
-    async with store.tenant(mcp) as tx:
-        assert await tx.scalar(text("SHOW transaction_read_only")) == "on"
-        recorded = (
-            await tx.execute(
-                text(
-                    "SELECT operation,outcome FROM owner_read.calls WHERE connection_id=:id ORDER BY occurred_at"
-                ),
-                {"id": mcp.ref},
+    if alias == "studio":
+        for offset, page, next_offset in (
+            (0, [stories[0]], 1),
+            (1, [stories[1]], None),
+            (2, [], None),
+        ):
+            await verify(
+                "planned_stories",
+                {"stories": page, "next_offset": next_offset, "truncated": False},
+                limit=1,
+                offset=offset,
             )
-        ).all()
-    assert recorded == [
-        ("tools/list", "ok"),
-        ("workspace_status", "ok"),
-        ("planned_stories", "ok"),
-    ]
-    exposed = str(status) + str(recorded) + caplog.text + response.text
+
+    for grant in (cli, mcp):
+        status = await store.describe(p.actor, ws, grant.ref)
+        assert status["state"] == "verified"
+        assert status["last_read_at"] >= status["first_read_at"]
+        async with store.tenant(grant) as tx:
+            assert await tx.scalar(text("SHOW transaction_read_only")) == "on"
+            recorded = (
+                await tx.execute(
+                    text(
+                        "SELECT operation,outcome FROM public.owner_read_calls"
+                        " WHERE connection_id=:id ORDER BY occurred_at"
+                    ),
+                    {"id": grant.ref},
+                )
+            ).all()
+        expected = [("tools/list", "ok")] if grant == mcp else []
+        expected.append(("workspace_status", "ok"))
+        expected.extend([("planned_stories", "ok")] * (4 if alias == "studio" else 1))
+        assert recorded == expected
+        exposed.extend([str(status), str(recorded)])
+    exposed = "".join(exposed) + caplog.text
     assert all(
         item not in exposed
         for item in (
@@ -358,6 +461,9 @@ async def test_clients_use_the_same_postgres_readers(access, monkeypatch, caplog
             p.actor.id,
             p.actor.user_id,
             p.studio,
+            p.gallery,
+            "fixture-account",
+            "fixture.jpg",
         )
     )
 
@@ -475,7 +581,7 @@ async def test_stop_serializes_with_delivery(
 ):
     store, p = access
     grant, handle = await connect(store, p.actor, p.studio, client)
-    _, admin = cluster
+    admin = cluster.admin
     prepared = asyncio.Event()
     allow_finish = asyncio.Event()
     locked = asyncio.Event()
@@ -521,46 +627,60 @@ async def test_stop_serializes_with_delivery(
     assert status["state"] == "revoked"
     assert (status["last_read_at"] is not None) == (first == "delivery")
     async with store.tenant(grant) as tx:
-        assert await tx.scalar(text("SELECT count(*) FROM owner_read.calls")) == int(
-            first == "delivery"
-        )
+        assert await tx.scalar(
+            text("SELECT count(*) FROM public.owner_read_calls")
+        ) == int(first == "delivery")
     assert (await request(store, grant, handle)).status_code == 401
 
 
+async def assert_no_delivery(store, grant):
+    async with store.tenant(grant) as tx:
+        assert not await tx.scalar(text("SELECT count(*) FROM public.owner_read_calls"))
+        assert not await tx.scalar(
+            text(
+                "SELECT count(*) FROM public.owner_read_connections"
+                " WHERE first_read_at IS NOT NULL OR last_read_at IS NOT NULL"
+            )
+        )
+
+
 @pytest.mark.asyncio
-async def test_commit_failure_withholds_result_and_verification(access, cluster):
+@pytest.mark.parametrize("client", [MCP, CLI], ids=["mcp", "cli"])
+async def test_commit_failure_withholds_result_and_verification(
+    access, cluster, client
+):
     store, p = access
-    _, admin = cluster
-    grant, handle = await connect(store, p.actor, p.studio)
+    admin = cluster.admin
+    grant, handle = await connect(store, p.actor, p.studio, client)
     with admin.begin() as conn:
         conn.execute(
             text("""
-            CREATE FUNCTION owner_read.reject_call() RETURNS trigger LANGUAGE plpgsql AS $$
+            CREATE FUNCTION public.reject_owner_read_call() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN RAISE EXCEPTION 'fixture audit unavailable'; END $$;
-            CREATE CONSTRAINT TRIGGER reject_call AFTER INSERT ON owner_read.calls
-            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION owner_read.reject_call()
+            CREATE CONSTRAINT TRIGGER reject_call AFTER INSERT ON public.owner_read_calls
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.reject_owner_read_call()
         """)
         )
     try:
-        failed = await request(store, grant, handle)
-        assert failed.status_code == 503 and "paused" not in failed.text
+        failed = await request(store, grant, handle, "planned_stories")
+        assert failed.status_code == 503 and "stories" not in failed.text
+        assert failed.json()["error"]["reason"] == "api_unreachable"
         assert "fixture audit" not in failed.text and failed.json()["data"] is None
         assert (await store.describe(p.actor, p.studio, grant.ref))[
             "state"
         ] == "unverified"
-        async with store.tenant(grant) as tx:
-            assert not await tx.scalar(text("SELECT count(*) FROM owner_read.calls"))
+        await assert_no_delivery(store, grant)
     finally:
         with admin.begin() as conn:
-            conn.execute(text("DROP TRIGGER reject_call ON owner_read.calls"))
-            conn.execute(text("DROP FUNCTION owner_read.reject_call()"))
+            conn.execute(text("DROP TRIGGER reject_call ON public.owner_read_calls"))
+            conn.execute(text("DROP FUNCTION public.reject_owner_read_call()"))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["disabled", "suspended", "offboarding", "rejoined"])
 async def test_loss_of_authority_never_resurrects(access, cluster, change):
     store, p = access
-    _, admin = cluster
+    admin = cluster.admin
     grant, handle = await connect(store, p.actor, p.studio)
     pending = await store.begin_setup(p.actor, p.studio, CLI, SCOPES)
     peer, other = await connect(store, p.peer, p.gallery)
@@ -599,7 +719,7 @@ async def test_loss_of_authority_never_resurrects(access, cluster, change):
 @pytest.mark.asyncio
 async def test_database_isolation_and_role_guard(access, cluster, monkeypatch):
     store, p = access
-    root, _ = cluster
+    root = cluster.root
     grant, handle = await connect(store, p.actor, p.studio)
     await request(store, grant, handle)
     for member, ws in ((p.actor, p.gallery), (p.peer, p.studio)):
@@ -607,13 +727,23 @@ async def test_database_isolation_and_role_guard(access, cluster, monkeypatch):
             store.engine, ws, actor_user_id=member.user_id
         ).begin() as tx:
             assert (
-                await tx.scalar(text("SELECT count(*) FROM owner_read.connections"))
+                await tx.scalar(
+                    text("SELECT count(*) FROM public.owner_read_connections")
+                )
                 == 0
             )
-            assert await tx.scalar(text("SELECT count(*) FROM owner_read.calls")) == 0
+            assert (
+                await tx.scalar(text("SELECT count(*) FROM public.owner_read_calls"))
+                == 0
+            )
     async with store.engine.begin() as tx:
-        assert await tx.scalar(text("SELECT count(*) FROM owner_read.people")) == 0
-        assert await tx.scalar(text("SELECT count(*) FROM owner_read.connections")) == 0
+        assert (
+            await tx.scalar(text("SELECT count(*) FROM public.owner_read_people")) == 0
+        )
+        assert (
+            await tx.scalar(text("SELECT count(*) FROM public.owner_read_connections"))
+            == 0
+        )
     privileged = uow.create_engine(database(root, "setup"))
     try:
         unsafe = PostgresAccess(privileged, clients=store.clients)
@@ -628,19 +758,19 @@ async def test_database_isolation_and_role_guard(access, cluster, monkeypatch):
 @pytest.mark.asyncio
 async def test_deadlines_and_membership_denial(access, cluster):
     store, p = access
-    _, admin = cluster
+    admin = cluster.admin
     grant, handle = await connect(store, p.actor, p.studio)
     pending = await store.begin_setup(p.actor, p.gallery, CLI, SCOPES)
     with admin.begin() as conn:
         conn.execute(
             text(
-                "UPDATE owner_read.connections SET access_until=clock_timestamp() WHERE id=:id"
+                "UPDATE public.owner_read_connections SET access_until=clock_timestamp() WHERE id=:id"
             ),
             {"id": grant.ref},
         )
         conn.execute(
             text(
-                "UPDATE owner_read.connections SET pending_until=clock_timestamp() WHERE id=:id"
+                "UPDATE public.owner_read_connections SET pending_until=clock_timestamp() WHERE id=:id"
             ),
             {"id": pending.ref},
         )
@@ -720,13 +850,15 @@ async def test_existing_signout_retires_all_sessions_atomically(access):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("withdraw", ["revoke", "rotate", "membership", "expiry"])
-async def test_changed_while_reading(access, cluster, monkeypatch, withdraw):
+@pytest.mark.parametrize("client", [MCP, CLI], ids=["mcp", "cli"])
+async def test_changed_while_reading(access, cluster, monkeypatch, withdraw, client):
     store, p = access
-    _, admin = cluster
-    grant, handle = await connect(store, p.actor, p.studio)
+    admin = cluster.admin
+    grant, handle = await connect(store, p.actor, p.studio, client)
     finish = store.finish
 
     async def fence(*args):
+        assert args == (grant, "workspace_status", "ok")
         # The workspace row was already read. Use a separate transaction.
         if withdraw == "revoke":
             assert await store.revoke(p.actor, p.studio, grant.ref)
@@ -745,7 +877,7 @@ async def test_changed_while_reading(access, cluster, monkeypatch, withdraw):
             with admin.begin() as conn:
                 conn.execute(
                     text(
-                        "UPDATE owner_read.connections SET access_until=clock_timestamp() WHERE id=:id"
+                        "UPDATE public.owner_read_connections SET access_until=clock_timestamp() WHERE id=:id"
                     ),
                     {"id": grant.ref},
                 )
@@ -760,13 +892,10 @@ async def test_changed_while_reading(access, cluster, monkeypatch, withdraw):
     denied = await request(store, grant, handle)
     assert denied.status_code == (404 if withdraw == "membership" else 401)
     assert denied.json()["data"] is None and "paused" not in denied.text
-    async with store.tenant(grant) as tx:
-        assert not await tx.scalar(text("SELECT count(*) FROM owner_read.calls"))
-        assert not await tx.scalar(
-            text(
-                "SELECT count(*) FROM owner_read.connections WHERE last_read_at IS NOT NULL"
-            )
-        )
+    assert denied.json()["error"]["reason"] == (
+        "not_found" if withdraw == "membership" else "not_authorized"
+    )
+    await assert_no_delivery(store, grant)
 
 
 @pytest.mark.asyncio
