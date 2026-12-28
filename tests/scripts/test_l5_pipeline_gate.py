@@ -2270,6 +2270,14 @@ class TestATerminalStoryLosesItsTransitCopy:
         from src.services.target.commands import Command
         from src.services.target.unit_of_work import unit_of_work
 
+        # The web sends the review its answer is for.
+        ((entered,),) = _exec(
+            pipe_db,
+            "SELECT entered_state_at FROM post_intents WHERE id = %s",
+            (intent,),
+            fetch=True,
+        )
+
         async def go():
             uow = unit_of_work(
                 pipe_db["engine"],
@@ -2286,7 +2294,11 @@ class TestATerminalStoryLosesItsTransitCopy:
                         workspace_id=str(pipe_db["ws"]),
                         actor_user_id=str(pipe_db["user"]),
                         channel="web",
-                        args={"intent_id": intent, "resolution": resolution},
+                        args={
+                            "intent_id": intent,
+                            "resolution": resolution,
+                            "episode": entered.isoformat(),
+                        },
                     ),
                 )
 

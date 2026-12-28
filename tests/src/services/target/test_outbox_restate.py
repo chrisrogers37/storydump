@@ -18,10 +18,11 @@ from datetime import datetime, timezone
 
 import pytest
 
-from src.services.target import outbox
+from src.services.target import callback_tokens, outbox
 from src.services.target.outbox import OutboxPaced
 
 PARKED = "00000000-0000-4000-8000-0000000000aa"
+REVIEW = datetime(2026, 9, 12, tzinfo=timezone.utc)
 
 
 def _facts(
@@ -30,6 +31,7 @@ def _facts(
     """A card's story as `prompts.card_facts` reads it."""
     return {
         "state": state,
+        "entered_state_at": REVIEW,
         "cancel_requested": cancel,
         "publish_step": step,
         "media_item_id": "m-1",
@@ -710,9 +712,9 @@ class TestACardIsRenderedAgainAtClaimTime:
             [b["callback_data"] for b in r]
             for r in row["payload"]["reply_markup"]["inline_keyboard"]
         ] == [
-            [f"v1:itposted:{PARKED}"],
-            [f"v1:notposted:{PARKED}"],
-            [f"v1:giveup:{PARKED}"],
+            [callback_tokens.token("itposted", PARKED, episode=REVIEW)],
+            [callback_tokens.token("notposted", PARKED, episode=REVIEW)],
+            [callback_tokens.token("giveup", PARKED, episode=REVIEW)],
             [f"v1:cfg:{PARKED}"],
         ]
 

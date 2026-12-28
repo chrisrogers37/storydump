@@ -8,7 +8,7 @@ cannot call back with nothing to consume it.
 
 The token is bounded by Telegram's 64-byte `callback_data` limit: `v1:` (3)
 plus the longest action (9, `notposted`) plus `:` (1) plus a UUID (36) is 49
-bytes. A switch-stopped review appends a colon and its timestamp in hex
+bytes. A review's button appends a colon and the time its review began, in hex
 microseconds (up to 14 digits), keeping the entire callback within 64 bytes.
 
 The identity link's confirmation (the `link-` lane's second step) mints its
@@ -36,7 +36,9 @@ from src.services.target import vocabulary
 VERSION = 1
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MICROSECOND = timedelta(microseconds=1)
-_STOPPED_ACTIONS = ("giveup", "notposted")
+#: A review's buttons. Each carries the time its review began, so a tap counts
+#: for that review alone (`command_executors.resolve_review`).
+REVIEW_ACTIONS = ("itposted", "notposted", "again", "giveup")
 
 #: The actions a card offers. `post` is "Post now" (→ `approve`, which
 #: checks direct publishing at tap time), `posted` is "Posted myself" (→
@@ -79,8 +81,8 @@ def token(action: str, intent_id: str, *, episode: Optional[datetime] = None) ->
     """`v1:<action>:<intent_id>`, refused at mint time if it would not fit."""
     data = f"v{VERSION}:{action}:{intent_id}"
     if episode is not None:
-        if action not in _STOPPED_ACTIONS or episode < _EPOCH:
-            raise ValueError("invalid stopped review")
+        if action not in REVIEW_ACTIONS or episode < _EPOCH:
+            raise ValueError("invalid review")
         data += f":{(episode - _EPOCH) // _MICROSECOND:x}"
     if len(data.encode()) > 64:  # Telegram's callback_data bound
         raise ValueError(f"callback token exceeds 64 bytes: {data!r}")
@@ -105,7 +107,7 @@ def parse(callback_data: Optional[str]) -> Optional[Tap]:
         return None
     episode = None
     if len(parts) == 4:
-        if action not in _STOPPED_ACTIONS or not re.fullmatch(
+        if action not in REVIEW_ACTIONS or not re.fullmatch(
             r"[0-9a-f]{1,14}", parts[3]
         ):
             return None
