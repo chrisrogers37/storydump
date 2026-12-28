@@ -1,6 +1,7 @@
 /** Shared wire checks for the injected owner issuer. The API owns registration
  * and consent. The panel must also pin the client profile before review. */
-export type OwnerScope = "workspace:status" | "stories:planned";
+const OWNER_SCOPES = ["workspace:status", "stories:planned"] as const;
+export type OwnerScope = (typeof OWNER_SCOPES)[number];
 export type OwnerDecision = "allow" | "deny";
 export type OwnerRequest = {
   client_id: string;
@@ -65,9 +66,9 @@ export function isOwnerRevoke(value: unknown): value is { revoked: true } {
 }
 
 function scopes(value: unknown): value is OwnerScope[] {
-  return Array.isArray(value) && value.length > 0 && value.length <= 2
+  return Array.isArray(value) && value.length > 0 && value.length <= OWNER_SCOPES.length
     && new Set(value).size === value.length
-    && value.every(scope => scope === "workspace:status" || scope === "stories:planned");
+    && value.every(scope => OWNER_SCOPES.some(known => known === scope));
 }
 
 export function isOwnerClientId(value: unknown): value is string {
