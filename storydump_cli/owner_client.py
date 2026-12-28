@@ -236,11 +236,16 @@ class _OwnerClient:
             self.transport as transport,
             aclosing(await transport.handle_async_request(request)) as response,
         ):
-            # An upstream error may carry HTML. Never parse or echo that body.
-            if path == "/oauth/token" and (
-                response.is_server_error or response.status_code in (408, 429)
+            # A gateway failure does not establish whether the issuer
+            # committed. Only a bounded, explicit issuer refusal can do that.
+            if path == "/oauth/token" and response.status_code not in (
+                200,
+                400,
+                401,
+                403,
+                503,
             ):
-                raise _issuer_unavailable(uncertain=response.status_code == 500)
+                raise _issuer_unavailable(uncertain=True)
             if (
                 response.is_redirect
                 or response.headers.get("content-encoding", "identity") != "identity"
@@ -445,8 +450,11 @@ class _Connections:
                 if pair.keys() != {"error"}:
                     raise ValueError
                 reason = pair["error"]
-                if reason in ("temporarily_unavailable", "server_error"):
-                    raise _issuer_unavailable(uncertain=reason == "server_error")
+                if (
+                    response.status_code in (400, 503)
+                    and reason == "temporarily_unavailable"
+                ):
+                    raise _issuer_unavailable(uncertain=False)
                 if response.status_code in (400, 401, 403) and reason in (
                     "invalid_grant",
                     "invalid_client",

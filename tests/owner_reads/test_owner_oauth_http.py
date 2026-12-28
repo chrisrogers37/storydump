@@ -300,7 +300,8 @@ def test_token_form_rejects_ambiguous_inputs_and_hides_failures(
     logger.addHandler(caplog.handler)
     try:
         response = client.post("/oauth/token", content=raw, headers=FORM)
-        private(response, 503)
+        private(response, 500)
+        assert response.json() == {"error": "server_error"}
         assert calls == ["refresh_token"]
         assert marker not in caplog.text + response.text
         assert "Owner authorization unavailable" in caplog.text

@@ -1883,25 +1883,44 @@ def installed_clients(web, tmp_path, monkeypatch, alias):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("web", ["storydump-codex"], indirect=True)
-async def test_cli_withholds_late_exchange_without_retry(web, tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["late", "lost_commit_ack"])
+async def test_cli_withholds_late_exchange_without_retry(
+    web, tmp_path, monkeypatch, failure
+):
     invoke, _, _ = installed_clients(web, tmp_path, monkeypatch, "studio")
     rotate = Issuer._rotate
     replies = []
 
-    async def elapsed(*args, **kwargs):
-        # The slow commit test below exercises real time. Here force its final
-        # budget to have elapsed at the HTTP handoff after a successful rotation.
-        pair, _ = await rotate(*args, **kwargs)
-        return pair, time.monotonic() - 1
+    tenant = PostgresAccess._tenant
+    rotated = committed = False
+
+    async def rotate_once(*args, **kwargs):
+        nonlocal rotated
+        pair, deadline = await rotate(*args, **kwargs)
+        assert not rotated
+        rotated = True
+        return pair, time.monotonic() - 1 if failure == "late" else deadline
+
+    @asynccontextmanager
+    async def after_commit(*args, **kwargs):
+        nonlocal committed
+        async with tenant(*args, **kwargs) as tx:
+            yield tx
+        if rotated and not committed:
+            committed = True
+            if failure == "lost_commit_ack":
+                raise ConnectionError("commit acknowledgment lost")
 
     async def observe(response):
         if response.request.url.path == "/oauth/token":
             await response.aread()
             replies.append((response.status_code, response.json()))
 
-    monkeypatch.setattr(Issuer, "_rotate", elapsed)
+    monkeypatch.setattr(Issuer, "_rotate", rotate_once)
+    monkeypatch.setattr(PostgresAccess, "_tenant", after_commit)
     web.http.event_hooks["response"].append(observe)
     result = await invoke("connect", "--alias", "studio", expected=4)
+    assert committed
     assert replies == [(500, {"error": "server_error"})]
     assert result["error"]["reason"] == "api_unreachable"
     assert "unconfirmed" in result["error"]["detail"]

@@ -78,6 +78,11 @@ class _PrivateRoute(APIRoute):
                 logger.warning(
                     "Owner authorization unavailable (%s)", type(exc).__name__
                 )
+                # The server may have committed issuance before losing the
+                # database acknowledgment. Only an explicit refusal (above)
+                # can establish that the exchange did not take place.
+                if self.path == TOKEN:
+                    return JSONResponse({"error": "server_error"}, status_code=500)
                 return JSONResponse(
                     {"error": "temporarily_unavailable"}, status_code=503
                 )

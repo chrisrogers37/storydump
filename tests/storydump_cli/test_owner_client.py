@@ -562,7 +562,15 @@ def test_hosted_exchange_is_bounded_once(failure, hosted, capsys, caplog):
 
 @pytest.mark.parametrize(
     "failure",
-    ["lost", "unavailable", "temporary", "gateway", "denied", "contradictory"],
+    [
+        "lost",
+        "unavailable",
+        "temporary",
+        "gateway",
+        "proxy_503",
+        "denied",
+        "contradictory",
+    ],
 )
 @pytest.mark.parametrize("refresh", [True, False])
 def test_issuer_outcomes_are_distinct_and_never_retried(
@@ -573,8 +581,8 @@ def test_issuer_outcomes_are_distinct_and_never_retried(
             return httpx.Response(200, json={**pair, "expires_in": 1})
         if failure == "lost":
             raise httpx.ReadTimeout(PRIVATE)
-        if failure == "gateway":
-            return httpx.Response(502, text=PRIVATE)
+        if failure in ("gateway", "proxy_503"):
+            return httpx.Response(502 if failure == "gateway" else 503, text=PRIVATE)
         if failure == "contradictory":
             return httpx.Response(400, json={**pair, "error": "invalid_grant"})
         if failure == "denied":
@@ -595,7 +603,7 @@ def test_issuer_outcomes_are_distinct_and_never_retried(
     else:
         assert error["reason"] == "api_unreachable"
         assert (
-            "unconfirmed" if failure in ("lost", "contradictory") else "unavailable"
+            "unavailable" if failure in ("temporary", "unavailable") else "unconfirmed"
         ) in error["detail"]
         assert "reconnect" in error["fix"]
     if refresh:
