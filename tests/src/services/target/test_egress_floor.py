@@ -22,6 +22,8 @@ import ipaddress
 import json
 import socket
 import ssl
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -514,6 +516,136 @@ class StreamingTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request):
         return httpx.Response(200, stream=self.stream)
+
+
+class TestResponseBodyBudget:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "retry, expected",
+        [(True, EgressBudgetExhausted), (False, EgressAnswerLost)],
+    )
+    async def test_a_blocked_read_is_cancelled_and_closed_once(self, retry, expected):
+        events = []
+
+        class Blocked(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"start"
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    events.append("cancel")
+
+            async def aclose(self):
+                events.append("close")
+
+        async def send(req):
+            events.append("dispatch")
+            return httpx.Response(200, stream=Blocked())
+
+        admission = AsyncMock()
+        async with (
+            httpx.AsyncClient(transport=_transport(send)) as client,
+            asyncio.timeout(2),
+        ):
+            with pytest.raises(expected):
+                await request(
+                    client,
+                    "POST",
+                    ALLOWED,
+                    policy=EgressPolicy(total_budget_s=0.1, retry_after_send=retry),
+                    resolver=lambda _: ["93.184.216.34"],
+                    admission=admission,
+                )
+        assert events == ["dispatch", "cancel", "close"]
+        admission.before_dispatch.assert_awaited_once()
+        admission.after_return.assert_awaited_once_with(
+            admission.before_dispatch.return_value
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("late", ["chunk", "eof"])
+    async def test_the_deadline_carries_over_from_a_retry_through_eof(
+        self, monkeypatch, late
+    ):
+        # No awaits between chunks. An event-loop timer alone cannot refuse
+        # a synchronously available chunk or EOF that arrives too late.
+        now = 0
+        monkeypatch.setattr(egress_mod, "time", SimpleNamespace(monotonic=lambda: now))
+        events = []
+
+        class Slow(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                nonlocal now
+                now += 2
+                yield b"first"
+                now += 2
+                if late == "chunk":
+                    yield b"last"
+                    pytest.fail("read past the deadline")
+
+            async def aclose(self):
+                events.append("close")
+
+        async def send(req):
+            nonlocal now
+            events.append("dispatch")
+            if len(events) == 1:
+                now += 2
+                raise httpx.ConnectError("retry")
+            return httpx.Response(200, stream=Slow())
+
+        async with httpx.AsyncClient(transport=_transport(send)) as client:
+            with pytest.raises(EgressBudgetExhausted):
+                await request(
+                    client,
+                    "GET",
+                    ALLOWED,
+                    policy=EgressPolicy(total_budget_s=5),
+                    resolver=lambda _: ["93.184.216.34"],
+                )
+        assert events == ["dispatch", "dispatch", "close"]
+
+    @pytest.mark.asyncio
+    async def test_a_disabled_budget_does_not_cut_the_body_short(self):
+        stream = CountingStream(b"part", 2)
+        policy = policy_without(EgressPolicy(total_budget_s=0), enforce_budget=False)
+        async with httpx.AsyncClient(transport=StreamingTransport(stream)) as client:
+            result = await request(
+                client,
+                "GET",
+                ALLOWED,
+                policy=policy,
+                resolver=lambda _: ["93.184.216.34"],
+            )
+        assert result.content == b"partpart"
+
+    @pytest.mark.asyncio
+    async def test_caller_cancellation_still_propagates(self):
+        reading = asyncio.Event()
+
+        class Waiting(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                reading.set()
+                await asyncio.Event().wait()
+                yield b"never"
+
+        stream = Waiting()
+        stream.aclose = AsyncMock()
+        async with httpx.AsyncClient(transport=StreamingTransport(stream)) as client:
+            task = asyncio.create_task(
+                request(
+                    client,
+                    "POST",
+                    ALLOWED,
+                    policy=EgressPolicy(retry_after_send=False),
+                    resolver=lambda _: ["93.184.216.34"],
+                )
+            )
+            await asyncio.wait_for(reading.wait(), timeout=2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        stream.aclose.assert_awaited_once()
 
 
 class TestTheByteCapBoundsMemoryRatherThanReportingAfterwards:

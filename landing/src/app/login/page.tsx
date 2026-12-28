@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { GoogleLoginButton } from "@/components/auth/google-login-button";
+import { OwnerConnectionRestart } from "@/components/dashboard/settings/owner-connections-restart";
 import { siteConfig } from "@/config/site";
 import { noindexMetadata } from "@/lib/seo";
 import { Wordmark } from "@/design/brand";
@@ -58,6 +59,7 @@ export default function LoginPage() {
         description="Sign in to your Story queue."
       />
 
+      <OwnerConnectionRestart />
       <Suspense fallback={null}>
         <LoginNotice />
       </Suspense>

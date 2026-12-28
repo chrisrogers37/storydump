@@ -73,7 +73,9 @@ use the ledger verbs — `storydump jobs`, `storydump floating`,
   outlives the worker and can keep the lock, and no successor elects: `main`
   refuses a pooled `TARGET_DATABASE_URL`. Today that connection also sits in
   one open transaction for the worker's life (SQLAlchemy begins one at its
-  first statement, the role sample, and nothing commits it). That is current
+  first statement, the role sample, and nothing commits it). Production binds
+  the health listener early but reports 503 until the restricted login passes.
+  Neither the clock nor a lane starts before that verdict. The transaction is current
   behaviour, not a rule: behind a direct host it changes nothing, and behind a
   pooler the name rule cannot see, it is what pins the election to one server
   session while the worker runs.

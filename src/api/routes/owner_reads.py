@@ -1,9 +1,11 @@
-"""Explicitly installed for local proofs. No browser or API token fallback."""
+"""Explicitly installed for the selected client registry. No browser or API token fallback."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import time
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol
 
@@ -40,7 +42,58 @@ class Access(Protocol):
     def tenant(self, grant: reads.Grant) -> AbstractAsyncContextManager: ...
     async def finish(
         self, grant: reads.Grant, operation: str, outcome: str
-    ) -> bool: ...
+    ) -> bool | reads.Handoff: ...
+
+
+async def _record_handoff(verify: reads.AfterSend):
+    # The response is already sent. A missing receipt can never justify
+    # replaying a read or exposing a database error to the caller.
+    try:
+        async with asyncio.timeout(BODY_SECONDS):
+            await verify()
+    except Exception:
+        logging.getLogger(__name__).warning("Workspace read verification unavailable")
+
+
+class OwnerSend:
+    """Bound the server-facing send, outside Starlette's response buffers."""
+
+    def __init__(self, send):
+        self.send = send
+        self.handoff: reads.Handoff | None = None
+
+    async def __call__(self, message):
+        handoff = self.handoff
+        if handoff is None:
+            await self.send(message)
+            return
+        # Never start a late write. Cancel a stalled send rather than trying
+        # to send a second response after the status line left the server.
+        deadline = handoff.deadline
+        remaining = deadline - time.monotonic() if deadline is not None else None
+        if remaining is not None and remaining <= 0:
+            raise TimeoutError
+        async with asyncio.timeout(remaining):
+            await self.send(message)
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError
+        if message["type"] == "http.response.body" and not message.get("more_body"):
+            self.handoff = None
+            if handoff.verify:
+                await _record_handoff(handoff.verify)
+
+
+class _ReadResponse(JSONResponse):
+    handoff: reads.Handoff | None = None
+
+    async def __call__(self, scope, receive, send):
+        if self.handoff:
+            outer = scope.get("storydump.owner_send")
+            if outer is None:
+                # Standalone router in adapter tests, without application middleware.
+                outer = send = OwnerSend(send)
+            outer.handoff = self.handoff
+        await super().__call__(scope, receive, send)
 
 
 def unique_fields(pairs):
@@ -63,7 +116,7 @@ def decode_json(raw):
 
 
 def _json(data, status=200):
-    response = JSONResponse(data, status, headers=HEADERS)
+    response = _ReadResponse(data, status, headers=HEADERS)
     if len(response.body) > WIRE_BYTES:
         raise ValueError("response too large")
     return response
@@ -168,8 +221,11 @@ async def _dispatch(access, grant, audience, name, arguments, request_id=None):
             },
         )
     try:
-        if not await access.finish(grant, answer["kind"], outcome):
+        decision = await access.finish(grant, answer["kind"], outcome)
+        if not decision:
             return _refuse(401)
+        if isinstance(decision, reads.Handoff):
+            response.handoff = decision
     except TenantResolutionError:
         return _refuse(404, "not_found")
     # A withdrawn connection above gets a fresh 401. Only a *current*
@@ -283,7 +339,9 @@ def invalid_origin(headers, origin):
     )
 
 
-def adapter(access: Access, *, origin: str, scopes=None) -> Router:
+def adapter(
+    access: Access, *, origin: str, scopes=None, hosted_mcp: bool = False
+) -> Router:
     """A stateless JSON-only Streamable HTTP server and its sibling CLI route."""
 
     async def handle(request: Request, audience: str, resource: str):
@@ -361,19 +419,21 @@ def adapter(access: Access, *, origin: str, scopes=None) -> Router:
         # body supply inputs. Never inspect the raw request target or query.
         resource = origin + path
         metadata = f'resource_metadata="{origin}{METADATA}{path}"'
-        # Ask for just the first supported catalog read at initial discovery.
-        # The authenticated 403 names the exact additional scope instead.
+        # The hosted MCP clients discover their common read set before the
+        # issuer knows the client ID. A narrower grant still filters tools.
         supported = scopes(audience) if scopes else None
-        minimum = next(
-            (
-                op.scope
-                for op in reads.CATALOG
-                if audience in op.transports
-                and (supported is None or op.scope in supported)
-            ),
-            None,
+        shared = [
+            op.scope
+            for op in reads.CATALOG
+            if audience in op.transports
+            and (supported is None or op.scope in supported)
+        ]
+        requested = " ".join(
+            sorted(shared) if hosted_mcp and audience == "mcp" else shared[:1]
         )
-        challenge = f"Bearer {metadata}" + (f', scope="{minimum}"' if minimum else "")
+        challenge = f"Bearer {metadata}" + (
+            f', scope="{requested}"' if requested else ""
+        )
 
         async def endpoint(request: Request):
             try:

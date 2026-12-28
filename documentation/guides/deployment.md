@@ -129,7 +129,7 @@ the pre-deploy migration step, the `/health` check and the restart policy.
   database it is pointed at
 
 **Service 2: `storydump` (the API)**
-- Start command: `uvicorn src.api.app:app --host 0.0.0.0 --port ${PORT:-8000}`
+- Start command: `uvicorn src.api.app:app --no-proxy-headers --host 0.0.0.0 --port ${PORT:-8000}`
 
 ### Generate Domain
 

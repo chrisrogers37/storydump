@@ -21,6 +21,14 @@ function notice() {
 }
 
 describe("LoginNotice", () => {
+  it.each([
+    "complete.2.3", "complete.1", "complete.0.1", "complete.-1.2", "complete.1.2.3",
+    "complete.1.9007199254740992", "complete.1.2&signout=stale",
+  ])("never claims success for malformed counts (%s)", (code) => {
+    query.value = `signout=${code}`;
+    expect(notice()?.props.children).toBe(SIGNOUT_NOTICES.incomplete);
+  });
+
   it.each(Object.entries(SIGNOUT_NOTICES))(
     "says what a sign-out left undone (%s)",
     (code, copy) => {

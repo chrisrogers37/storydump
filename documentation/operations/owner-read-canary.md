@@ -1,8 +1,9 @@
 # Workspace read trial
 
-**Local rehearsal only. Hosted enrollment is blocked.** The test profile works
-only with an injected app and synthetic clients. The ordinary app has no issuer or
-read routes for these clients. Shipping this guide grants no access.
+**Hosted enrollment remains closed.** The local rehearsal exercises both
+the fixture issuer and the hosted constructors with synthetic clients. The
+ordinary release has no issuer or product routes for these clients. Its CLI
+has no selected client. No environment variable turns this on.
 
 ## Eligibility
 
@@ -13,8 +14,8 @@ workspace and an isolated member with no unrelated connections.
 
 Require evidence for every item below. A missing prerequisite blocks the trial.
 
-- Separately approve, implement and verify hosted composition, client registration
-  and deployment. Check the issuer, resource, audience, redirect and protocol for
+- Separately approve and verify the private deployment selection, client
+  registration and deployment. Check the issuer, resource, audience, redirect and protocol for
   each version against its approved profile. Keep unsupported hosts disabled.
 - Verify schema parity, the restricted runtime role (#94), sign-out behavior
   (#90), origin binding and secret redaction including access logs (#258).
@@ -61,6 +62,34 @@ never look empty. Keep fault injection local. Exercise two members, pending
 consent, restricted discovery, expiry, rotation, membership loss, sign-out,
 concurrent stop and withheld delivery on audit failure. Verify the private
 cluster shut down and was removed. Record local results separately.
+
+## Candidate client profiles
+
+These are compatibility targets. Native acceptance and registration remain
+untested. Require an approved private release and a new decision for any
+different origin, callback, client ID or protocol. OAuth discovery uses the
+API origin `https://api.storydump.app`. Settings uses `https://storydump.app`.
+
+| Client | Public ID | Resource path | Callback |
+| --- | --- | --- | --- |
+| Installed CLI | `storydump-workspace-cli` | `/owner` | `http://127.0.0.1:<port>/callback` |
+| Claude | `storydump-claude` | `/mcp` | `https://claude.ai/api/mcp/auth_callback` |
+| Codex | `storydump-codex` | `/mcp` | `http://127.0.0.1:<port>/callback` |
+
+For the CLI, install the approved build with the CLI dependencies. Verify
+`storydump owner --help` offline. The member starts
+`storydump owner connect --alias <alias>` in a local terminal with a browser and
+supported OS keychain. An ordinary CLI API token cannot fill this role.
+
+For [Claude](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+and [Codex](https://developers.openai.com/codex/mcp/), use each approved host's
+remote MCP setup with the API origin plus `/mcp` and its own preassigned ID.
+Confirm it supports a public client, S256, resource indicators and the exact
+callback. A loopback port must be 1024 through 65535. A client requiring
+dynamic registration, a client secret, a different callback or missing
+resource binding stays blocked. Do not paste a bearer into connector settings.
+Verify [MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
+and the negotiated protocol with each actual version before claiming support.
 
 ## Owner trial
 

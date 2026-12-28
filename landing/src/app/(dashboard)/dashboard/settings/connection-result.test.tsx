@@ -43,6 +43,7 @@ vi.mock("@/lib/session", async (importOriginal) => ({
 }));
 
 import SettingsPage from "./page";
+import { OwnerStopScope } from "@/components/dashboard/settings/owner-connections";
 import AuthErrorPage from "@/app/auth/error/page";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { ConnectionResultBanner } from "@/components/dashboard/settings/connection-result-banner";
@@ -109,10 +110,18 @@ function answer(path: string) {
   return ok({});
 }
 
-import type { SettingsSearch } from "@/lib/dashboard-links";
+import { resolveSettingsDestination, type SettingsSearch } from "@/lib/dashboard-links";
 
 async function page(params: SettingsSearch) {
-  const scoped = await SettingsPage({ searchParams: Promise.resolve(params) });
+  const account = await SettingsPage({ searchParams: Promise.resolve(params) });
+  // Passive tasks and provider inspections never mount the workspace editor.
+  const editor = resolveSettingsDestination(params).kind === "legacy";
+  if (editor) {
+    expect(account.type).toBe(OwnerStopScope);
+    expect(account.key).toBe("u-1");
+    expect(account.props.userId).toBe("u-1");
+  }
+  const scoped = editor ? account.props.children : account;
   expect(scoped.type).toBe(WorkspacePageScope);
   expect(scoped.props.scope.workspaceId).toBe(viewer.workspaceId);
   const tree = scoped.props.children;

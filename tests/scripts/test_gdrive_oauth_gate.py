@@ -471,6 +471,51 @@ class TestTheStateRow:
 
 
 class TestTheRoutePairAsSvcIngress:
+    def test_offboarding_during_the_exchange_prevents_a_drive_grant(
+        self, world, google_configured, monkeypatch
+    ):
+        async def main():
+            async with api_client(world["ingress"]) as (client, _):
+                owner = await sign_in(
+                    client,
+                    monkeypatch,
+                    sub="drive-closing",
+                    email="closing@example.test",
+                )
+                made = await client.post(
+                    "/api/v1/workspaces",
+                    json={"name": "Drive"},
+                    headers={**owner, "Idempotency-Key": "drive-closing"},
+                )
+                ws = made.json()["workspace_id"]
+                started = await client.post(
+                    f"/api/v1/workspaces/{ws}/drive/connect", headers=owner
+                )
+                query = urlsplit(started.json()["authorization_url"]).query
+                state = parse_qs(query)["state"][0]
+
+                async def exchange_code(client_, **kwargs):
+                    # A deletion commits after the state was consumed but
+                    # before the callback can take the workspace lock.
+                    _as_migration(
+                        world,
+                        "UPDATE workspaces SET state = 'offboarding',"
+                        " offboarding_at = now() WHERE id = %s",
+                        (ws,),
+                    )
+                    return drive_grant()
+
+                monkeypatch.setattr(drive, "exchange_code", exchange_code)
+                back = await client.get(
+                    f"/auth/google-drive/callback?state={state}&code=c0de",
+                    headers=owner,
+                    follow_redirects=False,
+                )
+                assert back.headers["location"] == _error_page("workspace_closing")
+                assert _credential_rows(world, ws) == []
+
+        _run(main())
+
     @pytest.mark.parametrize("later_action", ["connect", "disconnect"])
     def test_a_late_drive_exchange_respects_the_later_decision(
         self, world, google_configured, monkeypatch, later_action

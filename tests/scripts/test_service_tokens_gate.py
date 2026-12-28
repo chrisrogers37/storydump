@@ -527,7 +527,7 @@ def test_signing_out_of_all_devices_ends_every_token_of_the_person(
             assert await answers() == [200, 200, 200, 200]
 
             out = await client.post("/auth/signout?everywhere=true", headers=here)
-            assert out.json() == {"signed_out": True, "revoked": 1}
+            assert out.json() == {"signed_out": True, "revoked": 1, "revoked_tokens": 2}
             assert await answers() == [401, 401, 200, 200]
 
     _run(main())
@@ -616,10 +616,15 @@ def test_the_recent_sign_in_ends_exactly_at_the_limit(
                             },
                         )
                     ).one()
-                    said = await sessions.hold_for_mint(
+                    created = await sessions.hold_for_mint(
                         conn, session_id=str(sid), user_id=str(uid)
                     )
-                    assert said is recent, inside
+                    assert (
+                        sessions.recent_signin(
+                            created, await conn.scalar(text("SELECT now()"))
+                        )
+                        is recent
+                    ), inside
                 await conn.rollback()
 
     _run(main())
@@ -642,7 +647,11 @@ def test_no_token_outlives_a_sign_out_of_all_devices_in_the_same_instant(
 
             async def sign_out():
                 out = await client.post("/auth/signout?everywhere=true", headers=there)
-                assert out.json() == {"signed_out": True, "revoked": 2}, out.text
+                assert out.json() == {
+                    "signed_out": True,
+                    "revoked": 2,
+                    "revoked_tokens": int(first == "mint"),
+                }, out.text
 
             leaving = []
             with monkeypatch.context() as overlap:

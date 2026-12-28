@@ -56,7 +56,12 @@ from storydump_cli.config import (
     read_config,
 )
 from storydump_cli.output import Failure, emit, redact
-from storydump_cli.owner_client import OwnerProfile, installed_owner
+from storydump_cli.owner_client import (
+    HostedOwnerProfile,
+    OwnerProfile,
+    installed_owner,
+    installed_owner_profile,
+)
 from storydump_cli.storage import (
     Backend,
     FileBackend,
@@ -101,8 +106,10 @@ class Runtime:
     #: Where `doctor` reads the repository's migration files; absent outside a
     #: checkout, and the comparison is then skipped.
     migrations_dir: Path = REPO_MIGRATIONS
-    # Injection only. Neither legacy login nor the environment can enable this.
-    owner_profile: Optional[OwnerProfile] = field(default=None, repr=False)
+    # A reviewed release selection, or an isolated test's synthetic profile.
+    owner_profile: OwnerProfile | HostedOwnerProfile | None = field(
+        default=None, repr=False
+    )
 
     def _host_and_port(self) -> tuple[str, Optional[int]]:
         parsed = urlparse(self.api_url)
@@ -162,6 +169,7 @@ def build_runtime(env: Mapping[str, str] = os.environ) -> Runtime:
         config_dir=directory,
         api_url=api_url,
         env=env,
+        owner_profile=installed_owner_profile(),
         stdin_is_tty=bool(stdin is not None and stdin.isatty()),
     )
 

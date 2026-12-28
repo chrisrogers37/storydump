@@ -1,4 +1,4 @@
-"""Local-only OAuth and connection management for the two delegated readers.
+"""Explicitly installed OAuth and connection management for the two delegated readers.
 
 One installer owns the issuer, the resource adapters and their pinned metadata.
 There is no environment-based composition or dynamic client registration.
@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import re
+from dataclasses import asdict
 from urllib.parse import parse_qsl
+
+from sqlalchemy import text
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
@@ -28,8 +31,14 @@ from src.api.principal import (
 )
 from src.api.routes import owner_reads
 from src.exceptions.tenancy import CrossSiteRefused, TenantResolutionError, TokenRefused
-from src.services.target import owner_connections, sessions
-from src.services.target.owner_oauth import Issuer, IssuerProfile, OAuthError
+from src.services.target import owner_connections, owner_trial, sessions
+from src.services.target.owner_oauth import (
+    Issuer,
+    IssuerProfile,
+    OAuthError,
+    TimedReply,
+)
+from src.services.target.owner_reads import Handoff
 from src.utils.logger import logger
 
 CONNECTIONS = "/api/v1/me/owner-connections"
@@ -69,6 +78,11 @@ class _PrivateRoute(APIRoute):
                 logger.warning(
                     "Owner authorization unavailable (%s)", type(exc).__name__
                 )
+                # The server may have committed issuance before losing the
+                # database acknowledgment. Only an explicit refusal (above)
+                # can establish that the exchange did not take place.
+                if self.path == TOKEN:
+                    return JSONResponse({"error": "server_error"}, status_code=500)
                 return JSONResponse(
                     {"error": "temporarily_unavailable"}, status_code=503
                 )
@@ -163,12 +177,22 @@ async def _payload(request: Request, *keys: str) -> dict:
     return values
 
 
-async def _debit(request: Request, bucket: str):
+async def _debit(request: Request, bucket: str, trial):
     # Commit separately, even for a malformed request or a refused exchange.
     async with require_engine(request).begin() as conn:
         await preauth_guard(
             conn, request, key_prefix=bucket, detail="Too many authorization attempts"
         )
+        now = await conn.scalar(text("SELECT clock_timestamp()")) if trial else None
+    if trial and not trial.opens <= now < trial.issue_until:
+        raise OAuthError("temporarily_unavailable", status=503)
+
+
+def _issued(request, reply):
+    if isinstance(reply, TimedReply):
+        request.scope["storydump.owner_send"].handoff = Handoff(reply.deadline)
+        return dict(reply)
+    return reply
 
 
 def _authorization(issuer: Issuer) -> APIRouter:
@@ -177,13 +201,13 @@ def _authorization(issuer: Issuer) -> APIRouter:
 
     @router.get(AUTHORIZE)
     async def authorize(request: Request):
-        await _debit(request, "owner_authorize:")
+        await _debit(request, "owner_authorize:", profile.trial)
         await _body(request)
         return RedirectResponse(issuer.authorize(_query(request)), status_code=302)
 
     @router.post(TOKEN)
     async def issue(request: Request):
-        await _debit(request, "owner_token:")
+        await _debit(request, "owner_token:", profile.trial)
         headers = request.headers
         if "cookie" in headers or "authorization" in headers:
             raise OAuthError("invalid_request")
@@ -192,9 +216,9 @@ def _authorization(issuer: Issuer) -> APIRouter:
         params = _fields(await _body(request, FORM))
         grant = params.get("grant_type")
         if grant == "authorization_code":
-            return await issuer.exchange(params)
+            return _issued(request, await issuer.exchange(params))
         if grant == "refresh_token":
-            return await issuer.refresh(params)
+            return _issued(request, await issuer.refresh(params))
         raise OAuthError("unsupported_grant_type" if grant else "invalid_request")
 
     @router.get(DISCOVERY)
@@ -268,22 +292,47 @@ def _management(issuer: Issuer) -> APIRouter:
         dependencies=[Depends(provenance)],
     )
 
+    if issuer.profile.trial is not None:
+
+        @router.get("/profile")
+        async def profile(request: Request, actor=Depends(_actor)):
+            await _body(request)
+            values = _query(request)
+            if values.keys() - {"workspace_id"}:
+                raise OAuthError("invalid_request")
+            _ids(values)
+            allowed = await issuer.access.eligible_clients(
+                actor, values.get("workspace_id")
+            )
+            return {
+                "issuer": issuer.profile.origin,
+                "clients": [
+                    asdict(c) for c in owner_trial.CLIENTS if c.client_id in allowed
+                ],
+            }
+
     @router.post("/review")
     async def review(request: Request, actor=Depends(_actor)):
         values = await _payload(request, "workspace_id", "request")
-        return await issuer.review(actor, values["workspace_id"], values["request"])
+        return _issued(
+            request,
+            await issuer.review(actor, values["workspace_id"], values["request"]),
+        )
 
     @router.post("/decision")
     async def decide(request: Request, actor=Depends(_actor)):
         values = await _payload(
             request, "workspace_id", "connection_ref", "decision", "state"
         )
-        return await issuer.decide(
-            actor,
-            values["workspace_id"],
-            values["connection_ref"],
-            values["decision"],
-            values["state"],
+        return _issued(
+            request,
+            await issuer.decide(
+                actor,
+                values["workspace_id"],
+                values["connection_ref"],
+                values["decision"],
+                values["state"],
+            ),
         )
 
     @router.get("")
@@ -334,14 +383,23 @@ def _management(issuer: Issuer) -> APIRouter:
 class _OwnerBoundary:
     """Keep resource Origins and exact endpoint paths ahead of CORS and redirects."""
 
-    def __init__(self, app, *, origin):
+    def __init__(self, app, *, origin, hosted):
         self.app = app
         self.origin = origin
+        self.hosted = hosted
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             path = get_route_path(scope)
             resource = path.rstrip("/") in owner_reads.PATHS.values()
+            if self.hosted and (resource or path.startswith(PRIVATE_PREFIXES)):
+                if scope["scheme"] != "https" or Headers(scope=scope).getlist(
+                    "host"
+                ) != [self.origin.removeprefix("https://")]:
+                    await JSONResponse(
+                        {"detail": "not found"}, 404, headers=PRIVATE_HEADERS
+                    )(scope, receive, send)
+                    return
             if resource and owner_reads.invalid_origin(
                 Headers(scope=scope), self.origin
             ):
@@ -355,23 +413,53 @@ class _OwnerBoundary:
                 )
                 await response(scope, receive, send)
                 return
+            if (
+                resource
+                or path == TOKEN
+                or path in {CONNECTIONS + "/review", CONNECTIONS + "/decision"}
+            ):
+                send = scope["storydump.owner_send"] = owner_reads.OwnerSend(send)
         await self.app(scope, receive, send)
 
 
 def install(app: FastAPI, profile: IssuerProfile) -> None:
     """These routes exist only on a synthetic app assembled by its caller."""
     # IssuerProfile validates every synthetic origin and registered callback.
-    if not isinstance(profile, IssuerProfile) or app.state.is_production:
+    if (
+        type(profile) is not IssuerProfile
+        or profile.trial is not None
+        or app.state.is_production
+    ):
         raise ValueError("Owner authorization requires a synthetic profile")
+    _install(app, profile)
+
+
+def install_release(app: FastAPI) -> None:
+    trial = owner_trial.RELEASE
+    if trial is None:
+        return
+    if not app.state.is_production or app.state.engine is None:
+        raise ValueError("Hosted reads require production runtime qualification")
+    _install(app, IssuerProfile.hosted(trial))
+
+
+def _install(app: FastAPI, profile: IssuerProfile):
     access = owner_connections.PostgresAccess(
-        app.state.engine, clients=profile.read_clients
+        app.state.engine, clients=profile.read_clients, trial=profile.trial
     )
     issuer = Issuer(access, profile)
-    app.add_middleware(_OwnerBoundary, origin=profile.origin)
-    app.include_router(_authorization(issuer))
+    app.add_middleware(
+        _OwnerBoundary, origin=profile.origin, hosted=profile.trial is not None
+    )
     app.include_router(_management(issuer))
+    if profile.trial is not None and not profile.trial.seats:
+        return
+    app.include_router(_authorization(issuer))
     resources = owner_reads.adapter(
-        access, origin=profile.origin, scopes=profile.scopes
+        access,
+        origin=profile.origin,
+        scopes=profile.initial_scopes,
+        hosted_mcp=profile.trial is not None,
     )
     for route in resources.routes:
         app.add_route(

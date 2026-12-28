@@ -952,6 +952,7 @@ class TestSignout:
         resp = client.post("/auth/signout", headers={"Authorization": "Bearer opaque"})
         assert resp.status_code == 200
         assert revoked == [sessions.session_hash("opaque")]
+        assert resp.json() == {"signed_out": True}
         cookie = cookie_header(resp, COOKIE)
         assert "Max-Age=0" in cookie or "expires=" in cookie.lower()
 
@@ -964,9 +965,9 @@ class TestSignout:
         monkeypatch.setattr(sessions, "revoke", revoke)
         assert client.post("/auth/signout").status_code == 200
 
-    @pytest.mark.parametrize("count", [0, 3])
+    @pytest.mark.parametrize("count,tokens", [(0, 0), (3, 0), (1, 4)])
     def test_everywhere_revokes_every_session_of_the_presenting_user(
-        self, client, monkeypatch, count
+        self, client, monkeypatch, count, tokens
     ):
         """Withdraw delegated reads with the sessions, preserving a stale zero."""
         seen = []
@@ -974,34 +975,34 @@ class TestSignout:
         async def revoke(conn, *, token_hash):
             raise AssertionError("everywhere must not revoke only this session")
 
-        async def sign_out_everywhere(conn, *, token_hash):
+        async def sign_out_counts(conn, *, token_hash):
             seen.append(token_hash)
-            return count
+            return owner_connections.SignOutCounts(count, tokens)
 
         monkeypatch.setattr(sessions, "revoke", revoke)
-        monkeypatch.setattr(
-            owner_connections, "sign_out_everywhere", sign_out_everywhere
-        )
+        monkeypatch.setattr(owner_connections, "sign_out_counts", sign_out_counts)
         resp = client.post(
             "/auth/signout?everywhere=true",
             headers={"Authorization": "Bearer opaque"},
         )
         assert resp.status_code == 200
-        assert resp.json() == {"signed_out": True, "revoked": count}
+        assert resp.json() == {
+            "signed_out": True,
+            "revoked": count,
+            "revoked_tokens": tokens,
+        }
         assert seen == [sessions.session_hash("opaque")]
         cookie = cookie_header(resp, COOKIE)
         assert "Max-Age=0" in cookie or "expires=" in cookie.lower()
 
     def test_everywhere_without_a_session_touches_nothing(self, client, monkeypatch):
-        async def sign_out_everywhere(conn, *, token_hash):
+        async def sign_out_counts(conn, *, token_hash):
             raise AssertionError("nothing to revoke")
 
-        monkeypatch.setattr(
-            owner_connections, "sign_out_everywhere", sign_out_everywhere
-        )
+        monkeypatch.setattr(owner_connections, "sign_out_counts", sign_out_counts)
         resp = client.post("/auth/signout?everywhere=true")
         assert resp.status_code == 200
-        assert resp.json() == {"signed_out": True, "revoked": 0}
+        assert resp.json() == {"signed_out": True, "revoked": 0, "revoked_tokens": 0}
 
 
 class TestSessionDelivery:
@@ -1506,7 +1507,11 @@ class TestDriveCallback:
 
     @pytest.fixture
     def drive_row(self, monkeypatch, ring_env):
-        monkeypatch.setattr(auth.source_state, "lock_workspace_sources", AsyncMock())
+        monkeypatch.setattr(
+            auth.source_state,
+            "lock_workspace_sources",
+            AsyncMock(return_value="active"),
+        )
         ring_env(key=Fernet.generate_key().decode())
         row = {
             "state": "st-drive",
@@ -1606,6 +1611,27 @@ class TestDriveCallback:
             ("store", WS, "ya29.access", USER),
             ("rearm", WS, None),
         ]
+
+    @pytest.mark.parametrize("locked_state", ["offboarding", "suspended", None])
+    def test_an_inactive_workspace_cannot_receive_a_drive_grant(
+        self,
+        client,
+        configured,
+        counter,
+        drive_row,
+        browser,
+        exchanged,
+        writes,
+        locked_state,
+    ):
+        auth.source_state.lock_workspace_sources.return_value = locked_state
+        resp = self._return(client)
+        assert exchanged == [APPENDIX_B_VERIFIER]
+        assert (
+            resp.headers["location"]
+            == f"{FRONT}/auth/error?reason=workspace_closing&flow=drive"
+        )
+        assert writes == [("uow", WS, USER, "web"), ("gate", WS, USER, "admin")]
 
     @pytest.mark.parametrize("carried,moved,floor", CALLBACK_FLOOR_CASES)
     def test_the_floor_is_the_carried_purposes(

@@ -68,7 +68,7 @@ function pick<T>(map: Record<string, T>, code: string | null | undefined): T | n
  * `?signout=` from the sign-out route, when the server side of a sign-out did
  * not fully happen. This browser is signed out in every case.
  * - `unconfirmed`: a plain sign-out the API never confirmed.
- * - `incomplete`: "Sign out of all devices" could not reach the API.
+ * - `incomplete`: "Sign out of all devices" did not confirm both counts.
  * - `stale`: "Sign out of all devices" from a browser whose session had
  * already ended, so there was no session to say whose devices to sign out.
  */
@@ -76,9 +76,9 @@ export const SIGNOUT_NOTICES = {
   unconfirmed:
     "This browser is signed out, but we couldn't confirm your session ended. On a shared computer, sign in and use Sign out of all devices.",
   incomplete:
-    "This browser is signed out, but we couldn't sign out your other devices. Sign in and try Sign out of all devices again.",
+    "This browser is signed out, but we couldn't confirm that your other sessions ended and your personal API tokens and read connections were revoked. Sign in and try Sign out of all devices again.",
   stale:
-    "This browser was already signed out, so your other devices weren't. Sign in and try Sign out of all devices again.",
+    "This session had already ended. This request left your other sessions, personal API tokens and read connections unchanged. Sign in and try Sign out of all devices again.",
 } satisfies Record<string, string>;
 
 /** The copy for `?signout=`, or null for none or a value this page does not know. */

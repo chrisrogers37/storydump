@@ -52,7 +52,8 @@ or the claim page posted no token of a claim's shape) — those two land on
 `/login?error=…`, beside the waitlist, rather than on this page ·
 ``grant_incomplete`` (Drive: Google answered
 with a grant the leg will not keep; `google_drive_oauth.REDIRECT_REASON` maps
-each refusal) · ``permissions_unconfirmed`` (Instagram could not confirm both
+each refusal) · ``workspace_closing`` (the workspace is no longer active)
+· ``permissions_unconfirmed`` (Instagram could not confirm both
 requested permissions) · ``already_connected`` (Instagram: the real account is already
 another destination in this workspace) · ``history_setup_failed`` (Instagram,
 where the past-posts source is live: the history choice could not be applied, and
@@ -720,11 +721,12 @@ async def signout(request: Request, everywhere: bool = False) -> Response:
     signed out the same way, and nothing is disclosed either way.
 
     ``?everywhere=true`` revokes every live session of the presenting user —
-    every browser and device they are signed in on, this one included — and
-    every API token that acts as them, and withdraws their delegated reads in
-    the same transaction. A dead presented session revokes nothing, so a stale
-    cookie cannot reach its siblings, and the answer's ``revoked``, a count of
-    sessions, says so: the front end shows 0 as not done.
+    every browser and device they are signed in on, this one included —
+    and withdraws their delegated reads and live personal API tokens in
+    the same transaction. Workspace service identities are independent.
+    A dead presented session revokes
+    nothing, so a stale cookie cannot reach its siblings, and the answer's
+    ``revoked`` count says so: the front end shows 0 as not done.
 
     A session carried by the COOKIE must come from an admitted origin
     (`require_same_origin`): a forged post from a sibling host would
@@ -732,20 +734,20 @@ async def signout(request: Request, everywhere: bool = False) -> Response:
     """
     engine = require_engine(request)
     value = presented_token(request)
-    revoked = 0
+    counts = owner_connections.SignOutCounts()
     if value is not None:
         require_same_origin(request)
         digest = sessions.session_hash(value)
         async with engine.begin() as conn:
             if everywhere:
-                revoked = await owner_connections.sign_out_everywhere(
+                counts = await owner_connections.sign_out_counts(
                     conn, token_hash=digest
                 )
             else:
                 await sessions.revoke(conn, token_hash=digest)
     body = {"signed_out": True}
     if everywhere:
-        body["revoked"] = revoked
+        body.update(revoked=counts.revoked, revoked_tokens=counts.revoked_tokens)
     response = JSONResponse(body)
     clear_session_cookie(response)
     return response
@@ -841,13 +843,17 @@ async def google_drive_callback(
                 str(row["user_id"]),
                 minimum_role=commands.connect_floor(row["purpose"]),
             )
-            await source_state.lock_workspace_sources(
+            workspace_state = await source_state.lock_workspace_sources(
                 session, workspace_id=workspace_id
             )
             if not await connect_state_current(
                 session, state=row["state"], workspace_id=workspace_id
             ):
                 return _fail("state_refused", flow=DRIVE_FLOW)
+            # Deletion can win during the exchange. The workspace lock now
+            # holds through both the credential write and the folder rearm.
+            if workspace_state != "active":
+                return _fail(_ATTACH_REASON["workspace_inactive"], flow=DRIVE_FLOW)
             # The state's user is the granter (`oauth_credentials.granted_by_user_id`): the presenter
             # check above proved the returning browser is theirs, so the
             # Google account just consented is theirs, and only they browse it.
@@ -1042,7 +1048,7 @@ async def instagram_login_callback(
     )
 
 
-#: `provisioning.connect_destination`'s refusals on the error page. Each is a
+#: Connection refusals on the error page. Each is a
 #: DIFFERENT remedy, which is why they are not folded into `state_refused`
 #: ("start again and it should work" is false for every one of them). A
 #: reason outside this table is not a grant outcome at all — `slot_not_seeded`
