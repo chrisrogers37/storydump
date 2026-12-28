@@ -267,6 +267,10 @@ def answer_for(
         return _executed_text(action, result), False
     if key == "answered" and result is not None:
         return _answered_text(result), False
+    if key == "illegal_transition" and action in RESOLUTION_OF:
+        # A button of an earlier review, or one that names none: its card has no
+        # current buttons to point at.
+        return ANSWERS["older_card"]
     if key == "has_link" and action == "again":
         return (
             "This Story has a link to add, and Storydump can't add links. Post it in"

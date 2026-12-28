@@ -4,7 +4,12 @@ chat that holds no card of it, beside the notice, under real tenant roles."""
 import pytest
 from sqlalchemy import text
 
-from src.services.target import instagram_publish, refusal_evidence, source_policy
+from src.services.target import (
+    callback_tokens,
+    instagram_publish,
+    refusal_evidence,
+    source_policy,
+)
 from tests.scripts import test_instagram_observations_gate as observations
 from tests.scripts import test_instagram_preparation_gate as preparation
 from tests.scripts import test_instagram_sources_gate as foundation
@@ -176,15 +181,28 @@ async def test_a_story_whose_item_was_removed_parks_without_a_retry(
         keyboard = await prompts.card_keyboard_for(
             conn, workspace_id=str(origin["ws"]), intent_id=intent
         )
+        entered = await conn.scalar(
+            text("SELECT entered_state_at FROM post_intents WHERE id = :id"),
+            dict(id=intent),
+        )
     assert keyboard == {
         "inline_keyboard": [
             [
                 {
                     "text": "✅ I posted it myself",
-                    "callback_data": f"v1:itposted:{intent}",
+                    "callback_data": callback_tokens.token(
+                        "itposted", intent, episode=entered
+                    ),
                 }
             ],
-            [{"text": "🚫 Give up", "callback_data": f"v1:giveup:{intent}"}],
+            [
+                {
+                    "text": "🚫 Give up",
+                    "callback_data": callback_tokens.token(
+                        "giveup", intent, episode=entered
+                    ),
+                }
+            ],
         ]
     }
 

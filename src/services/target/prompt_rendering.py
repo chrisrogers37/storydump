@@ -12,7 +12,7 @@ from typing import Mapping, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from src.services.target import refusal_evidence, vocabulary
-from src.services.target.callback_tokens import ACTIONS, token as _token
+from src.services.target.callback_tokens import ACTIONS, REVIEW_ACTIONS, token as _token
 from src.utils.datetime_utils import ensure_utc, utcnow
 
 # Stamp warnings log under the `prompts` module's logger name.
@@ -21,13 +21,6 @@ logger = logging.getLogger("src.services.target.prompts")
 INSTAGRAM_DEEPLINK_URL = "https://www.instagram.com/"
 
 APPROVAL_ACTIONS = ("post", "posted", "skip", "reject")
-#: The review card's buttons: a `review_required` card is the
-#: workspace's to resolve — it posted, not there (post again), give up. The
-#: retry button's label is the answer to the review's own question ("is it
-#: on your story?"), so a tap on it carries the member's verdict. A story that
-#: was never posted raises no question: its card offers `again` in that place,
-#: which carries none, and `itposted` under a truer name (`_BY_HAND`).
-REVIEW_ACTIONS = ("itposted", "notposted", "again", "giveup")
 #: ⚙️ Configure and its menu: on every card for the card's whole life,
 #: one button opening a menu one level down — the item's Auto-approve
 #: flag, the web's approval settings, Back. Navigation runs no card command.
@@ -304,20 +297,23 @@ def card_keyboard(
       while a cancel is pending, as in the web's Queue;
     - any other state: Configure alone, for the card's whole life.
     """
+    if state == "review_required" and entered_state_at is None:
+        # Its buttons carry the review they answer: without it, none.
+        return None
     if state == "review_required" and stopped_by_switch:
         # No uncertain publish to confirm. A retry requires an explicit tap
         # after the workspace has turned publishing back on.
-        if entered_state_at is None:
-            return None
         rows = [[_button("giveup", intent_id, entered_state_at)]]
         if item_state != "removed":
             if api_publishing_enabled and not cancelling and not has_link:
                 rows.insert(0, [_button("notposted", intent_id, entered_state_at)])
             rows.append([_button("cfg", intent_id)])
         return {"inline_keyboard": rows}
-    posted = _button("itposted", intent_id, text=_BY_HAND if not_posted else None)
+    posted = _button(
+        "itposted", intent_id, entered_state_at, text=_BY_HAND if not_posted else None
+    )
     if state == "review_required" and item_state == "removed":
-        rows = [[_button("giveup", intent_id)]]
+        rows = [[_button("giveup", intent_id, entered_state_at)]]
         if not cancelling and (not_posted or publish_step == "publish_called"):
             rows.insert(0, [posted])
         return {"inline_keyboard": rows}
@@ -340,9 +336,15 @@ def card_keyboard(
         ]
     elif state == "review_required":
         # The same order, whichever review it is.
-        rows = [[posted], [_button("giveup", intent_id)], [configure]]
+        rows = [
+            [posted],
+            [_button("giveup", intent_id, entered_state_at)],
+            [configure],
+        ]
         if not has_link:
-            retry = _button("again" if not_posted else "notposted", intent_id)
+            retry = _button(
+                "again" if not_posted else "notposted", intent_id, entered_state_at
+            )
             rows.insert(1, [retry])
     else:
         rows = [[configure]]
