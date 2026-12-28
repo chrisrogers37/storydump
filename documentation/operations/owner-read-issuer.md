@@ -28,7 +28,7 @@ Any current workspace member can review access for **one selected workspace**. C
 | Member | Session-only `GET /api/v1/me/owner-connections?workspace_id=…` and optional cursor | Up to 20 personal connections in that workspace. Only a successful product read marks one verified. No results or secrets appear in history. |
 | Member | `POST …/revoke` with workspace ID and connection reference | Revoke one connection. Inaccessible and missing targets both return 404. |
 
-The management calls require an authenticated web session. A future same-origin Settings relay must check request provenance and forward only the session. Remove the review fragment before rendering, bind the displayed workspace and details to the decision and require a deliberate action. Never send query strings, fragments, form values, callback URIs or credentials to logging or analytics. The current Settings preview remains offline.
+The management calls require an authenticated web session. The Settings relay checks the signed-in actor and forwards only the session for authentication. Verify request provenance in the [workspace read trial](owner-read-canary.md#eligibility). Remove the review fragment before rendering, bind the displayed workspace and details to the decision and require a deliberate action. Never send query strings, fragments, form values, callback URIs or credentials to logging or analytics. The current Settings preview remains offline.
 
 ### Stop all my connections
 

@@ -1,0 +1,131 @@
+# Workspace read trial
+
+**Local rehearsal only. Hosted enrollment is blocked.** The test profile works
+only with an injected app and synthetic clients. The ordinary app has no issuer or
+read routes for these clients. Shipping this guide grants no access.
+
+## Eligibility
+
+Before a hosted trial, the owner must approve a specific environment, revision,
+workspace, participants, client versions, scopes, UTC window, cost limit, data
+handling, rollback owner and permitted revocations. Prefer a dedicated synthetic
+workspace and an isolated member with no unrelated connections.
+
+Require evidence for every item below. A missing prerequisite blocks the trial.
+
+- Separately approve, implement and verify hosted composition, client registration
+  and deployment. Check the issuer, resource, audience, redirect and protocol for
+  each version against its approved profile. Keep unsupported hosts disabled.
+- Verify schema parity, the restricted runtime role (#94), sign-out behavior
+  (#90), origin binding and secret redaction including access logs (#258).
+  Confirm secure credential storage and rehearse rollback. Resolve all High and
+  Critical findings.
+- Approve [retention and cleanup](owner-read-issuer.md#retention-and-rollout-gates).
+  Measure permanent digest and index growth under expected issuance and rotation.
+  Confirm alerts and a hard issuance cutoff that keeps withdrawal available.
+- Check that enrollment can close at the deadline, reads can be contained
+  independently and the operator can still reach connection management.
+
+## Local rehearsal
+
+Use a clean checkout with the project's test and CLI dependencies, PostgreSQL
+server tools on PATH and no service configuration, credentials or providers.
+Run from the repository root. Keep the worker off.
+
+```sh
+python -m tests.owner_reads.demo proof
+REQUIRE_TEST_DATABASE=1 python -m pytest --noconftest -o addopts= \
+  tests/owner_reads/postgres.py tests/owner_reads/test_owner_oauth_http.py \
+  tests/owner_reads/test_owner_reads.py tests/test_agent_docs.py
+```
+
+The demo compares fixture adapters. The PostgreSQL suite creates its own
+socket-only cluster. Its composed-app test runs the CLI parser and MCP requests
+through the injected FastAPI app with separate credentials. Browser consent
+and keychain storage are simulated. Require no skips. Check the installed CLI
+package separately and run the Settings tests with
+`npm --prefix landing test -- owner-connections`. Verify the panel at phone
+and desktop widths, including reload after a lost stop response.
+
+Compare **each** client with the fixed fixture values below before comparing
+clients. Both workspaces have `dry_run=true`. For `planned_stories` use
+`limit=1` with offsets 0 and 1. All four pages have `truncated=false`.
+
+| Fixture | `paused` | Offset 0 · next offset | Offset 1 · next offset |
+| --- | --- | --- | --- |
+| studio | false | scheduled at 2026-12-27T12:00:00Z · 1 | awaiting_approval at 2026-12-27T13:00:00Z · null |
+| gallery | true | empty · null | empty · null |
+
+An empty page is a success with `stories=[]`. Denial or unavailability must
+never look empty. Keep fault injection local. Exercise two members, pending
+consent, restricted discovery, expiry, rotation, membership loss, sign-out,
+concurrent stop and withheld delivery on audit failure. Verify the private
+cluster shut down and was removed. Record local results separately.
+
+## Owner trial
+
+Only after eligibility is met, run the following with each approved client
+independently. Treat the installed CLI, Claude and Codex as separate clients.
+Record unsupported versions as blocked. Never relax server checks for a host.
+
+1. Record the expected synthetic flags, UTC slots, states and page boundaries
+   from the trial fixture independently. Confirm the client profile and exact
+   redirect. The local MCP profile uses Streamable HTTP with `2025-11-25`.
+2. As a current member, explicitly select one workspace in Settings. Check the
+   client, audience, workspace and fields before consenting. Allow only
+   `workspace:status` for pause and dry-run flags and `stories:planned` for
+   state, UTC time and pagination. Start unverified. Never substitute an API
+   token or share a credential between clients.
+3. Discover with `storydump owner list --workspace <alias> --json` or MCP
+   `tools/list`. Expect exactly the allowed subset of `workspace_status` and
+   `planned_stories`. Discovery alone must leave the last read unset.
+4. Run each permitted read with the same explicit CLI selection and JSON output
+   or MCP `tools/call`. Check the result visible to the client against the
+   expected values, including pagination. Refresh Settings and verify the last
+   read advanced for that connection. Record both observations.
+5. Compare equivalent reads across clients. The CLI JSON, MCP
+   `structuredContent` and decoded JSON text must agree on `v=1`, operation
+   `kind`, `data` and `error=null`. Workspace references differ per connection.
+   Keep raw results private and discard them after comparison.
+
+## Stop and recover
+
+- Within the approved window, revoke one trial connection in Settings. Confirm
+  its next read is denied and another authorized connection can still read.
+- **Stop all my connections** covers that person's pending and active CLI and
+  MCP connections across every workspace. Use it only with a dedicated identity
+  and explicit permission for the full reach. Otherwise mark the hosted check
+  untested. Teammates and publishing settings are unaffected.
+- After a lost response, use the [original stop receipt](owner-read-issuer.md#stop-all-my-connections)
+  through `stop-status`. Confirm the committed withdrawal and denial on each
+  formerly active client. An unavailable or missing receipt leaves the stop
+  unconfirmed. Refresh current connections and obtain a new decision before
+  another stop. Later consents can survive the original stop.
+- Close enrollment by the deadline. Withdraw remaining trial access as agreed
+  and confirm denial. An empty page or client uninstall proves nothing about
+  server access.
+
+Stop immediately on unexpected data, a missing audit, a wrong audience, an
+unapproved tool or unavailable withdrawal. The authorized operator closes
+delegated reads and issuance, keeps management available, invalidates affected
+connections and confirms denial. Keep access closed while containment is
+uncertain. Record the incident privately. Preserve shared schema and require
+fresh owner approval and new consent to resume.
+
+## Evidence
+
+Copy this blank record privately for each environment and client. Mark each
+check passed, failed, blocked or untested. Local results leave hosted checks
+untested. Omit identifiers, payloads, callback URLs, credentials and logs.
+
+| Observation | Result |
+| --- | --- |
+| Environment, revision, client and version, UTC window | |
+| Eligibility, supported protocol and scope names | |
+| Discovery count and unverified state | |
+| Known flags, states, slots, empty result and page boundaries | |
+| Client-visible envelope equality and verified-read change | |
+| Denial after individual withdrawal and unaffected peer | |
+| Personal stop receipt, recovery and denial per client | |
+| Enrollment closed, final withdrawal and containment | |
+| Digest of sanitized evidence | |
