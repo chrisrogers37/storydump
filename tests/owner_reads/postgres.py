@@ -269,6 +269,32 @@ def product_rows(conn):
 
 
 @pytest.mark.asyncio
+async def test_retirement_tolerates_only_a_deliberately_absent_table(
+    cluster, monkeypatch
+):
+    engine = uow.create_engine(database(cluster.root, "svc_ingress"))
+    name = "fixture_retiring_role_check"
+    monkeypatch.setattr(uow, "_RLS_RELATIONS", [*uow._RLS_RELATIONS, name])
+    try:
+        async with engine.begin() as tx:
+            monkeypatch.setattr(uow, "_ROLE_EVIDENCE_SQL", uow._role_evidence_sql())
+            with pytest.raises(uow.RuntimeRoleRefused, match=name):
+                await uow.require_runtime_role(tx, expected="svc_ingress")
+            monkeypatch.setattr(uow, "_RETIRING_RLS_RELATIONS", (name,))
+            monkeypatch.setattr(uow, "_ROLE_EVIDENCE_SQL", uow._role_evidence_sql())
+            await uow.require_runtime_role(tx, expected="svc_ingress")
+        with cluster.admin.begin() as db:
+            db.execute(text("CREATE TABLE fixture_retiring_role_check (id integer)"))
+        async with engine.begin() as tx:
+            with pytest.raises(uow.RuntimeRoleRefused, match=name):
+                await uow.require_runtime_role(tx, expected="svc_ingress")
+    finally:
+        with cluster.admin.begin() as db:
+            db.execute(text("DROP TABLE IF EXISTS fixture_retiring_role_check"))
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("login", ["svc_ingress", "svc_worker"])
 async def test_startup_requires_a_policy_for_each_granted_command(cluster, login):
     # The INSERT policy still exists. It cannot authorize SELECT. Run the
@@ -280,7 +306,7 @@ async def test_startup_requires_a_policy_for_each_granted_command(cluster, login
                 text("ALTER POLICY p_audit_sel ON audit_events TO svc_maintenance")
             )
         async with engine.begin() as tx:
-            with pytest.raises(uow.RuntimeRoleRefused):
+            with pytest.raises(uow.RuntimeRoleRefused, match="audit_events"):
                 await uow.require_runtime_role(tx, expected=login)
     finally:
         with cluster.admin.begin() as db:

@@ -76,13 +76,20 @@ describe("sign out of all devices", () => {
     expect(await response.json()).toEqual({ revoked: 1, revoked_tokens: 0 });
   });
 
+  it("preserves a prior API's session count without inventing a token count", async () => {
+    state.data = { signed_out: true, revoked: 2 };
+    const response = await POST(post("?everywhere=1", { accept: "application/json" }));
+    expect(await response.json()).toEqual({ revoked: 2, revoked_tokens: null });
+    expect(response.headers.get("cache-control")).toContain("no-store");
+  });
+
   it("never places counts or a success claim in an older button's redirect", async () => {
     const response = await POST(post("?everywhere=1"));
     expect(response.headers.get("location")).toBe("https://storydump.app/login?signout=incomplete");
   });
 
   it.each([
-    null, {}, { signed_out: true, revoked: 2 },
+    null, {}, { signed_out: true, revoked: 2, revoked_tokens: null },
     { signed_out: false, revoked: 2, revoked_tokens: 1 },
     { signed_out: true, revoked: 0, revoked_tokens: 1 },
     { signed_out: true, revoked: true, revoked_tokens: 1 },
@@ -91,7 +98,7 @@ describe("sign out of all devices", () => {
     { signed_out: true, revoked: 1, revoked_tokens: 0.5 },
     { signed_out: true, revoked: 1, revoked_tokens: -1 },
     { signed_out: true, revoked: 1, revoked_tokens: Number.MAX_SAFE_INTEGER + 1 },
-  ])("treats an older or malformed receipt as incomplete (%j)", async (data) => {
+  ])("treats a malformed receipt as incomplete (%j)", async (data) => {
     state.data = data;
     const response = await POST(post("?everywhere=1"));
     expect(response.headers.get("location")).toBe("https://storydump.app/login?signout=incomplete");

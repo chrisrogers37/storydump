@@ -56,6 +56,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import errno
+import socket
+import ssl
 from collections.abc import Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from typing import Optional
@@ -609,11 +612,18 @@ _RLS_RELATIONS = """
     owner_read_retirements
 """.split()
 
+# Also list a name here one release BEFORE a drop or rename. Check it normally
+# while present. Absence alone is allowed during the rollback window.
+_RETIRING_RLS_RELATIONS: tuple[str, ...] = ()
+
+
 # Ask the connection itself. The diagnostic aggregate keeps its original
 # meaning, including FORCE on an owned table. Startup also rejects ownership
 # itself, inherited access to the definer roles and an unexpected session
 # login, even where the effective role appears bound.
-_ROLE_EVIDENCE_SQL = f"""
+def _role_evidence_sql() -> str:
+    return f"""
+SELECT evidence.*, cardinality(unprotected) = 0 AS protected FROM (
 SELECT current_user::text AS "user",
        r.rolbypassrls OR r.rolsuper OR EXISTS (
            SELECT 1 FROM pg_catalog.pg_class c
@@ -633,8 +643,14 @@ SELECT current_user::text AS "user",
                                'svc_clock','svc_maintenance')
              AND pg_has_role(d.oid, 'MEMBER')
        ) AS privileged,
-       (SELECT count(*) = {len(_RLS_RELATIONS)}
-          FROM pg_catalog.pg_class c
+       ARRAY(
+         SELECT name FROM unnest(ARRAY{_RLS_RELATIONS!r}::text[]) AS required(name)
+          WHERE name <> ALL(ARRAY{list(_RETIRING_RLS_RELATIONS)!r}::text[])
+             OR EXISTS (SELECT 1 FROM pg_catalog.pg_class present
+                         WHERE present.relnamespace = 'public'::regnamespace
+                           AND present.relname = required.name)
+         EXCEPT
+         SELECT c.relname::text FROM pg_catalog.pg_class c
          WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p')
            AND c.relname IN ({", ".join(repr(name) for name in _RLS_RELATIONS)})
            AND c.relrowsecurity AND row_security_active(c.oid)
@@ -655,9 +671,13 @@ SELECT current_user::text AS "user",
                        AND p.polcmd::text IN ('*', needed.command)
                 )
            )
-       ) AS protected
+       ) AS unprotected
   FROM pg_catalog.pg_roles r WHERE r.rolname = current_user
+) AS evidence
 """
+
+
+_ROLE_EVIDENCE_SQL = _role_evidence_sql()
 CONNECTION_ROLE_SQL = (
     f'SELECT "user", bypassrls FROM ({_ROLE_EVIDENCE_SQL}) AS evidence'
 )
@@ -670,6 +690,42 @@ _FAILED_STARTUP_CLOSE_SECONDS = 1.5
 
 class RuntimeRoleRefused(StorydumpError, RuntimeError):
     """Production startup could not verify a restricted database login."""
+
+
+class _DatabaseUnavailable(RuntimeRoleRefused):
+    """Temporary transport or server failure. No verdict, no readiness."""
+
+
+def _startup_failure(error: Exception) -> RuntimeRoleRefused:
+    # SQLAlchemy wraps some asyncpg exceptions. Never forward driver text.
+    cause = error.orig if isinstance(error, sa_exc.DBAPIError) else error
+    state = getattr(cause, "sqlstate", None)
+    if state in ("28P01", "28000"):
+        return RuntimeRoleRefused("database authentication rejected")
+    if isinstance(cause, ssl.SSLError) and not isinstance(cause, ssl.SSLEOFError):
+        return RuntimeRoleRefused("database TLS verification failed")
+    if (
+        isinstance(
+            cause,
+            (
+                ConnectionError,
+                TimeoutError,
+                socket.gaierror,
+                ssl.SSLEOFError,
+                sa_exc.TimeoutError,
+            ),
+        )
+        or (
+            isinstance(cause, OSError)
+            # asyncio combines failed attempts to multiple addresses into
+            # one OSError without an errno.
+            and cause.errno in (None, errno.ENETUNREACH, errno.EHOSTUNREACH)
+        )
+        or (isinstance(state, str) and state.startswith("08"))
+        or state in ("57P01", "57P02", "57P03", "53300")
+    ):
+        return _DatabaseUnavailable("database unavailable")
+    return RuntimeRoleRefused("database role query unavailable")
 
 
 @asynccontextmanager
@@ -685,9 +741,9 @@ async def runtime_role_deadline():
     except RuntimeRoleRefused:
         raise
     except TimeoutError:
-        raise RuntimeRoleRefused("Database role check timed out") from None
-    except Exception:  # noqa: BLE001 — never expose driver text or the URL
-        raise RuntimeRoleRefused("Database role check unavailable") from None
+        raise _DatabaseUnavailable("database role check timed out") from None
+    except Exception as exc:
+        raise _startup_failure(exc) from None
 
 
 def _consume_result(task):
@@ -788,35 +844,73 @@ async def qualify_runtime(engine, *, expected: str, stop=None, retain=None):
                 stopped.cancel()
             if not probe.done():
                 await _cancel_startup(probe, terminate)
+                if not probe.done() and not asyncio.current_task().cancelling():
+                    raise RuntimeRoleRefused(
+                        "database role check timed out during cleanup"
+                    )
             else:
                 _consume_result(probe)
+
+
+async def wait_for_runtime(engine, *, expected: str, stop=None, retain=None):
+    """Remain unready during a database interruption. Never overlap attempts."""
+    delay = 1
+    while True:
+        try:
+            return await qualify_runtime(
+                engine, expected=expected, stop=stop, retain=retain
+            )
+        except _DatabaseUnavailable as failure:
+            logger.warning(
+                "Database role check pending: %s. Retrying in %s seconds.",
+                failure,
+                delay,
+            )
+        if stop is None:
+            await asyncio.sleep(delay)
+        else:
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=delay)
+            except TimeoutError:
+                pass
+            if stop.is_set():
+                raise RuntimeRoleRefused("Worker stopped during database role check")
+        delay = min(delay * 2, 30)
 
 
 async def require_runtime_role(conn, *, expected: str) -> dict:
     """Check both identities and require affirmative, complete policy evidence."""
     try:
         row = (await conn.execute(text(_ROLE_EVIDENCE_SQL))).mappings().first()
-    except Exception:  # noqa: BLE001 — a catalog error is an unknown verdict
-        raise RuntimeRoleRefused("Database role check unavailable") from None
-    if (
-        expected not in ("svc_ingress", "svc_worker")
-        or not isinstance(row, Mapping)
-        or row.get("user") != expected
-        or row.get("login") != expected
-        or row.get("enabled") is not True
-        or row.get("protected") is not True
-        or any(
-            row.get(flag) is not False
-            for flag in (
-                "bypassrls",
-                "rolsuper",
-                "rolbypassrls",
-                "owns_tables",
-                "privileged",
-            )
-        )
+    except Exception as exc:
+        raise _startup_failure(exc) from None
+    if expected not in ("svc_ingress", "svc_worker") or not isinstance(row, Mapping):
+        raise RuntimeRoleRefused("database role evidence missing")
+    if row.get("user") != expected or row.get("login") != expected:
+        raise RuntimeRoleRefused(f"expected login and role {expected}")
+    if row.get("enabled") is not True:
+        raise RuntimeRoleRefused("row security disabled")
+    for flag, reason in (
+        ("rolsuper", "superuser login"),
+        ("rolbypassrls", "login bypasses row security"),
+        ("owns_tables", "login owns tables"),
+        ("privileged", "privileged role membership"),
+        ("bypassrls", "row security inactive"),
     ):
-        raise RuntimeRoleRefused("Restricted database role not verified")
+        if row.get(flag) is not False:
+            raise RuntimeRoleRefused(
+                reason if row.get(flag) is True else "database role evidence missing"
+            )
+    if row.get("protected") is not True:
+        # Only checked-in names can appear in the process diagnostic.
+        absent = row.get("unprotected")
+        tables = [
+            name
+            for name in _RLS_RELATIONS
+            if isinstance(absent, list) and name in absent
+        ]
+        detail = ": " + ", ".join(tables) if tables else ""
+        raise RuntimeRoleRefused("missing table or row protection" + detail)
     return {"user": row["user"], "bypassrls": row["bypassrls"]}
 
 

@@ -16,14 +16,15 @@ function ConfirmedSignOut() {
     });
     return () => { current = false; };
   }, []);
-  if (receipt === undefined) return null;
-  if (!receipt) return <Notice>{SIGNOUT_NOTICES.incomplete}</Notice>;
+  // A reload or bookmarked URL carries no proof of either success or failure.
+  if (!receipt) return null;
   const { revoked: sessions, revoked_tokens: tokens } = receipt;
   return (
     <Notice tone="success">
       {sessions} {sessions === 1 ? "session ended" : "sessions ended"}.{" "}
-      {tokens} personal API {tokens === 1 ? "token" : "tokens"} revoked.
-      Your workspace read connections were stopped.
+      {tokens === null
+        ? "The server didn’t report how many personal API tokens were revoked."
+        : <>{tokens} personal API {tokens === 1 ? "token" : "tokens"} revoked.</>}
     </Notice>
   );
 }

@@ -296,8 +296,8 @@ function MintDialog({
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                Your workspace role still applies. You can mint an operator
-                token within {RECENT_SIGNIN_MINUTES} minutes of signing in.
+                Your workspace role still applies. An operator token needs a
+                sign-in from the last {RECENT_SIGNIN_MINUTES} minutes.
               </p>
             </div>
           ) : (

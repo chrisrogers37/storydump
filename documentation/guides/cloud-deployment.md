@@ -73,23 +73,51 @@ separate runtime connection string. Row-level security binds tenant work to
 The owner login applies schema changes. The API's operating details report
 `db_role`, and `src.worker.run` logs the worker's database role at boot.
 
-Production allows 20 seconds for checkout and role sampling together. The API
-waits before accepting traffic or starting webhook tasks. The worker's early
-health socket answers 503 until qualification. Both the original login and the
-effective role must match the service. Missing or inactive row security,
-table ownership, privileged membership, bypass, a missing permissive policy for a granted
-command on a protected table or unavailable evidence blocks startup. After a
-role refusal and resource cleanup, both production entry points exit with code 2
-before an outstanding name lookup can stall process shutdown. Outside
-production the sample remains diagnostic.
+In production each attempt gets 20 seconds to check out a connection and
+verify its role. The API waits before accepting traffic or starting webhook
+tasks. The worker's early health socket answers 503 and no work starts.
+Temporary connection failures and timeouts retry in the same process after
+1, 2, 4, 8, 16 and then 30 seconds between attempts. A deployment health
+deadline can still reject the replacement. Outside production the sample
+remains diagnostic.
 
-Before rollout, verify the restricted identities on a disposable copy of the
-current schema. Have the owner confirm production configuration separately.
-If qualification fails, keep the last healthy release serving and inspect
-the service's runtime login and schema version privately. Restore the correct
-restricted configuration before retrying. Never fall back to the migration
-login. A health response from the existing deployment does not verify the
-replacement. Check each service's revision and readiness separately.
+An authentication rejection, a wrong login, incomplete or unsafe evidence,
+or a probe that cannot be stopped safely ends startup with exit code 2.
+The startup message gives a fixed reason and, for missing protections, the
+affected schema names. Never paste connection strings or driver output into
+a report. Keep the last healthy release serving. Restore the correct
+restricted configuration before retrying. Never use the migration login.
+
+#### Owner preflight
+
+Rehearse both logins against a disposable copy of the current schema.
+Only the owner can check production. From the exact candidate revision,
+print the catalog query locally without opening a connection.
+
+```bash
+python -c 'from src.services.target.unit_of_work import _ROLE_EVIDENCE_SQL as query; print(query + ";")'
+```
+
+In a private, read-only session for each direct runtime login, the owner
+runs that SELECT once. Require one row with both `user` and `login` equal
+to `svc_ingress` for the API or `svc_worker` for the worker. Require
+`enabled` and `protected` true, `unprotected` empty and `bypassrls`,
+`rolsuper`, `rolbypassrls`, `owns_tables` and `privileged` false. Report
+only pass or fail per service. The current API's `db_role` alone cannot
+confirm these checks or the worker. Verify both deployed revisions and
+their readiness separately.
+
+#### Retiring a protected table
+
+One release before a drop or rename, leave the name in `_RLS_RELATIONS`
+and add it to `_RETIRING_RLS_RELATIONS` in
+`src/services/target/unit_of_work.py`. The previous application must
+tolerate absence while still checking every protection if the table exists.
+First remove runtime dependencies on the old name and test that release on
+both schema versions. For a replacement, introduce and protect the new
+table before moving readers. After both services have upgraded and earlier
+versions are outside the rollback window, retire the old table and remove
+its name from both lists with the schema change. No table is retiring now.
 
 **The direct host, never the pooled one.** Neon gives each endpoint two
 hosts: the direct one (`ep-<id>.<region>.aws.neon.tech`) and a pooled one
@@ -320,7 +348,13 @@ serve the test harness and `make` only.
    webhooks on the API origin. Configure web ingress logging and log exports
    to omit OAuth callback query strings and credential-bearing request headers.
 2. Set `WEB_APP_URL` on the API and worker to that web origin. Set
-   `TARGET_API_URL` on the web server to the API origin. Set the same
+   `TARGET_API_URL` on the web server to the API origin. For hosted connections,
+   verify Vercel production resolves to `https://api.storydump.app` with at
+   most one trailing slash. If unset, verify the `BACKEND_URL` fallback.
+   A different destination blocks the connection relay before forwarding a
+   session. Settings, Welcome and Workspaces can show an unavailable notice
+   even when enrollment is off. Correct the server setting and redeploy the
+   web app before a trial. Keep the issuer check in place. Set the same
    dedicated `AUTH_RELAY_SECRET` on the API and Vercel server. Remove the
    old `OAUTH_REDIRECT_BASE_URL`, `SESSION_COOKIE_DOMAIN` and
    `SESSION_COOKIE_SECURE` settings when retiring the old deployment.

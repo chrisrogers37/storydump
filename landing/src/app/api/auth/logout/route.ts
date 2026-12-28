@@ -18,7 +18,7 @@ function count(value: unknown): value is number {
 function signOutNotice(
   everywhere: boolean,
   result: TargetResult<Receipt> | null,
-): string | { revoked: number; revoked_tokens: number } | null {
+): string | { revoked: number; revoked_tokens: number | null } | null {
   if (!result) return everywhere ? "stale" : null;
   if (!result.ok || result.data?.signed_out !== true) {
     return everywhere ? "incomplete" : "unconfirmed";
@@ -29,7 +29,10 @@ function signOutNotice(
   if (revoked === 0 && (revoked_tokens === 0 || revoked_tokens === undefined)) {
     return "stale";
   }
-  if (!count(revoked) || !revoked || !count(revoked_tokens)) return "incomplete";
+  if (!count(revoked) || !revoked) return "incomplete";
+  // The previous release confirms sessions but supplies no token count.
+  if (revoked_tokens === undefined) return { revoked, revoked_tokens: null };
+  if (!count(revoked_tokens)) return "incomplete";
   return { revoked, revoked_tokens };
 }
 

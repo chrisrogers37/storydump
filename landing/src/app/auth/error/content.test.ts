@@ -75,6 +75,8 @@ describe("the error page knows which leg it is rendering for", () => {
     const result = asRendered("workspace_closing");
     expect(result.heading).toMatch(/workspace.*inactive/i);
     expect(result.body).toMatch(/didn’t save.*Google Drive/i);
+    expect(result.body).toContain("the workspace owner can restore it during the grace period");
+    expect(resolveContent("instagram", "workspace_closing").body).toContain("the workspace owner can restore it during the grace period");
     expect(result.body).not.toContain("Instagram");
   });
 

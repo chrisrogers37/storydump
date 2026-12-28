@@ -1,7 +1,7 @@
 ### Security
 
 - **Signing out everywhere reports how many sessions and personal API tokens ended (#90).** The counts exclude workspace service identities. Signing out also stops a pending token request from using an ended session.
-- **Production requires a verified database login before serving traffic or starting work (#94).** An unavailable check keeps the replacement service out of rotation.
+- **Production requires a verified database login before serving traffic or starting work (#94).** Temporary database outages retry while the service stays unready. An unsafe login or missing protection stops startup with a specific diagnostic.
 
 ### Changed
 

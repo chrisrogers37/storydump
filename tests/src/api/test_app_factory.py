@@ -1153,6 +1153,39 @@ class TestProductionRole:
         for close in (bot.aclose, media.aclose, engine.dispose):
             close.assert_awaited_once()
 
+    async def test_temporary_disconnect_retries_before_yield(
+        self, services, monkeypatch, caplog
+    ):
+        app, engine, register, live = services
+        first = asyncio.Event()
+        connect = engine.connect
+        attempts = 0
+
+        async def recovering():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                first.set()
+                raise ConnectionRefusedError("private endpoint")
+            return await connect()
+
+        monkeypatch.setattr(engine, "connect", recovering)
+
+        async def serve():
+            async with app.router.lifespan_context(app):
+                assert attempts == 2
+                await asyncio.sleep(0)
+
+        task = asyncio.create_task(serve())
+        await asyncio.wait_for(first.wait(), 2)
+        assert app.state.db_role is None
+        register.assert_not_called()
+        live.assert_not_called()
+        await asyncio.wait_for(task, 4)
+        register.assert_awaited_once()
+        live.assert_awaited_once()
+        assert "private endpoint" not in caplog.text
+
     async def test_success_precedes_yield_and_both_webhook_tasks(self, services):
         app, engine, register, live = services
         engine.checkout.release.clear()
@@ -1206,8 +1239,16 @@ class TestProductionRole:
         if failure == "cancel":
             await asyncio.wait_for(engine.sample.started.wait(), 2)
             task.cancel()
+        if failure in ("checkout", "sample"):
+            # The timed-out attempt must release resources before sleeping.
+            await asyncio.wait_for(getattr(engine, failure).finished.wait(), 2)
+            await asyncio.sleep(0)
+            assert not task.done()
+            task.cancel()
         expected = (
-            asyncio.CancelledError if failure == "cancel" else uow.RuntimeRoleRefused
+            asyncio.CancelledError
+            if failure in ("cancel", "checkout", "sample")
+            else uow.RuntimeRoleRefused
         )
         with pytest.raises(expected) as caught:
             await asyncio.wait_for(task, 2)
@@ -1226,6 +1267,8 @@ class TestProductionRole:
         app, engine, register, live = services
         monkeypatch.setattr(uow, "ROLE_CHECK_SECONDS", 0.05)
         monkeypatch.setattr(uow, "_FAILED_STARTUP_CLOSE_SECONDS", 0.05)
+        # Isolate one attempt, including its bounded driver cleanup.
+        monkeypatch.setattr("src.api.app.wait_for_runtime", uow.qualify_runtime)
         if slow_sample:
             engine.sample.release.clear()
         close_ended = asyncio.Event()
@@ -1253,6 +1296,8 @@ class TestProductionRole:
         app, engine, register, live = services
         monkeypatch.setattr(uow, "ROLE_CHECK_SECONDS", 0.05)
         monkeypatch.setattr(uow, "_FAILED_STARTUP_CLOSE_SECONDS", 0.05)
+        # Isolate one attempt, including its bounded driver cleanup.
+        monkeypatch.setattr("src.api.app.wait_for_runtime", uow.qualify_runtime)
         if stage == "sample":
             engine.sample.wait = engine.stalled_driver
         else:

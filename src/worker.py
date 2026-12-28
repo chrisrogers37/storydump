@@ -967,7 +967,7 @@ async def _run(app: WorkerApp, *, stop: asyncio.Event | None) -> None:
         app.health_server = await worker_health.serve_health(app)
         await resources.enter_async_context(app.health_server)
         if app.is_production:
-            election_conn, role = await unit_of_work.qualify_runtime(
+            election_conn, role = await unit_of_work.wait_for_runtime(
                 engine, expected="svc_worker", stop=stop, retain=resources
             )
             app.role_ready = True
@@ -1191,8 +1191,8 @@ async def _process_lifetime(lifetime):
     """Production entry point only. Refusal has already unwound owned resources."""
     try:
         await lifetime
-    except unit_of_work.RuntimeRoleRefused:
-        exit_for_unverified_role()
+    except unit_of_work.RuntimeRoleRefused as failure:
+        exit_for_unverified_role(failure)
 
 
 def main() -> None:

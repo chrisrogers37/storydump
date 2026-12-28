@@ -59,6 +59,22 @@ it("forwards only a session and the current selection and omits stale selections
   }
 });
 
+it("never sends a session to a different configured API, even during account recovery", async () => {
+  vi.stubEnv("TARGET_API_URL", "https://other.invalid");
+  vi.resetModules();
+  try {
+    const { GET: mismatched } = await import("./route");
+    for (const init of [headers, { "X-Owner-Actor": actor }]) {
+      const response = await mismatched(new NextRequest(web + path + "/profile", { headers: init }));
+      expect(response.status).toBe(503);
+    }
+    expect(upstream).not.toHaveBeenCalled();
+  } finally {
+    vi.stubEnv("TARGET_API_URL", issuer);
+    vi.resetModules();
+  }
+});
+
 it("keeps disabled distinct from management and rejects untrusted or identifying public fields", async () => {
   reply(null, 404);
   expect((await get()).status).toBe(404);

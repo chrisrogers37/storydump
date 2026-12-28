@@ -194,7 +194,7 @@ export const DRIVE: Record<DriveReason | "generic", Content> = {
   },
   workspace_closing: {
     heading: "This workspace is inactive.",
-    body: "Storydump didn’t save this Google Drive connection. Ask the workspace owner to check the workspace status before trying again.",
+    body: "Storydump didn’t save this Google Drive connection. If deletion was a mistake, the workspace owner can restore it during the grace period.",
     ...driveStatus,
   },
   grant_incomplete: {
@@ -272,7 +272,7 @@ export const INSTAGRAM: Record<InstagramReason | "generic", Content> = {
   },
   workspace_closing: {
     heading: "This workspace is being deleted.",
-    body: "Nothing new can be connected to a workspace that is closing, so the Instagram account you authorised was not added. Nothing was connected — restore the workspace first if that was a mistake.",
+    body: "Storydump didn’t add this Instagram account. If deletion was a mistake, the workspace owner can restore it during the grace period.",
     ...instagramStatus,
   },
   history_setup_failed: {

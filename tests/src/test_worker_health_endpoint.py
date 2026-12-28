@@ -37,9 +37,15 @@ def test_refused_process_does_not_join_stalled_resolver(tmp_path, service):
 import asyncio, threading, sys
 from src.services.target import unit_of_work as uow
 
+class AuthFailure(Exception):
+    sqlstate = "28P01"
+
 class Offline:
     async def connect(self):
-        await asyncio.to_thread(threading.Event().wait, 45)
+        # An earlier lookup is still in an OS thread when the next
+        # checkout gets a definitive authentication rejection.
+        asyncio.get_running_loop().run_in_executor(None, threading.Event().wait, 45)
+        raise AuthFailure("private database address")
 
     async def dispose(self):
         pass
@@ -78,7 +84,8 @@ else:
         check=False,
     )
     assert child.returncode == 2
-    assert b"Database role check" in child.stderr
+    assert b"database authentication rejected" in child.stderr
+    assert b"private database address" not in child.stderr
     assert b"Traceback" not in child.stderr
 
 
@@ -276,6 +283,36 @@ class TestProductionReadiness:
         app.deps.past_posts_client.aclose.assert_awaited_once()
         assert probe.close.await_count == int(probe.sample.started.is_set())
 
+    @pytest.mark.parametrize("stop", [False, True])
+    async def test_unavailable_worker_waits_without_starting_tasks(self, startup, stop):
+        s = startup
+        first = asyncio.Event()
+        calls = 0
+
+        async def recover():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                first.set()
+                raise ConnectionResetError("private endpoint")
+            return await s.probe.connect()
+
+        s.app.engine.connect = recover
+        task = s.start()
+        await asyncio.wait_for(first.wait(), 1)
+        assert "503" in _parse(s.state.response())[0]
+        s.work.assert_not_called()
+        if stop:
+            s.stop.set()
+            with pytest.raises(uow.RuntimeRoleRefused):
+                await asyncio.wait_for(task, 1)
+            assert calls == 1
+            s.work.assert_not_called()
+        else:
+            await asyncio.wait_for(task, 4)
+            assert calls == 2
+            s.work.assert_awaited_once()
+
     async def test_held_from_bind_through_both_stages(self, startup):
         s = startup
 
@@ -313,6 +350,10 @@ class TestProductionReadiness:
             s.stop.set()
         elif failure == "cancel":
             task.cancel()
+        if failure == "timeout":
+            await asyncio.wait_for(stage.finished.wait(), 2)
+            assert "503" in _parse(s.state.response())[0]
+            s.stop.set()
         expected = (
             asyncio.CancelledError if failure == "cancel" else uow.RuntimeRoleRefused
         )
@@ -364,6 +405,8 @@ class TestProductionReadiness:
         s = startup
         monkeypatch.setattr(uow, "ROLE_CHECK_SECONDS", 0.05)
         monkeypatch.setattr(uow, "_FAILED_STARTUP_CLOSE_SECONDS", 0.05)
+        # Exercise one bounded attempt without the outer retry delay.
+        monkeypatch.setattr(uow, "wait_for_runtime", uow.qualify_runtime)
         s.probe.sample.wait = s.probe.stalled_driver
         async with asyncio.timeout(1):
             with pytest.raises(uow.RuntimeRoleRefused, match="timed out"):
@@ -373,6 +416,8 @@ class TestProductionReadiness:
         s.work.assert_not_called()
 
     async def test_checkout_time_counts_against_the_sample(self, startup, monkeypatch):
+        # Exercise one bounded attempt without the outer retry delay.
+        monkeypatch.setattr(uow, "wait_for_runtime", uow.qualify_runtime)
         # Move the loop clock forward without scheduling a wall-clock race.
         s = startup
         loop = asyncio.get_running_loop()

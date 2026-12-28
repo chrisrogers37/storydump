@@ -4,7 +4,6 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { rememberSignOut, takeSignOutReceipt } from "@/lib/signout-receipt";
 import { LoginNotice } from "./login-notice";
-import { SIGNOUT_NOTICES } from "./content";
 
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams("signout=complete") }));
 
@@ -25,13 +24,19 @@ afterEach(() => {
 });
 
 it("a direct login visit cannot confirm a sign-out", async () => {
-  expect(await visit()).toContain(SIGNOUT_NOTICES.incomplete);
+  expect(await visit()).toBe("");
 });
 
 it("consumes both counts once, then refuses a replay", async () => {
   await rememberSignOut(Response.json({ revoked: 2, revoked_tokens: 0 }));
-  expect(await visit()).toContain("2 sessions ended. 0 personal API tokens revoked.");
-  expect(await visit()).toContain(SIGNOUT_NOTICES.incomplete);
+  expect(await visit()).toBe("2 sessions ended. 0 personal API tokens revoked.");
+  expect(await visit()).toBe("");
+});
+
+it("shows confirmed sessions without guessing a missing token count", async () => {
+  await rememberSignOut(Response.json({ revoked: 1, revoked_tokens: null }));
+  expect(await visit()).toBe("1 session ended. The server didn’t report how many personal API tokens were revoked.");
+  expect(await visit()).toBe("");
 });
 
 it("discards incomplete and expired receipts", async () => {
@@ -39,5 +44,5 @@ it("discards incomplete and expired receipts", async () => {
   const clock = vi.spyOn(performance, "now").mockReturnValue(1);
   await rememberSignOut(Response.json({ revoked: 1, revoked_tokens: 3 }));
   clock.mockReturnValue(30_001);
-  expect(await visit()).toContain(SIGNOUT_NOTICES.incomplete);
+  expect(await visit()).toBe("");
 });

@@ -111,7 +111,7 @@ from src.services.target.unit_of_work import (
     INGRESS_POOL_TIMEOUT_SEAM,
     PoolWatch,
     register_runtime_close,
-    qualify_runtime,
+    wait_for_runtime,
     RuntimeRoleRefused,
 )
 from src.services.target.vocabulary import DATABASE_URL_VAR, is_production
@@ -802,7 +802,7 @@ async def _sample_db_role(app: FastAPI) -> None:
 async def _qualify_ingress(engine: AsyncEngine | None) -> dict:
     if engine is None:
         raise RuntimeRoleRefused("Production API requires a database connection")
-    _, role = await qualify_runtime(engine, expected="svc_ingress")
+    _, role = await wait_for_runtime(engine, expected="svc_ingress")
     return role
 
 
@@ -1160,8 +1160,8 @@ def _entrypoint() -> FastAPI:
             try:
                 async with lifespan(instance) as state:
                     yield state
-            except RuntimeRoleRefused:
-                exit_for_unverified_role()
+            except RuntimeRoleRefused as failure:
+                exit_for_unverified_role(failure)
 
         service.router.lifespan_context = process_lifespan
     return service
