@@ -29,7 +29,7 @@ from sqlalchemy import text
 
 from src.config.settings import settings
 from src.exceptions.tenancy import TenantResolutionError
-from src.services.target import oauth_states, vocabulary
+from src.services.target import oauth_states, service_tokens, vocabulary
 
 #: now() + 30 days, sliding on use.
 SESSION_TTL_SECONDS = 30 * 24 * 3600
@@ -190,7 +190,7 @@ async def revoke_all_for_user(
 ) -> int:
     """Sign out everywhere: revoke every live session of the user who
     presents *token_hash* (already hashed), that one included. Returns how
-    many rows were revoked — 0 when the presented value is unknown, or is
+    many sessions were revoked — 0 when the presented value is unknown, or is
     itself revoked or expired (either clock, as `resolve` reads them), so a
     dead session cannot reach its siblings.
 
@@ -202,6 +202,9 @@ async def revoke_all_for_user(
     The person's pending Telegram link states go too: one minted from a
     stolen session would otherwise still attach the thief's Telegram account
     for the rest of its TTL after the person signed out everywhere.
+
+    So does every API token that acts as them
+    (`service_tokens.revoke_all_for_user`).
     """
     result = await executor.execute(
         text(
@@ -217,7 +220,9 @@ async def revoke_all_for_user(
     )
     revoked = result.all()
     if revoked:
+        user_id = str(revoked[0][0])
         await oauth_states.retire_live_states(
-            executor, provider="telegram", purpose="link", user_id=revoked[0][0]
+            executor, provider="telegram", purpose="link", user_id=user_id
         )
+        await service_tokens.revoke_all_for_user(executor, user_id=user_id)
     return len(revoked)

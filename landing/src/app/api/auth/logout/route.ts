@@ -39,7 +39,7 @@ function signOutNotice(
  * rather than kept signed in.
  *
  * `?everywhere=1` is "Sign out of all devices" (Account › Signed-in devices): the API
- * revokes every live session of this person, this one included
+ * revokes every live session of this person, this one included, and their API tokens
  * (`POST /auth/signout?everywhere=true`). The local half is the same either
  * way: this browser's cookies go too.
  *

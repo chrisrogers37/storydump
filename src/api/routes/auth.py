@@ -5,7 +5,7 @@ the Drive connect leg's callback — the same shape with a different purpose.
 to Google; `GET /auth/google/callback` consumes that state one-shot, exchanges
 the code server-side, verifies the ID token, upserts the identity keyed on the
 subject, mints the opaque session and sets the cookie; `POST /auth/signout`
-revokes it (``?everywhere=true``: every live session of that user). One
+revokes it (``?everywhere=true``: every live session and API token of that user). One
 verifier, one credential, and no secret anywhere that could mint a session
 for an arbitrary user — the reason this lives here and not on the front end.
 
@@ -687,11 +687,11 @@ async def signout(request: Request, everywhere: bool = False) -> Response:
     signed out the same way, and nothing is disclosed either way.
 
     ``?everywhere=true`` revokes every live session of the presenting user —
-    every browser and device they are signed in on, this one included —
-    and withdraws their delegated reads in the same transaction.
-    A dead presented session revokes
-    nothing, so a stale cookie cannot reach its siblings, and the answer's
-    ``revoked`` count says so: the front end shows 0 as not done.
+    every browser and device they are signed in on, this one included — and
+    every API token that acts as them, and withdraws their delegated reads in
+    the same transaction. A dead presented session revokes nothing, so a stale
+    cookie cannot reach its siblings, and the answer's ``revoked``, a count of
+    sessions, says so: the front end shows 0 as not done.
 
     A session carried by the COOKIE must come from an admitted origin
     (`require_same_origin`): a forged post from a sibling host would
