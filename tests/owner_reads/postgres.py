@@ -18,6 +18,7 @@ import tempfile
 import time
 from contextlib import redirect_stdout
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -1359,6 +1360,14 @@ async def test_personal_stop_receipt_and_later_consent(web, cluster):
     _, form = await approved_code(issuer, p.actor, p.gallery)
     setup, _ = authorization(CLI)
     pending = await issuer.review(p.actor, p.studio, setup)
+    expired = await store.begin_setup(p.actor, p.gallery, CLI, SCOPES)
+    with cluster.admin.begin() as db:
+        expired_at = db.scalar(
+            text(
+                "UPDATE owner_read_connections SET pending_until=clock_timestamp() WHERE id=:id RETURNING pending_until"
+            ),
+            {"id": expired.ref},
+        )
     operation = {"operation_id": stop_id()}
 
     async def post(path="stop", headers=web.actor, body=operation):
@@ -1369,13 +1378,21 @@ async def test_personal_stop_receipt_and_later_consent(web, cluster):
         assert (await post(body={"operation_id": stop_id(offset)})).status_code == 400
     for grant, handle in reads:
         assert (await request(store, grant, handle)).status_code == 200
-    # Simulate losing both responses. Only the receipt identifies this stop.
-    await asyncio.gather(post(), post())
+    # Recover a lost response using only the operation ID. Compare the two
+    # server replies afterwards to prove both requests acknowledged the same stop.
+    replies = await asyncio.gather(post(), post())
     recovered = await post("stop-status")
     assert recovered.status_code == 200
     receipt = recovered.json()
+    assert all(r.status_code == 200 and r.json() == receipt for r in replies)
     assert receipt == operation | {"stopped": True, "retired_at": receipt["retired_at"]}
     assert (await post("stop-status", headers=web.peer)).status_code == 404
+    for grant, _ in reads:
+        state = await store.describe(p.actor, grant.workspace_id, grant.ref)
+        assert state["state"] == "revoked"
+        assert state["expires_at"] == datetime.fromisoformat(receipt["retired_at"])
+    state = await store.describe(p.actor, p.gallery, expired.ref)
+    assert state["state"] == "expired" and state["expires_at"] == expired_at
     for grant, handle in reads:
         assert (await request(store, grant, handle)).status_code == 401
     with pytest.raises(OAuthError):

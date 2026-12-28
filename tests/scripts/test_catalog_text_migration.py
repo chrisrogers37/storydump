@@ -494,7 +494,7 @@ def test_owner_issuer_requires_independent_adoption_probes():
         "trg_owner_read_epoch_retire",
         "fn_owner_read_prune",
     }
-    assert len(set(issuer.postconditions)) == 37
+    assert len(set(issuer.postconditions)) == 38
     with pytest.raises(MigrationRunnerError, match="neither an adoption-manifest.*018"):
         migration_runner._load_manifest(
             MIGRATIONS_DIR / "adoption_manifest.json",
@@ -597,6 +597,9 @@ def test_owner_issuer_probes_reject_role_and_policy_drift(world_db):
         migration_runner._run_postconditions(cur, issuer)
         for mutation in (
             "ALTER TABLE owner_read_refreshes DROP CONSTRAINT uq_owner_read_generation",
+            "ALTER TABLE owner_read_refreshes DROP CONSTRAINT ck_owner_read_generation,"
+            " ADD CONSTRAINT ck_owner_read_generation CHECK (generation > 1)",
+            "ALTER TABLE owner_read_exchanges ALTER COLUMN consumed_at SET NOT NULL",
             "DROP INDEX uq_owner_read_unused",
             "REVOKE INSERT (pending_until) ON owner_read_connections FROM svc_ingress",
             "GRANT UPDATE (operation_id) ON owner_read_retirements TO svc_ingress",

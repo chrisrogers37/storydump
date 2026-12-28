@@ -455,7 +455,8 @@ class PostgresAccess:
                 """
                 SELECT c.id::text AS connection_ref, c.workspace_ref,c.client_id,
                        c.audience,c.resource,c.scopes,c.first_read_at,c.last_read_at,
-                       lifetime.deadline AS expires_at,c.access_until,
+                       least(lifetime.deadline,c.revoked_at,s.revoked_at,r.retired_at) AS expires_at,
+                       c.access_until,
                        CASE WHEN least(c.revoked_at,s.revoked_at,r.retired_at) <= lifetime.deadline
                                  OR (c.epoch<>:epoch AND r.retired_at IS NULL) THEN 'revoked'
                             WHEN lifetime.deadline <= clock_timestamp() THEN 'expired'
