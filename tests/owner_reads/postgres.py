@@ -2070,7 +2070,8 @@ async def test_installed_cli_and_mcp_through_composed_app(
 
 
 @pytest.mark.asyncio
-async def test_trial_retirement_preserves_withdrawal(access, monkeypatch):
+@pytest.mark.parametrize("retirement", ["management", "removed_scopes"])
+async def test_trial_retirement_preserves_withdrawal(access, monkeypatch, retirement):
     store, p = access
     env = private_trial(monkeypatch, p.actor.user_id, p.studio)
     query = {"workspace_id": p.studio}
@@ -2117,7 +2118,17 @@ async def test_trial_retirement_preserves_withdrawal(access, monkeypatch):
         )
         form = exchange_form(params, verifier, decision.json())
         pair = (await http.post("/oauth/token", data=form)).json()
-        monkeypatch.setattr(owner_trial, "RELEASE", "management")
+        if retirement == "management":
+            monkeypatch.setattr(owner_trial, "RELEASE", "management")
+        else:
+            catalog = connections.catalog_scopes
+            monkeypatch.setattr(
+                connections,
+                "catalog_scopes",
+                lambda audience: (
+                    frozenset() if audience == "mcp" else catalog(audience)
+                ),
+            )
         # This process still has its immutable selection until drained.
         assert (
             await api_read(SimpleNamespace(http=http), codex, pair)
