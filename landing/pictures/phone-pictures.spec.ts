@@ -11,11 +11,16 @@ import { ACCOUNT, FILE_NAME, LONG_FOLDER, POST_NAME, WORKSPACE } from "./api";
  * own.
  */
 
-/** Opens a page and waits for its heading, its fonts and every photo, also those
- *  further down, which would wait for a scroll. */
+/** Opens a page and waits for its heading, until it answers a click, and for its
+ *  fonts and every photo, also those further down, which would wait for a scroll. */
 async function open(page: Page, path: string) {
   expect((await page.goto(path))?.ok()).toBe(true);
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  // A button shows before the page runs, and until then a click on it is lost.
+  // React marks each element as it takes it over from the server's page.
+  await page.waitForFunction(() => [...document.querySelectorAll("button")].every(
+    (button) => Object.keys(button).some((key) => key.startsWith("__reactProps$")),
+  ));
   await page.evaluate(async () => {
     const photos = [...document.images];
     for (const photo of photos) photo.loading = "eager";
