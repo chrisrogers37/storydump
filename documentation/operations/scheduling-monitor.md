@@ -135,10 +135,11 @@ disagree for a deploy's length.
 ## A broken instrument is not a clean bill of health
 
 The classifier reads a missing or mistyped field as `unreachable`, never as
-`healthy`: the counts (`stalled`, `accounts_active`, `succeeded_ever`,
-`overdue_ready`) must be whole numbers, not booleans, and the lag and the two
-worker ages whole numbers or null. Only `max_lag_seconds` may be absent, and it
-reads as null.
+`healthy`: the counts (`stalled`, `accounts_active`, `overdue_ready`) must be
+whole numbers, not booleans, and the lag and the two worker ages whole numbers
+or null. Only `max_lag_seconds` may be absent, and it reads as null. A null
+`last_success_age_seconds` means that no system job has ever finished; `0` means
+that one finished just now.
 
 A payload without the `worker` block is `unreachable` whatever `accounts_active` says:
 the route always serves the block, so its absence means a broken instrument.
