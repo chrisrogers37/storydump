@@ -26,7 +26,6 @@ T = 600
 #: The age is a healthy one against the 60 s recurring beat — well inside
 #: `DEFAULT_WORKER_STALE_S`, which is what "provably alive" has to mean here.
 ALIVE_WORKER = {
-    "succeeded_ever": 78,
     "last_success_age_seconds": 45,
     "overdue_ready": 0,
     "max_overdue_seconds": None,
@@ -157,13 +156,31 @@ class TestTheWorkerAxisIsNotAllowedToReadAsHealthyWhenItCannotTell:
                 active=0,
                 worker={
                     **ALIVE_WORKER,
-                    "succeeded_ever": 0,
                     "last_success_age_seconds": None,
                 },
             ),
             threshold_s=T,
         )
         assert v.state == WORKER_UNKNOWN
+
+    def test_a_job_that_finished_just_now_is_a_live_worker(self):
+        """Zero is an age and null is "never": the age alone tells them apart,
+        so a zero read as nothing would call a working worker unknown."""
+        v = classify(
+            200,
+            body(active=0, worker={**ALIVE_WORKER, "last_success_age_seconds": 0}),
+            threshold_s=T,
+        )
+        assert v.state == NO_SIGNAL
+
+    @pytest.mark.parametrize("key", sorted(ALIVE_WORKER))
+    def test_a_worker_block_without_one_of_its_fields_is_unreachable(self, key):
+        """A missing age is not a null one: read as "never", it would leave
+        the worker axis silent, and a destination active would then answer
+        `HEALTHY`."""
+        worker = {k: v for k, v in ALIVE_WORKER.items() if k != key}
+        v = classify(200, body(active=5, worker=worker), threshold_s=T)
+        assert v.state == UNREACHABLE
 
     def test_a_worker_block_that_is_not_an_object_is_unreachable(self):
         """Distinct from the mistyped-field case below: without it, swapping

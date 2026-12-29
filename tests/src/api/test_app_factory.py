@@ -771,6 +771,8 @@ class TestSchedulingHealthIsASecondSurface:
         scheduling = client.get("/health/scheduling").json()
         assert set(scheduling) == {*sm._COUNTS, sm._LAG, sm._WORKER, sm._API_COMMIT}
         assert set(scheduling[sm._WORKER]) == {
+            # Published, though no classifier reads it.
+            "succeeded_ever",
             *sm._WORKER_COUNTS,
             *sm._WORKER_AGES,
             sm._WORKER_COMMIT,
