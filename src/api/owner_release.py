@@ -9,7 +9,7 @@ from src.utils.logger import logger
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _MANAGEMENT = owner_trial.Trial(frozenset(), _EPOCH, _EPOCH, _EPOCH)
-_EXPECTED = {
+_EXPECTED_SCOPES_BY_NAME = {
     "workspace_status": "workspace:status",
     "planned_stories": "stories:planned",
 }
@@ -17,12 +17,13 @@ _EXPECTED = {
 
 def _matches_catalog() -> bool:
     catalog = owner_reads.CATALOG
+    expected_scopes = frozenset(_EXPECTED_SCOPES_BY_NAME.values())
     return (
-        len(catalog) == len(_EXPECTED)
-        and {op.name: op.scope for op in catalog} == _EXPECTED
-        and owner_reads.BY_NAME.keys() == _EXPECTED.keys()
+        len(catalog) == len(_EXPECTED_SCOPES_BY_NAME)
+        and {op.name: op.scope for op in catalog} == _EXPECTED_SCOPES_BY_NAME
+        and owner_reads.BY_NAME.keys() == _EXPECTED_SCOPES_BY_NAME.keys()
         and all(
-            owner_connections.catalog_scopes(audience) == frozenset(_EXPECTED.values())
+            owner_connections.catalog_scopes(audience) == expected_scopes
             for audience in ("cli", "mcp")
         )
         and all(

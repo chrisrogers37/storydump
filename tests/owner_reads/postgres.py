@@ -1272,6 +1272,13 @@ def private_trial(monkeypatch, person, workspace):
     return PRODUCTION | env
 
 
+async def member_session_headers(engine, people):
+    async with engine.begin() as tx:
+        actor = await sessions.issue(tx, user_id=people.actor.user_id)
+        peer = await sessions.issue(tx, user_id=people.peer.user_id)
+    return {"Authorization": "Bearer " + actor}, {"Authorization": "Bearer " + peer}
+
+
 # One socket-only database, but independent callers. Sharing one peer across
 # tests spends the real pre-auth budget before the last exchange.
 _web_peers = itertools.count(1)
@@ -1303,16 +1310,14 @@ async def web(access, request, monkeypatch):
     peer_ip = f"2001:db8:{next(_web_peers):x}::1"
     transport = httpx.ASGITransport(app=app, client=(peer_ip, 32100))
     async with httpx.AsyncClient(transport=transport, base_url=profile.origin) as http:
-        async with store.engine.begin() as tx:
-            session = await sessions.issue(tx, user_id=p.actor.user_id)
-            peer = await sessions.issue(tx, user_id=p.peer.user_id)
+        actor, peer = await member_session_headers(store.engine, p)
         yield SimpleNamespace(
             http=http,
             profile=profile,
             cli=cli,
             mcp=mcp,
-            actor={"Authorization": "Bearer " + session},
-            peer={"Authorization": "Bearer " + peer},
+            actor=actor,
+            peer=peer,
             p=p,
             store=store,
         )
@@ -2069,15 +2074,7 @@ async def test_trial_retirement_preserves_withdrawal(access, monkeypatch):
     store, p = access
     env = private_trial(monkeypatch, p.actor.user_id, p.studio)
     query = {"workspace_id": p.studio}
-    async with store.engine.begin() as tx:
-        actor = {
-            "Authorization": "Bearer "
-            + await sessions.issue(tx, user_id=p.actor.user_id)
-        }
-        peer = {
-            "Authorization": "Bearer "
-            + await sessions.issue(tx, user_id=p.peer.user_id)
-        }
+    actor, peer = await member_session_headers(store.engine, p)
 
     def boot():
         return httpx.AsyncClient(

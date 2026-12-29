@@ -37,8 +37,8 @@ process as the ordinary API. Do not change the worker, write a file on the
 server, edit a checkout, or store a participant list in configuration.
 Environment variables alone cannot select a trial in the ordinary app.
 
-1. Prepare the selection privately on the operator's machine. Verify both
-   IDs are canonical random UUIDv4s. Form the ASCII context
+1. Prepare the selection privately on the operator's machine. Verify the
+   member and workspace IDs are canonical random UUIDv4s. Form the ASCII context
    `sd1:<git-sha>:<environment>:<service>:<opens>` with the 40-character
    lowercase Git revision, Railway environment and API service UUIDv4s
    and a ten-digit UTC Unix second. Append a colon and the lowercase
@@ -126,28 +126,24 @@ For the CLI, install the approved build with the CLI dependencies. Verify
 `storydump owner connect --alias <alias>` in a local terminal with a browser and
 supported OS keychain. An ordinary CLI API token cannot fill this role.
 
-For Codex, verify the installed version supports a [pre-registered public
-client](https://developers.openai.com/codex/mcp/), the exact resource and
-the per-server loopback callback. Check the client's request includes the
-bound resource at both authorization and exchange. An authorization request
-or an intentionally refused local exchange alone does not prove a successful
-login, refresh, tool call or withdrawal.
+For each approved MCP client, use the API origin plus `/mcp` and the client's
+preassigned ID. Verify the installed version supports a pre-registered public
+client, S256, the exact callback and the bound resource at authorization and
+exchange. A loopback port must be 1024 through 65535. Keep clients blocked if
+they require dynamic registration, a client secret or a different callback,
+or omit resource binding. Keep bearers out of connector settings. Verify MCP
+authorization and the negotiated protocol before claiming support.
+[Codex setup](https://developers.openai.com/codex/mcp/),
+[Claude setup](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp),
+[MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization).
 
-For [Claude](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
-and [Codex](https://developers.openai.com/codex/mcp/), use each approved host's
-remote MCP setup with the API origin plus `/mcp` and its own preassigned ID.
-Confirm it supports a public client, S256, resource indicators and the exact
-callback. A loopback port must be 1024 through 65535. A client requiring
-dynamic registration, a client secret, a different callback or missing
-resource binding stays blocked. Do not paste a bearer into connector settings.
-Verify [MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
-and the negotiated protocol with each actual version before claiming support.
+Confirm login, refresh, tool calls and withdrawal through successful native
+checks. An authorization request or a refused local exchange is partial evidence.
 
 ## Owner trial
 
-Only after eligibility is met, run the following with each approved client
-independently. Treat the installed CLI, Claude and Codex as separate clients.
-Record unsupported versions as blocked. Never relax server checks for a host.
+After verifying eligibility, run the following independently with each approved
+client. Record unsupported versions as blocked. Never relax server checks for a host.
 
 1. Check expected flags, UTC slots, states and page boundaries privately
    against the fixture or the member’s current dashboard. Confirm the client profile and exact
