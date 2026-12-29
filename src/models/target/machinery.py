@@ -106,6 +106,13 @@ class Job(TargetBase):
                 "state IN ('succeeded','cancelled','failed','review_required')"
             ),
         ),
+        # `ix_jobs_open_kind`: whether a recurring kind still has an open job,
+        # which `fn_clock_tick` asks for each kind on every tick.
+        Index(
+            "ix_jobs_open_kind",
+            "kind",
+            postgresql_where=text("state IN ('ready','leased')"),
+        ),
         # `ix_jobs_leased_lane_ws`: `fn_claim_job`'s per-workspace count
         # of leased rows runs K times as often under K claimers per lane.
         Index(
@@ -170,6 +177,13 @@ class ChannelOutbox(TargetBase):
             "binding_id",
             "created_at",
             postgresql_where=text("state = 'pending'"),
+        ),
+        # `ix_outbox_sending`: a binding's sends that a lost lease left behind,
+        # which every delivery looks for first (`outbox.recover_stranded`).
+        Index(
+            "ix_outbox_sending",
+            "binding_id",
+            postgresql_where=text("state = 'sending'"),
         ),
         Index(
             "ix_outbox_last_failed",
