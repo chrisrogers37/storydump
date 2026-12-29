@@ -312,13 +312,21 @@ async def pool(
     if versioned_mix.converted(saved):
         if folders is None:
             folders = await pool_folders(executor, workspace_id=workspace_id)
+        # Either relation reads the whole library, so the second is asked only
+        # where it can differ. While past posts are off it has none of them, and
+        # a Drive file is proven exactly when it is a candidate and the account
+        # is active.
+        proven = (
+            f"SELECT true AS strict,v.* FROM ({source_policy.SUITABILITY_SQL}) v"
+            if context.past_posts_enabled
+            else "SELECT true AS strict,c.* FROM candidates c"
+            " WHERE EXISTS (SELECT 1 FROM ig_accounts a WHERE a.workspace_id = :ws"
+            " AND a.id = :acct AND a.state = 'active')"
+        )
         query = (
-            "WITH verdicts AS (SELECT false AS strict,v.* FROM ("
-            + source_policy.CANDIDATE_SQL
-            + ") v "
-            "UNION ALL SELECT true AS strict,v.* FROM ("
-            + source_policy.SUITABILITY_SQL
-            + ") v),"
+            f"WITH candidates AS ({source_policy.CANDIDATE_SQL}),"
+            "verdicts AS (SELECT false AS strict,c.* FROM candidates c"
+            f" UNION ALL {proven}),"
             "counts AS (SELECT source_id,count(*) FILTER(WHERE suitable AND NOT strict) AS n,"
             "count(*) FILTER(WHERE suitable AND strict) AS verified,"
             "max(media_item_id::text) FILTER(WHERE suitable AND NOT strict"
