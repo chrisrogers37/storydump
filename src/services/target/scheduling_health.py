@@ -113,9 +113,13 @@ async def worker_freshness(executor) -> dict[str, Any]:
     not be an instance of it. ``max_overdue_seconds`` is ``None`` on the same
     rule: nothing overdue and no backlog to measure are different facts.
 
-    ``succeeded_ever`` is returned so a caller can tell "fresh" from "there has
-    never been anything to be fresh" without inferring it from a null — the same
-    role `accounts_active` plays for `scheduling_lag`.
+    ## It reads the newest success, never the history
+
+    Finished jobs stay in the table, and `health_reads` caps this statement. A
+    count of every success would read them all, take longer each month and end as
+    a 503 on a healthy worker, so none is served: the null above already says
+    "never". `ix_jobs_retire` hands over the newest success and `ix_jobs_claim`
+    the jobs still ready.
 
     **Where this is blind, stated because it will not be obvious later.** Both
     signals read one table, so an unreadable `jobs` is not a healthy estate and
@@ -131,29 +135,24 @@ async def worker_freshness(executor) -> dict[str, Any]:
         (
             await executor.execute(
                 text(
-                    "SELECT"
-                    "   count(*) FILTER (WHERE state = 'succeeded')"
-                    "     AS succeeded_ever,"
-                    # min-of-ages, not max-of-times: FILTER binds to the
-                    # AGGREGATE, so `EXTRACT(... max(...)) FILTER (...)` is a
-                    # syntax error. The freshest success is the SMALLEST age.
-                    "   min(EXTRACT(EPOCH FROM now() - updated_at))"
-                    "     FILTER (WHERE state = 'succeeded')"
-                    "     AS last_success_age_seconds,"
-                    "   count(*) FILTER ("
-                    "     WHERE state = 'ready' AND run_at <= now()"
-                    "   ) AS overdue_ready,"
-                    "   max(EXTRACT(EPOCH FROM now() - run_at)) FILTER ("
-                    "     WHERE state = 'ready' AND run_at <= now()"
-                    "   ) AS max_overdue_seconds,"
+                    "WITH newest AS ("
+                    "   SELECT updated_at, locked_by FROM jobs"
+                    "    WHERE workspace_id IS NULL AND state = 'succeeded'"
+                    "    ORDER BY updated_at DESC LIMIT 1)"
+                    " SELECT"
+                    "   (SELECT EXTRACT(EPOCH FROM now() - updated_at)"
+                    "      FROM newest) AS last_success_age_seconds,"
+                    "   count(*) AS overdue_ready,"
+                    "   max(EXTRACT(EPOCH FROM now() - run_at))"
+                    "     AS max_overdue_seconds,"
                     # The commit the freshest success ran, from the claimer
                     # name the worker stamps last (`@<commit>`): NULL for a
                     # row claimed before the stamp, or by an unstamped worker.
-                    "   (SELECT substring(j.locked_by FROM '@([0-9a-f]{7})$')"
-                    "      FROM jobs j"
-                    "     WHERE j.workspace_id IS NULL AND j.state = 'succeeded'"
-                    "     ORDER BY j.updated_at DESC LIMIT 1) AS worker_commit"
-                    " FROM jobs WHERE workspace_id IS NULL"
+                    "   (SELECT substring(locked_by FROM '@([0-9a-f]{7})$')"
+                    "      FROM newest) AS worker_commit"
+                    " FROM jobs"
+                    " WHERE workspace_id IS NULL AND state = 'ready'"
+                    "   AND run_at <= now()"
                 )
             )
         )
@@ -163,7 +162,6 @@ async def worker_freshness(executor) -> dict[str, Any]:
     age = row["last_success_age_seconds"]
     overdue = row["max_overdue_seconds"]
     return {
-        "succeeded_ever": int(row["succeeded_ever"]),
         "last_success_age_seconds": None if age is None else int(age),
         "overdue_ready": int(row["overdue_ready"]),
         "max_overdue_seconds": None if overdue is None else int(overdue),

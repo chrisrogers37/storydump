@@ -78,7 +78,6 @@ SCHEDULING = {
     "accounts_active": 2,
     "max_lag_seconds": 12,
     "worker": {
-        "succeeded_ever": 1,
         "last_success_age_seconds": 30,
         "overdue_ready": 0,
         "max_overdue_seconds": None,
@@ -532,7 +531,6 @@ def test_health_reads_a_quiet_estate_as_well(tmp_path):
         "stalled": 0,
         "max_lag_seconds": None,
         "worker": {
-            "succeeded_ever": 0,
             "last_success_age_seconds": None,
             "overdue_ready": 0,
             "max_overdue_seconds": None,
