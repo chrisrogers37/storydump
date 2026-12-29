@@ -93,7 +93,8 @@ class IssuerProfile:
                 )
                 or any(
                     not isinstance(c.scopes, frozenset)
-                    or not c.scopes
+                    # A retired audience must not block session withdrawal.
+                    or (not c.scopes and bool(self.trial.seats))
                     or not c.scopes <= connections.catalog_scopes(c.audience)
                     for c in self.clients
                 )

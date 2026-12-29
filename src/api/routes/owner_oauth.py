@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Mapping
 from dataclasses import asdict
 from urllib.parse import parse_qsl
 
@@ -20,6 +21,7 @@ from starlette._utils import get_route_path
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse, RedirectResponse
 
+from src.api import owner_release
 from src.api.principal import (
     COOKIE,
     Principal,
@@ -434,8 +436,8 @@ def install(app: FastAPI, profile: IssuerProfile) -> None:
     _install(app, profile)
 
 
-def install_release(app: FastAPI) -> None:
-    trial = owner_trial.RELEASE
+def install_release(app: FastAPI, env: Mapping[str, str]) -> None:
+    trial = owner_release.selection(env)
     if trial is None:
         return
     if not app.state.is_production or app.state.engine is None:

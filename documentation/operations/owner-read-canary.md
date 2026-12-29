@@ -27,6 +27,49 @@ Require evidence for every item below. A missing prerequisite blocks the trial.
 - Check that enrollment can close at the deadline, reads can be contained
   independently and the operator can still reach connection management.
 
+## Private release selection
+
+The ordinary API starts with `owner_trial.RELEASE` unset. An approved
+private API launch must supply its immutable selection **before importing
+the app**. Only the operator controlling that deployment can do this.
+Use the same reviewed source, startup checks, proxy policy and single
+process as the ordinary API. Do not change the worker, write a file on the
+server, edit a checkout, or store a participant list in configuration.
+Environment variables alone cannot select a trial in the ordinary app.
+
+1. Prepare the selection privately on the operator's machine. Verify the
+   member and workspace IDs are canonical random UUIDv4s. Form the ASCII context
+   `sd1:<git-sha>:<environment>:<service>:<opens>` with the 40-character
+   lowercase Git revision, Railway environment and API service UUIDv4s
+   and a ten-digit UTC Unix second. Append a colon and the lowercase
+   SHA-256 hex digest of `<context>:<member>:<workspace>` without a newline.
+   Only this opaque record goes to the private launch. It can confirm a
+   guessed pair, so protect it as private data. Never print it or include
+   it in source, command lines, images, tickets or build logs.
+2. Use only the approved API service and revision. Verify the actual
+   deployment metadata and client profiles before opening. A missing
+   private input must select `management`. That value, malformed records,
+   deployment mismatch and incompatible operation catalogs retain
+   withdrawal without OAuth or product routes. A well-formed but incorrect
+   digest matches no intended pair. Check eligibility in Settings.
+3. The first version permits only the installed CLI and Codex. The
+   database clock closes issuance and refresh at 20 minutes and all reads
+   by 30 minutes. The digest is checked against the authenticated member
+   and selected workspace. Consent, current membership, client audience,
+   scope and final delivery checks still apply.
+4. Build the private CLI from a clean export of the approved source with
+   only `_RELEASE` in `storydump_cli/owner_client.py` set to
+   `HostedOwnerProfile()`. Compare unpacked wheels against the ordinary
+   build using identical dependencies. Only this file and its row in
+   `RECORD` may differ. Keep both hashes and restrict distribution.
+5. For early closure, switch to management only and drain every old
+   instance. Changing the input cannot stop a running process. Confirm
+   denial and withdrawal before reverting to ordinary startup. Remove the
+   private launch and input and retire the client build. Never roll back
+   to an active selection. Record the cutoff privately. Even after early
+   closure, start the next window strictly after all prior read deadlines.
+   A single process cannot enforce non-overlap across deployments.
+
 ## Local rehearsal
 
 Use a clean checkout with the project's test and CLI dependencies, PostgreSQL
@@ -37,7 +80,8 @@ Run from the repository root. Keep the worker off.
 python -m tests.owner_reads.demo proof
 REQUIRE_TEST_DATABASE=1 python -m pytest --noconftest -o addopts= \
   tests/owner_reads/postgres.py tests/owner_reads/test_owner_oauth_http.py \
-  tests/owner_reads/test_owner_reads.py tests/test_agent_docs.py
+  tests/owner_reads/test_owner_release.py tests/owner_reads/test_owner_reads.py \
+  tests/test_agent_docs.py
 ```
 
 The demo compares fixture adapters. The PostgreSQL suite creates its own
@@ -65,9 +109,10 @@ cluster shut down and was removed. Record local results separately.
 
 ## Candidate client profiles
 
-These are compatibility targets. Native acceptance and registration remain
-untested. Require an approved private release and a new decision for any
-different origin, callback, client ID or protocol. OAuth discovery uses the
+These are compatibility targets. The first private release excludes
+Claude. Its hosted profile remains available to synthetic tests. Native
+acceptance and hosted registration require separate evidence. A different origin,
+callback, client ID or protocol requires fresh approval. Discovery uses the
 API origin `https://api.storydump.app`. Settings uses `https://storydump.app`.
 
 | Client | Public ID | Resource path | Callback |
@@ -81,24 +126,27 @@ For the CLI, install the approved build with the CLI dependencies. Verify
 `storydump owner connect --alias <alias>` in a local terminal with a browser and
 supported OS keychain. An ordinary CLI API token cannot fill this role.
 
-For [Claude](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
-and [Codex](https://developers.openai.com/codex/mcp/), use each approved host's
-remote MCP setup with the API origin plus `/mcp` and its own preassigned ID.
-Confirm it supports a public client, S256, resource indicators and the exact
-callback. A loopback port must be 1024 through 65535. A client requiring
-dynamic registration, a client secret, a different callback or missing
-resource binding stays blocked. Do not paste a bearer into connector settings.
-Verify [MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
-and the negotiated protocol with each actual version before claiming support.
+For each approved MCP client, use the API origin plus `/mcp` and the client's
+preassigned ID. Verify the installed version supports a pre-registered public
+client, S256, the exact callback and the bound resource at authorization and
+exchange. A loopback port must be 1024 through 65535. Keep clients blocked if
+they require dynamic registration, a client secret or a different callback,
+or omit resource binding. Keep bearers out of connector settings. Verify MCP
+authorization and the negotiated protocol before claiming support.
+[Codex setup](https://developers.openai.com/codex/mcp/),
+[Claude setup](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp),
+[MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization).
+
+Confirm login, refresh, tool calls and withdrawal through successful native
+checks. An authorization request or a refused local exchange is partial evidence.
 
 ## Owner trial
 
-Only after eligibility is met, run the following with each approved client
-independently. Treat the installed CLI, Claude and Codex as separate clients.
-Record unsupported versions as blocked. Never relax server checks for a host.
+After verifying eligibility, run the following independently with each approved
+client. Record unsupported versions as blocked. Never relax server checks for a host.
 
-1. Record the expected synthetic flags, UTC slots, states and page boundaries
-   from the trial fixture independently. Confirm the client profile and exact
+1. Check expected flags, UTC slots, states and page boundaries privately
+   against the fixture or the member’s current dashboard. Confirm the client profile and exact
    redirect. The local MCP profile uses Streamable HTTP with `2025-11-25`.
 2. As a current member, explicitly select one workspace in Settings. Check the
    client, audience, workspace and fields before consenting. Allow only

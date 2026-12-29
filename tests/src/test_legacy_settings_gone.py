@@ -503,6 +503,8 @@ ENV_READ_OUTSIDE_SETTINGS = {
     "RESEND_API_KEY",
     "EMAIL_FROM",
     "RAILWAY_ENVIRONMENT_NAME",
+    "RAILWAY_ENVIRONMENT_ID",
+    "RAILWAY_SERVICE_ID",
     "RAILWAY_GIT_COMMIT_SHA",
     # the API's opt-in docs, for a development server
     "API_DOCS",

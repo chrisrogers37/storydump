@@ -1138,7 +1138,7 @@ def create_app(
         # The resource Origin check must run before CORS answers a preflight.
         owner_oauth.install(app, owner_profile)
     elif app.state.is_production:
-        owner_oauth.install_release(app)
+        owner_oauth.install_release(app, env)
     app.add_middleware(
         ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxy_hosts
     )
