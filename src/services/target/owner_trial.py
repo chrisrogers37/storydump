@@ -113,6 +113,6 @@ class Trial:
         )
 
 
-# Only an approved private API artifact pins its opaque trial binding here.
+# An approved private launcher sets this in memory before importing the app.
 # The ordinary build has no selection and never reads participant data.
 RELEASE: str | None = None
