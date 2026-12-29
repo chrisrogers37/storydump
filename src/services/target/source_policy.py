@@ -320,25 +320,13 @@ async def suitability_context(
     return await _read_context(executor, ws, capability)
 
 
-async def unlocked_context(
-    executor, *, workspace_id: str, capability: PastPostsCapability | None = None
-) -> SuitabilityContext:
-    """A context with no lock taken, for DISPLAYING a workspace that has not
-    converted: its legacy pool reads no past-posts fact and none of the binds, so
-    there is nothing for the prefix to protect, and a page load need not
-    row-lock what the worker writes (`versioned_mix.resource` reads its state
-    first for the same reason). It refuses a workspace whose past-posts source is live,
-    whose facts are only one view under the prefix (:func:`suitability_context`)."""
-    context = await _read_context(executor, str(workspace_id), capability)
-    if context.past_posts_enabled:
-        raise RuntimeError("unlocked_context_for_an_activated_workspace")
-    return context
-
-
 async def display_context(executor, *, workspace_id: str) -> SuitabilityContext:
-    """The context of a page that only shows :data:`CANDIDATE_SQL`'s verdicts: the
-    prefix (:func:`suitability_context`) where past posts are live, and otherwise
-    no lock, for the reason :func:`unlocked_context` gives."""
+    """The context of a page that only shows the verdicts, and decides nothing.
+    Where past posts are live their facts are one view only under the prefix
+    (:func:`suitability_context`), so it is taken. Anywhere else a verdict reads
+    no past-posts fact: there is nothing for the prefix to protect, and a page
+    load need not row-lock what the worker and a person's decision write
+    (`versioned_mix.resource` reads its state first for the same reason)."""
     context = await _read_context(executor, str(workspace_id), None)
     if not context.past_posts_enabled:
         return context
