@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -11,6 +12,7 @@ from uuid import uuid4
 from starlette.testclient import TestClient
 
 from src.api.routes.owner_reads import VERSION, adapter
+from src.config.release import COMMIT_VAR
 from src.exceptions.tenancy import TenantResolutionError
 from src.services.target import owner_reads as reads
 
@@ -19,6 +21,18 @@ PROFILES = {"studio": "ws_demo_a", "gallery": "ws_demo_b"}
 PATHS = {"mcp": "/mcp", "cli": "/owner"}
 NOW = datetime(2026, 12, 26, tzinfo=UTC)
 PRIVATE = "fixture-private-field"
+
+
+def trial_record(member, workspace, opens):
+    revision = "a" * 40
+    environment, service = str(uuid4()), str(uuid4())
+    context = f"sd1:{revision}:{environment}:{service}:{opens}"
+    digest = hashlib.sha256(f"{context}:{member}:{workspace}".encode("ascii"))
+    return {
+        COMMIT_VAR: revision,
+        "RAILWAY_ENVIRONMENT_ID": environment,
+        "RAILWAY_SERVICE_ID": service,
+    }, f"{context}:{digest.hexdigest()}"
 
 
 class Rows(list):

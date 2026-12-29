@@ -14,6 +14,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from src.api import owner_release
 from src.api.app import create_app
 from src.api.principal import COOKIE, PREAUTH_SCOPE
 from src.config.settings import settings
@@ -472,7 +473,7 @@ def test_hosted_clients_have_fixed_destinations_and_shared_challenge(monkeypatch
     )
     assert not disjoint.initial_scopes("mcp")
     assert set(disjoint.scopes("mcp")) == SCOPES
-    monkeypatch.setattr(owner_trial, "RELEASE", trial)
+    monkeypatch.setattr(owner_release, "selection", lambda _: trial)
     app = create_app(engine=Attempts(), env={"RAILWAY_ENVIRONMENT_NAME": "production"})
     client = TestClient(app, base_url=vocabulary.API_URL)
     try:
@@ -529,7 +530,7 @@ async def test_hosted_boundary_after_trusted_proxy_before_cors(monkeypatch):
         now + timedelta(minutes=1),
         now + timedelta(minutes=2),
     )
-    monkeypatch.setattr(owner_trial, "RELEASE", trial)
+    monkeypatch.setattr(owner_release, "selection", lambda _: trial)
     monkeypatch.setattr(settings, "TRUSTED_PROXY_HOSTS", "100.64.0.0/10")
     app = create_app(engine=Attempts(), env={"RAILWAY_ENVIRONMENT_NAME": "production"})
     http_origin = vocabulary.API_URL.replace("https:", "http:")
