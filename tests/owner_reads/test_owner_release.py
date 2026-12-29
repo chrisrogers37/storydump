@@ -1,15 +1,18 @@
 """The ordinary deployment ignores ambient input. A private release can only narrow access."""
 
+from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 from uuid import uuid4
 
 import pytest
+from starlette.testclient import TestClient
 
 from src.api import owner_release
 from src.api.app import create_app
+from src.api.routes.owner_oauth import CONNECTIONS, DISCOVERY
 from src.config.release import COMMIT_VAR
-from src.services.target import owner_reads, owner_trial
+from src.services.target import owner_reads, owner_trial, vocabulary
 from tests.owner_reads.fixture import NOW, trial_record
 
 
@@ -118,23 +121,26 @@ def test_only_explicit_private_launch_installs_routes(monkeypatch):
     env.update(RAILWAY_ENVIRONMENT_NAME="production", OWNER_TRIAL=record)
     monkeypatch.setenv("OWNER_TRIAL", record)
 
-    def paths():
+    def check(*, reads, management):
         app = create_app(engine=NoDatabase(), env=env)
-        return {r.path for r in app.routes if hasattr(r, "path")}
+        # Exercise the ASGI router without entering the production lifespan.
+        with closing(TestClient(app, base_url=vocabulary.API_URL)) as client:
+            assert client.get(DISCOVERY).status_code == (200 if reads else 404)
+            for resource in ("/owner", "/mcp"):
+                assert client.post(resource).status_code == (401 if reads else 404)
+            if not reads:
+                assert client.get("/oauth/authorize").status_code == 404
+                assert client.post("/oauth/token").status_code == 404
+            for suffix in ("", "/profile", "/revoke", "/stop", "/stop-status"):
+                send = client.get if suffix in ("", "/profile") else client.post
+                assert send(CONNECTIONS + suffix).status_code == (
+                    401 if management else 404
+                )
 
-    root = "/api/v1/me/owner-connections"
-    product = {"/owner", "/mcp", "/oauth/token", "/oauth/authorize"}
     assert owner_trial.RELEASE is None
-    assert not (product | {root + "/profile"}) & paths()
+    check(reads=False, management=False)
     monkeypatch.setattr(owner_trial, "RELEASE", record)
-    assert product <= paths()
+    check(reads=True, management=True)
     for selection in ("management", "invalid", b""):
         monkeypatch.setattr(owner_trial, "RELEASE", selection)
-        retained = paths()
-        assert not product & retained
-        assert {
-            root,
-            root + "/revoke",
-            root + "/stop",
-            root + "/stop-status",
-        } <= retained
+        check(reads=False, management=True)
