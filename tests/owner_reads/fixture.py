@@ -65,6 +65,11 @@ class Executor:
             return Rows([store.workspaces[ws]]) if ws in store.workspaces else Rows()
         if " FROM post_intents i" in sql:
             store.trace.append(("planned", ws))
+            assert (
+                sql.split(" FROM post_intents i")[0].strip()
+                == "SELECT i.state, i.schedule_slot_at"
+            )
+            assert 1 <= params["lim"] <= reads.HORIZON + 1
             assert params["origin"] == "planned"
             assert params["states"] == ["scheduled", "awaiting_approval"]
             assert "ORDER BY i.schedule_slot_at ASC, i.id ASC LIMIT :lim" in sql
@@ -84,6 +89,7 @@ class Connection:
 
 class Fixture:
     def __init__(self):
+        self.operations = reads.PLANNING_BY_NAME
         self.trace = []
         self.history = []
         self.verified = set()
@@ -237,14 +243,14 @@ class Fixture:
     async def finish(self, grant, operation, outcome):
         if outcome == "ok":
             async with self.tenant(grant) as session:
-                op = reads.BY_NAME.get(operation)
+                op = self.operations.get(operation)
                 await reads.active_workspace(
                     session, grant, op.floor if op else "member"
                 )
         if not self.live(grant):
             return False
         self.history.append((grant.ref, grant.generation, operation, outcome))
-        if outcome == "ok" and operation in reads.BY_NAME:
+        if outcome == "ok" and operation in self.operations:
 
             async def verified():
                 self.verified.add((grant.ref, grant.generation))

@@ -12,6 +12,7 @@ import {
   isOwnerCallback, isOwnerOperationId, isOwnerPage, isOwnerReceipt, isOwnerReview, isOwnerRevoke,
   type OwnerDecision, type OwnerPage, type OwnerRequest, type OwnerReview, type OwnerScope,
 } from "@/lib/owner-connections";
+import { hostedReads, planningReads } from "@/lib/owner-read-tools";
 import { workspaceEditorKey, type WorkspaceContext } from "@/lib/workspace-context";
 import { selectionIsCurrent } from "@/lib/workspace-selection";
 import { atReview, callOwner, takeRequest } from "./owner-connections-client";
@@ -145,9 +146,15 @@ function HostedSelection({ userId, context, navigate }: Screen) {
 
 type Call = (path: string, body?: Record<string, unknown>) => Promise<unknown>;
 
+function readTools(profile: OwnerProfile, scopes: OwnerScope[]) {
+  const catalog = synthetic(profile) ? planningReads : hostedReads;
+  return catalog.filter(tool => scopes.includes(tool.scope));
+}
+
 function clientSetup(client: OwnerProfile["clients"][number], issuer: string) {
   if (client.audience === "cli") {
-    return <>With Storydump installed and your OS keychain available, run <code>storydump owner connect --alias studio</code> in a terminal. Choose a fresh alias after expiry.</>;
+    return <>With Storydump installed and your OS keychain available, run <code>storydump owner connect --alias studio</code> in a terminal. Choose a fresh alias after expiry.
+      After approval, run <code>storydump owner list --workspace studio</code> with your alias to see your reads.</>;
   }
   if (client.client_id !== "storydump-codex" || issuer !== OWNER_ISSUER) {
     return <>In {client.label}, open the Storydump connector and choose Connect.</>;
@@ -157,12 +164,13 @@ function clientSetup(client: OwnerProfile["clients"][number], issuer: string) {
     <pre className="mt-2 whitespace-pre-wrap break-all rounded bg-muted p-3 text-xs"><code>{`[mcp_servers.storydump]
 url = "${OWNER_ISSUER}/mcp"
 scopes = ["stories:planned", "workspace:status"]
-enabled_tools = ["workspace_status", "planned_stories"]
+enabled_tools = [${hostedReads.map(tool => JSON.stringify(tool.name)).join(", ")}]
 
 [mcp_servers.storydump.oauth]
 client_id = "storydump-codex"
 callback_url = "http://127.0.0.1/callback"
 resource = "${OWNER_ISSUER}/mcp"`}</code></pre>
+    After approval, ask Codex which Storydump tools this connection can use.
   </>;
 }
 
@@ -256,7 +264,7 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh }: 
           {clientSetup(client, profile.issuer)}
         </li>)}
       </ul>
-      <p className="mt-2">Sign in and check the workspace and read permissions before approving. Read workspace status, then refresh here to verify access. Sessions expire and you can revoke either connection at any time.</p>
+      <p className="mt-2">Sign in and check the workspace and read permissions before approving. Run one listed read, then refresh here to verify access. Listing tools alone won’t verify it. Sessions expire and you can revoke either connection at any time.</p>
     </details>
   </>;
   return (
@@ -270,6 +278,7 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh }: 
         <ul className="space-y-2">
           {review.scopes.map(scope => <li key={scope}>
             {fields[scope]} <code className="text-xs text-muted-foreground">{scope}</code>
+            <p className="break-words text-sm">{readTools(profile, [scope]).map(tool => tool.name).join(", ")}</p>
           </li>)}
         </ul>
         <p>Return to <strong>{review.redirect_uri}</strong> by {timestamp(review.pending_until)}.</p>
@@ -476,6 +485,19 @@ function Panel({ userId, context: selected, profile, navigate, receiveRequest }:
                         <Badge className={TONE_CLASS[tone]}>{row.state[0].toUpperCase() + row.state.slice(1)}</Badge>
                       </div>
                       <p>{row.audience.toUpperCase()} · {row.connection_ref.slice(0, 8)} · {row.scopes.map(s => fields[s]).join(" · ")}</p>
+                      {(row.state === "verified" || row.state === "unverified") && profile.clients.some(c => c.client_id === row.client_id) &&
+                        <details className="mt-1 break-words">
+                          <summary className="cursor-pointer py-2 font-medium pointer-coarse:min-h-11">What can I read?</summary>
+                          <ul className="space-y-2">
+                            {readTools(profile, row.scopes).map(tool => <li key={tool.name}>
+                              <code>{tool.name}</code> · {tool.description}
+                            </li>)}
+                          </ul>
+                          {row.scopes.includes("stories:planned") && <p className="mt-2 text-muted-foreground">
+                            Use each read’s <code>next_offset</code> for the next page. If <code>truncated</code> is true,
+                            more Stories exist beyond the read limit.
+                          </p>}
+                        </details>}
                       <p className="text-muted-foreground">
                         {row.last_read_at && <>Last verified read {timestamp(row.last_read_at)} · </>}
                         {row.state === "blocked" ? "Access unavailable. You can still revoke this connection."

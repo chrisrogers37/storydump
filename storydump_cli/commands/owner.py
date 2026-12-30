@@ -47,6 +47,8 @@ def owner_command(
         Start with owner connect --alias studio and approve one eligible
         workspace in Settings. Use its alias or reference with --workspace.
         After expiry, reconnect with a new alias. Requires an OS keychain.
+        Help describes this CLI. Use owner list to check which reads your
+        connection supports. Use each read's own next_offset for later pages.
 
         \b
         Example

@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol
 
@@ -35,6 +36,8 @@ class Access(Protocol):
     finish must atomically recheck actor, membership, workspace, grant generation,
     scopes, stop state and expiry, and record a sanitized outcome or refuse.
     """
+
+    operations: Mapping[str, reads.Operation]
 
     async def resolve(
         self, bearer: str, audience: str, resource: str
@@ -174,7 +177,9 @@ async def _body(request):
 async def _call(access, grant, audience, name, arguments):
     try:
         async with access.tenant(grant) as session:
-            answer = await reads.execute(session, grant, audience, name, arguments)
+            answer = await reads.execute(
+                session, grant, audience, name, arguments, operations=access.operations
+            )
     except TenantResolutionError:
         answer = reads.failure("not_found", name)
     except Exception:
@@ -184,7 +189,7 @@ async def _call(access, grant, audience, name, arguments):
 
 
 async def _dispatch(access, grant, audience, name, arguments, request_id=None):
-    if name not in reads.BY_NAME and name != "tools/list":
+    if name not in access.operations and name != "tools/list":
         answer = reads.failure("unknown_command")
     else:
         answer = await _call(access, grant, audience, name, arguments)
@@ -230,7 +235,7 @@ async def _dispatch(access, grant, audience, name, arguments, request_id=None):
         return _refuse(404, "not_found")
     # A withdrawn connection above gets a fresh 401. Only a *current*
     # connection gets a scope challenge, with the original normalized error.
-    operation = reads.BY_NAME.get(name)
+    operation = access.operations.get(name)
     if (
         outcome == "not_authorized"
         and operation

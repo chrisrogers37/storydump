@@ -274,6 +274,11 @@ class PostgresAccess:
     ):
         self.engine = engine
         self.enrollment = enrollment
+        # The hosted issuer always supplies enrollment, even when closed.
+        # Only the existing injected profile can exercise the next catalog.
+        self.operations = MappingProxyType(
+            reads.BY_NAME if enrollment is not None else reads.PLANNING_BY_NAME
+        )
         # The storage-only fixture passes a set. The installed adapters also
         # enforce each registration's current ceiling at resolution and delivery.
         self.clients = MappingProxyType(
@@ -704,7 +709,7 @@ class PostgresAccess:
             return False
 
     async def _record(self, grant, operation, outcome):
-        spec = reads.BY_NAME.get(operation)
+        spec = self.operations.get(operation)
         if not spec and operation not in {"tools/list", "owner"}:
             return False
         if outcome != "ok":
@@ -744,7 +749,7 @@ class PostgresAccess:
                     "ws": grant.workspace_id,
                     "gen": grant.generation,
                     "op": operation,
-                    "v": reads.VERSION,
+                    "v": spec.version if spec else reads.VERSION,
                     "result": outcome,
                 },
             )

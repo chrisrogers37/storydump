@@ -532,6 +532,43 @@ _workspace_examples = pytest.mark.parametrize(
 )
 
 
+def planning_examples(alias):
+    populated = alias == "studio"
+    return (
+        (
+            "planning_calendar",
+            {
+                "days": [
+                    {
+                        "date": "2026-12-27",
+                        "scheduled": 1,
+                        "awaiting_approval": 1,
+                        "complete": True,
+                    }
+                ]
+                if populated
+                else [],
+                "next_offset": None,
+                "truncated": False,
+            },
+            {},
+        ),
+        (
+            "planned_reviews",
+            {
+                "slots": ["2026-12-27T13:00:00Z"] if populated else [],
+                "total": 1 if populated else 0,
+                "next_offset": None,
+                "truncated": False,
+                "explanation": "Check the Queue for planned Stories awaiting approval."
+                if populated
+                else "No planned Stories are awaiting approval.",
+            },
+            {},
+        ),
+    )
+
+
 @pytest.mark.asyncio
 @_workspace_examples
 async def test_clients_use_the_same_postgres_readers(
@@ -547,7 +584,12 @@ async def test_clients_use_the_same_postgres_readers(
     listing = await request(store, mcp, second, "tools/list")
     assert listing.status_code == 200
     tools = listing.json()["result"]["tools"]
-    assert [tool["name"] for tool in tools] == ["workspace_status", "planned_stories"]
+    assert [tool["name"] for tool in tools] == [
+        "workspace_status",
+        "planned_stories",
+        "planning_calendar",
+        "planned_reviews",
+    ]
     for tool in tools:
         assert (
             tool["inputSchema"]["properties"]["workspace"]["const"] == mcp.workspace_ref
@@ -589,6 +631,8 @@ async def test_clients_use_the_same_postgres_readers(
     await verify(
         "planned_stories", {"stories": stories, "next_offset": None, "truncated": False}
     )
+    for name, expected_page, _ in planning_examples(alias):
+        await verify(name, expected_page)
     if alias == "studio":
         for offset, page, next_offset in (
             (0, [stories[0]], 1),
@@ -611,15 +655,23 @@ async def test_clients_use_the_same_postgres_readers(
             recorded = (
                 await tx.execute(
                     text(
-                        "SELECT operation,outcome FROM public.owner_read_calls"
+                        "SELECT operation,outcome,version FROM public.owner_read_calls"
                         " WHERE connection_id=:id ORDER BY occurred_at"
                     ),
                     {"id": grant.ref},
                 )
             ).all()
-        expected = [("tools/list", "ok")] if grant == mcp else []
-        expected.append(("workspace_status", "ok"))
-        expected.extend([("planned_stories", "ok")] * (4 if alias == "studio" else 1))
+        expected = [("tools/list", "ok", 1)] if grant == mcp else []
+        expected.extend(
+            [
+                ("workspace_status", "ok", 1),
+                ("planned_stories", "ok", 1),
+                ("planning_calendar", "ok", 2),
+                ("planned_reviews", "ok", 2),
+            ]
+        )
+        if alias == "studio":
+            expected.extend([("planned_stories", "ok", 1)] * 3)
         assert recorded == expected
         exposed.extend([str(status), str(recorded)])
     exposed = "".join(exposed) + caplog.text
@@ -720,11 +772,14 @@ async def test_consent_rotation_and_scope(access):
         "result"
     ]["tools"]
     assert [t["name"] for t in listed] == ["workspace_status"]
-    denied = await request(store, narrowed, replacement, "planned_stories")
-    assert (
-        denied.json()["result"]["structuredContent"]["error"]["reason"]
-        == "not_authorized"
-    )
+    for name in ("planned_stories", "planning_calendar", "planned_reviews"):
+        denied = await request(store, narrowed, replacement, name)
+        assert denied.status_code == 403
+        assert (
+            denied.json()["result"]["structuredContent"]["error"]["reason"]
+            == "not_authorized"
+        )
+        assert not await store.finish(narrowed, name, "ok")
     assert (await store.describe(p.actor, p.studio, narrowed.ref))[
         "state"
     ] == "unverified"
@@ -2004,8 +2059,21 @@ async def test_installed_cli_and_mcp_through_composed_app(
     selected = ("--workspace", alias)
     listing = await invoke("list", *selected)
     tools = (await api_read(web, web.mcp, pair, "tools/list")).json()["result"]["tools"]
+    planning = planning_examples(alias) if web.profile.enrollment is None else ()
     for catalog in (tools, listing["data"]["tools"]):
-        assert [op["name"] for op in catalog] == ["workspace_status", "planned_stories"]
+        assert [op["name"] for op in catalog] == [
+            "workspace_status",
+            "planned_stories",
+            *(name for name, _, _ in planning),
+        ]
+    if web.profile.enrollment is not None:
+        # An existing hosted grant cannot call a newer tool by guessing its name.
+        for name in ("planning_calendar", "planned_reviews"):
+            refused = await invoke(name, *selected, expected=64)
+            assert refused["error"]["reason"] == "unknown_command"
+            assert (await api_read(web, web.mcp, pair, name)).json()["error"][
+                "data"
+            ] == refused
 
     async def statuses():
         reply = await web.http.get(
@@ -2022,6 +2090,7 @@ async def test_installed_cli_and_mcp_through_composed_app(
         for r in await statuses()
     )
     for operation, expected_data, window in (
+        *planning,
         ("workspace_status", {"paused": paused, "dry_run": True}, {}),
         (
             "planned_stories",
@@ -2056,6 +2125,9 @@ async def test_installed_cli_and_mcp_through_composed_app(
         await web.http.post(MANAGE + "/revoke", headers=web.actor, json=revoke)
     ).status_code == 200
     await invoke("workspace_status", *selected, expected=3)
+    for name, _, _ in planning:
+        await invoke(name, *selected, expected=3)
+        assert (await api_read(web, web.mcp, pair, name)).status_code == 200
     assert (await api_read(web, web.mcp, pair)).status_code == 200
     operation = {"operation_id": stop_id()}
     await web.http.post(MANAGE + "/stop", headers=web.actor, json=operation)
@@ -2067,6 +2139,8 @@ async def test_installed_cli_and_mcp_through_composed_app(
         and recovered.json()["operation_id"] == operation["operation_id"]
     )
     assert (await api_read(web, web.mcp, pair)).status_code == 401
+    for name, _, _ in planning:
+        assert (await api_read(web, web.mcp, pair, name)).status_code == 401
 
 
 @pytest.mark.asyncio

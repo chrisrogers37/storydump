@@ -899,6 +899,7 @@ async def list_intents(
     from_date: Optional[date] = None,
     to_date: Optional[date] = None,
     ig_account_id: Optional[str] = None,
+    slots_only: bool = False,
 ) -> list[dict]:
     """The ledger read model ("reads pending approvals from the ledger").
     *states* narrows to any of several states — a history tab is one call —
@@ -909,7 +910,8 @@ async def list_intents(
     to_date)``: the calendar's day view. *ig_account_id* keeps one account's
     stories. Soonest first, or *newest_first* for a history (the latest
     misses, not the oldest). Bounded: *limit* is applied after the caller's
-    clamp."""
+    clamp. Delegated planning reads request only state and slot, keeping
+    picture and account metadata out of the result at the SQL boundary."""
     params: dict[str, Any] = {"ws": str(workspace_id), "lim": int(limit)}
     where = "i.workspace_id = :ws"
     if states:
@@ -921,13 +923,14 @@ async def list_intents(
     where += _on_account(params, ig_account_id)
     where += _slot_range(params, from_date, to_date)
     order = "DESC" if newest_first else "ASC"
+    columns = "i.state, i.schedule_slot_at" if slots_only else _INTENT_COLUMNS
     rows = await readers.rows(
         executor,
-        f"SELECT {_INTENT_COLUMNS}{_INTENT_FROM} WHERE {where}"
+        f"SELECT {columns}{_INTENT_FROM} WHERE {where}"
         f" ORDER BY i.schedule_slot_at {order}, i.id {order} LIMIT :lim",
         **params,
     )
-    return [_past_posts_row(row) for row in rows]
+    return rows if slots_only else [_past_posts_row(row) for row in rows]
 
 
 #: What the month read selects of each of a day's newest, bar the provenance.

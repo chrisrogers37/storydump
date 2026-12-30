@@ -186,6 +186,27 @@ it("shows unavailable separately from empty, and removes actions on session loss
   expect(host.querySelector("button")).toBeNull();
 });
 
+it("shows only the reads in each active connection without running one", async () => {
+  history.replaceState(null, "", url);
+  const connections = [
+    { ...verified, scopes: ["stories:planned"] },
+    { ...verified, connection_ref: id(7), scopes: ["workspace:status"] },
+    { ...verified, connection_ref: id(8), state: "revoked" },
+  ];
+  fetcher.mockResolvedValueOnce(reply({ connections, next_cursor: null }));
+  await show();
+  const reads = host.querySelectorAll('[aria-label="Your connections"] details');
+  expect(reads).toHaveLength(2);
+  expect(reads[0].textContent).toContain("planning_calendar");
+  expect(reads[0].textContent).toContain("planned_reviews");
+  expect(reads[0].textContent).toContain("planned_stories");
+  expect(reads[0].textContent).toContain("next_offset");
+  expect(reads[0].textContent).not.toContain("workspace_status");
+  expect(reads[1].textContent).toContain("workspace_status");
+  expect(reads[1].textContent).not.toMatch(/planned|calendar|next_offset/);
+  expect(paths()).toEqual(["?workspace_id=" + context.workspaceId]);
+});
+
 it("pages by server cursor, shows all five states and confirms one revoke", async () => {
   history.replaceState(null, "", url);
   const rows = [pending, verified, { ...pending, state: "unverified", access_until: stamp },
