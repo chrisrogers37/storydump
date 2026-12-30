@@ -158,7 +158,7 @@ export function expiryLabel(iso: string, tz: string): string {
 /** What an invitation says of itself: who invited, to what, and as what. */
 export type Invited = {
   workspaceName: string;
-  role: string;
+  role: "admin" | "member";
   /** The inviter's Google name, or null. */
   inviterName: string | null;
 };
@@ -194,7 +194,8 @@ function shownName(name: string): string {
 
 /** What a row says of its invitation, or null when a field is missing. */
 function invitedFrom(row: unknown): Invited | null {
-  if (!isPlainObject(row) || typeof row.workspace_name !== "string" || typeof row.role !== "string") return null;
+  if (!isPlainObject(row) || typeof row.workspace_name !== "string") return null;
+  if (row.role !== "admin" && row.role !== "member") return null;
   return {
     workspaceName: shownName(row.workspace_name),
     role: row.role,
@@ -226,10 +227,10 @@ export function invitationsForYouFrom(data: unknown): MyInvitations | null {
 /** Who invited them, and to what: "Dana invited you to Acme as an admin." */
 export function invitedLine(invitation: Invited): string {
   const workspace = invitation.workspaceName.trim() || "a workspace";
-  const as = invitation.role === "admin" ? " as an admin" : "";
+  const role = invitation.role === "admin" ? "an admin" : "a member";
   return invitation.inviterName
-    ? `${invitation.inviterName} invited you to ${workspace}${as}.`
-    : `You're invited to ${workspace}${as}.`;
+    ? `${invitation.inviterName} invited you to ${workspace} as ${role}.`
+    : `You're invited to ${workspace} as ${role}.`;
 }
 
 /**

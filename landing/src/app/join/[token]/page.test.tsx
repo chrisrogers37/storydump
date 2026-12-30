@@ -38,7 +38,9 @@ it.each([
 
 it.each([
   [{ workspaceName: "Acme", role: "admin", inviterName: "Dana" }, "Dana invited you to Acme as an admin."],
-  [{ workspaceName: "Acme", role: "member", inviterName: null }, "You&#x27;re invited to Acme."],
+  [{ workspaceName: "Acme", role: "member", inviterName: "Dana" }, "Dana invited you to Acme as a member."],
+  [{ workspaceName: "Acme", role: "member", inviterName: null }, "You&#x27;re invited to Acme as a member."],
+  [{ workspaceName: "Acme", role: "admin", inviterName: null }, "You&#x27;re invited to Acme as an admin."],
 ])("says who invites and to what, when the link's invitation is for this person", async (invitation, says) => {
   invitationForLink.mockResolvedValue(invitation);
   expect(await line()).toBe(`${says} ${TODAY}`);
@@ -67,5 +69,5 @@ it("names nothing before sign-in", async () => {
   invitationForLink.mockResolvedValue({ workspaceName: "Acme", role: "admin", inviterName: "Dana" });
   const html = await page();
   expect(html).toContain("Sign in to see the invitation and accept it.");
-  expect(html).not.toMatch(/Acme|Dana/);
+  expect(html).not.toMatch(/Acme|Dana|as an admin|Accept invitation/);
 });

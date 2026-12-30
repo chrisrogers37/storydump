@@ -222,10 +222,10 @@ describe("the invitations waiting for the signed-in person", () => {
 
   it("names who invited them and as what, or that they were invited", () => {
     const invitation = invitationsForYouFrom({ invitations: [ROW] })!.invitations[0];
-    expect(invitedLine(invitation)).toBe("Dana invited you to Acme.");
+    expect(invitedLine(invitation)).toBe("Dana invited you to Acme as a member.");
     expect(invitedLine({ ...invitation, role: "admin" })).toBe("Dana invited you to Acme as an admin.");
     expect(invitedLine({ ...invitation, inviterName: null, workspaceName: " " })).toBe(
-      "You're invited to a workspace.",
+      "You're invited to a workspace as a member.",
     );
   });
 
@@ -246,7 +246,7 @@ describe("the invitations waiting for the signed-in person", () => {
     }
     // Nothing left to show reads as no name at all.
     for (const nothing of ["\u200B\n", "\u200D\u200C"]) {
-      expect(invitedLine(shown(nothing))).toBe("You're invited to a workspace.");
+      expect(invitedLine(shown(nothing))).toBe("You're invited to a workspace as a member.");
     }
   });
 

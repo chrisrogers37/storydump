@@ -78,6 +78,7 @@ describe("the invitation a link opens", () => {
 
   it.each([
     ["the API's null", () => (state.upstream = { ok: true, data: { invitation: null } })],
+    ["an unknown role", () => (state.upstream = { ok: true, data: { invitation: { ...NAMED, role: "other" } } })],
     ["a refusal, or an API without this read", () => (state.upstream = { ok: false, status: 404, error: "http_404" })],
     ["an answer of another shape", () => (state.upstream = { ok: true, data: { invitation: { role: "admin" } } })],
     ["no answer body", () => (state.upstream = { ok: true, data: undefined })],

@@ -1,3 +1,3 @@
 ### Changed
 
-- **The invitation screen says who invites you and to which workspace (#258).** Once you are signed in with the address the invitation was sent to, it reads "Dana invited you to Acme as an admin." above Accept. For any other link or account the screen stays as it was. A name longer than 60 characters is cut, on this screen and in the invitations waiting for you.
+- **See the workspace and your role before accepting an invitation (#258).** Sign in with the invited address to see who invited you, when their name is available, and whether you’ll join as a member or an admin. Other accounts see no invitation details. The join screen and pending invitations shorten names longer than 60 characters.
