@@ -161,6 +161,23 @@ def test_file_mapping_only_in_latest_is_still_legacy(monkeypatch, services):
         _check(monkeypatch, services)
 
 
+def test_empty_file_maps_from_railway_cli(monkeypatch, services):
+    for service in services:
+        for record in (service["latestDeployment"], *service["activeDeployments"]):
+            record["meta"].update(fileServiceManifest={}, propertyFileMapping={})
+    _check(monkeypatch, services)
+
+
+@pytest.mark.parametrize(
+    "key", ["configFile", "fileServiceManifest", "propertyFileMapping"]
+)
+@pytest.mark.parametrize("value", [False, 0, [], None, ""])
+def test_malformed_file_marker(monkeypatch, services, key, value):
+    services[1]["latestDeployment"]["meta"][key] = value
+    with pytest.raises(SystemExit, match="malformed file metadata"):
+        _check(monkeypatch, services)
+
+
 def test_latest_manifest_disagrees_with_active(monkeypatch, services):
     latest = services[0]["latestDeployment"]["meta"]["serviceManifest"]
     latest["build"]["builder"] = "RAILPACK"

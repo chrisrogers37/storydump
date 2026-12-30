@@ -66,12 +66,14 @@ def _service_errors(service, commit, start):
     ):
         return ["unexpected revision"]
     errors = []
+    # File-free Railway 5.77.0 reports no path and omits or empties each map.
     if any(
-        meta.get(key)
+        "configFile" in meta
+        or meta.get("fileServiceManifest", {}) != {}
+        or meta.get("propertyFileMapping", {}) != {}
         for meta in records
-        for key in ("configFile", "fileServiceManifest", "propertyFileMapping")
     ):
-        errors.append("legacy configuration")
+        errors.append("legacy configuration or malformed file metadata")
     for section, expected in (
         ("build", BUILD),
         ("deploy", {**DEPLOY, "startCommand": start}),
