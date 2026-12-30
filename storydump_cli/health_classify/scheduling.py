@@ -67,10 +67,9 @@ DEFAULT_WORKER_STALE_S = 600
 DEFAULT_WORKER_OVERDUE_S = 900
 
 
-#: What `classify` and `commits` read: the cursor axis's counts and its lag, and
-#: the worker block's count and ages, which `classify` reads. A test compares
-#: `/health/scheduling` with these and the one field it publishes unread,
-#: `worker.succeeded_ever`.
+#: What `classify` and `commits` read, and so all `/health/scheduling`
+#: publishes (a test compares the route with these): the cursor axis's counts and
+#: its lag, and the worker block's count and ages, which `classify` reads.
 _COUNTS = ("stalled", "accounts_active")
 _LAG = "max_lag_seconds"
 _WORKER = "worker"

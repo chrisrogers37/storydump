@@ -75,7 +75,7 @@ def seams(monkeypatch, stubbed_bound):
         return {"stalled": 0, "accounts_active": reads["scheduling"]}
 
     async def worker(executor):
-        return {"succeeded_ever": 0, "last_success_age_seconds": None}
+        return {"last_success_age_seconds": None}
 
     async def freshness(executor):
         reads["posting"] += 1

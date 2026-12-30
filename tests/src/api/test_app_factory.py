@@ -639,7 +639,6 @@ class TestSchedulingHealthIsASecondSurface:
             # catches.
             seen.append(executor)
             return {
-                "succeeded_ever": 0,
                 "last_success_age_seconds": None,
                 "overdue_ready": 0,
                 "max_overdue_seconds": None,
@@ -676,7 +675,6 @@ class TestSchedulingHealthIsASecondSurface:
 
         async def fake_worker(executor):
             return {
-                "succeeded_ever": 78,
                 "last_success_age_seconds": 3600,
                 "overdue_ready": 0,
                 "max_overdue_seconds": None,
@@ -690,7 +688,6 @@ class TestSchedulingHealthIsASecondSurface:
         payload = resp.json()
         # The cursor axis keeps its keys beside the worker axis.
         assert payload["accounts_active"] == 0
-        assert payload["worker"]["succeeded_ever"] == 78
         assert payload["worker"]["last_success_age_seconds"] == 3600
 
     def test_it_publishes_the_apis_own_commit(self, monkeypatch):
@@ -703,7 +700,6 @@ class TestSchedulingHealthIsASecondSurface:
 
         async def fake_worker(executor):
             return {
-                "succeeded_ever": 1,
                 "last_success_age_seconds": 30,
                 "overdue_ready": 0,
                 "max_overdue_seconds": None,
@@ -737,7 +733,6 @@ class TestSchedulingHealthIsASecondSurface:
 
         async def fake_worker(executor):
             return {
-                "succeeded_ever": 1,
                 "last_success_age_seconds": 30,
                 "overdue_ready": 0,
                 "max_overdue_seconds": None,
@@ -771,8 +766,6 @@ class TestSchedulingHealthIsASecondSurface:
         scheduling = client.get("/health/scheduling").json()
         assert set(scheduling) == {*sm._COUNTS, sm._LAG, sm._WORKER, sm._API_COMMIT}
         assert set(scheduling[sm._WORKER]) == {
-            # Published, though no classifier reads it.
-            "succeeded_ever",
             *sm._WORKER_COUNTS,
             *sm._WORKER_AGES,
             sm._WORKER_COMMIT,
