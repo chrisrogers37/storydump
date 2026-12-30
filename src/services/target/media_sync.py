@@ -296,7 +296,7 @@ async def alert_stranded_sources(
     ``('active','paused','error')`` and this scans ``error`` only. Moving a
     source a human has decided about to ``paused`` stops the alerts without
     resurrecting it and without a schema change. Silence then means somebody
-    chose it.
+    chose it: a person does it by removing the folder, which the alert says.
 
     ## The seam — a read door, then one conditional UPDATE per workspace
 
@@ -377,7 +377,8 @@ async def alert_stranded_sources(
                 text=(
                     "⚠️ This workspace's Drive source is still disconnected"
                     " and has not synced since it failed. Reconnect it to"
-                    " resume syncing, or pause it if this is intended."
+                    " resume syncing, or remove the folder under"
+                    " Settings › Connections if this is intended."
                 ),
             )
             alerted += 1

@@ -1,3 +1,6 @@
+import { readFileSync } from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 import { describe, expect, it } from "vitest";
 import {
   postingIntervalMinutes,
@@ -16,6 +19,9 @@ function minutesOf(label: string): number {
 describe("slotLabels — the clock's slots, said in the workspace's own hours", () => {
   it("spreads posts evenly across a window that wraps midnight (fn_next_slot's math)", () => {
     expect(slotLabels(14, 2, 3)).toEqual(["2:00 PM", "6:00 PM", "10:00 PM"]);
+  });
+  it("a new workspace's checks come by day", () => {
+    expect(slotLabels(10, 22, 3)).toEqual(["10:00 AM", "2:00 PM", "6:00 PM"]);
   });
   it("start == end is a 24-hour window", () => {
     expect(slotLabels(9, 9, 4)).toEqual([
@@ -39,9 +45,9 @@ describe("slotLabels — the clock's slots, said in the workspace's own hours", 
 
 describe("postingIntervalMinutes — the Calendar's Posting Rate (#1367)", () => {
   // A bare `end - start` guarded on `> 0` drops both shapes `fn_next_slot`
-  // handles, and the card would read "interval not set". 14 → 2 is the schema
-  // DEFAULT, so that is what a new workspace would see on a page whose whole
-  // job is to say when posts go out.
+  // handles, and the card would read "interval not set". Many workspaces run
+  // 14 → 2, so that is what they would see on a page whose whole job is to say
+  // when posts go out.
   it("answers for a window that wraps midnight", () => {
     // 14:00–02:00 is 12 hours; 3 posts is one every 4 hours.
     expect(postingIntervalMinutes(14, 2, 3)).toBe(240);
@@ -57,7 +63,8 @@ describe("postingIntervalMinutes — the Calendar's Posting Rate (#1367)", () =>
     // over the shapes below, so they cannot diverge unseen.
     const shapes: [number, number, number][] = [
       [9, 23, 20], // ordinary
-      [14, 2, 3], // wraps midnight — the schema default
+      [10, 22, 3], // a new workspace's
+      [14, 2, 3], // wraps midnight, the columns' default
       [9, 9, 4], // 24 hours
       [9, 12, 2], // a division that lands on a half hour
     ];
@@ -92,5 +99,21 @@ describe("timeZoneOptions — every zone the browser knows, and the saved one", 
   });
   it("carries the browser's list when it has one", () => {
     expect(timeZoneOptions("UTC")).toContain("America/New_York");
+  });
+});
+
+describe("the starting tip names the checks a new workspace gets", () => {
+  // AN UNREADABLE SOURCE IS A FAILURE, NEVER A SKIP (the `wire-contract` rule).
+  const read = (file: string) =>
+    readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), file), "utf8");
+
+  it("as the statement that creates one sets them", () => {
+    const created = read("../../../src/services/target/workspaces.py")
+      .match(/VALUES \(:id, :name, COALESCE\(:tz, 'UTC'\), (\d+), (\d+), (\d+)\)/);
+    if (!created) throw new Error("the statement that creates a workspace was not found");
+    const [perDay, start, end] = created.slice(1).map(Number);
+    const hours = slotLabels(start, end, perDay).map((label) => label.replace(":00", ""));
+    const said = `${hours.slice(0, -1).join(", ")} and ${hours.at(-1)}`;
+    expect(read("../components/dashboard/settings/general-tab.tsx")).toContain(`A new workspace checks at ${said}.`);
   });
 });

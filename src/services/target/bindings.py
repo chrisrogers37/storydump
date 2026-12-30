@@ -362,9 +362,10 @@ async def retire_unsettled(session, *, binding_id: str) -> int:
     up `pending` (a 429), `ambiguous` (a lost answer) or stranded in `sending`
     (the sender died). The claim refuses a revoked binding, so nothing settles
     it; a re-bind would send it as a stale card. Run by :func:`bind` before a
-    revoked binding is re-activated, and by `work_loop.deliver_outbox` when
-    the deliverable predicate refuses its binding. Safe for a `sending` row:
-    `outbox._leave_sending` is fenced against a row superseded in flight.
+    revoked binding is re-activated, by :func:`follow_or_retire` with the
+    revoke, and by `work_loop.deliver_outbox` when the deliverable predicate
+    refuses its binding. Safe for a `sending` row: `outbox._leave_sending` is
+    fenced against a row superseded in flight.
     """
     result = await session.execute(
         text(
@@ -417,8 +418,11 @@ async def follow_or_retire(
     names — or retire the binding when there is none, or when the successor is
     already another binding's (:func:`_repoint` refuses: one chat, one
     workspace). The old id never takes a message again, so a binding that
-    cannot follow is revoked rather than left active on it. Returns whether
-    the binding followed.
+    cannot follow is revoked rather than left active on it, and what still
+    waits for the chat ends with it (:func:`retire_unsettled`). When the
+    deliverer calls, the send that found the chat gone has settled as
+    `failed`; when the migration notice does, a send may still be in flight,
+    and its row ends `superseded`. Returns whether the binding followed.
 
     The one rule for both places that learn a chat moved: the deliverer, from
     a send refused with the successor named, and the live migration notice
@@ -430,4 +434,5 @@ async def follow_or_retire(
     ):
         return True
     await revoke_by_id(session, binding_id=binding_id)
+    await retire_unsettled(session, binding_id=binding_id)
     return False

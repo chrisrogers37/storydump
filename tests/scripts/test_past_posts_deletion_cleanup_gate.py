@@ -171,7 +171,7 @@ def mapped(db, chain, generation, who, *, authorized_at=T0, current=True):
     return authorization
 
 
-def receive(db, who, *, issued=None):
+def receive(db, who, *, issued=T0 + timedelta(days=1)):
     return receipts.receive(db, who, [receipts.fingerprint()], issued=issued)
 
 
@@ -436,7 +436,7 @@ async def test_a_verified_authorization_without_history_finishes_without_provide
     assert receipts.frozen(db, receipt["id"]) == set()
     transit = Transit(Provider())
     await cycle(db, worker, transit, receipt["id"])
-    assert receipt_state(db, receipt) == ("completed", None, [("completed",)])
+    assert receipt_state(db, receipt) == ("completed", None, [("in_progress",)])
     assert transit.lookups == transit.destroys == []
     assert one(
         db, "SELECT state FROM oauth_credentials WHERE id=%s", (origin["credential"],)
@@ -538,7 +538,7 @@ async def test_g1_import_g2_partial_then_reobserve_late_g1_then_g2_deletion(
     assert receipts.frozen(db, late["id"]) == {g1["generation_id"]}
     cleanup = Transit(provider)
     assert await cycle(db, worker, cleanup, late["id"]) == "completed"
-    assert receipt_state(db, late) == ("completed", None, [("completed",)])
+    assert receipt_state(db, late) == ("completed", None, [("in_progress",)])
     state, results = scope_of(db, late, a1)
     assert state == "completed" and zero_left(results) == {}
     assert results["transit_destroyed"] == 1
@@ -570,7 +570,7 @@ async def test_g1_import_g2_partial_then_reobserve_late_g1_then_g2_deletion(
     await reap_as_worker(db["owner"])
     assert story_of(db, story) == ("cancelled", True)
     assert await cycle(db, worker, cleanup, final["id"]) == "completed"
-    assert receipt_state(db, final) == ("completed", None, [("completed",)])
+    assert receipt_state(db, final) == ("completed", None, [("in_progress",)])
     assert zero_left(scope_of(db, final, a2)[1]) == {}
     assert lifecycle(db, g2["generation_id"]) == "deleted"
     assert projection(db, p1.media_item_id) == (None, True)
@@ -726,7 +726,7 @@ async def test_held_upload_not_found_then_late_creation_never_completes_early(
     assert await cycle(db, worker, cleanup, request["id"]) == "completed"
     assert cleanup.destroys == [ref] and ref not in provider.assets
     assert cleanup.lookups == [ref, ref], "settlement lookup, then verification"
-    assert receipt_state(db, request) == ("completed", None, [("completed",)])
+    assert receipt_state(db, request) == ("completed", None, [("in_progress",)])
     assert artifact_of(db, artifact) is None
     assert provider.uploads == [ref]
 
@@ -791,7 +791,7 @@ async def test_restart_between_admission_destroy_and_late_completion(
         finish(db, job)
     else:
         assert await cycle(db, worker, restarted, request["id"]) == "completed"
-    assert receipt_state(db, request) == ("completed", None, [("completed",)])
+    assert receipt_state(db, request) == ("completed", None, [("in_progress",)])
     assert ref not in provider.assets and artifact_of(db, artifact) is None
     assert provider.uploads == ([] if restart == "admit" else [ref])
 
@@ -925,7 +925,7 @@ async def test_a_worker_without_a_transit_store_completes_a_scope_with_no_upload
 
     assert await cycle(db, worker, None, request["id"]) == "completed"
 
-    assert receipt_state(db, request) == ("completed", None, [("completed",)])
+    assert receipt_state(db, request) == ("completed", None, [("in_progress",)])
     assert lifecycle(db, g1["generation_id"]) == "deleted"
 
 
@@ -966,7 +966,7 @@ async def test_without_a_transit_store_an_owed_upload_is_unresolved_then_reviewe
     cleanup = Transit(provider)
     assert await cycle(db, worker, cleanup, request["id"]) == "completed"
     assert cleanup.destroys == [ref] and ref not in provider.assets
-    assert receipt_state(db, request) == ("completed", None, [("completed",)])
+    assert receipt_state(db, request) == ("completed", None, [("in_progress",)])
 
 
 # --- deletion in flight -----------------------------------------------------
@@ -1278,4 +1278,4 @@ async def test_redaction_door_refusals_reach_the_executor_and_redact_nothing(
     assert one(
         db, "SELECT state FROM provider_operations WHERE id = %s", (operation,)
     ) == ("succeeded",)
-    assert receipt_state(db, request) == ("completed", None, [("completed",)])
+    assert receipt_state(db, request) == ("completed", None, [("in_progress",)])

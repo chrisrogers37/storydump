@@ -24,12 +24,13 @@ from __future__ import annotations
 import hashlib
 import secrets
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from sqlalchemy import text
 
 from src.config.settings import settings
 from src.exceptions.tenancy import TenantResolutionError
-from src.services.target import oauth_states, vocabulary
+from src.services.target import oauth_states, service_tokens, vocabulary
 
 #: now() + 30 days, sliding on use.
 SESSION_TTL_SECONDS = 30 * 24 * 3600
@@ -171,6 +172,34 @@ async def resolve(
     return Session(id=str(session_id), user_id=str(user_id))
 
 
+async def hold_for_mint(executor, *, session_id: str, user_id: str) -> datetime:
+    """Hold the active person and session through mint, returning the sign-in time.
+
+    A waiting sign-out goes before the next mint. Check freshness only after
+    acquiring the remaining locks, since the sign-in can age out while waiting.
+    """
+    created = await executor.scalar(
+        text(
+            "SELECT s.created_at FROM session_tokens s JOIN users u ON u.id = s.user_id"
+            " WHERE s.id = :sid AND s.user_id = :uid AND s.revoked_at IS NULL"
+            " AND u.state = 'active' FOR SHARE OF u FOR NO KEY UPDATE OF s"
+        ),
+        {"sid": session_id, "uid": user_id},
+    )
+    if created is None:
+        raise TenantResolutionError("revoked_session")
+    return created
+
+
+def recent_signin(created_at: datetime, now: datetime) -> bool:
+    """Use the database clock and the original sign-in, never the session slide."""
+    return (
+        created_at
+        <= now
+        < created_at + timedelta(minutes=vocabulary.RECENT_SIGNIN_MINUTES)
+    )
+
+
 async def revoke(executor, *, token_hash: str) -> bool:
     """Sign out: set `revoked_at`. True if a live row was revoked, False if
     there was nothing live to revoke (already revoked, or unknown) — the
@@ -188,11 +217,22 @@ async def revoke(executor, *, token_hash: str) -> bool:
 async def revoke_all_for_user(
     executor, *, token_hash: str, max_age_seconds: int | None = None
 ) -> int:
-    """Sign out everywhere: revoke every live session of the user who
-    presents *token_hash* (already hashed), that one included. Returns how
-    many rows were revoked — 0 when the presented value is unknown, or is
-    itself revoked or expired (either clock, as `resolve` reads them), so a
-    dead session cannot reach its siblings.
+    """Withdraw browser sessions and personal tokens, returning the session count."""
+    count, user_id = await retire_sessions(
+        executor, token_hash=token_hash, max_age_seconds=max_age_seconds
+    )
+    if user_id is not None:
+        await service_tokens.revoke_all_for_user(executor, user_id=user_id)
+    return count
+
+
+async def retire_sessions(
+    executor, *, token_hash: str, max_age_seconds: int | None = None
+) -> tuple[int, str | None]:
+    """Retire sessions and pending links. Return the count and verified user
+    for the remaining withdrawals in this transaction. Only the person who
+    presents a live *token_hash* can reach their other sessions. Unknown,
+    revoked or expired credentials and disabled users return (0, None).
 
     Keyed on the presented session rather than on a user id, so the only way
     to name a user here is to hold one of their live sessions; another user's
@@ -202,22 +242,46 @@ async def revoke_all_for_user(
     The person's pending Telegram link states go too: one minted from a
     stolen session would otherwise still attach the thief's Telegram account
     for the rest of its TTL after the person signed out everywhere.
+
     """
+    # Concurrent sign-outs from different devices take the same lock order.
+    # Check the presenting row *from the locked set*, after all waits. A
+    # concurrent device logout can have removed it from that set. The
+    # aggregate also gives the whole UPDATE one wall-clock decision. Retire
+    # expired siblings too, but count only access that was live at that instant.
     result = await executor.execute(
         text(
-            "UPDATE session_tokens t SET revoked_at = now()"
-            "  FROM session_tokens p"
-            " WHERE p.token_hash = :h AND p.revoked_at IS NULL"
-            "   AND p.expires_at > now()"
-            "   AND p.created_at + make_interval(secs => :max_age) > now()"
-            "   AND t.user_id = p.user_id AND t.revoked_at IS NULL"
-            " RETURNING t.user_id"
+            """
+            WITH locked AS MATERIALIZED (
+                SELECT t.user_id, t.id = p.id AS presenting, t.expires_at, t.created_at
+                  FROM session_tokens p
+                  JOIN users u ON u.id = p.user_id AND u.state = 'active'
+                  JOIN session_tokens t ON t.user_id = p.user_id AND t.revoked_at IS NULL
+                 WHERE p.token_hash = :h AND p.revoked_at IS NULL
+                 ORDER BY t.id FOR SHARE OF u FOR NO KEY UPDATE OF t
+            ), decision AS MATERIALIZED (
+                SELECT user_id, clock_timestamp() AS checked_at,
+                       max(least(expires_at, created_at + make_interval(secs => :max_age)))
+                           FILTER (WHERE presenting) AS presented_until
+                  FROM locked GROUP BY user_id
+            ), retired AS (
+                UPDATE session_tokens t SET revoked_at = d.checked_at
+                  FROM decision d
+                 WHERE d.presented_until > d.checked_at
+                   AND t.user_id = d.user_id AND t.revoked_at IS NULL
+                RETURNING t.user_id, t.expires_at, t.created_at, t.revoked_at
+            )
+            SELECT user_id FROM retired
+             WHERE least(expires_at, created_at + make_interval(secs => :max_age)) > revoked_at
+            """
         ),
         {"h": token_hash, "max_age": _max_age(max_age_seconds)},
     )
     revoked = result.all()
     if revoked:
+        user_id = str(revoked[0][0])
         await oauth_states.retire_live_states(
-            executor, provider="telegram", purpose="link", user_id=revoked[0][0]
+            executor, provider="telegram", purpose="link", user_id=user_id
         )
-    return len(revoked)
+        return len(revoked), user_id
+    return 0, None

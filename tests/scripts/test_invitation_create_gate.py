@@ -19,6 +19,7 @@ deployed ones rather than a fixture's idea of them.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -401,6 +402,136 @@ class TestTheRefusalsAreNamedRatherThanConstraintNames:
             with pytest.raises(invitations.InvitationRefused) as exc:
                 await r.create(email="x@example.com", role="owner")
             assert exc.value.reason == "invalid_role"
+        finally:
+            await r.close()
+
+
+def _addresses(n):
+    return [f"{uuid.uuid4().hex[:8]}@example.com" for _ in range(n)]
+
+
+class TestAWorkspaceHasOnlySoManyPending:
+    """`invitations.MAX_PENDING_PER_WORKSPACE`, counted as the Members card
+    lists them."""
+
+    async def test_one_past_the_most_is_refused_until_a_place_is_free(self, world):
+        most = invitations.MAX_PENDING_PER_WORKSPACE
+        r = _Round(world)
+        try:
+            *sent, late = _addresses(most + 1)
+            made = [await r.create(email=addr) for addr in sent]
+            with pytest.raises(invitations.InvitationRefused) as exc:
+                await r.create(email=late)
+            assert exc.value.reason == "too_many_pending"
+            # Another workspace has its own places.
+            conn = psycopg2.connect(world["dsn"])
+            try:
+                other = seed_workspace_chain(conn, f"invite-{uuid.uuid4().hex[:8]}")
+            finally:
+                conn.close()
+            await r.create(
+                email=late,
+                workspace_id=other["ws"],
+                invited_by_user_id=other["user"],
+            )
+            # A second send to one of them takes the place it had.
+            _, token = await r.create(email=sent[0])
+            with pytest.raises(invitations.InvitationRefused):
+                await r.create(email=late)
+            await r.accept(token, email=sent[0])
+            await r.create(email=late)
+            assert len(made) == most
+        finally:
+            await r.close()
+
+    async def test_two_at_once_do_not_both_take_the_last_place(self, world):
+        r = _Round(world)
+        try:
+            for addr in _addresses(invitations.MAX_PENDING_PER_WORKSPACE - 1):
+                await r.create(email=addr)
+            out = await asyncio.gather(
+                *(r.create(email=addr) for addr in _addresses(2)),
+                return_exceptions=True,
+            )
+            refused = [o for o in out if isinstance(o, invitations.InvitationRefused)]
+            assert [o.reason for o in refused] == ["too_many_pending"]
+        finally:
+            await r.close()
+
+    async def test_one_the_card_does_not_list_takes_no_place(self, world):
+        """An invitation whose sender is no longer an admin is a dead link."""
+        r = _Round(world)
+        try:
+            for addr in _addresses(invitations.MAX_PENDING_PER_WORKSPACE):
+                await r.create(email=addr, invited_by_user_id=world["invitee"])
+            await r.create(email=_addresses(1)[0])
+        finally:
+            await r.close()
+
+
+@pytest.fixture
+def intake(invite_world):
+    """Set the site's intake, and open it again after the test."""
+
+    def put(**columns):
+        row = {"mode": "compatibility", "wave": None, "seat_limit": None, "used": 0}
+        row |= columns
+        conn = psycopg2.connect(invite_world)
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE enrollment_policy SET mode = %(mode)s, wave = %(wave)s,"
+                    " seat_limit = %(seat_limit)s, used = %(used)s WHERE singleton",
+                    row,
+                )
+        finally:
+            conn.close()
+
+    yield put
+    put()
+
+
+FULL = {"mode": "managed", "wave": "example", "seat_limit": 1, "used": 1}
+
+
+class TestInvitingFollowsTheIntake:
+    """`invitations.INVITING_STATES`."""
+
+    @pytest.mark.parametrize(
+        "state", [{"mode": "paused"}, FULL], ids=["paused", "full"]
+    )
+    async def test_while_it_is_not_open_every_address_gets_the_same_answer(
+        self, world, intake, state
+    ):
+        r = _Round(world)
+        try:
+            pending, someone, nobody = _addresses(3)
+            _, token = await r.create(email=pending)
+            async with r.engine.begin() as conn:
+                await conn.execute(
+                    text("UPDATE users SET primary_email = :e WHERE id = :u"),
+                    {"e": someone, "u": world["invitee"]},
+                )
+            intake(**state)
+            said = []
+            for addr in (someone, nobody, pending):
+                with pytest.raises(CommandRefused) as exc:
+                    await _execute_invite(world, {"email": addr})
+                said.append((exc.value.reason, exc.value.facts, str(exc.value)))
+            assert said[0][:2] == ("invalid_args", {"invitation": "inviting_closed"})
+            assert said == said[:1] * 3
+            async with r.engine.begin() as conn:
+                assert await invitations.inviting_open(conn) is False
+            # The one that was sent still works.
+            assert (await r.accept(token, email=pending))["role"] == "member"
+        finally:
+            await r.close()
+
+    async def test_an_open_wave_can_invite(self, world, intake):
+        intake(**FULL | {"seat_limit": 2})
+        r = _Round(world)
+        try:
+            await r.create(email=_addresses(1)[0])
         finally:
             await r.close()
 

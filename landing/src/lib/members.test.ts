@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  driveDisconnectedCopy,
   hasActiveTelegramGroup,
   memberOrigin,
   stillInTelegramGroupCopy,
@@ -57,4 +58,11 @@ describe("stillInTelegramGroupCopy — the reminder after a removal", () => {
       /^If this person is in your Telegram group/,
     );
   });
+});
+
+it("says after a removal whose Google Drive was disconnected, and what to do next", () => {
+  expect(driveDisconnectedCopy("sam@example.com")).toBe(
+    "Google Drive is disconnected here, because sam@example.com had connected it. Its folders are paused, and Stories planned from them can't be posted until you connect a Google account that can open them, under Settings › Connections.",
+  );
+  expect(driveDisconnectedCopy(null)).toMatch(/because this person had connected it/);
 });

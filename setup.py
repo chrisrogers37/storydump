@@ -24,6 +24,7 @@ setup(
         "cryptography>=41.0.0",
         "fastapi>=0.109.0",
         "httpx>=0.25.2",
+        "opentelemetry-api>=1.44.0",
         "Pillow>=12.3.0",
         "psycopg2-binary>=2.9.9",
         "pydantic>=2.5.0",
@@ -32,6 +33,7 @@ setup(
         "python-multipart>=0.0.9",
         "rich>=13.7.0",
         "sqlalchemy[asyncio]>=2.0.23",
+        "starlette>=1.6.0",
         "uvicorn>=0.27.0",
     ],
     # The CLI's own dependencies (`keyring` never ships to

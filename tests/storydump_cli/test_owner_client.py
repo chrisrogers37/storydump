@@ -1,0 +1,731 @@
+"""In-process synthetic issuer, ephemeral keyring double and real CLI parser."""
+
+import asyncio
+import base64
+import hashlib
+import json
+import socket
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import timedelta
+from threading import Barrier, Event
+from urllib.parse import parse_qsl, urlencode, urlsplit
+from unittest.mock import MagicMock
+
+import click
+import httpx
+import pytest
+
+from scripts import owner_catalog
+from src.services.target import vocabulary
+from storydump_cli import owner_client
+from storydump_cli.config import DEFAULT_API_URL
+from storydump_cli.main import Runtime, build_runtime, cli, main
+from storydump_cli.owner_catalog import SCOPES
+from storydump_cli.owner_client import HostedOwnerProfile, OwnerProfile
+from tests.owner_reads.fixture import Fixture, NOW, ORIGIN, PRIVATE, PROFILES
+
+
+class Store:
+    __module__ = "keyring.backends.macOS"
+
+    def __init__(self):
+        self.entries = {}
+
+    def get_keyring(self):
+        return self
+
+    def get_password(self, service, key):
+        assert service.startswith("storydump.owner.v1:")
+        return self.entries.get((service, key))
+
+    def set_password(self, service, key, value):
+        self.entries[service, key] = value
+
+
+class Client:
+    def __init__(self, directory):
+        self.fixture = Fixture()
+        self.store = Store()
+        self.now = NOW
+        self.selection = "studio"
+        self.grants = []
+        self.requests = []
+        self.callback = lambda uri: uri
+        self.answer = lambda pair: httpx.Response(200, json=pair)
+        self.profile = OwnerProfile(
+            ORIGIN,
+            "cli-demo",
+            SCOPES,
+            transport=httpx.MockTransport(self.post),
+            keyring=self.store,
+            authorize=self.authorize,
+        )
+        self.runtime = Runtime(
+            directory,
+            DEFAULT_API_URL,
+            owner_profile=self.profile,
+            now_fn=lambda: self.now,
+            env={"STORYDUMP_TOKEN": PRIVATE},
+        )
+
+    def authorize(self, url):
+        assert url.startswith(self.profile.origin + "/oauth/authorize?")
+        self.request = dict(parse_qsl(urlsplit(url).query))
+        assert self.request["response_type"] == "code"
+        assert self.request["code_challenge_method"] == "S256"
+        assert self.request["scope"] == self.profile.scope
+        assert self.request["resource"] == self.profile.origin + "/owner"
+        assert self.request["client_id"] == self.profile.client_id
+        assert "workspace" not in self.request
+        params = {
+            "iss": self.profile.origin,
+            "state": self.request["state"],
+            "code": "c" * 43,
+        }
+        return self.callback(self.request["redirect_uri"] + "?" + urlencode(params))
+
+    def post(self, request):
+        assert request.method == "POST" and str(request.url).startswith(
+            self.profile.origin + "/"
+        )
+        assert "cookie" not in request.headers and "origin" not in request.headers
+        self.requests.append(request.url.path)
+        if request.url.path == "/owner":
+            reply = self.fixture.client.post(
+                "/owner", content=request.content, headers=dict(request.headers)
+            )
+            return httpx.Response(reply.status_code, json=reply.json())
+        assert request.url.path == "/oauth/token"
+        assert request.headers["content-type"] == "application/x-www-form-urlencoded"
+        assert "authorization" not in request.headers
+        params = dict(parse_qsl(request.content.decode()))
+        assert params["client_id"] == self.profile.client_id
+        assert params["resource"] == self.profile.origin + "/owner"
+        self.grants.append(params["grant_type"])
+        if params["grant_type"] == "authorization_code":
+            assert params["redirect_uri"] == self.request["redirect_uri"]
+            assert params["code"] == "c" * 43
+            digest = hashlib.sha256(params["code_verifier"].encode()).digest()
+            assert (
+                base64.urlsafe_b64encode(digest).decode().rstrip("=")
+                == self.request["code_challenge"]
+            )
+        else:
+            assert params["refresh_token"] == self.refresh
+        self.refresh = str(len(self.grants)).zfill(43)
+        token = "a" + str(len(self.grants)).zfill(42)
+        index = list(PROFILES).index(self.selection)
+        self.fixture.credentials[token] = self.fixture.connections[f"cli-{index}"].grant
+        return self.answer(
+            dict(
+                token_type="Bearer",
+                access_token=token,
+                refresh_token=self.refresh,
+                expires_in=899,
+                workspace_ref=PROFILES[self.selection],
+                scope=self.profile.scope,
+            )
+        )
+
+    def run(self, capsys, *args, code=0):
+        argv = [*args, "--json"]
+        result = (
+            main(argv)
+            if self.runtime is None
+            else cli.main(args=argv, standalone_mode=False, obj=self.runtime)
+        )
+        output = capsys.readouterr()
+        assert result == code and not output.err
+        assert PRIVATE not in output.out
+        answer = json.loads(output.out)
+        vocabulary.check_envelope(answer)
+        return answer
+
+    def connect(self, capsys, name="studio", code=0):
+        return self.run(capsys, "owner", "connect", "--alias", name, code=code)
+
+    def read(self, capsys, selection="studio", code=0):
+        return self.run(
+            capsys, "owner", "workspace_status", "--workspace", selection, code=code
+        )
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(Runtime, "token", lambda *_: pytest.fail("legacy token"))
+    return Client(tmp_path)
+
+
+def test_catalog_is_generated_from_cli_operations():
+    assert owner_catalog.TARGET.read_text() == owner_catalog.render()
+
+
+def test_installed_two_workspaces_discovery_reads_and_withdrawal(
+    client, capsys, caplog
+):
+    for alias, ref in PROFILES.items():
+        client.selection = alias
+        assert client.connect(capsys, alias)["data"] == {"workspace_ref": ref}
+        before = client.fixture.verified.copy()
+        discovery = client.run(capsys, "owner", "list", "--workspace", alias)
+        assert (
+            discovery["data"]
+            == client.fixture.rpc("tools/list", alias=alias).json()["result"]
+        )
+        assert client.fixture.verified == before
+        assert client.read(capsys, ref)["data"] == {
+            "paused": alias == "gallery",
+            "dry_run": True,
+        }
+        planned = client.run(
+            capsys, "owner", "planned_stories", "--workspace", alias, "--limit", "1"
+        )
+        rpc = client.fixture.rpc(
+            "tools/call",
+            {"name": "planned_stories", "arguments": {"workspace": ref, "limit": 1}},
+            alias=alias,
+        )
+        assert planned == rpc.json()["result"]["structuredContent"]
+    assert client.read(capsys)["data"]["paused"] is False
+    client.fixture.stop("actor")
+    assert client.read(capsys, code=3)["error"]["reason"] == "not_authorized"
+    assert not list(client.runtime.config_dir.iterdir())
+    assert all(
+        s not in caplog.text for s in [client.request["state"], client.refresh, PRIVATE]
+    )
+
+
+def test_offline_help_no_legacy_or_store_fallback(client, capsys, monkeypatch):
+    monkeypatch.setattr(client.store, "get_keyring", lambda: pytest.fail("keyring"))
+    for name in cli.commands["owner"].commands:
+        assert (
+            cli.main(
+                args=["owner", name, "--help"],
+                standalone_mode=False,
+                obj=client.runtime,
+            )
+            == 0
+        )
+        assert "Example" in capsys.readouterr().out
+    client.runtime.owner_profile = None
+    for result in (client.connect(capsys, code=3), client.read(capsys, code=3)):
+        assert result["error"]["reason"] == "not_authorized"
+    assert not client.requests
+
+
+def test_alias_and_namespace_cannot_be_ambiguous(client, capsys):
+    client.connect(capsys)
+    client.connect(capsys, "ws_demo_a", code=64)
+    client.connect(capsys, "studio", code=3)
+    client.read(capsys, "stud", code=1)
+    client.read(capsys, "ws_missing", code=1)
+    client.runtime.owner_profile = replace(client.profile, client_id="different")
+    client.read(capsys, code=1)
+    client.runtime.owner_profile = replace(
+        client.profile, origin="https://other.invalid"
+    )
+    client.read(capsys, code=1)
+    assert client.requests == ["/oauth/token"]
+
+
+def test_refuse_host_overrides_and_unsafe_store_before_authorization(
+    client, capsys, monkeypatch
+):
+    with pytest.raises(ValueError):
+        replace(client.profile, origin=DEFAULT_API_URL)
+    client.run(
+        capsys, "--api", ORIGIN, "owner", "connect", "--alias", "studio", code=64
+    )
+    client.runtime.api_url = DEFAULT_API_URL
+    client.runtime.env = {"STORYDUMP_API": ORIGIN}
+    client.connect(capsys, code=64)
+    client.runtime.env = {}
+    monkeypatch.setattr(Store, "__module__", "keyrings.alt.file")
+    client.connect(capsys, code=3)
+    assert not client.requests and not hasattr(client, "request")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda uri: uri.replace("127.0.0.1", "localhost"),
+        lambda uri: uri.replace(":49152", ":49153"),
+        lambda uri: uri.replace("/callback", "/callback/"),
+        lambda uri: uri.replace("state=", "state=wrong"),
+        lambda uri: uri.replace("iss=", "iss=other"),
+        lambda uri: uri.replace("code=", "error="),
+        lambda uri: uri + "&code=duplicate",
+        lambda uri: uri + "#fragment",
+        lambda uri: uri + "&extra=value",
+    ],
+)
+def test_invalid_callback_never_exchanges(client, capsys, change):
+    client.callback = change
+    client.connect(capsys, code=3)
+    assert not client.requests and not client.store.entries
+
+
+@pytest.mark.parametrize("mode", ["ok", "slow", "wrong-host", "oversized"])
+def test_loopback_callback_without_a_listener(client, capsys, monkeypatch, mode):
+    sock = MagicMock()
+    listener = sock.return_value.__enter__.return_value
+    listener.getsockname.return_value = ("127.0.0.1", 54321)
+    conn = MagicMock()
+    listener.accept.return_value = (conn, None)
+    # Keep asyncio's self-pipe on real local sockets.
+    monkeypatch.setattr(owner_client, "socket", MagicMock(socket=sock))
+
+    def browser(url):
+        redirect = client.authorize(url)
+        assert redirect.startswith("http://127.0.0.1:54321/callback?")
+        target = redirect.removeprefix("http://127.0.0.1:54321")
+        host = "localhost" if mode == "wrong-host" else "127.0.0.1:54321"
+        conn.recv.return_value = (
+            f"GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n".encode()
+        )
+        if mode == "slow":
+            conn.recv.side_effect = TimeoutError
+        if mode == "oversized":
+            conn.recv.return_value = b"x" * 8192
+        return True
+
+    client.runtime.owner_profile = replace(
+        client.profile, authorize=None, open_browser=browser
+    )
+    client.connect(capsys, code=0 if mode == "ok" else 3)
+    listener.bind.assert_called_once_with(("127.0.0.1", 0))
+    assert 0 < listener.settimeout.call_args.args[0] <= 180
+    assert bool(client.grants) == (mode == "ok")
+
+
+def test_concurrent_expired_reads_rotate_once(client, capsys):
+    client.connect(capsys)
+    client.now += timedelta(minutes=15)
+    ready = Barrier(2)
+
+    def read():
+        with click.Context(cli, obj=client.runtime):
+            ready.wait(timeout=5)
+            return (
+                owner_client._Connections()
+                .read(
+                    PROFILES["studio"],
+                    {
+                        "name": "workspace_status",
+                        "arguments": {"workspace": PROFILES["studio"]},
+                    },
+                )
+                .status_code
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(read) for _ in range(2)]
+        assert [task.result(timeout=10) for task in futures] == [200, 200]
+    assert client.grants == ["authorization_code", "refresh_token"]
+    client.read(capsys)
+    assert len(client.grants) == 2
+
+
+@pytest.mark.parametrize(
+    "mode", ["lost", "redirect", "changed", "wrong-scope", "bad-lifetime"]
+)
+def test_uncertain_or_invalid_rotation_requires_reauthorization(client, capsys, mode):
+    client.connect(capsys)
+    client.now += timedelta(minutes=15)
+
+    def fail(pair):
+        if mode == "lost":
+            raise httpx.ReadTimeout(PRIVATE)
+        if mode == "redirect":
+            return httpx.Response(307, headers={"location": "https://other.invalid"})
+        if mode == "changed":
+            pair["workspace_ref"] = PROFILES["gallery"]
+        if mode == "wrong-scope":
+            pair["scope"] = "unknown"
+        if mode == "bad-lifetime":
+            pair["expires_in"] = True
+        return httpx.Response(200, json=pair)
+
+    client.answer = fail
+    assert "unconfirmed" in client.read(capsys, code=4)["error"]["detail"]
+    client.read(capsys, code=3)
+    assert client.grants == ["authorization_code", "refresh_token"]
+    assert client.requests == ["/oauth/token", "/oauth/token"]
+
+
+def test_scoped_human_output(client, capsys):
+    for args, text in (
+        (["connect", "--alias", "studio"], "Run a permitted read"),
+        (["list", "--workspace", "studio"], "workspace_status"),
+        (["workspace_status", "--workspace", "studio"], "Dry run on"),
+        (["planned_stories", "--workspace", "studio", "--limit", "1"], "scheduled"),
+    ):
+        runtime = replace(client.runtime, json_mode=False)
+        assert cli.main(args=["owner", *args], standalone_mode=False, obj=runtime) == 0
+        printed = capsys.readouterr().out
+        assert text in printed
+        assert not printed.startswith("{")
+
+
+@pytest.fixture
+def installed(client, monkeypatch, tmp_path):
+    """Run the console entry point with no runtime injection or real I/O."""
+    client.runtime = None
+    monkeypatch.setenv("STORYDUMP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("STORYDUMP_TOKEN", PRIVATE)
+    monkeypatch.setenv("HTTPS_PROXY", ORIGIN)
+    monkeypatch.setenv("STORYDUMP_INSECURE_HTTP", "1")
+    monkeypatch.setitem(sys.modules, "keyring", client.store)
+    client.wire = MagicMock(side_effect=lambda **_: httpx.MockTransport(client.post))
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", client.wire)
+    network = MagicMock()
+    monkeypatch.setattr(owner_client, "socket", network)
+    client.listener = network.socket.return_value.__enter__.return_value
+    client.listener.getsockname.return_value = ("127.0.0.1", 54321)
+
+    def browser(url):
+        host = "127.0.0.1:54321"
+        target = client.authorize(url).removeprefix("http://" + host)
+        conn = MagicMock()
+        conn.recv.return_value = (
+            f"GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n".encode()
+        )
+        client.listener.accept.return_value = (conn, None)
+        return True
+
+    client.browser = MagicMock(side_effect=browser)
+    monkeypatch.setattr(owner_client, "_open_browser", client.browser)
+    return client
+
+
+def test_ordinary_release_offline_help_and_fixed_host(installed, monkeypatch, capsys):
+    monkeypatch.setenv("STORYDUMP_OWNER_URL", ORIGIN)
+    monkeypatch.setattr(Store, "get_keyring", lambda *_: pytest.fail("keyring"))
+    assert build_runtime().owner_profile.origin == DEFAULT_API_URL
+    assert main(["owner", "--help"]) == 0
+    help_text = capsys.readouterr().out
+    assert "connect --alias" in help_text and "--workspace" in help_text
+    installed.wire.assert_not_called()
+    installed.browser.assert_not_called()
+    installed.listener.bind.assert_not_called()
+
+
+@pytest.fixture
+def hosted(installed):
+    installed.profile = build_runtime().owner_profile
+    return installed
+
+
+def test_hosted_binding_and_direct_http(hosted, monkeypatch, capsys, caplog, tmp_path):
+    profile = build_runtime().owner_profile
+    assert profile == hosted.profile
+    assert profile.binding == {
+        "client_id": "storydump-workspace-cli",
+        "resource": "https://api.storydump.app/owner",
+    }
+    assert profile.scope == "stories:planned workspace:status"
+    with pytest.raises(TypeError):
+        HostedOwnerProfile(origin=ORIGIN)
+    with pytest.raises(ValueError):
+        profile.post("/mcp")
+    requests = []
+    post = hosted.post
+
+    def inspect(request):
+        requests.append(request)
+        response = post(request)
+        response.headers["Set-Cookie"] = "unexpected=" + PRIVATE
+        return response
+
+    monkeypatch.setattr(hosted, "post", inspect)
+    assert hosted.connect(capsys)["data"] == {"workspace_ref": PROFILES["studio"]}
+    hosted.listener.bind.assert_called_once_with(("127.0.0.1", 0))
+    assert hosted.request["redirect_uri"] == "http://127.0.0.1:54321/callback"
+    assert set(hosted.store.entries) == {
+        (
+            f"storydump.owner.v1:{DEFAULT_API_URL}:storydump-workspace-cli:{DEFAULT_API_URL}/owner:{tmp_path.resolve()}",
+            key,
+        )
+        for key in ("aliases", PROFILES["studio"])
+    }
+    assert hosted.read(capsys)["data"] == {"dry_run": True, "paused": False}
+    assert hosted.requests == ["/oauth/token", "/owner"]
+    assert hosted.wire.call_count == len(requests) == 2
+    for call, request in zip(hosted.wire.call_args_list, requests, strict=True):
+        assert call.kwargs == {"verify": True, "trust_env": False, "retries": 0}
+        assert request.extensions["timeout"] == httpx.Timeout(10).as_dict()
+        assert request.headers["accept-encoding"] == "identity"
+        assert (
+            "cookie" not in request.headers and PRIVATE not in request.content.decode()
+        )
+    assert requests[1].headers["authorization"].startswith("Bearer ")
+    assert all(
+        secret not in caplog.text
+        for secret in (
+            PRIVATE,
+            hosted.refresh,
+            hosted.request["state"],
+            requests[1].headers["authorization"],
+        )
+    )
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "failure", ["flag", "environment", "config", "file", "locked", "discard"]
+)
+def test_hosted_refuses_unsafe_routing_or_storage_before_consent(
+    failure, hosted, monkeypatch, capsys, tmp_path
+):
+    if failure == "flag":
+        hosted.run(
+            capsys,
+            "--api",
+            DEFAULT_API_URL,
+            "owner",
+            "connect",
+            "--alias",
+            "studio",
+            code=64,
+        )
+    elif failure == "environment":
+        monkeypatch.setenv("STORYDUMP_API", ORIGIN)
+        hosted.connect(capsys, code=64)
+    elif failure == "config":
+        (tmp_path / "config.json").write_text(
+            json.dumps({"api_url": DEFAULT_API_URL + ":8443"})
+        )
+        hosted.connect(capsys, code=64)
+    else:
+        if failure == "file":
+            monkeypatch.setattr(Store, "__module__", "keyrings.alt.file")
+        elif failure == "locked":
+            monkeypatch.setattr(
+                hosted.store, "set_password", MagicMock(side_effect=OSError(PRIVATE))
+            )
+        else:
+            monkeypatch.setattr(hosted.store, "set_password", MagicMock())
+        hosted.connect(capsys, code=3)
+    hosted.browser.assert_not_called()
+    hosted.listener.bind.assert_not_called()
+    hosted.wire.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["state", "browser", "loopback"])
+def test_hosted_failed_callback_never_continues(failure, hosted, capsys):
+    if failure == "state":
+        hosted.callback = lambda uri: uri.replace("state=", "state=other")
+    elif failure == "browser":
+        hosted.browser.side_effect = OSError(PRIVATE)
+    else:
+        hosted.listener.getsockname.return_value = ("127.0.0.1", 80)
+    hosted.connect(capsys, code=3)
+    hosted.wire.assert_not_called()
+    assert list(hosted.store.entries.values()) == ["{}"]
+
+
+@pytest.mark.parametrize(
+    "failure", ["redirect", "oversized", "encoding", "duplicate", "lost"]
+)
+def test_hosted_exchange_is_bounded_once(failure, hosted, capsys, caplog):
+    def answer(pair):
+        if failure == "lost":
+            raise httpx.ReadTimeout(PRIVATE)
+        if failure == "redirect":
+            return httpx.Response(307, headers={"location": ORIGIN}, json=pair)
+        if failure == "encoding":
+            return httpx.Response(200, headers={"content-encoding": "other"}, json=pair)
+        body = json.dumps(pair)
+        if failure == "oversized":
+            body += " " * 16384
+        else:
+            body = '{"scope":"wrong",' + body[1:]
+        return httpx.Response(
+            200, headers={"content-type": "application/json"}, content=body
+        )
+
+    hosted.answer = answer
+    assert "unconfirmed" in hosted.connect(capsys, code=4)["error"]["detail"]
+    assert hosted.requests == ["/oauth/token"]
+    assert hosted.wire.call_count == 1
+    assert list(hosted.store.entries.values()) == ["{}"]
+    assert PRIVATE not in caplog.text and hosted.refresh not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "lost",
+        "unavailable",
+        "temporary",
+        "gateway",
+        "proxy_503",
+        "denied",
+        "contradictory",
+    ],
+)
+@pytest.mark.parametrize("refresh", [True, False])
+def test_issuer_outcomes_are_distinct_and_never_retried(
+    failure, refresh, hosted, capsys, caplog
+):
+    def answer(pair):
+        if refresh and len(hosted.grants) == 1:
+            return httpx.Response(200, json={**pair, "expires_in": 1})
+        if failure == "lost":
+            raise httpx.ReadTimeout(PRIVATE)
+        if failure in ("gateway", "proxy_503"):
+            return httpx.Response(502 if failure == "gateway" else 503, text=PRIVATE)
+        if failure == "contradictory":
+            return httpx.Response(400, json={**pair, "error": "invalid_grant"})
+        if failure == "denied":
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        return httpx.Response(
+            400 if failure == "temporary" else 503,
+            json={"error": "temporarily_unavailable"},
+        )
+
+    hosted.answer = answer
+    if refresh:
+        hosted.connect(capsys)
+    invoke = hosted.read if refresh else hosted.connect
+    denied = failure == "denied"
+    error = invoke(capsys, code=3 if denied else 4)["error"]
+    if denied:
+        assert error["reason"] == "not_authorized"
+    else:
+        assert error["reason"] == "api_unreachable"
+        assert (
+            "unavailable" if failure in ("temporary", "unavailable") else "unconfirmed"
+        ) in error["detail"]
+        assert "reconnect" in error["fix"]
+    if refresh:
+        hosted.read(capsys, code=3)
+    assert hosted.grants == (
+        ["authorization_code", "refresh_token"] if refresh else ["authorization_code"]
+    )
+    assert PRIVATE not in caplog.text and hosted.refresh not in caplog.text
+
+
+def test_hosted_deadline_does_not_join_stalled_system_resolver(
+    hosted, monkeypatch, capsys, tmp_path
+):
+    import fcntl
+    import os
+
+    started, release, finished = Event(), Event(), Event()
+
+    def resolve(*args, **kwargs):
+        started.set()
+        release.wait(2)
+        finished.set()
+        return []
+
+    async def pending(request):
+        await asyncio.get_running_loop().getaddrinfo("api.invalid", 443)
+        pytest.fail("a late lookup must not resume the request")
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(owner_client.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(owner_client, "_HTTP_SECONDS", 0.1)
+    hosted.wire.side_effect = lambda **_: httpx.MockTransport(pending)
+    try:
+        assert "unconfirmed" in hosted.connect(capsys, code=4)["error"]["detail"]
+        assert started.is_set() and not finished.is_set()
+        fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+    finally:
+        release.set()
+        assert finished.wait(2)
+    assert hosted.wire.call_count == 1
+    assert hosted.grants == []
+
+
+@pytest.mark.parametrize("stall", ["headers", "body"])
+def test_refresh_deadline_cancels_in_flight_request_once(
+    stall, hosted, monkeypatch, capsys, caplog
+):
+    hosted.answer = lambda pair: httpx.Response(200, json={**pair, "expires_in": 1})
+    hosted.connect(capsys)
+    cancelled = []
+
+    async def slow():
+        try:
+            await asyncio.sleep(2)
+        except asyncio.CancelledError:
+            cancelled.append(stall)
+            raise
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"{"
+            await slow()
+            yield b"}"
+
+    async def pending(request):
+        issued = hosted.post(request)
+        if stall == "headers":
+            await slow()
+            return issued
+        return httpx.Response(
+            200, headers={"content-type": "application/json"}, stream=Body()
+        )
+
+    monkeypatch.setattr(owner_client, "_HTTP_SECONDS", 0.05)
+    hosted.wire.side_effect = lambda **_: httpx.MockTransport(pending)
+    error = hosted.read(capsys, code=4)["error"]
+    assert "unconfirmed" in error["detail"]
+    assert cancelled == [stall]
+    hosted.read(capsys, code=3)
+    assert hosted.grants == ["authorization_code", "refresh_token"]
+    assert hosted.requests == ["/oauth/token", "/oauth/token"]
+    assert hosted.wire.call_count == 2
+    assert PRIVATE not in caplog.text and hosted.refresh not in caplog.text
+
+
+@pytest.mark.parametrize("failure", ["lost", "discard"])
+def test_hosted_refresh_must_be_retired_locally_before_sending(
+    failure, hosted, monkeypatch, capsys
+):
+    def short_lived(pair):
+        if len(hosted.grants) > 1:
+            raise httpx.ReadTimeout(PRIVATE)
+        return httpx.Response(200, json={**pair, "expires_in": 1})
+
+    hosted.answer = short_lived
+    hosted.connect(capsys)
+    if failure == "discard":
+        monkeypatch.setattr(hosted.store, "set_password", MagicMock())
+    hosted.read(capsys, code=4 if failure == "lost" else 3)
+    hosted.read(capsys, code=3)
+    assert hosted.grants == (
+        ["authorization_code", "refresh_token"]
+        if failure == "lost"
+        else ["authorization_code"]
+    )
+
+
+@pytest.mark.parametrize(
+    "platform,command",
+    [("darwin", ["/usr/bin/open"]), ("linux", ["/usr/bin/gio", "open"])],
+)
+def test_desktop_handoff_ignores_shell_browser_and_legacy_credentials(
+    platform, command, monkeypatch
+):
+    launcher = MagicMock()
+    launcher.return_value.returncode = 0
+    monkeypatch.setattr(owner_client.subprocess, "run", launcher)
+    monkeypatch.setattr(owner_client, "sys", MagicMock(platform=platform))
+    monkeypatch.setenv("BROWSER", PRIVATE)
+    monkeypatch.setenv("STORYDUMP_TOKEN", PRIVATE)
+    url = ORIGIN + "/oauth/authorize"
+    assert owner_client._open_browser(url)
+    assert launcher.call_args.args == ([*command, url],)
+    options = launcher.call_args.kwargs
+    assert not {"BROWSER", "STORYDUMP_TOKEN"}.intersection(options["env"])
+    assert options["stdout"] == options["stderr"] == owner_client.subprocess.DEVNULL
+    assert 0 < options["timeout"] <= 10

@@ -54,6 +54,18 @@ describe("the check's answer", () => {
     expect(readAccountCheck({ ok: true, data })).toBe("unread");
   });
 
+  it.each([
+    [{ last_used_at: "2026-04-12T09:00:00.123456+00:00", never_used: false }, { last_used_at: "2026-04-12T09:00:00.123456+00:00" }],
+    [{ last_used_at: null, never_used: true }, { never_used: true }],
+    [{ last_used_at: null, never_used: false }, {}],
+    [{ last_used_at: "April", never_used: "yes" }, {}],
+    [{}, {}],
+  ])("keeps what is recorded of an item's use, and the verdict without it: %j", (sent, kept) => {
+    const { id, ...verdict } = answer;
+    expect(readAccountCheck({ ok: true, data: { items: [{ id, ...verdict, ...sent }] } }))
+      .toStrictEqual({ [id]: { ...verdict, ...kept } });
+  });
+
   it("tells an account no Story can be planned onto from a check that did not finish", () => {
     expect(readAccountCheck({ ok: false, status: 404, error: "http_404" })).toBe("account");
     expect(readAccountCheck({ ok: false, status: 503, error: "http_503" })).toBe("unread");

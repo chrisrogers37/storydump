@@ -36,6 +36,7 @@ from src.exceptions.base import RefusalError
 from src.services.target import (
     egress,
     email_sender,
+    enrollment,
     identity,
     readers,
     sessions,
@@ -51,10 +52,34 @@ REASONS = (
     "not_acceptable",
     "identity_mismatch",
     "already_invited",
+    "too_many_pending",
+    "inviting_closed",
     "email_required",
     "email_invalid",
     "invalid_role",
     "invalid_channel",
+)
+
+#: The most invitations one workspace may have pending at a time.
+MAX_PENDING_PER_WORKSPACE = 10
+
+#: The states of the site's intake (`fn_enrollment_view`'s `admission_state`:
+#: `open`, `paused` or `full`) in which a workspace may invite.
+INVITING_STATES = ("open",)
+
+#: One workspace's (``:ws``) pending invitations that the doors still honour:
+#: the workspace is active, and the sender is still an owner or admin there
+#: with an active account. `workspaces.list_invitations` lists them, and
+#: `create` counts them.
+LIVE_SQL = (
+    " FROM workspace_invitations i"
+    " JOIN workspaces w ON w.id = i.workspace_id AND w.state = 'active'"
+    " JOIN workspace_members m ON m.workspace_id = i.workspace_id"
+    "                         AND m.user_id = i.invited_by_user_id"
+    "                         AND m.role IN ('owner', 'admin')"
+    " JOIN users u ON u.id = i.invited_by_user_id AND u.state = 'active'"
+    " WHERE i.workspace_id = :ws AND i.state = 'pending'"
+    "   AND i.expires_at > now()"
 )
 
 #: An address an invitation can be emailed to: the waitlist CHECK's shape
@@ -165,6 +190,14 @@ async def revoke(executor, *, workspace_id: str, invitation_id: str) -> bool:
     return result.rowcount == 1
 
 
+async def inviting_open(executor) -> bool:
+    """Whether a workspace may invite now, the same for every address: the
+    site's intake is in one of :data:`INVITING_STATES`. One that can't be read
+    is in none."""
+    intake = await enrollment.read(executor)
+    return intake is not None and intake["admission_state"] in INVITING_STATES
+
+
 async def create(
     executor,
     *,
@@ -199,6 +232,10 @@ async def create(
     identity proof matched, and `member` plus an elevation-pending
     notification otherwise. Nothing in this function can widen that, which is
     why an admin invite is safe to mint without knowing who will accept it.
+
+    **When it is refused**, beside a malformed request: while
+    :func:`inviting_open` says no (`inviting_closed`), and once the workspace
+    has :data:`MAX_PENDING_PER_WORKSPACE` pending (`too_many_pending`).
 
     Runs in the caller's transaction. Its email is NOT in that transaction:
     `prepare_email` hands it to the adapter, which sends it after the commit.
@@ -238,6 +275,10 @@ async def create(
         raise InvitationRefused(
             "email_invalid", "that is not an address an invitation can be sent to"
         )
+    if not await inviting_open(executor):
+        raise InvitationRefused(
+            "inviting_closed", "invitations are off while intake is not open"
+        )
     token = sessions.new_token()
 
     # Re-inviting an addressee replaces their pending invitation: the old link
@@ -247,26 +288,30 @@ async def create(
     # demoted or removed, or its addressee removed since, invitation legitimacy checks), which for an
     # email would otherwise hold `uq_invite_live` until the reaper expires it.
     #
-    # Sends to one addressee are serialized for the rest of the transaction:
-    # `uq_invite_live` backs the email arm, but nothing indexes the Telegram
-    # id, so two concurrent sends to it would each miss the other's row. Keys
-    # are taken in a fixed order so a send naming both cannot deadlock.
-    addressees = [f"em:{address}"] if address is not None else []
-    if invited_tg_user_id is not None:
-        addressees.append(f"tg:{invited_tg_user_id}")
-    for addressee in addressees:
-        await executor.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"invite:{workspace_id}:{addressee}"},
-        )
-    if addressees:
-        await executor.execute(
-            text(
-                "UPDATE workspace_invitations SET state = 'revoked'"
-                " WHERE workspace_id = :ws AND state = 'pending'"
-                "   AND (lower(email) = :em OR invited_tg_user_id = :tg)"
-            ),
-            {"ws": str(workspace_id), "em": address, "tg": invited_tg_user_id},
+    # A workspace's sends are serialized for the rest of the transaction, so
+    # two at once can neither both take its last place nor miss each other's
+    # row for one addressee (`uq_invite_live` backs the email arm, but nothing
+    # indexes the Telegram id).
+    await executor.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"invite:{workspace_id}"},
+    )
+    await executor.execute(
+        text(
+            "UPDATE workspace_invitations SET state = 'revoked'"
+            " WHERE workspace_id = :ws AND state = 'pending'"
+            "   AND (lower(email) = :em OR invited_tg_user_id = :tg)"
+        ),
+        {"ws": str(workspace_id), "em": address, "tg": invited_tg_user_id},
+    )
+    pending = await executor.execute(
+        text("SELECT count(*)" + LIVE_SQL), {"ws": str(workspace_id)}
+    )
+    if pending.scalar_one() >= MAX_PENDING_PER_WORKSPACE:
+        # The refusal rolls the caller's transaction back, the revoke above too.
+        raise InvitationRefused(
+            "too_many_pending",
+            f"a workspace has at most {MAX_PENDING_PER_WORKSPACE} pending invitations",
         )
 
     try:

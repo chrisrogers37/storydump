@@ -15,8 +15,15 @@ import pytest
 
 from src.api.principal import Principal, current_principal
 from src.api.routes import v1
-from src.exceptions.tenancy import TenantResolutionError
-from src.services.target import commands, service_tokens, webhook_ingress, workspaces
+from src.exceptions.tenancy import RecentSigninRequired, TenantResolutionError
+from src.services.target import (
+    commands,
+    owner_connections,
+    service_tokens,
+    sessions,
+    webhook_ingress,
+    workspaces,
+)
 from src.services.target.commands import Command, CommandResult
 from tests.src.api.conftest import INTENT, PRINCIPAL, WS
 from tests.src.api.test_token_principal import (
@@ -56,8 +63,24 @@ def tokens(monkeypatch):
     log = {"mint": [], "revoke": [], "list_user": [], "list_ws": []}
     log["revoke_answer"] = True
     log["mint_refuse"] = None
+    log["locked"], log["recent"] = [], True
+
+    async def lock_personal_mint(conn, actor, *, role):
+        log["locked"].append((conn, actor, role))
+        if role == "operator" and not log["recent"]:
+            raise RecentSigninRequired("recent_signin_required")
 
     async def mint(conn, **kw):
+        if "user_id" in kw:
+            assert log["locked"] == [
+                (
+                    conn,
+                    sessions.Session(PRINCIPAL.session_id, PRINCIPAL.user_id),
+                    kw["role"],
+                )
+            ]
+        else:
+            assert not log["locked"]
         log["mint"].append(kw)
         if log["mint_refuse"] is not None:
             raise log["mint_refuse"]
@@ -83,6 +106,7 @@ def tokens(monkeypatch):
         log["revoke"].append(kw)
         return log["revoke_answer"]
 
+    monkeypatch.setattr(owner_connections, "lock_personal_mint", lock_personal_mint)
     monkeypatch.setattr(service_tokens, "mint", mint)
     monkeypatch.setattr(service_tokens, "list_for_user", list_for_user)
     monkeypatch.setattr(service_tokens, "list_for_workspace", list_for_workspace)
@@ -120,7 +144,14 @@ class TestMintingIsSessionOnly:
     def test_a_person_mints_their_own_token(self, client, signed_in, tokens):
         resp = client.post(
             "/api/v1/me/tokens",
-            json={"name": "report-script", "role": "operator", "expires_in_days": 30},
+            json={
+                "name": "report-script",
+                "role": "operator",
+                "expires_in_days": 30,
+                "user_id": OTHER_WS,
+                "session_id": OTHER_WS,
+                "created_at": "2099-01-01T00:00:00Z",
+            },
         )
         assert resp.status_code == 201, resp.text
         body = resp.json()
@@ -192,6 +223,32 @@ class TestMintingIsSessionOnly:
         resp = client.post(f"/api/v1/workspaces/{WS}/tokens", json={"name": "x"})
         assert resp.status_code == 403
         assert tokens["mint"] == []
+
+
+class TestARecentSignInToMintATokenThatCanWrite:
+    def test_an_older_sign_in_is_refused_by_name_and_mints_nothing(
+        self, client, signed_in, tokens
+    ):
+        tokens["recent"] = False
+        resp = client.post("/api/v1/me/tokens", json={"name": "x", "role": "operator"})
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["reason"] == "recent_signin_required"
+        assert tokens["mint"] == []
+
+    def test_a_readonly_token_does_not_need_one(self, client, signed_in, tokens):
+        tokens["recent"] = False
+        resp = client.post("/api/v1/me/tokens", json={"name": "x", "role": "readonly"})
+        assert resp.status_code == 201, resp.text
+
+    @pytest.mark.parametrize("role", ["operator", "readonly"])
+    def test_the_mint_holds_the_session_that_asks(
+        self, client, signed_in, tokens, role
+    ):
+        resp = client.post("/api/v1/me/tokens", json={"name": "x", "role": role})
+        assert resp.status_code == 201, resp.text
+        ((_, actor, requested_role),) = tokens["locked"]
+        assert actor == sessions.Session(PRINCIPAL.session_id, PRINCIPAL.user_id)
+        assert requested_role == role
 
 
 class TestListingAndRevoking:
@@ -335,7 +392,6 @@ class TestTheCliCommandRow:
             actor_user_id=PRINCIPAL.user_id,
             channel="cli",
             args=args,
-            actor_label="report-script",
         )
 
     @pytest.mark.asyncio
@@ -440,8 +496,8 @@ class TestTheCommandRouteUnderAToken:
         assert (cmd.actor_user_id, cmd.channel, cmd.actor_label) == (
             PRINCIPAL.user_id,
             "cli",
-            "report-script",
-        )
+            None,
+        ), "a card names the person, and the audit row the token"
         assert tenant[0] == ("uow", WS, PRINCIPAL.user_id)
         (audit,) = port["audit"]
         assert audit["workspace_id"] == WS

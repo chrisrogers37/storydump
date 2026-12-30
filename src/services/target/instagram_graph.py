@@ -82,6 +82,13 @@ def graph_version(env: Mapping[str, str]) -> str:
     return env.get("META_GRAPH_VERSION") or DEFAULT_GRAPH_VERSION
 
 
+def version_line(env: Mapping[str, str]) -> str:
+    """What each service logs when it starts: its Graph version, and whether the
+    variable set it. The variable counts per service, so each one says its own."""
+    source = "META_GRAPH_VERSION" if env.get("META_GRAPH_VERSION") else "the default"
+    return f"Instagram Graph API version {graph_version(env)} ({source})"
+
+
 #: The effects: one attempt, so a transport fault is a lost response and never
 #: a second POST of the same creation.
 WRITE_POLICY = EgressPolicy(max_attempts=1)
@@ -372,4 +379,5 @@ __all__ = [
     "MetaError",
     "OAUTH_ERROR_CODE",
     "graph_version",
+    "version_line",
 ]

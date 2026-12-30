@@ -206,6 +206,40 @@ class TestTheNoMediaNotice:
         )
         assert stamped[0][0] is True, "066's marker must be stamped at notice time"
 
+    @pytest.mark.parametrize(
+        "how, says_disconnected",
+        [
+            ("paused", True),
+            ("paused, Off in the mix", False),
+            ("paused, removed", False),
+        ],
+    )
+    async def test_a_slot_lost_to_a_disconnected_drive_names_it(
+        self, notice_db, how, says_disconnected
+    ):
+        """Adding media helps nobody whose Drive is disconnected. A folder that is
+        Off or removed would not post with Drive either, so it is not the reason."""
+        _sql(
+            notice_db,
+            "UPDATE media_sources SET state = 'paused',"
+            " config = config || CAST(%s AS jsonb) WHERE workspace_id = %s",
+            ('{"removed": true}' if "removed" in how else "{}", notice_db["ws"]),
+        )
+        if "Off" in how:
+            _sql(
+                notice_db,
+                "INSERT INTO category_post_case_mix"
+                " (workspace_id, source_id, category, ratio)"
+                " SELECT workspace_id, id, 'label', 0 FROM media_sources"
+                " WHERE workspace_id = %s",
+                (notice_db["ws"],),
+            )
+        assert (await self._plan(notice_db)).intent_id is None
+
+        ((said, _),) = _notices(notice_db, like="%No media was available%")
+        assert ("Google Drive is disconnected" in said) is says_disconnected, said
+        assert ("Add media" in said) is not says_disconnected, said
+
     async def test_a_second_empty_slot_inside_the_window_says_nothing(self, notice_db):
         """ "...once", not once per slot. Without this the notice is a flood:
         a slot is planned per cadence step, so an exhausted library would

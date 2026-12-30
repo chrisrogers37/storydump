@@ -10,16 +10,17 @@ import { createWorkspaceRefusalCopy } from "@/lib/refusal-copy";
 import { WORKSPACE_NAME_MAX } from "@/lib/workspace-name";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { readDeviceZone } from "@/components/dashboard/device-check-time";
 import { WorkspaceReadActions } from "@/components/workspace/workspace-read-actions";
 
 /**
  * Name a workspace and create it.
  *
- * ONE FIELD. Every other column on `workspaces` has a usable default in the
- * schema — timezone, posting hours, posts per day, approval mode — and asking
- * for them here would be asking someone to make six decisions about a product
- * they have not used yet. They are all in settings, where the answers will
- * mean something.
+ * ONE FIELD. Every other setting of a workspace starts on a usable value
+ * (posting hours, posts per day, approval mode), and asking for them
+ * here would be asking someone to make six decisions about a product they have
+ * not used yet. They are all in settings, where the answers will mean something.
+ * The time zone is this device's, and the next step says which one it is.
  *
  * The failure states are separated because their remedies are opposite:
  * `invalid_name` is the person's to fix and belongs under the field;
@@ -38,7 +39,7 @@ export function CreateWorkspaceForm({ autoFocus = false, refreshOnCreate = false
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checkWorkspaces, setCheckWorkspaces] = useState(false);
-  const [ready, setReady] = useState<{ workspaceId: string; name: string } | null>(null);
+  const [ready, setReady] = useState<{ workspaceId: string; name: string; tz: string } | null>(null);
   const submitting = useRef(false);
 
   const trimmed = name.trim();
@@ -59,7 +60,7 @@ export function CreateWorkspaceForm({ autoFocus = false, refreshOnCreate = false
     // outcome this flow has, and it is a scoping bug rather than a wording one.
     // `callBff` does not throw, so the scope is the `if`, and the early
     // `return` holds it.
-    const createResult = await callBff("/api/workspaces", postJson({ name: trimmed }));
+    const createResult = await callBff("/api/workspaces", postJson({ name: trimmed, tz: readDeviceZone() }));
 
     if (!createResult.ok) {
       if (createResult.status === 0 || createResult.status >= 500) {
@@ -73,7 +74,7 @@ export function CreateWorkspaceForm({ autoFocus = false, refreshOnCreate = false
       return;
     }
 
-    const created: { outcome?: string; workspace_id?: string } =
+    const created: { outcome?: string; workspace_id?: string; tz?: string } =
       createResult.data;
 
     // ── The workspace exists from here down. ────────────────────────────────
@@ -107,7 +108,7 @@ export function CreateWorkspaceForm({ autoFocus = false, refreshOnCreate = false
       // The next step only when the cookie is actually set: the route gate
       // sends a workspace-less session straight back out of the dashboard.
       if (select.ok) {
-        setReady({ workspaceId, name: trimmed });
+        setReady({ workspaceId, name: trimmed, tz: created.tz ?? "UTC" });
         if (refreshOnCreate) router.refresh();
         return;
       }
@@ -173,7 +174,7 @@ export function CreateWorkspaceForm({ autoFocus = false, refreshOnCreate = false
  * Overview reads the saved accounts and shows the same step until one is
  * connected.
  */
-function ContinueSetup({ workspaceId, name }: { workspaceId: string; name: string }) {
+function ContinueSetup({ workspaceId, name, tz }: { workspaceId: string; name: string; tz: string }) {
   const title = useRef<HTMLParagraphElement>(null);
   // The focused button went with the form.
   useEffect(() => title.current?.focus(), []);
@@ -188,6 +189,11 @@ function ContinueSetup({ workspaceId, name }: { workspaceId: string; name: strin
       ]}
     >
       <p ref={title} tabIndex={-1} className="wrap-anywhere font-medium">{name} is ready.</p>
+      <p className="text-sm text-muted-foreground">
+        {tz === "UTC"
+          ? "Its times are in UTC. Choose your time zone in Settings › Publishing."
+          : `Its times are in ${tz}, this device’s time zone. You can change that in Settings › Publishing.`}
+      </p>
       <p className="text-sm text-muted-foreground">
         Connect the Instagram account for your Stories. If offered, choose whether
         to reuse its eligible past posts. If past posts are off

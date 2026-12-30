@@ -63,10 +63,14 @@ export type ReadinessDestination = {
   oldestObservedAt: string | null;
   /** The day the first post left out only by its age is old enough, on the account's own clock. */
   firstOldEnoughOn: string | null;
+  /** The day the first item that is locked is free again, on the same clock, while nothing else is left. */
+  nextFreeOn: string | null;
   /** It draws on an enabled Drive folder. */
   drive: boolean;
   /** An enabled Drive folder it draws on is in `error`: where its retry is done. */
   driveError: boolean;
+  /** The workspace has a Drive folder, on or Off in its mix. */
+  hasFolder: boolean;
 };
 
 export type Guidance = {
@@ -194,8 +198,10 @@ function readDestination(raw: unknown, rows: Map<string, RowFacts>): ReadinessDe
     leadingExclusion: readLeadingExclusion(raw.leading_exclusion),
     oldestObservedAt: oldest,
     firstOldEnoughOn,
+    nextFreeOn: observedAt(raw.next_free_on),
     drive,
     driveError,
+    hasFolder: [...rows.values()].some(({ provider }) => provider === "gdrive"),
   };
 }
 
@@ -286,6 +292,31 @@ export function zeroReason({
   return `${exclusionSentence(leading)}${date ? ` The first one is old enough to match on ${date}.` : ""}`;
 }
 
+/**
+ * Its past posts were read to the end and there are none, and no Drive folder is on
+ * for it. A post that was indexed is a match or is counted under its reason.
+ */
+export function noPastPosts(d: ReadinessDestination): boolean {
+  return d.state === "zero_eligible" && !d.leadingExclusion && !d.oldestObservedAt && !d.partialCoverage && !d.drive;
+}
+
+/** "The next one is free on January 25, 2027.", for an account that has used everything it has. */
+export function nextFreeLine(d: ReadinessDestination): string | null {
+  const date = d.state === "zero_eligible" && d.nextFreeOn ? longDate(d.nextFreeOn) : null;
+  return date ? `The next one is free on ${date}.` : null;
+}
+
+/** Its posts only have to get older. */
+function waitsForAge(d: ReadinessDestination): boolean {
+  return d.state === "zero_eligible" && d.leadingExclusion?.reason === "too_recent";
+}
+
+/** How not to wait for the next one, in a workspace without a Drive folder that could fill the time until then. */
+export function soonerLine(d: ReadinessDestination): string | null {
+  if (waitsForAge(d)) return "To get a Story sooner, lower the minimum age or add a Google Drive folder.";
+  return nextFreeLine(d) ? "To go on sooner, add a Google Drive folder." : null;
+}
+
 /** How an account is named on the overview: `@handle`, else its name. */
 export function readinessName(d: Pick<ReadinessDestination, "handle" | "displayName">): string {
   if (d.handle) return `@${d.handle}`;
@@ -300,6 +331,7 @@ export function readinessName(d: Pick<ReadinessDestination, "handle" | "displayN
 export function readinessDetail(d: ReadinessDestination): string {
   const name = readinessName(d);
   const leading = d.leadingExclusion ? exclusionSentence(d.leadingExclusion) : null;
+  const nextFree = nextFreeLine(d);
   switch (d.state) {
     case "inactive":
       return `${name} is disabled or moved, so it is left out of setup.`;
@@ -316,7 +348,9 @@ export function readinessDetail(d: ReadinessDestination): string {
     case "indexing":
       return `Indexing ${name}'s past posts. Matching posts appear as indexing continues.${leading ? ` So far, ${leading}` : ""}`;
     case "zero_eligible":
-      return `No posts match for ${name} yet. ${zeroReason(d)}`.trim();
+      if (nextFree) return `Nothing is free for ${name} right now. ${nextFree} ${leading ?? ""}`.trim();
+      // "Yet" would have somebody wait for posts that are not there.
+      return noPastPosts(d) ? `${name} has no past posts to reuse.` : `No posts match for ${name} yet. ${zeroReason(d)}`.trim();
     case "ready": {
       const n = d.candidates ?? 0;
       const partial = d.partialCoverage ? " Not every past post is indexed yet." : "";
@@ -344,9 +378,14 @@ function longDate(iso: string): string | null {
 }
 
 /** The oldest indexed post, as coverage evidence and nothing more. */
-export function coverageLine(d: ReadinessDestination): string | null {
-  const date = d.oldestObservedAt ? longDate(d.oldestObservedAt) : null;
+export function coverageLine({ oldestObservedAt }: Pick<ReadinessDestination, "oldestObservedAt">): string | null {
+  const date = oldestObservedAt ? longDate(oldestObservedAt) : null;
   return date ? `Oldest post indexed so far: ${date}.` : null;
+}
+
+/** The same on Overview, where the line stands from the start of indexing, so that its first date moves nothing. */
+export function overviewCoverage(d: ReadinessDestination): string | null {
+  return coverageLine(d) ?? (d.state === "indexing" ? "Oldest post indexed so far: none yet." : null);
 }
 
 // ── One source's own status, on the Posting mix card ───────────────────────
@@ -420,6 +459,8 @@ export function sourceZeroLine(view: DestinationSourceView | null): string | nul
 
 export type ReadinessLink = { href: string; label: string };
 
+export const ADD_FOLDER: ReadinessLink = { href: RESOLVED_IN.integrations.href, label: "Add a Drive folder" };
+
 /** A stalled scan runs again by itself, so nobody is sent to it. A Drive folder that stopped beside it still has its remedy. */
 function runsAgainByItself(d: ReadinessDestination): boolean {
   return d.state === "stalled" && !d.driveError;
@@ -478,7 +519,7 @@ export function remedyAsk(d: ReadinessDestination): string | null {
         ? `Ask an admin to check ${name}'s Drive folder.`
         : `Ask an admin to add a Drive folder for ${name}.`;
     case "review_policy":
-      return `Ask an admin to review ${name}'s past-posts settings.`;
+      return `Ask an admin to review ${name}'s past-posts settings${waitsForAge(d) && !d.hasFolder ? " or add a Drive folder" : ""}.`;
     case "retry":
       return runsAgainByItself(d) ? null : `Ask an admin to check the source ${name} posts from.`;
   }
@@ -492,6 +533,8 @@ export type ReadinessLine = {
   detail: string;
   coverage: string | null;
   action: ReadinessLink | null;
+  /** The other way on, where there are two. */
+  also?: ReadinessLink;
   ask: string | null;
 };
 
@@ -505,6 +548,7 @@ export type ReadinessView = {
 };
 
 function lineFor(d: ReadinessDestination, isAdmin: boolean): ReadinessLine {
+  const sooner = isAdmin && !d.hasFolder ? soonerLine(d) : null;
   return {
     key: d.accountId,
     name: readinessName(d),
@@ -512,9 +556,10 @@ function lineFor(d: ReadinessDestination, isAdmin: boolean): ReadinessLine {
       { label: readinessStateLabel(d.state), tone: d.tone },
       ...(d.partialCoverage ? [PARTIAL_COVERAGE_BADGE] : []),
     ],
-    detail: readinessDetail(d),
-    coverage: coverageLine(d),
+    detail: `${readinessDetail(d)}${sooner ? ` ${sooner}` : ""}`,
+    coverage: overviewCoverage(d),
     action: (isAdmin ? remedyLink(d) : null) ?? exclusionLink(d),
+    ...(sooner && { also: ADD_FOLDER }),
     ask: isAdmin ? null : remedyAsk(d),
   };
 }

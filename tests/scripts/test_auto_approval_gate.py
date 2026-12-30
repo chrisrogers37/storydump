@@ -858,10 +858,17 @@ class TestTheSenderRendersEveryKeyboard:
         sent, _, _ = _send(world, w)
         (row,) = sent
         assert row["kind"] == "prompt_supersede"
+        ((entered,),) = _exec(
+            world,
+            "SELECT entered_state_at FROM post_intents WHERE id = %s",
+            (story["intent"],),
+            fetch=True,
+        )
         assert row["payload"]["reply_markup"] == prompts.card_keyboard(
             story["intent"],
             state="review_required",
             api_publishing_enabled=True,
+            entered_state_at=entered,
             # No call to publish is on record.
             not_posted=True,
         )

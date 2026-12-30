@@ -330,7 +330,7 @@ UNDELIVERABLE = "no-delivery-surface"
 
 
 async def fanout_notification(
-    session, *, workspace_id, bindings, text: str, intent_id=None
+    session, *, workspace_id, bindings, text: str, intent_id=None, ig_account_id=None
 ) -> int:
     """Write one `notification` row per binding. Returns rows written.
 
@@ -344,6 +344,11 @@ async def fanout_notification(
     would make "nobody to tell" a zero-length loop, which is the exact silence
     this module's `UNDELIVERABLE` exists to break.
     """
+    # A handle can change or be reused. For account notices with no
+    # story, retain the local relationship for scoped deletion.
+    payload = {"v": 1, "text": text}
+    if ig_account_id is not None:
+        payload["ig_account_id"] = str(ig_account_id)
     for binding_id in bindings:
         await enqueue(
             session,
@@ -351,7 +356,7 @@ async def fanout_notification(
             binding_id=binding_id,
             kind="notification",
             intent_id=None if intent_id is None else str(intent_id),
-            payload={"v": 1, "text": text},
+            payload=payload,
         )
     return len(bindings)
 

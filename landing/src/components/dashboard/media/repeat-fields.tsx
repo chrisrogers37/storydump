@@ -81,7 +81,7 @@ export function RepeatFields({
         </div>
       )}
       {form.unit === "week" && (
-        <fieldset className="flex flex-wrap gap-1">
+        <fieldset className="flex flex-wrap gap-1 pointer-coarse:grid pointer-coarse:grid-cols-7">
           <legend className="sr-only">On</legend>
           {WEEKDAYS.map((_, index) => {
             const day = index + 1;
@@ -92,6 +92,7 @@ export function RepeatFields({
                 type="button"
                 size="xs"
                 variant={on ? "default" : "outline"}
+                className="pointer-coarse:min-w-0 pointer-coarse:px-0"
                 aria-pressed={on}
                 disabled={disabled}
                 onClick={() =>

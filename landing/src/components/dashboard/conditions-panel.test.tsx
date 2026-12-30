@@ -200,6 +200,13 @@ describe("ConditionsPanel — a converted workspace's readiness", () => {
     expect(html).toMatch(/<a[^>]*href="\/dashboard\/settings\?tab=general#posting-mix"[^>]*>Turn on @example_b's past posts<\/a>/);
   });
 
+  it("draws the other way on beside the first, where a line has two", () => {
+    const folder = { href: "/dashboard/settings?tab=integrations", label: "Add a Drive folder" };
+    const html = draw({ conditions: [], readiness: { ...GUIDE, lines: [{ ...GUIDE.lines[0], also: folder }] } });
+    expect([...html.matchAll(/<a[^>]*href="([^"]+)"[^>]*>([^<]+)</g)].map(([, href, label]) => ({ href, label })))
+      .toEqual([GUIDE.lines[0].action, folder]);
+  });
+
   it("gives a member the ask, and no button", () => {
     const member: ReadinessView = {
       ...GUIDE,
@@ -236,6 +243,31 @@ describe("ConditionsPanel — a converted workspace's readiness", () => {
 
   it("keeps the all-clear when the server has nothing to say", () => {
     expect(draw({ conditions: [], setupStep: null, readiness: null })).toContain("Nothing needs your attention");
+  });
+});
+
+describe("the next step", () => {
+  it("has its first action right under its first line, and the other actions after the rest", () => {
+    const html = renderToStaticMarkup(createElement(ConditionsPanel, {
+      conditions: [],
+      nextCheck: {
+        workspaceId: "ws-1",
+        title: "Next step for Example studio",
+        details: ["Check current Story activity in Queue.", "Nothing has posted since Friday.", "No Telegram group any more."],
+        actions: [
+          { href: "/dashboard/queue", label: "Open Queue" },
+          { href: "/dashboard/settings?tab=connections#telegram", label: "Open Telegram settings" },
+        ],
+      },
+    }));
+    expect(Array.from(html.matchAll(/>([^<]+)</g), ([, text]) => text)).toEqual([
+      "Next step for Example studio",
+      "Check current Story activity in Queue.",
+      "Open Queue",
+      "Nothing has posted since Friday.",
+      "No Telegram group any more.",
+      "Open Telegram settings",
+    ]);
   });
 });
 

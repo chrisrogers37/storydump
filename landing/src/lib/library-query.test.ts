@@ -13,6 +13,10 @@ describe("Library URL", () => {
     expect(readLibraryQuery({ date: "original", from: "2024-02-29" }).error).toBeUndefined();
     expect(readLibraryQuery({ date: "unknown", from: "2024-02-29" }).error).toBe("filters");
   });
+  it("lists the rejected items alone", () => {
+    expect(readLibraryQuery({ use: "workspace_rejected" })).toEqual({ filters: { use: "workspace_rejected" }, cursor: undefined });
+    expect(readLibraryQuery({ use: "rejected" }).error).toBe("filters");
+  });
   it("accepts long exact values within both limits and refuses overlong URLs", () => {
     const form = new FormData();
     form.set("category", "É" + "a".repeat(4094) + "B");

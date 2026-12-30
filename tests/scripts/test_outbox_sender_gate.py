@@ -3226,6 +3226,57 @@ class TestTheSenderFollowsAGroupThatMoved:
         assert (new, str(follows)) in delivered, "and the next card reaches it"
 
 
+class TestAGoneChatLeavesNothingWaiting:
+    """The bot was removed or the chat deleted, and Telegram names no other
+    chat. The message that finds out fails with Telegram's answer, and the
+    ones behind it end with the binding: no claim and no sweep reads a
+    revoked binding's rows, so a row left there would wait for good."""
+
+    @pytest.mark.asyncio
+    async def test_the_messages_behind_the_failed_one_end_too(self, outbox_db):
+        from src.channels.telegram_transport import TelegramChatGone
+
+        gone = f"-4{uuid.uuid4().int % 10**9:09d}"
+        binding = _new_binding(outbox_db, external_ref=gone)
+        for _ in range(3):
+            _enqueue(outbox_db, binding=binding)
+
+        class _Transport:
+            def for_chat(self, external_ref):
+                async def send(row):
+                    if external_ref == gone:
+                        raise TelegramChatGone(
+                            "sendMessage: 403 Forbidden: bot was kicked from"
+                            " the group chat",
+                            code=403,
+                        )
+                    return f"tg-{row['id']}"
+
+                return send
+
+        def revoked():
+            return _owner_exec(
+                outbox_db,
+                "SELECT 1 FROM channel_bindings WHERE id = %s AND state = 'revoked'",
+                (binding,),
+                fetch=True,
+            )
+
+        await _run_worker(outbox_db, _Transport(), revoked)
+
+        assert _owner_exec(
+            outbox_db,
+            "SELECT state, last_failure_class, last_error_code FROM channel_outbox"
+            " WHERE binding_id = %s ORDER BY created_at",
+            (binding,),
+            fetch=True,
+        ) == [
+            ("failed", "destination_gone", 403),
+            ("superseded", None, None),
+            ("superseded", None, None),
+        ]
+
+
 @pytest.mark.parametrize("blocked_count", [1, 4])
 @pytest.mark.parametrize("delivery_path", ["poller", "deliver"])
 async def test_media_admission_defer_is_fair_across_fresh_pollers(

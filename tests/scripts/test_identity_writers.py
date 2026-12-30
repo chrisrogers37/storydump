@@ -951,6 +951,32 @@ class TestTheWorkspaceWriter:
             == "America/New_York"
         )
 
+    def test_a_new_workspace_checks_at_ten_two_and_six_on_its_own_clock(self, world):
+        """From 1 AM in Sydney: that day's three checks, then the next day's
+        first."""
+        _user, ws_id = self._make(
+            world, name="by day", sub="sub-by-day", tz="Australia/Sydney"
+        )
+        checks = owner(
+            world,
+            "WITH RECURSIVE checks(at, n) AS ("
+            "  SELECT timestamptz '2026-12-25T14:00Z', 0"
+            "  UNION ALL"
+            "  SELECT fn_next_slot(c.at, w.tz, w.posting_hours_start,"
+            "                      w.posting_hours_end, w.posts_per_day), c.n + 1"
+            "    FROM checks c, workspaces w WHERE w.id = %s AND c.n < 4)"
+            " SELECT array_agg(to_char(at AT TIME ZONE 'Australia/Sydney',"
+            "                          'MM-DD HH24:MI') ORDER BY n) FROM checks",
+            (ws_id,),
+        )[0]
+        assert checks == [
+            "12-26 01:00",
+            "12-26 10:00",
+            "12-26 14:00",
+            "12-26 18:00",
+            "12-27 10:00",
+        ]
+
     def test_a_null_tz_is_stored_as_UTC_by_the_writers_own_COALESCE(self, world):
         """**The default's second home.** The live writer spells
         ``COALESCE(:tz, 'UTC')`` in Python, and the column carries the same

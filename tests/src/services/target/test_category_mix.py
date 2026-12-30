@@ -86,6 +86,30 @@ class TestValidation:
             (S2, 0.0),
         ]
 
+    @pytest.mark.parametrize(
+        "ratio,accepted",
+        [
+            ("0.499", True),
+            ("0.501", True),
+            ("0.4989", False),
+            ("0.5011", False),
+        ],
+    )
+    def test_both_protocols_apply_the_same_sum_tolerance(self, ratio, accepted):
+        from src.services.target import versioned_mix
+
+        for validate, encode in (
+            (category_mix.normalize, float),
+            (versioned_mix.decimal_rows, str),
+        ):
+            rows = [_row(S1, encode("0.5")), _row(S2, encode(ratio))]
+            if accepted:
+                validate(rows)
+            else:
+                with pytest.raises(category_mix.MixInvalid) as exc:
+                    validate(rows)
+                assert exc.value.reason == "sum_not_one"
+
     def test_a_tiny_rounding_gap_is_tolerated(self):
         rows = category_mix.normalize(
             [_row(S1, 0.3333), _row(S2, 0.3333), _row(S3, 0.3333)]
@@ -338,6 +362,25 @@ class TestReads:
         ] == pytest.approx(30.0)
         assert rows[2]["effective"] == 0 and rows[2]["ratio"] is None
         assert "removed" in ex.calls[0][0] and "workspace_id = :ws" in ex.calls[0][0]
+
+    @pytest.mark.parametrize("state", ["paused", "error"])
+    async def test_a_folder_that_cannot_be_read_is_listed_and_posts_nothing(
+        self, state
+    ):
+        folder = {"provider": "gdrive", "media_count": 10, "ratio": 0.5}
+        ex = _Exec(
+            rows=[
+                [
+                    {**folder, "source_id": S1, "name": "news", "state": "active"},
+                    {**folder, "source_id": S2, "name": "events", "state": state},
+                ]
+            ]
+        )
+        rows = await category_mix.mix_view(ex, workspace_id="ws-1")
+        assert [(r["state"], r["effective"]) for r in rows] == [
+            ("active", 100),
+            (state, 0),
+        ]
 
 
 def test_conversion_is_on_by_default_and_never_arms_the_past_posts_on_its_own():

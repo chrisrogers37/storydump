@@ -1,0 +1,579 @@
+"""One delegated workspace per alias.
+
+The reviewed hosted profile fixes both endpoints and the public client.
+Isolated profiles still require a synthetic origin, transport and keyring.
+Neither uses legacy login, a user-supplied service URL or a cookie jar.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from concurrent.futures import Future
+from contextlib import aclosing, contextmanager
+from dataclasses import dataclass, field
+from threading import Thread
+from urllib.parse import parse_qsl, urlencode
+
+import click
+import httpx
+
+from src.services.target import vocabulary
+from storydump_cli.commands import begin
+from storydump_cli.commands.owner import owner_command
+from storydump_cli.config import API_URL_ENV, DEFAULT_API_URL
+from storydump_cli.output import Failure, emit
+from storydump_cli.owner_catalog import SCOPES, TOOLS
+from storydump_cli.storage import KeychainBackend
+
+_REF = re.compile(TOOLS[0]["inputSchema"]["properties"]["workspace"]["pattern"])
+_ALIAS = re.compile(r"(?!ws_)[a-z][a-z0-9_-]{0,31}")
+_SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
+_WAIT_SECONDS = 180
+_HTTP_SECONDS = 10
+_MAX_RESPONSE = 16384
+
+
+def _issuer_unavailable(*, uncertain: bool) -> Failure:
+    return Failure(
+        code=vocabulary.EXIT_API_UNREACHABLE,
+        reason="api_unreachable",
+        detail="Connection exchange unconfirmed."
+        if uncertain
+        else "Authorization service unavailable.",
+        fix="Review connections in Settings and reconnect with a new alias. Do not repeat the exchange.",
+    )
+
+
+def _denied(
+    detail="Connection unavailable.",
+    fix="Review your connections in Settings and reconnect with a new alias.",
+):
+    return Failure(
+        code=vocabulary.EXIT_NOT_AUTHORIZED,
+        reason="not_authorized",
+        detail=detail,
+        fix=fix,
+    )
+
+
+def _unique(pairs):
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError
+    return values
+
+
+def _callback(redirect, uri, issuer, state):
+    if not redirect.startswith(uri + "?") or "#" in redirect or len(redirect) > 4096:
+        raise ValueError
+    fields = _unique(
+        parse_qsl(
+            redirect.partition("?")[2],
+            strict_parsing=True,
+            keep_blank_values=True,
+            max_num_fields=3,
+        )
+    )
+    if (
+        fields.keys() != {"code", "iss", "state"}
+        or fields["iss"] != issuer
+        or not hmac.compare_digest(fields["state"], state)
+        or not _SECRET.fullmatch(fields["code"])
+    ):
+        raise ValueError
+    return fields["code"]
+
+
+def _receive(listener, host):
+    """Accept one bounded GET without logging or echoing its request target."""
+    deadline = time.monotonic() + _WAIT_SECONDS
+    listener.settimeout(_WAIT_SECONDS)
+    conn, _ = listener.accept()
+    with conn:
+        raw = bytearray()
+        while b"\r\n\r\n" not in raw:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or len(raw) >= 8192:
+                raise TimeoutError
+            conn.settimeout(remaining)
+            chunk = conn.recv(8192 - len(raw))
+            if not chunk:
+                raise ValueError
+            raw.extend(chunk)
+        first, *headers = raw.decode("ascii").split("\r\n")
+        method, target, version = first.split(" ")
+        hosts = [
+            h.partition(":")[2].strip()
+            for h in headers
+            if h.lower().startswith("host:")
+        ]
+        if method != "GET" or version != "HTTP/1.1" or hosts != [host]:
+            raise ValueError
+        conn.sendall(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\n"
+            b"Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\nReturn to the CLI."
+        )
+        return "http://" + host + target
+
+
+class _RequestLoop(asyncio.SelectorEventLoop):
+    async def getaddrinfo(self, host, port, **options):
+        # asyncio.run joins its executor on shutdown. A blocked system lookup
+        # must not extend the deadline or keep the alias lock. Only DNS runs
+        # off-loop. Cancellation discards late results before any connection.
+        lookup = Future()
+
+        def resolve():
+            if not lookup.set_running_or_notify_cancel():
+                return
+            try:
+                lookup.set_result(socket.getaddrinfo(host, port, **options))
+            except Exception as exc:
+                lookup.set_exception(exc)
+
+        Thread(target=resolve, daemon=True).start()
+        return await asyncio.wrap_future(lookup)
+
+
+class _OwnerClient:
+    """Shared PKCE handoff and bounded wire protocol."""
+
+    @property
+    def binding(self):
+        return {"client_id": self.client_id, "resource": self.origin + "/owner"}
+
+    @property
+    def scope(self):
+        return " ".join(sorted(self.scopes))
+
+    def code(self):
+        state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        digest = hashlib.sha256(verifier.encode()).digest()
+
+        def url(uri):
+            return (
+                self.origin
+                + "/oauth/authorize?"
+                + urlencode(
+                    dict(
+                        self.binding,
+                        response_type="code",
+                        scope=self.scope,
+                        state=state,
+                        redirect_uri=uri,
+                        code_challenge_method="S256",
+                        code_challenge=base64.urlsafe_b64encode(digest)
+                        .decode()
+                        .rstrip("="),
+                    )
+                )
+            )
+
+        if self.authorize is not None:
+            uri = "http://127.0.0.1:49152/callback"
+            redirect = self.authorize(url(uri))
+        elif self.open_browser is not None:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(1)
+                port = listener.getsockname()[1]
+                if not 1024 <= port <= 65535:
+                    raise ValueError
+                host = f"127.0.0.1:{port}"
+                uri = "http://" + host + "/callback"
+                if not self.open_browser(url(uri)):
+                    raise ValueError
+                redirect = _receive(listener, host)
+        else:
+            raise ValueError
+        return dict(
+            grant_type="authorization_code",
+            code=_callback(redirect, uri, self.origin, state),
+            code_verifier=verifier,
+            redirect_uri=uri,
+        )
+
+    def post(self, path, **kwargs):
+        # Call the transport directly so no client can follow a redirect,
+        # persist a cookie, retry a credential or log an authorization URL.
+        if path not in ("/oauth/token", "/owner"):
+            raise ValueError
+        return asyncio.run(self._post(path, **kwargs), loop_factory=_RequestLoop)
+
+    async def _post(self, path, **kwargs):
+        # A read timeout limits inactivity. One deadline must also cancel a
+        # request that keeps making progress without finishing its headers.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _HTTP_SECONDS
+        async with asyncio.timeout_at(deadline):
+            result = await self._send(path, deadline, **kwargs)
+        # A ready callback can win the race with timeout delivery.
+        if loop.time() >= deadline:
+            raise httpx.ReadTimeout("Response deadline elapsed.")
+        return result
+
+    async def _send(self, path, deadline, **kwargs):
+        request = httpx.Request(
+            "POST",
+            self.origin + path,
+            extensions={"timeout": httpx.Timeout(_HTTP_SECONDS).as_dict()},
+            **kwargs,
+        )
+        request.headers["Accept-Encoding"] = "identity"
+        async with (
+            self.transport as transport,
+            aclosing(await transport.handle_async_request(request)) as response,
+        ):
+            # A gateway failure does not establish whether the issuer
+            # committed. Only a bounded, explicit issuer refusal can do that.
+            if path == "/oauth/token" and response.status_code not in (
+                200,
+                400,
+                401,
+                403,
+                503,
+            ):
+                raise _issuer_unavailable(uncertain=True)
+            if (
+                response.is_redirect
+                or response.headers.get("content-encoding", "identity") != "identity"
+                or response.headers.get("content-type", "").split(";")[0]
+                != "application/json"
+            ):
+                raise ValueError
+            raw = bytearray()
+            async for chunk in response.aiter_bytes():
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise httpx.ReadTimeout("Response deadline elapsed.")
+                if len(raw) + len(chunk) > _MAX_RESPONSE:
+                    raise ValueError
+                raw.extend(chunk)
+            data = json.loads(raw, object_pairs_hook=_unique)
+            if not isinstance(data, dict):
+                raise ValueError
+            return httpx.Response(response.status_code, json=data)
+
+
+@dataclass(frozen=True)
+class OwnerProfile(_OwnerClient):
+    origin: str
+    client_id: str
+    scopes: frozenset[str]
+    transport: httpx.MockTransport = field(kw_only=True, repr=False)
+    keyring: object = field(kw_only=True, repr=False)
+    # Fixtures can return the full callback URI in-process without opening a port.
+    authorize: Callable[[str], str] | None = field(
+        default=None, kw_only=True, repr=False
+    )
+    open_browser: Callable[[str], bool] | None = field(
+        default=None, kw_only=True, repr=False
+    )
+
+    def __post_init__(self):
+        if not (
+            re.fullmatch(r"https://(?:[a-z0-9-]+\.)+invalid", self.origin)
+            and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", self.client_id)
+            and isinstance(self.scopes, frozenset)
+            and self.scopes
+            and self.scopes <= SCOPES
+            and isinstance(self.transport, httpx.MockTransport)
+            and self.keyring is not None
+        ):
+            raise ValueError("Invalid synthetic CLI profile")
+
+
+def _open_browser(url: str) -> bool:
+    """Use only a native desktop opener. No shell, BROWSER or terminal fallback."""
+    if sys.platform == "darwin":
+        command = ["/usr/bin/open"]
+    elif sys.platform == "linux":
+        command = ["/usr/bin/gio", "open"]
+    else:
+        return False
+    desktop = (
+        "HOME",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+    )
+    result = subprocess.run(
+        [*command, url],
+        env={name: os.environ[name] for name in desktop if name in os.environ},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=_HTTP_SECONDS,
+    )
+    return result.returncode == 0
+
+
+@dataclass(frozen=True)
+class HostedOwnerProfile(_OwnerClient):
+    """No constructor arguments. The OS store is resolved lazily before consent."""
+
+    origin = vocabulary.API_URL
+    client_id = vocabulary.OWNER_CLI_CLIENT_ID
+    scopes = SCOPES
+    keyring = None
+    authorize = None
+
+    def open_browser(self, url):
+        return _open_browser(url)
+
+    @property
+    def transport(self):
+        return httpx.AsyncHTTPTransport(verify=True, trust_env=False, retries=0)
+
+
+def installed_owner_profile() -> HostedOwnerProfile:
+    return HostedOwnerProfile()
+
+
+def _check_pair(profile, pair):
+    if not (
+        pair.keys()
+        == {
+            "token_type",
+            "scope",
+            "workspace_ref",
+            "access_token",
+            "refresh_token",
+            "expires_in",
+        }
+        and pair["token_type"] == "Bearer"
+        and pair["scope"] == profile.scope
+        and _REF.fullmatch(pair["workspace_ref"])
+        and type(pair["expires_in"]) is int
+        and 0 < pair["expires_in"] <= 900
+        and pair["access_token"] != pair["refresh_token"]
+        and all(
+            _SECRET.fullmatch(pair[key])
+            and not pair[key].startswith(vocabulary.TOKEN_PREFIX)
+            and pair[key] not in pair["workspace_ref"]
+            for key in ("access_token", "refresh_token")
+        )
+    ):
+        raise ValueError
+
+
+class _Connections:
+    def __init__(self):
+        ctx = click.get_current_context()
+        self.runtime = ctx.obj
+        self.profile = self.runtime.owner_profile
+        if (
+            self.runtime.api_url != DEFAULT_API_URL
+            or self.runtime.env.get(API_URL_ENV)
+            or ctx.find_root().get_parameter_source("api_url")
+            == click.core.ParameterSource.COMMANDLINE
+        ):
+            raise click.UsageError("Owner connections cannot use host overrides.")
+        if self.profile is None:
+            raise _denied(
+                "Owner connections are disabled.",
+                "This release has no workspace read connection.",
+            )
+        self.directory = self.runtime.config_dir.resolve()
+        self.service = (
+            f"storydump.owner.v1:{self.profile.origin}:{self.profile.client_id}:"
+            f"{self.profile.binding['resource']}:{self.directory}"
+        )
+
+    @contextmanager
+    def locked(self):
+        """Serialize the keychain namespace across processes, including rotation.
+
+        Lock the directory itself. No credential or lock file is ever written.
+        Unsupported platforms and unavailable OS keychains fail closed.
+        """
+        try:
+            import fcntl
+
+            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                store = KeychainBackend("", self.profile.keyring)._resolve()
+                raw = store.get_password(self.service, "aliases")
+                aliases = (
+                    {} if raw is None else json.loads(raw, object_pairs_hook=_unique)
+                )
+                if len(set(aliases.values())) != len(aliases) or not all(
+                    _ALIAS.fullmatch(a) and _REF.fullmatch(r)
+                    for a, r in aliases.items()
+                ):
+                    raise ValueError
+                yield store, aliases
+            finally:
+                os.close(fd)
+        except Failure:
+            raise
+        except Exception:
+            # Provider, browser and keychain exceptions can contain credentials.
+            raise _denied() from None
+
+    def aliases(self):
+        with self.locked() as (_, aliases):
+            return aliases
+
+    def _save(self, store, key, value):
+        encoded = json.dumps(value)
+        store.set_password(self.service, key, encoded)
+        if store.get_password(self.service, key) != encoded:
+            raise _denied()
+
+    def exchange(self, store, params, *, aliases, ref=None):
+        issued = int(self.runtime.now_fn().timestamp())
+        try:
+            response = self.profile.post(
+                "/oauth/token", data={**self.profile.binding, **params}
+            )
+            pair = response.json()
+            if response.status_code != 200:
+                if pair.keys() != {"error"}:
+                    raise ValueError
+                reason = pair["error"]
+                if (
+                    response.status_code in (400, 503)
+                    and reason == "temporarily_unavailable"
+                ):
+                    raise _issuer_unavailable(uncertain=False)
+                if response.status_code in (400, 401, 403) and reason in (
+                    "invalid_grant",
+                    "invalid_client",
+                    "unauthorized_client",
+                    "invalid_request",
+                    "invalid_scope",
+                    "invalid_target",
+                    "unsupported_grant_type",
+                    "access_denied",
+                ):
+                    raise _denied()
+                raise ValueError
+            _check_pair(self.profile, pair)
+            if ref is None and pair["workspace_ref"] in aliases.values():
+                raise ValueError
+            if ref is not None and (
+                pair["workspace_ref"] != ref
+                or pair["refresh_token"] == params["refresh_token"]
+            ):
+                raise ValueError
+        except Failure:
+            raise
+        except Exception:
+            # The issuer may already have consumed the credential. A broken
+            # reply does not establish a refusal or permit another attempt.
+            raise _issuer_unavailable(uncertain=True) from None
+        self._save(store, pair["workspace_ref"], [issued, pair])
+        return pair
+
+    def connect(self, alias):
+        if not _ALIAS.fullmatch(alias):
+            raise click.UsageError("Invalid alias.")
+        with self.locked() as (store, aliases):
+            if alias in aliases:
+                raise _denied("Alias already assigned.", "Choose a new alias.")
+            # An OS store may allow reads while refusing writes. Exercise the
+            # unchanged index before asking a member to approve anything.
+            if isinstance(self.profile, HostedOwnerProfile):
+                self._save(store, "aliases", aliases)
+        try:
+            params = self.profile.code()
+        except Exception:
+            raise _denied() from None
+        with self.locked() as (store, aliases):
+            if alias in aliases:
+                raise _denied("Alias already assigned.", "Choose a new alias.")
+            pair = self.exchange(store, params, aliases=aliases)
+            ref = pair["workspace_ref"]
+            aliases[alias] = ref
+            self._save(store, "aliases", aliases)
+            return ref
+
+    def read(self, ref, payload):
+        with self.locked() as (store, aliases):
+            if ref not in aliases.values():
+                raise _denied()
+            issued, pair = json.loads(
+                store.get_password(self.service, ref), object_pairs_hook=_unique
+            )
+            _check_pair(self.profile, pair)
+            if pair["workspace_ref"] != ref or type(issued) is not int:
+                raise _denied()
+            if self.runtime.now_fn().timestamp() >= issued + pair["expires_in"] - 5:
+                # Burn the local copy BEFORE sending. A lost answer or failed
+                # replacement must never replay a single-use refresh token.
+                self._save(store, ref, None)
+                pair = self.exchange(
+                    store,
+                    dict(
+                        grant_type="refresh_token", refresh_token=pair["refresh_token"]
+                    ),
+                    aliases=aliases,
+                    ref=ref,
+                )
+        try:
+            response = self.profile.post(
+                "/owner",
+                json=payload,
+                headers={"Authorization": "Bearer " + pair["access_token"]},
+            )
+            if any(
+                pair[key] in response.text for key in ("access_token", "refresh_token")
+            ):
+                raise ValueError
+            return response
+        except Exception:
+            raise ValueError from None
+
+
+def installed_owner() -> click.Group:
+    owner = owner_command(
+        TOOLS,
+        lambda: _Connections().aliases(),
+        lambda ref, payload: _Connections().read(ref, payload),
+    )
+
+    @owner.command()
+    @click.option(
+        "--alias", multiple=True, required=True, help="New lowercase connection name."
+    )
+    @click.option(
+        "--json",
+        "json_mode",
+        is_flag=True,
+        help="Print the versioned response envelope.",
+    )
+    @click.pass_context
+    def connect(ctx, alias, json_mode):
+        """Authorize one read-only workspace in Settings. User only.
+
+        \b
+        Example
+          storydump owner connect --alias studio
+        """
+        runtime = begin(ctx, "owner")
+        runtime.json_mode |= json_mode
+        if len(alias) != 1:
+            raise click.UsageError("Select one alias.")
+        ref = _Connections().connect(alias[0])
+        emit(
+            vocabulary.envelope(runtime.kind, {"workspace_ref": ref}),
+            json_mode=runtime.json_mode,
+        )
+        return vocabulary.EXIT_OK
+
+    return owner

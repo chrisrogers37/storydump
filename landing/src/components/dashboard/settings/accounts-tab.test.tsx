@@ -636,7 +636,7 @@ it.each(["before consent", "after return"] as const)("shows the owner’s schedu
   const before = scheduleField()?.value;
   await act(async () => tip.querySelector("summary")?.click());
   expect(tip.open).toBe(true);
-  expect(tip.textContent).toContain("Try one daily check at 10 AM in your time zone");
+  expect(tip.textContent).toContain("A new workspace checks at 10 AM, 2 PM and 6 PM.");
   expect(before).toBe("1");
   expect(scheduleField()?.value).toBe(before);
   expect(methods()).toEqual(receipt ? [] : ["GET"]);

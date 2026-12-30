@@ -228,7 +228,8 @@ _URL_ATTRIBUTES = frozenset({"url", "query_params", "path_params"})
 _SCOPE_KEYS = frozenset({"path", "raw_path", "query_string", "path_params"})
 
 #: The functions that may read a raw request target, each with its reason: the
-#: masks `src/utils/logger.py` defines. `request.base_url` (principal.py) and
+#: masks `src/utils/logger.py` defines and the bounded OAuth query parser.
+#: `request.base_url` (principal.py) and
 #: `request.url_for` (meta.py) need no entry: the checks match the attribute
 #: names exactly.
 RAW_TARGET_READERS = {
@@ -236,6 +237,8 @@ RAW_TARGET_READERS = {
     "values and a masked path only",
     ("src/utils/logger.py", "_redact_scope"): "masks the scope uvicorn's trace "
     "line prints",
+    ("src/api/routes/owner_oauth.py", "_query"): "bounds wire bytes and rejects "
+    "malformed escapes and duplicate fields before OAuth validation, never logged",
 }
 
 #: Messages that name one of `_message_hits`' values on purpose, by (file,

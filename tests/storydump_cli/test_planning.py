@@ -29,7 +29,6 @@ from src.services.target.vocabulary import (
     IN_THE_WAY,
     MISSING_SENTENCES,
     NO_PUSH_BINDING,
-    WARNING_SENTENCES,
 )
 from storydump_cli.commands import writes
 from tests.storydump_cli.test_main import one_envelope, run
@@ -231,6 +230,28 @@ def test_a_blocked_item_says_the_override_does_not_help(tmp_path):
     assert "does not get past" in error["fix"]
 
 
+@pytest.mark.parametrize("verb", ["schedule", "reschedule"])
+def test_an_item_with_a_date_names_it_and_the_ways_on(tmp_path, verb):
+    result, error = refused(
+        tmp_path,
+        {
+            "reason": "locked",
+            "detail": "command refused: locked",
+            "facts": {
+                "in_the_way": ["seasonal"],
+                "overridable": False,
+                "not_before": "2027-12-01",
+            },
+        },
+        verb=verb,
+    )
+    assert result.exit_code == EXIT_REFUSED
+    assert error["detail"] == "this item is not to run before 2027-12-01"
+    assert error["fix"] == (
+        "pick that day or a later one, or remove the date in the Library"
+    )
+
+
 @pytest.mark.parametrize("missing", sorted(MISSING_SENTENCES))
 def test_a_not_found_names_what_is_missing(tmp_path, missing):
     result, error = refused(
@@ -370,7 +391,9 @@ def test_the_answer_says_what_it_overrode_and_what_it_warns_of(tmp_path):
     )
     assert result.exit_code == EXIT_OK, result.output
     assert "scheduled over: skip" in result.output
-    assert WARNING_SENTENCES[NO_PUSH_BINDING] in result.output
+    output = " ".join(result.output.split())
+    assert "Telegram notifications are unavailable for this workspace." in output
+    assert "If a Story is waiting for a decision, review it in the web Queue." in output
 
 
 def test_each_run_is_a_new_attempt(tmp_path):

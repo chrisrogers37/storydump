@@ -11,6 +11,7 @@ sees none of A's rows.
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 
 import psycopg2
 import pytest
@@ -99,8 +100,8 @@ def world(admin_conn, owner_actor):
                     (a["ws"], posted["iga"]),
                 )
                 for edge, days_back in (
-                    ("in", workspaces.STATS_DAYS),
-                    ("out", workspaces.STATS_DAYS + 1),
+                    ("in", workspaces.STATS_DAYS - 1),
+                    ("out", workspaces.STATS_DAYS),
                 ):
                     chain = seed_intent_chain(
                         cur, c["ws"], f"reads-c-edge-{edge}", state="awaiting_approval"
@@ -233,6 +234,196 @@ class TestMultiStateIntents:
         # the queue's account column: present on every row, NULL when
         # the seeded account carries no handle — never a missing key
         assert all("account_handle" in r and "account_display_name" in r for r in rows)
+
+
+class TestOneAccount:
+    """The calendar of one account. Every story in the world is on an account
+    of its own, so each account has its one."""
+
+    @staticmethod
+    def _month_around(story):
+        """What the month's read is asked for around *story*, whose slot is the
+        moment it was seeded."""
+        slot = story["schedule_slot_at"].date()
+        return {
+            "states": ["posted", "skipped"],
+            "from_date": slot - timedelta(days=2),
+            "to_date": slot + timedelta(days=3),
+            "per_day": 3,
+        }
+
+    def test_the_list_and_the_month_keep_its_stories_alone(self, world):
+        a = world["a"]
+        account = str(a["posted"]["iga"])
+        (row,) = _read(world, a, workspaces.list_intents, ig_account_id=account)
+        assert str(row["id"]) == str(a["posted"]["intent"])
+        month = self._month_around(row)
+        (both,) = _read(world, a, workspaces.intent_days, **month)
+        assert both["count"] == 2, "positive control: the day has two accounts' stories"
+        (one,) = _read(world, a, workspaces.intent_days, ig_account_id=account, **month)
+        assert one["count"] == 1
+        assert [str(n["id"]) for n in one["newest"]] == [str(a["posted"]["intent"])]
+
+    def test_the_stats_count_its_stories_and_the_library_of_all(self, world):
+        a = world["a"]
+        whole = _read(world, a, workspaces.stats)
+        for chain, by_state, by_source, by_day in (
+            ("posted", {"posted": 1}, {str(a["posted"]["src"]): 1}, [(2, 3)]),
+            ("skipped", {"skipped": 1}, {}, []),
+        ):
+            s = _read(world, a, workspaces.stats, ig_account_id=str(a[chain]["iga"]))
+            assert s["intents_by_state"] == by_state
+            assert s["posted_by_source"] == by_source
+            assert [(d["count"], d["cap"]) for d in s["posts_by_day"]] == by_day
+            stories = {
+                "intents_by_state",
+                "first_waits_until",
+                "expired_unanswered",
+                "recent",
+                "posted_by_source",
+                "posts_by_day",
+            }
+            assert {k: v for k, v in s.items() if k not in stories} == {
+                k: v for k, v in whole.items() if k not in stories
+            }
+
+    def test_another_workspaces_account_has_nothing_here(self, world):
+        a, b = world["a"], world["b"]
+        account = str(a["posted"]["iga"])
+        (row,) = _read(world, a, workspaces.list_intents, ig_account_id=account)
+        month = {"ig_account_id": account, **self._month_around(row)}
+        assert _read(world, a, workspaces.intent_days, **month), "positive control"
+        assert _read(world, b, workspaces.list_intents, ig_account_id=account) == []
+        assert _read(world, b, workspaces.intent_days, **month) == []
+        s = _read(world, b, workspaces.stats, ig_account_id=account)
+        assert s["intents_by_state"] == {} and s["posts_by_day"] == []
+        assert s["posted_by_source"] == {}
+
+
+class TestWhatExpiredUnanswered:
+    """The Stories that expired since anybody last answered one, for somebody
+    who comes back after a few days. In a workspace of its own."""
+
+    def test_it_counts_from_the_last_answer_and_names_the_first(self, world):
+        conn = psycopg2.connect(world["stream"])
+        try:
+            ids = seed_workspace_chain(conn, "reads-expired")
+
+            def ended(tag, state):
+                """A Story of its own transaction, so of a time of its own."""
+                proof = ", published_via = 'manual', cap_consumed_on = current_date"
+                with conn.cursor() as cur:
+                    cur.execute("SET app.actor_kind = 'migration'")
+                    story = seed_intent_chain(
+                        cur, ids["ws"], f"reads-{tag}", state="awaiting_approval"
+                    )
+                    cur.execute(
+                        "UPDATE post_intents SET state = %s"
+                        + (proof if state == "posted" else "")
+                        + " WHERE id = %s RETURNING entered_state_at",
+                        (state, story["intent"]),
+                    )
+                    at = cur.fetchone()[0]
+                conn.commit()
+                return at, str(story["iga"])
+
+            def said(**account):
+                return _read(world, ids, workspaces.stats, **account)[
+                    "expired_unanswered"
+                ]
+
+            assert said() == {"count": 0, "since": None}
+            # Nobody has ever answered one: from the first that expired.
+            first, _ = ended("expired-1", "expired")
+            ended("expired-2", "expired")
+            assert said() == {"count": 2, "since": first}
+            for answer in ("posted", "skipped", "rejected"):
+                ended(answer, answer)
+                assert said() == {"count": 0, "since": None}, answer
+                since, account = ended(f"after-{answer}", "expired")
+                assert said() == {"count": 1, "since": since}, answer
+            # One account's figures are its own Stories' alone.
+            assert said(ig_account_id=account) == {"count": 1, "since": since}
+        finally:
+            conn.close()
+
+
+class TestTheLastThirtyDays:
+    """The Overview's figures count the days the page names, and a workspace
+    younger than that its own days. In a workspace of its own."""
+
+    def test_it_counts_outcomes_by_their_day_and_the_days_there_were(self, world):
+        conn = psycopg2.connect(world["stream"])
+        try:
+            ids = seed_workspace_chain(conn, "reads-recent")
+            with conn.cursor() as cur:
+                cur.execute("SET app.actor_kind = 'migration'")
+                chain = seed_intent_chain(
+                    cur, ids["ws"], "reads-recent-own", state="awaiting_approval"
+                )
+
+                def finished(state, days_ago, via="manual"):
+                    """A second into its day, on the workspace's clock."""
+                    cur.execute(
+                        "INSERT INTO post_intents (workspace_id, ig_account_id,"
+                        " media_item_id, provider_account_ref, approval_mode,"
+                        " schedule_slot_at, state, published_via, publish_step,"
+                        " cap_consumed_on,"
+                        " entered_state_at)"
+                        " SELECT %s, %s, %s, 'acct', 'manual',"
+                        # A slot is one Story's alone.
+                        "        d.at - make_interval(mins => (SELECT count(*)::int"
+                        "          FROM post_intents WHERE workspace_id = %s)), %s, %s, %s,"
+                        "        CASE WHEN %s IN ('posted','failed') THEN d.at::date END,"
+                        "        d.at"
+                        "   FROM (SELECT date_trunc('day', now() AT TIME ZONE 'UTC')"
+                        "                AT TIME ZONE 'UTC' - make_interval(days => %s)"
+                        "                + interval '1 second' AS at) d",
+                        (
+                            ids["ws"],
+                            chain["iga"],
+                            chain["media"],
+                            ids["ws"],
+                            state,
+                            via,
+                            "effect_confirmed" if via == "dry_run" else "none",
+                            state,
+                            days_ago,
+                        ),
+                    )
+
+                for state, days_ago in (
+                    ("posted", 0),
+                    ("posted", 5),
+                    ("failed", 2),
+                    ("skipped", 29),
+                    ("rejected", 29),
+                    # The day before the first one, and long ago.
+                    ("posted", 30),
+                    ("skipped", 30),
+                    ("posted", 400),
+                    # Neither is an answer or a post.
+                    ("expired", 1),
+                ):
+                    finished(state, days_ago)
+                finished("posted", 1, via="dry_run")
+
+                def said_after(days):
+                    cur.execute(
+                        "UPDATE workspaces SET tz = 'UTC',"
+                        " created_at = now() - make_interval(days => %s) WHERE id = %s",
+                        (days, ids["ws"]),
+                    )
+                    conn.commit()
+                    return _read(world, ids, workspaces.stats)["recent"]
+
+                counts = {"posted": 2, "failed": 1, "skipped": 1, "rejected": 1}
+                # Its first day and today both count.
+                assert said_after(13) == {"days": 14, **counts}
+                assert said_after(0)["days"] == 1
+                assert said_after(29)["days"] == said_after(400)["days"] == 30
+        finally:
+            conn.close()
 
 
 class TestTheItemsLink:

@@ -23,8 +23,8 @@ The distinction is the whole point:
 a per-attempt timeout multiplied by N attempts is not a bound a caller can
 reason about, and it is how a "5 second timeout" becomes a 40-second stall.
 :attr:`EgressPolicy.total_budget_s` is a wall-clock deadline measured once,
-before the first attempt, and checked before every subsequent one. Attempts
-stop when the budget is spent even if retries remain.
+before the first attempt and checked before each retry and through the last
+byte of the response. Attempts stop when it is spent even if retries remain.
 
 ## SSRF resolution refuses first and asks nothing
 
@@ -98,10 +98,11 @@ rule that holds until someone forgets.
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import socket
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple, Optional, Protocol
 
@@ -233,10 +234,6 @@ class EgressPolicy:
             )
         return TIMEOUT_CLASSES[self.timeout_class]
 
-    def without(self, **flags) -> "EgressPolicy":
-        """A copy with guards disabled — for floor proofs only."""
-        return replace(self, **flags)
-
 
 def _resolve_addresses(host: str):
     """Every address *host* resolves to. Split out so tests can substitute."""
@@ -355,7 +352,9 @@ def validate_target(
     return ValidatedTarget(host, ())
 
 
-async def _read_capped(response: httpx.Response, policy: EgressPolicy) -> bytes:
+async def _read_capped(
+    response: httpx.Response, policy: EgressPolicy, deadline: float
+) -> bytes:
     """Accumulate the body, abandoning the read past the cap.
 
     The abort happens DURING iteration, so an oversized body is never fully
@@ -363,19 +362,38 @@ async def _read_capped(response: httpx.Response, policy: EgressPolicy) -> bytes:
     the difference between BOUNDING memory and merely reporting afterwards that
     it was exceeded — the distinction the previous post-hoc check missed.
     """
+
+    def remaining() -> float | None:
+        if not policy.enforce_budget:
+            return None
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        return left
+
     chunks = []
     total = 0
-    async for chunk in response.aiter_bytes():
-        total += len(chunk)
-        if policy.enforce_byte_cap and total > policy.max_response_bytes:
-            raise ResponseTooLarge(
-                f"response exceeded the {policy.max_response_bytes}-byte cap "
-                f"after {total} bytes — read abandoned (#857)",
-                cap=policy.max_response_bytes,
-                received=total,
-            )
-        chunks.append(chunk)
-    return b"".join(chunks)
+    try:
+        # Interrupt a blocked read. Also check buffered chunks and EOF, which
+        # can run synchronously without giving the timer a chance to fire.
+        async with asyncio.timeout(remaining()):
+            async for chunk in response.aiter_bytes():
+                remaining()
+                total += len(chunk)
+                if policy.enforce_byte_cap and total > policy.max_response_bytes:
+                    raise ResponseTooLarge(
+                        f"response exceeded the {policy.max_response_bytes}-byte cap "
+                        f"after {total} bytes — read abandoned (#857)",
+                        cap=policy.max_response_bytes,
+                        received=total,
+                    )
+                chunks.append(chunk)
+        body = b"".join(chunks)
+        remaining()
+        return body
+    except TimeoutError:
+        # Reuse the request's lost-answer rule for a call already sent.
+        raise httpx.ReadTimeout("response body exceeded the retry budget") from None
 
 
 class RequestAdmission(Protocol):
@@ -484,7 +502,7 @@ async def request(
                     url = str(next_url)
                     continue
 
-                body = await _read_capped(response, policy)
+                body = await _read_capped(response, policy, deadline)
                 # `aiter_bytes()` yields DECODED bytes, so `body` is plaintext.
                 # Carrying the original `content-encoding` onto the rebuilt
                 # response makes httpx decode it a SECOND time on first read —

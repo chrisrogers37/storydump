@@ -55,8 +55,8 @@ export function CopyButton({ value, className, label }: CopyButtonProps) {
         type="button"
         onClick={handleCopy}
         className={cn(
-          "shrink-0 text-muted-foreground transition-colors hover:text-foreground",
-          label && "inline-flex min-h-9 items-center gap-1.5 font-sans text-sm font-semibold text-foreground hover:underline"
+          "relative shrink-0 text-muted-foreground transition-colors pointer-coarse:tap-area hover:text-foreground",
+          label && "inline-flex min-h-9 items-center gap-1.5 font-sans text-sm font-semibold text-foreground hover:underline pointer-coarse:min-h-11"
         )}
         aria-label={
           state === "copied"

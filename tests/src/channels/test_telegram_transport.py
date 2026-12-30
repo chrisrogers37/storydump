@@ -51,6 +51,9 @@ ROW = {
 }
 
 
+NO_PREVIEW = {"link_preview_options": {"is_disabled": True}}
+
+
 class TestSending:
     async def test_a_send_returns_the_message_id_as_the_external_ref(self):
         seen = {}
@@ -71,6 +74,55 @@ class TestSending:
         body = seen["json"].decode()
         assert '"chat_id": "-100555"' in body or '"chat_id":"-100555"' in body
         assert "hi" in body
+
+    @pytest.mark.parametrize(
+        "row, previews",
+        [
+            pytest.param(ROW, False, id="a card"),
+            pytest.param({**ROW, "kind": "notification"}, True, id="a notice"),
+            pytest.param({**ROW, "kind": "invitation"}, True, id="an invitation"),
+            pytest.param(
+                {
+                    "id": "ob-9",
+                    "kind": "prompt_supersede",
+                    "intent_id": "i1",
+                    "payload": {
+                        "v": 1,
+                        "supersedes_ref": "555",
+                        "outcome_text": "x",
+                        "header": "h",
+                    },
+                },
+                False,
+                id="a card's edit",
+            ),
+            pytest.param(
+                {
+                    "id": "ob-9",
+                    "kind": "prompt_supersede",
+                    "intent_id": None,
+                    "payload": {
+                        "v": 1,
+                        "supersedes_ref": "555",
+                        "outcome_text": "x",
+                        "header": "h",
+                    },
+                },
+                True,
+                id="an invitation's edit",
+            ),
+        ],
+    )
+    async def test_only_a_storys_card_goes_without_link_previews(self, row, previews):
+        """A card may show its item's link to add, and Telegram would open the
+        page and draw it under the card."""
+        calls = []
+        await _transport(_bot(calls)).for_chat("7")(row)
+        ((_, body),) = calls
+        off = NO_PREVIEW["link_preview_options"]
+        assert json.loads(body).get("link_preview_options") == (
+            None if previews else off
+        )
 
     async def test_reply_markup_rides_when_the_payload_carries_it(self):
         seen = {}
@@ -215,7 +267,8 @@ class TestSendText:
 
         t = _transport(handler)
         await t.for_chat("7")(dict(ROW, payload={"v": 1, "text": "hi"}))
-        assert sent == [{"chat_id": "7", "text": "hi"}]
+        # The one thing a story's card adds: no preview of a link in it.
+        assert sent == [{"chat_id": "7", "text": "hi", **NO_PREVIEW}]
 
     @pytest.mark.parametrize(
         "lost",
@@ -271,6 +324,7 @@ class TestACardSentSettled:
             {
                 "chat_id": "7",
                 "text": "📸 f.jpg (image)\n✅ Approved by Approve everything",
+                **NO_PREVIEW,
             }
         ]
 

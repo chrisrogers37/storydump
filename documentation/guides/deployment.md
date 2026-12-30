@@ -129,7 +129,7 @@ the pre-deploy migration step, the `/health` check and the restart policy.
   database it is pointed at
 
 **Service 2: `storydump` (the API)**
-- Start command: `uvicorn src.api.app:app --host 0.0.0.0 --port ${PORT:-8000}`
+- Start command: `uvicorn src.api.app:app --no-proxy-headers --host 0.0.0.0 --port ${PORT:-8000}`
 
 ### Generate Domain
 
@@ -255,19 +255,23 @@ storydump jobs --since 3h                     # the queue, by kind, lane and sta
   admitted address needs no link until the spot is used.
   `storydump admit <email> --resend`, or Send again on `/ops/waitlist`, sends
   the email again, and its new link replaces the last
-- [ ] Add them to the workspace's Telegram group. Anyone with a linked Telegram
-  who posts in — or is added to — a bound group becomes a member of that
-  workspace, at the member role
+- [ ] Add them to the workspace's Telegram group, and ask them to write
+  something there. Anyone with a linked Telegram who writes in a bound group
+  becomes a member of that workspace, at the member role. A reply to one of the
+  bot's messages always reaches it, whatever its privacy mode
   (`src/services/target/membership_sync.py`)
 - [ ] Or invite them from the Members card under Settings › Team. Where
   the API has `RESEND_API_KEY` and `EMAIL_FROM`, the invitation is emailed to
   them. Either way the card shows its join link once, and says whether it was
   emailed; send the link yourself when it was not. They accept by signing in
   with Google as the invited address. A pending invitation can be resent or
-  revoked from its row
+  revoked from its row. A workspace has at most
+  `invitations.MAX_PENDING_PER_WORKSPACE` pending at a time
 - [ ] Removing a member is the Members card too; it also revokes the pending
-  invitations that member sent or was sent. Changing a member's role is
-  the `change_role` command — registered, not yet built
+  invitations that member sent or was sent, and disconnects the Google Drive
+  they connected: its folders pause until an owner or admin connects Drive
+  again. Changing a member's role is the `change_role` command — registered,
+  not yet built
 
 Leaving the Telegram group removes nobody.
 
@@ -323,8 +327,10 @@ owner; there is no product door for it. In order:
   working with no minter recorded, the invitations they sent pending with no
   inviter, and an invitation to them able to bring them back.
 - [ ] **Their Google Drive**, when they connected a workspace's
-  (`oauth_credentials.granted_by_user_id` names them): disconnect it
-  (Settings › Connections → Google Drive → Disconnect). Otherwise `ON DELETE
+  (`oauth_credentials.granted_by_user_id` names them): a removal
+  disconnects it. Look for one that is still active all the same, and
+  disconnect it by hand (Settings › Connections → Google Drive →
+  Disconnect). Otherwise `ON DELETE
   SET NULL` clears the granter and leaves the grant active, still holding the
   deleted person's Google token, and a grant with no granter is browsable by
   the workspace's owner — the whole of that person's Drive, Shared with me
@@ -486,6 +492,13 @@ it and the story stays open. You can post in Instagram yourself and then tap
 **Posted myself**. Once an owner or admin enables direct publishing, a new tap
 on **Post now** on the same waiting card requests publication.
 
+Storydump can't add a link to a story it posts, so a person posts a story whose
+item has a link to add. Its card shows the link (or, over 200 characters, that it
+is in the Queue) and has no **Post now**. On a card sent before the item got its
+link, **Post now** is refused. **Post again** goes the same way. A link added
+after the approval sends the story back for review right before it would start,
+and a story that is already being posted goes out without the link.
+
 If a person or rule already approved a story, the worker checks the switch
 again before starting or retrying. When it finds publishing off, the story
 returns to Queue for review. To post by hand, choose **Give up** in Queue,
@@ -499,7 +512,9 @@ An attempt already in progress can finish. Dry runs keep their original mode.
 A posted story locks its media for that account for the workspace's
 repost period (30 days by default; `posted_effects`,
 `src/services/target/intent_ledger.py:184`), **Skip** locks it for the skip
-period (45 days by default), **Reject** locks it for good
+period (45 days by default), **Reject** locks it until
+someone chooses **Allow again** on it in the Library, and a **Not before**
+date set there keeps it out until that day
 (`src/services/target/command_executors.py:461-515`, `src/config/defaults.py:21-22`).
 
 ---

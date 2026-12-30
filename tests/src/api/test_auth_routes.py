@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from cryptography.fernet import Fernet
@@ -34,6 +34,7 @@ from src.services.target import (
     identity,
     ig_login_oauth,
     media_sync,
+    owner_connections,
     provisioning,
     rate_counters,
     sessions,
@@ -41,7 +42,11 @@ from src.services.target import (
     tenant_resolution,
 )
 from src.services.target.oauth_states import STATE_TTL_SECONDS, OAuthStateRefused, ring
-from tests.src.services.target.conftest import APPENDIX_B_VERIFIER, drive_grant
+from tests.src.services.target.conftest import (
+    APPENDIX_B_VERIFIER,
+    capture_egress,
+    drive_grant,
+)
 from tests.src.api.conftest import (
     FRONT,
     FakeSession,
@@ -407,6 +412,64 @@ class TestCallback:
             assert attr in cookie, attr
         assert state_store["consumed"] is True
         assert state_store["mailbox_subject"] == seen["upsert"][0]
+
+    def _landing_after(self, client, monkeypatch, start: str) -> str:
+        """Sign in from *start*, a path with its query, and say where it lands."""
+        resp = client.get(start, follow_redirects=False)
+        assert resp.status_code == 302, resp.text
+        state = parse_qs(urlsplit(resp.headers["location"]).query)["state"][0]
+
+        async def exchange_code(client_, **kw):
+            return unsigned_id_token(state)
+
+        async def upsert(conn, **kw):
+            return "user-uuid"
+
+        async def issue(conn, *, user_id):
+            return "opaque-value"
+
+        monkeypatch.setattr(google_oidc, "exchange_code", exchange_code)
+        monkeypatch.setattr(identity, "upsert_google_identity", upsert)
+        monkeypatch.setattr(sessions, "issue", issue)
+        done = client.get(
+            f"/auth/google/callback?state={state}&code=c",
+            cookies={auth.NONCE_COOKIE: cookie_value(resp, auth.NONCE_COOKIE)},
+            follow_redirects=False,
+        )
+        assert "opaque-value" in cookie_header(done, COOKIE)
+        return done.headers["location"]
+
+    def test_a_sign_in_from_the_api_tokens_tab_comes_back_to_it(
+        self, client, configured, counter, state_store, monkeypatch
+    ):
+        landed = self._landing_after(client, monkeypatch, "/auth/google?to=api-tokens")
+        assert landed == f"{FRONT}/dashboard/settings?tab=tokens"
+
+    @pytest.mark.parametrize(
+        "to",
+        [
+            "",
+            "tokens",
+            "API-TOKENS",
+            "api-tokens-",
+            "/dashboard/settings",
+            "https://elsewhere.example.test/",
+            "//elsewhere.example.test",
+        ],
+    )
+    def test_any_other_word_lands_where_a_sign_in_lands(
+        self, client, configured, counter, state_store, monkeypatch, to
+    ):
+        """`to` is one fixed word and never an address."""
+        start = f"/auth/google?{urlencode({'to': to})}"
+        landed = self._landing_after(client, monkeypatch, start)
+        assert landed == f"{FRONT}/welcome"
+
+    def test_a_requested_mailbox_proof_keeps_its_own_way(
+        self, client, configured, counter, state_store
+    ):
+        client.get("/auth/google?verify=mailbox&to=api-tokens", follow_redirects=False)
+        assert state_store["nonce"].startswith("verify-")
 
     def test_a_nonce_mismatch_in_the_token_is_refused(
         self, client, configured, counter, state_store, monkeypatch
@@ -889,6 +952,7 @@ class TestSignout:
         resp = client.post("/auth/signout", headers={"Authorization": "Bearer opaque"})
         assert resp.status_code == 200
         assert revoked == [sessions.session_hash("opaque")]
+        assert resp.json() == {"signed_out": True}
         cookie = cookie_header(resp, COOKIE)
         assert "Max-Age=0" in cookie or "expires=" in cookie.lower()
 
@@ -901,40 +965,44 @@ class TestSignout:
         monkeypatch.setattr(sessions, "revoke", revoke)
         assert client.post("/auth/signout").status_code == 200
 
+    @pytest.mark.parametrize("count,tokens", [(0, 0), (3, 0), (1, 4)])
     def test_everywhere_revokes_every_session_of_the_presenting_user(
-        self, client, monkeypatch
+        self, client, monkeypatch, count, tokens
     ):
-        """`?everywhere=true` goes to `revoke_all_for_user` with the presented
-        hash, never to the one-row `revoke`; the cookie is cleared either way."""
+        """Withdraw delegated reads with the sessions, preserving a stale zero."""
         seen = []
 
         async def revoke(conn, *, token_hash):
             raise AssertionError("everywhere must not revoke only this session")
 
-        async def revoke_all_for_user(conn, *, token_hash):
+        async def sign_out_counts(conn, *, token_hash):
             seen.append(token_hash)
-            return 3
+            return owner_connections.SignOutCounts(count, tokens)
 
         monkeypatch.setattr(sessions, "revoke", revoke)
-        monkeypatch.setattr(sessions, "revoke_all_for_user", revoke_all_for_user)
+        monkeypatch.setattr(owner_connections, "sign_out_counts", sign_out_counts)
         resp = client.post(
             "/auth/signout?everywhere=true",
             headers={"Authorization": "Bearer opaque"},
         )
         assert resp.status_code == 200
-        assert resp.json() == {"signed_out": True, "revoked": 3}
+        assert resp.json() == {
+            "signed_out": True,
+            "revoked": count,
+            "revoked_tokens": tokens,
+        }
         assert seen == [sessions.session_hash("opaque")]
         cookie = cookie_header(resp, COOKIE)
         assert "Max-Age=0" in cookie or "expires=" in cookie.lower()
 
     def test_everywhere_without_a_session_touches_nothing(self, client, monkeypatch):
-        async def revoke_all_for_user(conn, *, token_hash):
+        async def sign_out_counts(conn, *, token_hash):
             raise AssertionError("nothing to revoke")
 
-        monkeypatch.setattr(sessions, "revoke_all_for_user", revoke_all_for_user)
+        monkeypatch.setattr(owner_connections, "sign_out_counts", sign_out_counts)
         resp = client.post("/auth/signout?everywhere=true")
         assert resp.status_code == 200
-        assert resp.json() == {"signed_out": True, "revoked": 0}
+        assert resp.json() == {"signed_out": True, "revoked": 0, "revoked_tokens": 0}
 
 
 class TestSessionDelivery:
@@ -1311,6 +1379,28 @@ class TestInstagramCallback:
         )
         assert writes["log"] == []
 
+    def test_unconfirmed_permissions_have_a_private_recovery_path(
+        self, client, instagram, state_row, browser, writes, monkeypatch, app_lines
+    ):
+        grant = {
+            "access_token": "synthetic-private-value",
+            "permissions": "instagram_business_basic,private_extra_name",
+        }
+        seen = capture_egress(monkeypatch, body={"data": [grant]})
+        resp = self._return(client)
+        assert seen["url"] == ig_login_oauth.TOKEN_URL
+        assert resp.status_code == 302
+        assert resp.headers["location"] == (
+            f"{FRONT}/auth/error?reason=permissions_unconfirmed&flow=instagram"
+        )
+        assert writes["log"] == []
+        assert any("permissions_unconfirmed" in line for line in app_lines)
+        missing = "came as str without instagram_business_content_publish"
+        assert any(missing in line for line in app_lines)
+        for private in ("synthetic-private-value", "private_extra_name"):
+            assert not any(private in line for line in app_lines)
+            assert private not in resp.text
+
     def test_connect_attaches_the_real_identity_stores_the_credential_and_returns_to_settings(
         self, client, instagram, state_row, browser, writes, grant
     ):
@@ -1417,7 +1507,11 @@ class TestDriveCallback:
 
     @pytest.fixture
     def drive_row(self, monkeypatch, ring_env):
-        monkeypatch.setattr(auth.source_state, "lock_workspace_sources", AsyncMock())
+        monkeypatch.setattr(
+            auth.source_state,
+            "lock_workspace_sources",
+            AsyncMock(return_value="active"),
+        )
         ring_env(key=Fernet.generate_key().decode())
         row = {
             "state": "st-drive",
@@ -1517,6 +1611,27 @@ class TestDriveCallback:
             ("store", WS, "ya29.access", USER),
             ("rearm", WS, None),
         ]
+
+    @pytest.mark.parametrize("locked_state", ["offboarding", "suspended", None])
+    def test_an_inactive_workspace_cannot_receive_a_drive_grant(
+        self,
+        client,
+        configured,
+        counter,
+        drive_row,
+        browser,
+        exchanged,
+        writes,
+        locked_state,
+    ):
+        auth.source_state.lock_workspace_sources.return_value = locked_state
+        resp = self._return(client)
+        assert exchanged == [APPENDIX_B_VERIFIER]
+        assert (
+            resp.headers["location"]
+            == f"{FRONT}/auth/error?reason=workspace_closing&flow=drive"
+        )
+        assert writes == [("uow", WS, USER, "web"), ("gate", WS, USER, "admin")]
 
     @pytest.mark.parametrize("carried,moved,floor", CALLBACK_FLOOR_CASES)
     def test_the_floor_is_the_carried_purposes(

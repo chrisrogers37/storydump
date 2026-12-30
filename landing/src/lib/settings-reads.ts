@@ -48,7 +48,7 @@ export function settingsSources(data: unknown) {
     hasText(row.provider) && includes(row.state, ["active", "paused", "error"]) &&
     nullableText(row.folder_name) && nullableText(row.folder_ref) &&
     nullableText(row.last_sync_success_at) &&
-    (row.removed === undefined || typeof row.removed === "boolean"),
+    typeof row.removed === "boolean",
   );
 }
 

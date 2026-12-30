@@ -56,11 +56,19 @@ from storydump_cli.config import (
     read_config,
 )
 from storydump_cli.output import Failure, emit, redact
+from storydump_cli.owner_client import (
+    HostedOwnerProfile,
+    OwnerProfile,
+    installed_owner,
+    installed_owner_profile,
+)
 from storydump_cli.storage import (
     Backend,
+    FileBackend,
     KeychainBackend,
     StorageUnavailable,
     resolve_token,
+    token_path,
 )
 
 PROG = "storydump"
@@ -98,12 +106,19 @@ class Runtime:
     #: Where `doctor` reads the repository's migration files; absent outside a
     #: checkout, and the comparison is then skipped.
     migrations_dir: Path = REPO_MIGRATIONS
+    # A reviewed release selection, or an isolated test's synthetic profile.
+    owner_profile: OwnerProfile | HostedOwnerProfile | None = field(
+        default=None, repr=False
+    )
+
+    def _host_and_port(self) -> tuple[str, Optional[int]]:
+        parsed = urlparse(self.api_url)
+        return parsed.hostname or self.api_url, parsed.port
 
     @property
     def api_host(self) -> str:
-        parsed = urlparse(self.api_url)
-        host = parsed.hostname or self.api_url
-        return f"{host}:{parsed.port}" if parsed.port else host
+        host, port = self._host_and_port()
+        return f"{host}:{port}" if port else host
 
     def backend(self) -> Backend:
         """The secure store: the OS keychain keyed by the API host, unless a
@@ -112,6 +127,16 @@ class Runtime:
             self.token_backend = KeychainBackend(self.api_host)
         return self.token_backend
 
+    def file_backend(self) -> FileBackend:
+        # Keep existing keychain names stable. In the new file format, brackets
+        # distinguish an IPv6 address's final group from an explicit port.
+        host, port = self._host_and_port()
+        if ":" in host:
+            host = f"[{host}]"
+        if port is not None:
+            host = f"{host}:{port}"
+        return FileBackend(token_path(self.config_dir), host)
+
     def config(self) -> Config:
         return read_config(self.config_dir)
 
@@ -119,7 +144,7 @@ class Runtime:
         """``STORYDUMP_TOKEN``, else the store the config names."""
         return resolve_token(
             env=self.env,
-            config_dir=self.config_dir,
+            file_store=self.file_backend(),
             token_storage=self.config().token_storage,
             keychain=self.backend(),
         )
@@ -144,6 +169,7 @@ def build_runtime(env: Mapping[str, str] = os.environ) -> Runtime:
         config_dir=directory,
         api_url=api_url,
         env=env,
+        owner_profile=installed_owner_profile(),
         stdin_is_tty=bool(stdin is not None and stdin.isatty()),
     )
 
@@ -328,7 +354,7 @@ def dispatch(
 #: The help's sections, in order: every verb belongs to exactly one.
 SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Auth", tuple(c.name for c in auth.COMMANDS)),
-    ("Reads", tuple(c.name for c in reads.COMMANDS)),
+    ("Reads", tuple(c.name for c in reads.COMMANDS) + ("owner",)),
     ("Writes", tuple(c.name for c in writes.COMMANDS)),
     ("Environment", tuple(c.name for c in env.COMMANDS)),
 )
@@ -389,8 +415,9 @@ def cli() -> None:
       storydump deploys --watch
       storydump doctor
 
-    A read answers for every workspace the token can see unless --workspace
-    names one. --watch re-reads on an interval and prints only what changed:
+    Owner reads always require one --workspace and a separate read-only
+    connection. Other reads answer for every workspace the token can see
+    unless --workspace names one. --watch re-reads on an interval and prints only what changed:
     it ends 0 on the verb's terminal condition (floating drained, a burst
     with nothing mid-flight, both deploys SUCCESS) or on Ctrl-C, and 6 when
     a read shows the verb's failure condition. A write goes to ONE workspace
@@ -409,6 +436,7 @@ def cli() -> None:
 
 for command in (*auth.COMMANDS, *reads.COMMANDS, *writes.COMMANDS, *env.COMMANDS):
     cli.add_command(command)
+cli.add_command(installed_owner())
 
 
 def main(argv: Optional[list[str]] = None) -> int:

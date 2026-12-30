@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 
+from tests.fixtures.egress import policy_without
 from src.services.target import email_sender, jobs, sessions, signup_admissions
 from src.services.target.email_sender import (
     ADMISSION_SUBJECT,
@@ -61,15 +62,14 @@ def _sender(client, **over):
     The SSRF guard resolves EVERY allowlisted host before the request — that is
     it doing its job — so a test that fakes only the transport still performs a
     live `getaddrinfo` for the provider host: real network in a unit test, and
-    slow. `without(enforce_private_address_block=False)` is the floor's own seam
-    for this, the one `test_google_drive_adapter` uses. The HOST ALLOWLIST is
+    slow. The test helper `policy_without` disables DNS for this fake. The HOST ALLOWLIST is
     checked before resolution and is left on, so the refusal test below still
     exercises the thing it names.
     """
     kwargs = {
         "api_key": "re_test_key",
         "sender": "Storydump <no-reply@example.com>",
-        "policy": DEFAULT_POLICY.without(enforce_private_address_block=False),
+        "policy": policy_without(DEFAULT_POLICY, enforce_private_address_block=False),
     }
     kwargs.update(over)
     return ResendSender(client=client, **kwargs)
@@ -127,6 +127,38 @@ class TestRender:
             ' "Acme Re: verify your account" on Storydump.'
         )
         assert "\u202e" not in body
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "Acme https://example.com/a",
+            "Visit www.example.com",
+            "example.com",
+            "exam\u200bple.com",
+            "example\u3002com",
+            "Mail dana@example.com",
+        ],
+    )
+    def test_a_name_with_a_web_address_stays_out(self, name):
+        """A mail program makes a link of any address it finds, quoted or not,
+        and the only link here is the one to accept."""
+        _, body = render("invitation", {**INVITE, "workspace_name": name})
+        assert body.startswith(
+            "You have been invited to join a workspace on Storydump."
+        )
+        _, body = render("invitation", {**INVITE, "inviter_name": name})
+        assert body.startswith('You have been invited to join the workspace "Acme" on')
+
+    @pytest.mark.parametrize(
+        "name", ["J.R. Smith", "Acme Inc.", "St. Mary's 2.0", "@acme", "e.l.f. No. 7"]
+    )
+    def test_a_name_that_only_has_dots_stays(self, name):
+        _, body = render(
+            "invitation", {**INVITE, "workspace_name": name, "inviter_name": name}
+        )
+        assert body.startswith(
+            f'"{name}" has invited you to join the workspace "{name}" on Storydump.'
+        )
 
     @pytest.mark.parametrize("bad", ["nope", "", None, 7])
     def test_an_unknown_template_is_refused_by_name(self, bad):

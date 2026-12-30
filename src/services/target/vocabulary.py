@@ -36,6 +36,8 @@ COMMANDS: tuple[str, ...] = (
     "reschedule_item",
     "set_item_link",
     "set_item_auto_approve",
+    "allow_item",
+    "set_item_not_before",
     "autopost_now",
     "sync_now",
     "settings_change",
@@ -73,6 +75,7 @@ REASONS: tuple[str, ...] = (
     "manual_mode",
     "cancelling",
     "not_connected",
+    "has_link",
     "may_have_posted",
     "locked",
     "media_unsuitable",
@@ -307,8 +310,13 @@ WAITLIST_REF_HEX = 32
 #: rule. A blocking kind refuses a planned story, and at its
 #: time the serve door turns it into a miss; a warning kind refuses a
 #: schedule only until the person overrides it, and never causes a miss.
+#: `seasonal` is an item's Not before date: it ends on a day, so a planned story
+#: is judged by its own.
 BLOCKING_LOCKS: tuple[str, ...] = ("reject", "unsupported", "hold", "seasonal")
 WARNING_LOCKS: tuple[str, ...] = ("skip", "recent")
+#: The kinds a person sets on an item and takes off again on its card in the
+#: Library, which names them there (`marks`).
+MARK_LOCKS: tuple[str, ...] = ("reject", "seasonal")
 
 #: `media_items.state` (``ck_media_state``). Only `available` is drawn.
 #: `unsupported` is the sync's judgment that the publish could never fetch the
@@ -407,6 +415,9 @@ TOKEN_NAME_MAX = 80
 TOKEN_EXPIRY_DAYS_MIN = 1
 TOKEN_EXPIRY_DAYS_DEFAULT = 90
 TOKEN_EXPIRY_DAYS_MAX = 365
+#: How recent the sign-in behind a new token that can write must be
+#: (`sessions.recent_signin`), in minutes: the web names it in its refusal.
+RECENT_SIGNIN_MINUTES = 10
 
 #: The range of a workspace's TTL settings (`workspaces.SETTINGS_RANGES`): at
 #: least one of the setting's unit, at most a year.
@@ -584,6 +595,7 @@ REASON_SENTENCES: Mapping[str, str] = {
     "manual_mode": "Post to Instagram for me is off for this workspace",
     "cancelling": "the story is being cancelled",
     "not_connected": "this workspace has no connected Instagram account",
+    "has_link": "the story has a link to add, and Storydump cannot add links",
     "media_unsuitable": "the selected media is not currently authorized or ready",
     "slide_not_first": "this source is set to use only the first slide of each carousel",
     "may_have_posted": (
@@ -646,7 +658,7 @@ IN_THE_WAY: Mapping[str, str] = {
     "reject": "it was rejected",
     "unsupported": "it is marked as one that cannot be posted",
     "hold": "it is on hold",
-    "seasonal": "it is out of season",
+    "seasonal": "it has a Not before date",
     "skip": "it was skipped recently",
     "recent": "it was posted on this account recently",
 }
@@ -678,7 +690,10 @@ MISSING_SENTENCES: Mapping[str, str] = {
 
 #: A write's warnings, in the CLI's words (the answer carries the codes).
 WARNING_SENTENCES: Mapping[str, str] = {
-    NO_PUSH_BINDING: "no chat is bound to this workspace: nothing is asked until one is",
+    NO_PUSH_BINDING: (
+        "Telegram notifications are unavailable for this workspace. "
+        "If a Story is waiting for a decision, review it in the web Queue."
+    ),
 }
 
 #: Words that belong to the Telegram adapter and never to a terminal.
@@ -741,6 +756,8 @@ NOT_POSTED = "not_posted"
 # the name of the Railway project the `deploys` seam refuses to read past, and
 # the variable that holds that project's id.
 API_URL = "https://api.storydump.app"
+#: Public client ID for workspace reads. Registration grants no access.
+OWNER_CLI_CLIENT_ID = "storydump-workspace-cli"
 RAILWAY_PROJECT_NAME = "storydump"
 #: The CLI's variable for the id of that project: a linked project whose id is
 #: not this variable's value is refused (`storydump_cli.railway`).

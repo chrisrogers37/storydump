@@ -762,7 +762,7 @@ class TestPromptSweeperConsumesTheSweep:
             return {
                 "missed": 3,
                 "unheard": 1,
-            }  # the miss leg's vocabulary (`fn_planned_serve` / `fn_planned_misses`)
+            }  # the miss leg's vocabulary (`fn_prompts_due` / `fn_planned_misses`)
 
         monkeypatch.setattr(worker.prompts_mod, "sweep_due_prompts", fake_sweep)
         monkeypatch.setattr(worker.prompts_mod, "sweep_planned_misses", fake_misses)
@@ -922,6 +922,13 @@ class TestThePublishAdapterTakesTheSharedGraphVersion:
         env = {"META_GRAPH_VERSION": "v23.0"}
         app = compose(engine=object(), config=WorkerConfig(), env=env)
         assert app.deps.meta._version == "v23.0"
+
+    def test_the_worker_logs_it_when_it_starts(self, caplog):
+        env = {"META_GRAPH_VERSION": "v23.0"}
+        with caplog.at_level(logging.INFO, logger=worker_logger.name):
+            compose(engine=object(), config=WorkerConfig(), env=env)
+        line = "Instagram Graph API version v23.0 (META_GRAPH_VERSION)"
+        assert caplog.messages.count(line) == 1
 
 
 def _a_conversion_record():

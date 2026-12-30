@@ -414,6 +414,39 @@ async def test_a_shared_drive_readies_both_and_a_moved_one_leaves_the_denominato
     }
 
 
+async def test_a_folder_paused_by_a_disconnect_readies_nobody_until_drive_is_back(
+    past_posts_engine, origin
+):
+    """The planner draws nothing from it, so it is no supply here either. The
+    saved share stays, for the reconnect."""
+    account, folder = str(origin["iga"]), str(origin["src"])
+    async with obs.uow(past_posts_engine, origin) as conn:
+        await activate(conn, origin["ws"])
+        await ratio(conn, origin, folder, 1)
+        await inventory(conn, origin, "paused-", 2)
+
+    async def look(state):
+        await write(
+            past_posts_engine,
+            origin,
+            "UPDATE media_sources SET state=:state WHERE id=:sid",
+            state=state,
+            sid=folder,
+        )
+        view = await read(past_posts_engine, origin)
+        assert [r["target_share"] for r in view["rows"]] == ["1"]
+        source = entry(view, account, folder)
+        return (
+            verdict(by_account(view)[account]),
+            source["candidates"],
+            source["effective_share"],
+        )
+
+    waits = ("zero_eligible", "attention", "add_source")
+    assert await look("paused") == (waits, 0, "0")
+    assert await look("active") == (("ready", "active", None), 2, "1")
+
+
 async def test_all_sources_off_is_intentional_and_no_source_at_all_needs_one(
     past_posts_engine, origin, sync_conn
 ):
@@ -700,6 +733,153 @@ async def test_a_zero_names_the_day_its_first_post_is_old_enough(
         original_at=midnight - timedelta(days=100),
     )
     await obs.observe(past_posts_engine, origin, mine, old)
+    assert await look() == ("ready", None, statements + 1)
+
+
+async def test_a_zero_names_the_day_its_first_locked_post_is_free(
+    past_posts_engine, origin
+):
+    """The day comes from the locks as they are stored: at that instant the
+    relation admits that post and no other. Where something else could free one
+    sooner, or nothing ever ends, no day is named."""
+    a, ws = str(origin["iga"]), str(origin["ws"])
+    mine, seeded = await metadata(past_posts_engine, origin)
+    sid = mine["source_id"]
+    midnight = datetime.now(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+
+    def late(days):
+        # Half an hour before midnight in UTC: the next morning in Tokyo.
+        return midnight + timedelta(days=days, minutes=-30)
+
+    def tokyo(at):
+        return (at + timedelta(days=1)).date().isoformat()
+
+    items = {"rejected": seeded.media_item_id}
+    for parent, name, days_old in (
+        ("301", "twice", 400),
+        ("302", "once", 400),
+        ("303", "young", 60),
+    ):
+        post = replace(
+            obs.bundle(parent=parent, attribution="not_detected"),
+            original_at=midnight - timedelta(days=days_old, minutes=30),
+        )
+        item = await obs.observe(past_posts_engine, origin, mine, post)
+        items[name] = item.media_item_id
+
+    async def lock(name, kind, ends):
+        await write(
+            past_posts_engine,
+            origin,
+            "INSERT INTO post_locks(workspace_id,ig_account_id,media_item_id,kind,expires_at)"
+            " VALUES(:ws,CAST(:acct AS uuid),:item,:kind,CAST(:ends AS timestamptz))",
+            acct=a if kind == "recent" else None,
+            item=items[name],
+            kind=kind,
+            ends=ends,
+        )
+
+    await lock("rejected", "reject", None)
+    await lock("rejected", "recent", late(3))
+    await lock("twice", "recent", late(12))
+    await lock("twice", "skip", late(40))
+    await lock("once", "recent", late(20))
+    # Old enough in 30 days, and until then locked for longer.
+    await lock("young", "recent", late(35))
+    await write(
+        past_posts_engine, origin, "UPDATE workspaces SET tz='Asia/Tokyo' WHERE id=:ws"
+    )
+
+    async def look():
+        view, calls = await counted_read(past_posts_engine, origin)
+        own = by_account(view)[a]
+        return own["state"], own["next_free_on"], len(calls)
+
+    # An older post may still be found, so no day is named, and none is asked for.
+    state, day, statements = await look()
+    assert (state, day) == ("indexing", None)
+    await write(
+        past_posts_engine,
+        origin,
+        "UPDATE media_sources SET sync_checkpoint=CAST(:cp AS jsonb) WHERE id=:sid",
+        cp=checkpoint(
+            mine["generation_id"],
+            recent={"complete": True, "checkpoint": {}},
+            history={"complete": True, "checkpoint": {}},
+            progress={},
+        ),
+        sid=sid,
+    )
+    assert (await look())[:2] == ("zero_eligible", tokyo(late(20)))
+
+    async def admitted(at):
+        async with obs.uow(past_posts_engine, origin) as conn:
+            context = await source_policy.suitability_context(
+                conn, workspace_id=ws, capability=foundation.capability()
+            )
+            rows = await source_policy.suitability(
+                conn,
+                workspace_id=ws,
+                ig_account_id=a,
+                source_id=sid,
+                require_validation=False,
+                context=replace(context, evaluated_at=at),
+            )
+        return [str(r["media_item_id"]) for r in rows if r["suitable"]]
+
+    assert await admitted(late(20) - timedelta(microseconds=1)) == []
+    assert await admitted(late(20)) == [items["once"]]
+
+    # The account's own clock comes before the workspace's.
+    account_tz = "UPDATE ig_accounts SET tz=:tz WHERE id=:acct AND workspace_id=:ws"
+    await write(past_posts_engine, origin, account_tz, acct=a, tz="America/New_York")
+    assert (await look())[1] == late(20).date().isoformat()
+    await write(past_posts_engine, origin, account_tz, acct=a, tz=None)
+
+    # A post both too young and locked is free when the later of the two ends.
+    await write(
+        past_posts_engine,
+        origin,
+        "UPDATE post_locks SET expires_at=:ends WHERE workspace_id=:ws"
+        " AND media_item_id=:item AND kind='recent'",
+        item=items["once"],
+        ends=late(38),
+    )
+    assert (await look())[1] == tokyo(late(35))
+
+    # A Story that waits may expire, and then its post is free that day already.
+    await write(
+        past_posts_engine,
+        origin,
+        "INSERT INTO post_intents(workspace_id,ig_account_id,media_item_id,"
+        "provider_account_ref,approval_mode,schedule_slot_at)"
+        " VALUES(:ws,:acct,:item,'synthetic','manual',now())",
+        acct=a,
+        item=items["once"],
+    )
+    assert (await look())[:2] == ("zero_eligible", None)
+    await write(
+        past_posts_engine,
+        origin,
+        "UPDATE post_intents SET state='cancelled' WHERE workspace_id=:ws",
+    )
+    assert (await look())[1] == tokyo(late(35))
+
+    # Rejected, every one of them: nothing ever ends.
+    for name in ("twice", "once", "young"):
+        await lock(name, "reject", None)
+    assert (await look())[:2] == ("zero_eligible", None)
+
+    # Nor is a day asked for once a post matches: the read more is the one that
+    # describes that post.
+    await write(
+        past_posts_engine,
+        origin,
+        "UPDATE post_locks SET expires_at=now() WHERE workspace_id=:ws AND media_item_id=:item",
+        item=items["once"],
+    )
     assert await look() == ("ready", None, statements + 1)
 
 
@@ -1262,6 +1442,7 @@ DESTINATION_KEYS = {
     "eligible",
     "possible_match",
     "leading_exclusion",
+    "next_free_on",
     "remedy",
     "sources",
 }
@@ -1411,86 +1592,210 @@ async def test_a_protocol_1_get_takes_no_lock_and_a_converted_one_takes_the_pref
     assert locking(statements[:1]) == [] and locking(statements[1:11]) != []
 
 
-async def test_the_overviews_runway_takes_no_lock_until_the_workspace_has_converted(
+async def test_the_overviews_runway_takes_no_lock_until_past_posts_are_live(
     past_posts_engine, origin, sync_conn
 ):
-    """The Overview loads the runway for every workspace. A suitability
-    context takes the whole prefix, and the legacy pool reads none of its
-    binds, so for a workspace that has not converted the runway reads no
-    lock: no locking statement, and a writer holding the workspace delays it
-    not at all. Converted, it takes the prefix, waits for the writer and then
-    answers."""
+    """The Overview loads the runway for every workspace, and a person skips or
+    approves a story under the same locks. So while past posts are off it reads
+    no lock, whether or not the workspace has converted: no locking statement,
+    and a writer at work on the workspace delays it not at all. With past posts
+    live it takes the prefix, waits for the writer and then answers."""
     ws, account = str(origin["ws"]), str(origin["iga"])
 
     async def runway(executor):
         return await content_runway.runway(executor, workspace_id=ws, below_days=7)
 
+    async def beside_a_writer():
+        async with obs.uow(past_posts_engine, origin) as conn:
+            return await runway(conn)
+
+    async def with_no_lock():
+        async with obs.uow(past_posts_engine, origin) as conn:
+            recorded = RecordedExecutor(conn)
+            quiet = await runway(recorded)
+        statements = [" ".join(str(s).split()) for s, _ in recorded.calls]
+        assert locking(statements) == []
+        hold_the_workspace(sync_conn, ws)
+        try:
+            # A read that waited here would sit until the writer left.
+            assert await asyncio.wait_for(beside_a_writer(), timeout=10) == quiet
+        finally:
+            sync_conn.rollback()
+        return quiet
+
     async with obs.uow(past_posts_engine, origin) as conn:
-        recorded = RecordedExecutor(conn)
-        quiet = await runway(recorded)
-    assert [a["id"] for a in quiet["accounts"]] == [account]
-    statements = [" ".join(str(s).split()) for s, _ in recorded.calls]
-    assert locking(statements) == []
-
-    hold_the_workspace(sync_conn, ws)
-    try:
-
-        async def held():
-            async with obs.uow(past_posts_engine, origin) as conn:
-                return await runway(conn)
-
-        # A read that waited here would sit until the writer left.
-        under_a_writer = await asyncio.wait_for(held(), timeout=10)
-    finally:
-        sync_conn.rollback()
-    assert under_a_writer == quiet
-
+        await inventory(conn, origin, "runway-", 3)
+    legacy = await with_no_lock()
     async with obs.uow(past_posts_engine, origin) as conn:
         await activate(conn, origin["ws"])
         await ratio(conn, origin, origin["src"], 1)
+    converted = await with_no_lock()
+    for answer in (legacy, converted):
+        assert [(a["id"], a["candidates"]) for a in answer["accounts"]] == [
+            (account, 3)
+        ]
+
     hold_the_workspace(sync_conn, ws)
 
-    async def converted():
+    async def live():
         async with obs.uow(past_posts_engine, origin) as conn:
             conn.info["past_posts_capability"] = foundation.capability()
             return await runway(conn)
 
-    waiting = asyncio.create_task(converted())
+    waiting = asyncio.create_task(live())
     try:
         await a_request_waits_on_a_lock(sync_conn)
-        assert not waiting.done(), "a converted workspace's runway takes the prefix"
+        assert not waiting.done(), "past posts are live: the runway takes the prefix"
     finally:
         sync_conn.rollback()
     after = await asyncio.wait_for(waiting, timeout=10)
     assert [a["id"] for a in after["accounts"]] == [account]
 
 
-async def test_an_unlocked_context_takes_no_lock_and_refuses_a_live_past_posts(
+async def test_a_display_context_takes_the_prefix_only_where_past_posts_are_live(
     past_posts_engine, origin
 ):
     ws = str(origin["ws"])
-    async with obs.uow(past_posts_engine, origin) as conn:
+
+    async def context(conn):
         recorded = RecordedExecutor(conn)
-        context = await source_policy.unlocked_context(
-            recorded, workspace_id=ws, capability=foundation.capability()
-        )
-    # Not converted: nothing is activated, whatever the capability says.
-    assert context.past_posts_enabled is False
-    statements = [" ".join(str(s).split()) for s, _ in recorded.calls]
-    assert len(statements) == 1 and locking(statements) == []
+        built = await source_policy.display_context(recorded, workspace_id=ws)
+        statements = [" ".join(str(s).split()) for s, _ in recorded.calls]
+        return built.past_posts_enabled, len(statements), locking(statements) != []
+
+    async with obs.uow(past_posts_engine, origin) as conn:
+        conn.info["past_posts_capability"] = foundation.capability()
+        # Not converted: nothing is activated, whatever the capability says.
+        assert await context(conn) == (False, 1, False)
 
     async with obs.uow(past_posts_engine, origin) as conn:
         await activate(conn, origin["ws"])
         await ratio(conn, origin, origin["src"], 1)
     async with obs.uow(past_posts_engine, origin) as conn:
-        with pytest.raises(RuntimeError, match="unlocked_context_for_an_activated"):
-            await source_policy.unlocked_context(
-                conn, workspace_id=ws, capability=foundation.capability()
+        # Converted with no capability injected: there is no past-posts fact to see.
+        assert await context(conn) == (False, 1, False)
+        conn.info["past_posts_capability"] = foundation.capability()
+        enabled, _, locked = await context(conn)
+        assert (enabled, locked) == (True, True)
+
+
+async def pool_beside_both_relations(conn, chain, *, capability):
+    """What `category_mix.pool` counts for the chain's account, and the same
+    counts taken from the two relations it stands for, each asked on its own."""
+    conn.info["past_posts_capability"] = capability
+    context = await source_policy.suitability_context(
+        conn, workspace_id=str(chain["ws"])
+    )
+    counted = await category_mix.pool(
+        conn,
+        workspace_id=str(chain["ws"]),
+        ig_account_id=str(chain["iga"]),
+        context=context,
+    )
+    binds = dict(
+        context.binds(), acct=str(chain["iga"]), sid=None, media=None, intent=None
+    )
+    asked = {}
+    for name, relation in (
+        ("candidates", source_policy.CANDIDATE_SQL),
+        ("verified", source_policy.SUITABILITY_SQL),
+    ):
+        rows = await conn.execute(
+            text(
+                "SELECT source_id::text, count(*) FILTER (WHERE suitable)"
+                f" FROM ({relation}) v GROUP BY 1"
+            ),
+            binds,
+        )
+        asked[name] = dict(rows.fetchall())
+    return counted, asked
+
+
+@pytest.mark.parametrize("past_posts", ["off", "live"])
+@pytest.mark.parametrize("state", ["active", "reauth_required", "disabled", "moved"])
+async def test_the_pool_counts_what_the_two_relations_count(
+    past_posts_engine, origin, sync_conn, state, past_posts
+):
+    """The pool asks for the candidates and for the proven files. While past
+    posts are off it asks once and derives the second count, so it is compared
+    here with the relation that owns it, for an account in each state: a Drive file is
+    proven for an active account alone."""
+    source, item = await metadata(past_posts_engine, origin)
+    async with obs.uow(past_posts_engine, origin) as conn:
+        await ratio(conn, origin, origin["src"], 1)
+        await inventory(conn, origin, "pool-", 4)
+        await conn.execute(
+            text(
+                "INSERT INTO post_locks(workspace_id,media_item_id,kind)"
+                " SELECT workspace_id,id,'skip' FROM media_items"
+                " WHERE workspace_id=:ws AND file_name='r.jpg' ORDER BY id LIMIT 1"
+            ),
+            {"ws": str(origin["ws"])},
+        )
+        await conn.execute(
+            text(
+                "UPDATE instagram_media_assets SET validation_state='supported',"
+                "validation_generation_id=data_generation_id,"
+                "validation_observation_revision=observation_revision,"
+                "validation_fingerprint='synthetic',validated_at=now()"
             )
-        # Control: the same converted workspace with no capability injected, the
-        # rollback's state, activates nothing, so there is no past-posts fact to see.
-        context = await source_policy.unlocked_context(conn, workspace_id=ws)
-        assert context.past_posts_enabled is False
+        )
+    owner_write(
+        sync_conn, "UPDATE ig_accounts SET state=%s WHERE id=%s", state, origin["iga"]
+    )
+    async with obs.uow(past_posts_engine, origin) as conn:
+        counted, asked = await pool_beside_both_relations(
+            conn,
+            origin,
+            capability=foundation.capability() if past_posts == "live" else None,
+        )
+    drive, past = str(origin["src"]), source["source_id"]
+    expected = {
+        # Three of the four files: the skipped one is not a candidate.
+        "active": (3, 3),
+        "reauth_required": (3, 0),
+        "disabled": (0, 0),
+        "moved": (0, 0),
+    }[state]
+    assert (asked["candidates"][drive], asked["verified"][drive]) == expected
+    live = 1 if (state, past_posts) == ("active", "live") else 0
+    assert (asked["candidates"][past], asked["verified"][past]) == (live, live)
+
+    drawn = {sid: n for sid, n in asked["candidates"].items() if n}
+    assert {sid: n for sid, n in counted.counts.items() if n} == drawn
+    assert counted.verified_counts == {sid: asked["verified"][sid] for sid in drawn}
+    assert counted.candidates == sum(drawn.values())
+    assert counted.eligible == sum(asked["verified"][sid] for sid in drawn)
+
+
+async def test_the_pool_reads_the_library_once_while_past_posts_are_off(
+    past_posts_engine, origin
+):
+    """The Overview counts every account's pool and the planner counts one for
+    each slot, so a second pass over the library is paid on each."""
+    files = 60
+    async with obs.uow(past_posts_engine, origin) as conn:
+        await activate(conn, origin["ws"])
+        await ratio(conn, origin, origin["src"], 1)
+        await inventory(conn, origin, "once-", files)
+    reads = text(
+        "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables"
+        " WHERE relname = 'media_items'"
+    )
+    async with obs.uow(past_posts_engine, origin) as conn:
+        context = await source_policy.display_context(
+            conn, workspace_id=str(origin["ws"])
+        )
+        before = (await conn.execute(reads)).scalar_one()
+        counted = await category_mix.pool(
+            conn,
+            workspace_id=str(origin["ws"]),
+            ig_account_id=str(origin["iga"]),
+            context=context,
+        )
+        after = (await conn.execute(reads)).scalar_one()
+    assert counted.candidates == counted.eligible == files
+    assert files <= after - before < 2 * files, after - before
 
 
 async def test_a_workspace_converted_by_an_unknown_release_is_refused_by_name_with_no_lock(
@@ -1606,10 +1911,10 @@ async def test_a_writer_holding_the_workspace_delays_no_protocol_1_read_and_a_pr
 #: sources, two of them past-posts sources: the conversion state read with no lock (1), the
 #: resource's lock prefix (10), its saved state read again under it, rows and row
 #: counts (3), the suitability context's own lock prefix and reads (13), the
-#: destinations (1), each past-posts source's `instagram_sync.status` (4 each), `pool` per
-#: destination (2 each), the posts named as possible matches (1 for them all) and the
-#: conversion record (1).
-THREE_BY_THREE_STATEMENTS = 1 + 10 + 3 + 13 + 1 + 2 * 4 + 3 * 2 + 1 + 1
+#: destinations (1), each past-posts source's `instagram_sync.status` (4 each), the
+#: planner's folders (1 for all destinations), `pool` per destination (2 each), the
+#: posts named as possible matches (1 for them all) and the conversion record (1).
+THREE_BY_THREE_STATEMENTS = 1 + 10 + 3 + 13 + 1 + 2 * 4 + 1 + 3 * 2 + 1 + 1
 
 
 async def test_a_get_for_three_destinations_and_three_sources_has_a_fixed_budget(

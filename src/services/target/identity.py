@@ -33,11 +33,13 @@ _EMAIL_HELD = "uq_users_primary_email"
 PROVIDER_GOOGLE = vocabulary.PROVIDER_GOOGLE
 PROVIDER_TELEGRAM = vocabulary.PROVIDER_TELEGRAM
 
-# The address is recorded with the expiry: a writer changing only primary_email
-# (including an earlier API version) cannot carry the old proof to a new address.
-EMAIL_VERIFIED_SQL = (
-    "email_verified_for = primary_email AND email_verified_until > now()"
-)
+# The proven address is recorded beside the expiry: a writer changing only
+# primary_email (including an earlier API version) cannot carry the old proof to a
+# new address. So the address was proven for this account and has not changed
+# since, which is enough to show it to the person who links the account.
+EMAIL_CONFIRMED_SQL = "email_verified_for = primary_email"
+# And its proof is current, which everything that acts on the address asks.
+EMAIL_VERIFIED_SQL = f"{EMAIL_CONFIRMED_SQL} AND email_verified_until > now()"
 _CLEAR_EMAIL_PROOF = "UPDATE users SET email_verified_until = NULL, email_verified_for = NULL WHERE id = :u"
 # Invitations use independent mailbox proof only during this short window.
 _PROOF_EXPIRY = (

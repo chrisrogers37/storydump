@@ -123,6 +123,10 @@ export function pendingInvitationsFrom(raw: unknown): PendingInvitation[] | null
   });
 }
 
+/** In place of the form while no workspace can invite (`inviting_open`), and the answer if one tries. */
+export const INVITING_CLOSED_COPY =
+  "Invitations are off while Storydump isn't taking new people. The ones already sent still work.";
+
 const EXPIRY_FORMAT: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
 const expiryFormatters = new Map<string, { format: Intl.DateTimeFormat; fellBack: boolean }>();
 

@@ -14,14 +14,14 @@ import { CreateWorkspaceForm } from "./create-workspace-form";
  * list above it, this reads as a third workspace whose name has not loaded,
  * or as an empty text field. Both are worse than plain text: the control has
  * to be legible as an action, and the cheapest way to make it one is to stop
- * it looking like the data.
+ * it looking like the data. Its 44px to tap are padding that takes up no room.
  */
 export function NewWorkspace({ hasNone }: { hasNone: boolean }) {
   const [open, setOpen] = useState(false);
   if (hasNone && !open) setOpen(true);
   return (
     <details open={open} className="group">
-      <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">
+      <summary className="-my-3 inline-flex cursor-pointer list-none items-center gap-1.5 py-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">
         <Plus className="h-4 w-4 transition-transform group-open:rotate-45" aria-hidden />
         New workspace
       </summary>

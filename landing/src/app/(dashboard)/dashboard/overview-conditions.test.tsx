@@ -15,9 +15,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-const { workspaceFetch, viewer } = vi.hoisted(() => ({
+const { workspaceFetch, viewer, resolveEntrySession } = vi.hoisted(() => ({
   workspaceFetch: vi.fn(),
   viewer: { role: "admin" },
+  resolveEntrySession: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
@@ -28,12 +29,14 @@ vi.mock("@/lib/page-guards", () => ({
     session: { workspaces: [{ id: "ws-1", name: "WS", role: viewer.role, state: "active" }] },
   }),
 }));
+vi.mock("@/lib/entry-session", () => ({ resolveEntrySession }));
 vi.mock("@/lib/workspaces", () => ({ workspaceFetch }));
 
 import DashboardPage from "./page";
 import { WorkspaceContextBoundary, WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { AnalyticsCards } from "@/components/dashboard/analytics-cards";
 import { ConditionsPanel } from "@/components/dashboard/conditions-panel";
+import { LiveOverview } from "@/components/dashboard/live-overview";
 import { PostingMixCard, SourcePostingMixCard } from "@/components/dashboard/posting-mix-card";
 import { RecentActivity } from "@/components/dashboard/recent-activity";
 import { RunwayCard } from "@/components/dashboard/runway-card";
@@ -77,13 +80,14 @@ type Read = (typeof READS)[number];
 
 /**
  * A read's name: the first segment of its path, `config` for the workspace's
- * own empty path, and `expired` for the newest Story that expired.
+ * own empty path, and `expired` for the newest Stories that expired.
  */
 const readOf = (path: string) =>
   (path.startsWith("intents?state=expired&") ? "expired" : path.split(/[?/]/)[0] || "config") as Read;
 
 const STATS = {
   intents_by_state: { review_required: 2, scheduled: 3 },
+  recent: { days: 14, posted: 6, failed: 0, skipped: 0, rejected: 0 },
   media_by_state: {},
   media_never_posted: 0,
   media_by_category: {},
@@ -241,10 +245,12 @@ describe("a workspace whose Stories no longer go out", () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-23T14:00:00Z") }); });
   afterEach(() => { vi.useRealTimers(); });
 
+  const MISSED = { count: 4, since: "2026-12-19T14:00:00Z" };
+
   /** Posted on December 18, expired since, the group gone and the folder late. Nothing it holds is broken. */
   function stopped(overrides: Parameters<typeof answer>[0] = {}) {
     answer({
-      stats: ok({ ...STATS, intents_by_state: { posted: 9, expired: 4, awaiting_approval: 1 } }),
+      stats: ok({ ...STATS, intents_by_state: { posted: 9, expired: 4, awaiting_approval: 1 }, expired_unanswered: MISSED }),
       runway: ok(RUNWAY),
       accounts: ok({ accounts: [{ id: "a1", handle: "storyco", display_name: null, state: "active", credential_status: "active" }] }),
       intents: ok({ intents: [{ id: "i1", state: "posted", published_via: "api", file_name: "Example photo", entered_state_at: "2026-12-18T14:00:00Z" }] }),
@@ -264,7 +270,7 @@ describe("a workspace whose Stories no longer go out", () => {
       stopped();
       const html = await drawn();
       expect(html).not.toContain("Nothing needs your attention");
-      expect(html).toMatch(/Nothing has posted since Friday, Dec 18, 2026\..+href="\/dashboard\/queue"/);
+      expect(html).toMatch(/4 Stories expired since Saturday, none was posted\..+href="\/dashboard\/queue"/);
       expect(html).toMatch(/Event photos hasn't synced since Sunday, Dec 20, 2026\..+href="\/dashboard\/settings\?tab=integrations"/);
       expect(html.includes("No Telegram group any more.")).toBe(mayAddGroup);
       expect(html.includes('href="/dashboard/settings?tab=connections#telegram"')).toBe(mayAddGroup);
@@ -272,7 +278,7 @@ describe("a workspace whose Stories no longer go out", () => {
   );
 
   it("says it before what is broken", async () => {
-    stopped({ stats: ok(STATS) });
+    stopped({ stats: ok({ ...STATS, expired_unanswered: MISSED }) });
     expect((await panelOf()).conditions.map(({ key }) => key))
       .toEqual(["posting_stopped", "telegram_group", "source:s1", "review_required"]);
   });
@@ -331,16 +337,37 @@ describe("the overview's recent activity", () => {
 
   it.each<[string, Read]>([
     ["outcomes", "intents"],
-    ["expired Story", "expired"],
+    ["expired Stories", "expired"],
   ])("asks for the newest %s first (#1633)", async (_, read) => {
-    // The API sorts soonest first unless asked. The strip draws rows in the
-    // order they come and would show the ten oldest, and one row asked for
-    // would be the first Story that ever expired.
+    // The API sorts soonest first unless asked, and would send the ten oldest.
     answer();
     await DashboardPage();
     const paths = workspaceFetch.mock.calls.map(([path]) => path as string).filter((path) => readOf(path) === read);
     expect(paths).toHaveLength(1);
     expect(new URLSearchParams(paths[0].split("?")[1]).get("order")).toBe("desc");
+  });
+
+  it("lists what expired among the other outcomes, the ten newest of both", async () => {
+    const story = (id: string, state: string, hour: number) =>
+      ({ id, state, entered_state_at: `2026-12-22T${String(hour).padStart(2, "0")}:00:00.123456Z` });
+    answer({
+      intents: ok({ intents: [story("p1", "posted", 20), ...Array.from({ length: 9 }, (_, i) => story(`s${i}`, "skipped", 9 - i))] }),
+      expired: ok({ intents: [story("e1", "expired", 21), story("e2", "expired", 12)] }),
+    });
+    const list = [...walk(await DashboardPage())].find((el) => el.type === RecentActivity);
+    const items = (list!.props as ComponentProps<typeof RecentActivity>).items;
+    expect(items.map(({ id }) => id)).toEqual(["e1", "p1", "e2", "s0", "s1", "s2", "s3", "s4", "s5", "s6"]);
+  });
+
+  it.each([
+    [{ awaiting_approval: 1 }, true],
+    [{ review_required: 1 }, true],
+    [{ awaiting_approval: 0, scheduled: 3, publishing: 1 }, false],
+    [{}, false],
+  ])("knows whether a Story waits for somebody, from %j", async (intents_by_state, waiting) => {
+    answer({ stats: ok({ ...STATS, intents_by_state }) });
+    const list = [...walk(await DashboardPage())].find((el) => el.type === RecentActivity);
+    expect((list!.props as { waiting: boolean }).waiting).toBe(waiting);
   });
 });
 
@@ -477,6 +504,18 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(JSON.stringify(mix)).not.toContain("NaN");
   });
 
+  it.each([[[], "Connect your Instagram account to get started"], [undefined, null]])(
+    "hands the mix card the way to an account only while there is none",
+    async (accounts, title) => {
+      answer({
+        "category-mix": ok({ ...CONVERTED, rows: [], destinations: [] }),
+        ...(accounts && { accounts: ok({ accounts }) }),
+      });
+      const card = [...walk(await DashboardPage())].find((el) => el.type === SourcePostingMixCard);
+      expect((card!.props as { connect: SetupStep | null }).connect?.title ?? null).toBe(title);
+    },
+  );
+
   it("says it cannot read a mix of a protocol it does not know, rather than drawing it as folders", async () => {
     answer({ "category-mix": ok({ protocol_version: 3, rows: [] }) });
     const elements = [...walk(await DashboardPage())];
@@ -578,7 +617,10 @@ describe("a converted workspace's overview (protocol 2)", () => {
     }
   }
 
-  const CHECK = "Next scheduled check is Wednesday, Dec 16, 2026 at 9:00 AM EST (UTC-05:00). A check may find nothing to review.";
+  const TIME = "Wednesday, Dec 16, 2026 at 9:00 AM EST (UTC-05:00)";
+  const CHECK = `Next scheduled check is ${TIME}. A check may find nothing to review.`;
+  /** The same time in the first line, while nothing waits and something matches. */
+  const LEAD = `Nothing is waiting. The next check is ${TIME}.`;
 
   it("routes the owner to the matching workspace controls", async () => {
     scheduledOwner({ destinations: { state: "needs_connection", remedy: "connect", candidates: 0 } });
@@ -595,16 +637,25 @@ describe("a converted workspace's overview (protocol 2)", () => {
     scheduledOwner();
     const html = await rendered();
     expect(html).toContain("Next step for Example studio");
-    expect(html).toContain("Daily average unavailable");
+    expect(html).toContain("0.4/day avg over 14 days");
     expect(html).not.toContain("No posting window yet");
     expect(html).toContain("1 possible match from past posts.");
     expect(html).toContain("No files verified yet.");
     expect(html).toContain("Past-post coverage is partial.");
     expect(html).toContain("Oldest post indexed so far: October 1, 2020.");
-    expect(html).toContain(CHECK);
+    expect(html).toContain(LEAD);
+    expect(html).toContain("Storydump sends no email when a Story arrives, so come back then.");
     expect(html).toContain("Direct publishing is off for new approvals.");
-    expect(html).toContain(">Open Queue</button>");
-    expect(html).not.toMatch(/No content left|matching post|accounts? ready|Content left/);
+    // The main button stands right under the first line. The empty Queue is no way on.
+    expect([...html.matchAll(/<button[^>]*>([^<]+)</g)].map(([, label]) => label).slice(0, 4))
+      .toEqual(["Choose one yourself", "Open Telegram settings", "Open Queue", "Check schedule"]);
+    // No chat is linked to this workspace.
+    expect(html).toContain("To get a message when a Story waits, add a Telegram group.");
+    expect(html).not.toMatch(/No content left|matching post|accounts? ready/);
+    // The days that is good for, with the same count. No chat is there to be told.
+    expect(html).toContain("Content left");
+    expect(html).toContain("1 file at 3 a day");
+    expect(html).not.toContain("are told once");
     expect(workspaceFetch.mock.calls.map(([path, workspace]) =>
       [readOf(path), workspace],
     ).sort()).toEqual(READS.map((path) => [path, "ws-1"]).sort());
@@ -614,11 +665,12 @@ describe("a converted workspace's overview (protocol 2)", () => {
     scheduledOwner({ reads: {
       intents: ok({ intents: [{ id: "i1", state: "posted", published_via: "manual", file_name: "Example photo", entered_state_at: "2026-12-10T14:00:00Z" }] }),
       expired: ok({ intents: [{ id: "i2", state: "expired", published_via: "api", entered_state_at: "2026-12-14T14:00:00Z" }] }),
+      stats: ok({ ...STATS, intents_by_state: {}, expired_unanswered: { count: 9, since: "2026-12-11T20:00:00Z" } }),
       bindings: ok({ bindings: [{ id: "b1", channel: "telegram_group", state: "revoked" }] }),
     } });
     const html = await rendered();
     // Direct publishing is off here, so what is known is what was marked.
-    expect(html).toContain("Nothing has been marked as posted since Thursday, Dec 10, 2026. Stories wait in the Queue for an answer, then expire.");
+    expect(html).toContain("9 Stories expired since Friday, none was marked as posted. Stories wait in the Queue for an answer, then expire.");
     expect(html).toContain("No Telegram group any more. Nobody is told when a Story waits.");
     expect(html).toContain(">Open Queue</button>");
     expect(html).toContain(">Open Telegram settings</button>");
@@ -654,23 +706,26 @@ describe("a converted workspace's overview (protocol 2)", () => {
     scheduledOwner({ destinations: { eligible: 1 }, runway: { eligible: 1, verified_ready: 1 } });
     const html = await rendered();
     expect(html).toContain("1 file verified for selection.");
-    expect(html).toContain(CHECK);
-    expect(html).not.toMatch(/About 4 days|No files verified yet/);
+    expect(html).toContain(LEAD);
+    expect(html).not.toContain("No files verified yet");
   });
 
-  it("shows timing and the remedy while zero candidates qualify", async () => {
+  it.each([["no Drive folder", 1], ["a Drive folder", 0]])("shows timing and the remedy while zero candidates qualify, with %s", async (_, offered) => {
     scheduledOwner({
       destinations: { state: "zero_eligible", candidates: 0, remedy: "review_policy",
         leading_exclusion: { reason: "too_recent", count: 2 },
         sources: [{ source_id: IG, assignable: true, candidates: 0, first_old_enough_on: "2027-03-04" }] },
       runway: { candidates: 0 },
+      mix: { rows: CONVERTED.rows.filter((row) => !offered || row.source_id !== DRIVE) },
     });
     const html = await rendered();
     expect(html).toContain("No matches found so far.");
     expect(html).toContain("2 items are left out because");
     expect(html).toContain("The first one is old enough to match on March 4, 2027.");
     expect(html).not.toContain("possible match");
-    expect(html).toContain("Review @example_handle's past-posts settings");
+    expect(html).toContain(">Review @example_handle's past-posts settings</button>");
+    expect(html.split("To get a Story sooner, lower the minimum age or add a Google Drive folder.")).toHaveLength(offered + 1);
+    expect(html.split(">Add a Drive folder</button>")).toHaveLength(offered + 1);
     expect(html).toContain(CHECK);
   });
 
@@ -705,6 +760,25 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(nextCheck!.details[0]).toBe("No matches found so far.");
   });
 
+  it.each([["no Drive folder", 1], ["a Drive folder", 0]])("says the day it goes on once everything was used, with %s", async (_, offered) => {
+    scheduledOwner({
+      destinations: { state: "zero_eligible", candidates: 0, partial_coverage: false, possible_match: null, remedy: null,
+        leading_exclusion: { reason: "locked", count: 22 }, next_free_on: "2027-01-25",
+        sources: [{ source_id: IG, assignable: true, candidates: 0 }] },
+      runway: { candidates: 0, days_left: 0 },
+      mix: { rows: CONVERTED.rows.filter((row) => !offered || row.source_id !== DRIVE) },
+    });
+    const html = await rendered();
+    expect(html).toContain("Nothing is free to post right now. The next one is free on January 25, 2027.");
+    expect(html).toContain("22 items are left out because they were posted recently");
+    expect(html).not.toContain("No matches found so far.");
+    expect(html.split("To go on sooner, add a Google Drive folder.")).toHaveLength(offered + 1);
+    expect(html.split(">Add a Drive folder</button>")).toHaveLength(offered + 1);
+    expect(html).toContain("No content left · 3 a day");
+    // Once, in the next step: the card beside it has the figure alone.
+    expect(html.split("January 25, 2027")).toHaveLength(2);
+  });
+
   it("opens the Library while nothing qualifies because it is locked", async () => {
     scheduledOwner({
       destinations: { state: "zero_eligible", candidates: 0, leading_exclusion: { reason: "locked", count: 3 } },
@@ -726,7 +800,7 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(html).toContain("We can’t confirm your matches right now.");
     expect(html).toContain(">Refresh status</button>");
     expect(html).toContain(CHECK);
-    expect(html).not.toMatch(/possible match|files verified|account ready|matching post|No content left|Connect Google Drive/);
+    expect(html).not.toMatch(/possible match|files verified|account ready|matching post|Content left|No content left|Connect Google Drive/);
   });
 
   it.each([
@@ -738,8 +812,9 @@ describe("a converted workspace's overview (protocol 2)", () => {
     const html = await rendered();
     expect(html).toContain("1 possible match from past posts.");
     expect(html).toContain("We can’t confirm how many files are verified.");
-    expect(html).toContain(CHECK);
-    expect(html).not.toMatch(/No files verified yet|file verified for selection|No content left|About 4 days/);
+    expect(html).toContain(LEAD);
+    expect(html).not.toMatch(/No files verified yet|file verified for selection|No content left/);
+    expect(html).toContain("1 file at 3 a day");
   });
 
   it.each([
@@ -883,7 +958,8 @@ describe("a converted workspace's overview (protocol 2)", () => {
   it("keeps a corroborated schedule with unreadable mode and earlier failed work", async () => {
     scheduledOwner({ config: { api_publishing_enabled: null }, stats: { failed: 1 } });
     const html = await rendered();
-    expect(html).toContain(CHECK);
+    expect(html).toContain(LEAD);
+    expect(html).toContain("If a Story needs your decision, it waits in the Queue.");
     expect(html).toContain("We can’t confirm the publishing settings.");
     expect(html).not.toContain("Check current Story activity");
   });
@@ -911,4 +987,93 @@ describe("a converted workspace's overview (protocol 2)", () => {
     expect(await rendered()).not.toContain("Next step for Example studio");
   });
 
+  describe("while past posts are being indexed", () => {
+    const UPDATES = "This page updates itself while past posts are being indexed.";
+    const being = (view: Record<string, unknown> = {}, more: Parameters<typeof scheduledOwner>[0] = {}) => scheduledOwner({
+      destinations: {
+        state: "indexing", candidates: 0, possible_match: null,
+        sources: [{ source_id: IG, assignable: true, candidates: 0, indexing: true, ...view }],
+      },
+      runway: { candidates: 0 },
+      sources: [{ id: IG, provider: "instagram_past_posts", policy: { effective: { minimum_age_days: 90 } } }],
+      ...more,
+    });
+    const live = async () => {
+      const element = [...walk(await DashboardPage())].find((el) => el.type === LiveOverview)!;
+      return element.props as ComponentProps<typeof LiveOverview>;
+    };
+    const person = (activeWorkspaceId = "ws-1") => ({ kind: "session", session: {
+      userId: "person", activeWorkspaceId,
+      workspaces: [
+        { id: "ws-1", name: "WS", role: "owner", state: "active" }, { id: "ws-2", name: "Other", role: "owner", state: "active" },
+      ],
+    } });
+
+    it("says that the page updates itself, and has the line for the oldest post from the start", async () => {
+      being();
+      const html = await rendered();
+      expect(html).toContain("Indexing @example_handle's past posts.");
+      expect(html).toContain("Oldest post indexed so far: none yet.");
+      expect(html).toContain(UPDATES);
+      expect((await live()).reading).toMatchObject([{ sourceId: IG, accountId: "a1", oldest: null }]);
+    });
+
+    it.each(["admin", "member"])("does so in the %s's list of accounts too", async (role) => {
+      being({ oldest_observed_at: "2026-11-01T00:00:00Z" });
+      viewer.role = role;
+      const html = await rendered();
+      expect(html).toContain("Oldest post indexed so far: November 1, 2026.");
+      expect(html).toContain(UPDATES);
+    });
+
+    it("says nothing of it once indexing has ended", async () => {
+      being({ indexing: false });
+      expect(await rendered()).not.toContain(UPDATES);
+    });
+
+    it("reads the same page again for the workspace that is selected", async () => {
+      being();
+      const { refresh } = await live();
+      resolveEntrySession.mockResolvedValue(person());
+      scheduledOwner();
+      const again = await refresh("ws-1");
+      expect(renderToStaticMarkup(<>{again!.content}</>)).toContain("1 possible match from past posts.");
+      expect(again!.reading).toEqual([]);
+      expect(again!.heard.a1.text).toContain("1 matching post.");
+    });
+
+    it.each([
+      ["another workspace is selected by now", person("ws-2")],
+      ["nobody is signed in", { kind: "signed_out" }],
+      ["the session can't be read", { kind: "unavailable", status: 503 }],
+    ])("reads nothing when %s", async (_, entry) => {
+      being();
+      const { refresh } = await live();
+      resolveEntrySession.mockResolvedValue(entry);
+      workspaceFetch.mockClear();
+      expect(await refresh("ws-1")).toBeNull();
+      expect(workspaceFetch).not.toHaveBeenCalled();
+    });
+
+    it("reads nothing for a page that an older build drew", async () => {
+      vi.stubEnv("VERCEL_DEPLOYMENT_ID", "older");
+      being();
+      const { refresh } = await live();
+      resolveEntrySession.mockResolvedValue(person());
+      expect(await refresh("ws-1")).not.toBeNull();
+      vi.stubEnv("VERCEL_DEPLOYMENT_ID", "newer");
+      workspaceFetch.mockClear();
+      expect(await refresh("ws-1")).toBeNull();
+      expect(workspaceFetch).not.toHaveBeenCalled();
+      vi.unstubAllEnvs();
+    });
+
+    it.each(READS)("has no page to give when its %s read fails", async (read) => {
+      being();
+      const { refresh } = await live();
+      resolveEntrySession.mockResolvedValue(person());
+      being({}, { reads: { [read]: DOWN } });
+      expect(await refresh("ws-1")).toBeNull();
+    });
+  });
 });

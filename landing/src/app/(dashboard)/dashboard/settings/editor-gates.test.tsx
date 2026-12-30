@@ -54,6 +54,7 @@ vi.mock("react", async (importOriginal) => ({
 }));
 
 import SettingsPage from "./page";
+import { OwnerStopScope } from "@/components/dashboard/settings/owner-connections";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { MixDrafts } from "@/components/dashboard/settings/mix-drafts";
 import { SettingsEditorReads } from "@/components/dashboard/settings/editor-read-state";
@@ -99,7 +100,7 @@ type Read = {
   failed?: string;
   actor?: string;
   workspace?: string;
-  role?: string | null;
+  role?: string;
   membership?: string;
 };
 
@@ -122,7 +123,7 @@ async function page({
     context: { userId: actor, workspaceId: workspace, name: "WS", role, state: "active" },
     session: {
       userId: actor,
-      workspaces: role === null ? null : [{ id: membership, role }],
+      workspaces: [{ id: membership, role }],
     },
   });
   env.workspaceFetch.mockImplementation(async (path: string) => {
@@ -132,7 +133,11 @@ async function page({
     return { ok: true, data };
   });
 
-  const page = await SettingsPage({ searchParams: Promise.resolve({}) });
+  const account = await SettingsPage({ searchParams: Promise.resolve({}) });
+  expect(account.type).toBe(OwnerStopScope);
+  expect(account.key).toBe(actor);
+  expect(account.props.userId).toBe(actor);
+  const page = account.props.children;
   expect(page.type).toBe(WorkspacePageScope);
   expect(page.props.scope.workspaceId).toBe(workspace);
   const root = page.props.children;
@@ -189,7 +194,6 @@ describe("Settings schedule eligibility", () => {
     ["owner", true],
     ["admin", true],
     ["member", false],
-    [null, false],
   ] as const)("uses the same membership for %s as the other admin reads", async (role, allowed) => {
     const view = await card({ role });
     expect(view.editable).toBe(allowed);
@@ -200,7 +204,7 @@ describe("Settings schedule eligibility", () => {
     expect(proxy).toHaveBeenCalledTimes(allowed ? 1 : 0);
   });
 
-  it.each([["owner", true], ["admin", true], ["member", false], [null, false]] as const)(
+  it.each([["owner", true], ["admin", true], ["member", false]] as const)(
     "offers Settings account and grant management only to an authorized %s",
     async (role, isAdmin) => {
       const view = await page({ role });
@@ -208,7 +212,7 @@ describe("Settings schedule eligibility", () => {
       const integrations = view.find((node) => node.type === IntegrationsTab)?.props;
       expect(integrations?.isAdmin).toBe(isAdmin);
       // A known member retains the read eligibility used by Sync Now.
-      expect(integrations?.canSync).toBe(role !== null);
+      expect(integrations?.canSync).toBe(true);
     },
   );
 
@@ -315,10 +319,9 @@ describe("Settings schedule drafts across refreshes", () => {
     expect(proxy).not.toHaveBeenCalled();
   });
 
-  it("hides an unfinished draft on incomplete or unconfirmed reads and revalidates after review", async () => {
+  it("hides an unfinished draft on an incomplete read and revalidates after review", async () => {
     (await card()).type("1.");
     expect((await blocked({ config: { tz: null } })).values).not.toContain("1.");
-    expect((await blocked({ role: null })).values).not.toContain("1.");
     const held = await blocked();
     expect(held.values[0]).toBe("1.");
     await held.click("Keep my edits");

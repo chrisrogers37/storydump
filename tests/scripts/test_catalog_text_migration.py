@@ -8,10 +8,12 @@ import sys
 import tarfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import psycopg2
 import pytest
 
+from scripts import migration_runner
 from scripts.migration_runner import (
     MIGRATIONS_DIR,
     MigrationRunnerError,
@@ -30,14 +32,21 @@ from tests.scripts.conftest import (
     fetch_one,
     seed_workspace_chain,
     set_test_passwords,
+    txn,
 )
+
+
+_REVIEW_VERSION = 15
+_ERASURE_VERSION = 16
+_OWNER_READ_VERSION = 17
+_OWNER_OAUTH_VERSION = 18
 
 
 def _definitions(sql):
     result = []
     for statement in split_statements(sql):
         match = re.search(
-            r"(?m)^CREATE (?:OR REPLACE )?FUNCTION ([a-z_]+)\(", statement
+            r"(?m)^CREATE (?:OR REPLACE )?FUNCTION (?:public\.)?([a-z_]+)\(", statement
         )
         if match:
             result.append(
@@ -80,8 +89,13 @@ def test_replaced_functions_are_exact_schema_definitions():
         for name, text in migration
         if (name, text) not in schema
     }
-    assert replaced <= {name for name, _ in rename} | relaned
     migrations = [m for m in discover_migrations(MIGRATIONS_DIR) if m.version >= 3]
+    # Reviewed erasure replaces the terminal intent guard. Verify that the
+    # replacement actually ships and is identical to the current schema.
+    erasure = next(m for m in migrations if m.version == _ERASURE_VERSION)
+    guards = [d for d in _definitions(erasure.sql) if d[0] == "trg_intent_guard"]
+    assert len(guards) == 1 and guards[0] in schema
+    assert replaced <= {name for name, _ in rename} | relaned | {"trg_intent_guard"}
     for index, current in enumerate(migrations):
         superseded = {
             name
@@ -419,6 +433,276 @@ def _through_002(dsn):
     assert [m.version for m in report.applied] == [2]
 
 
+def test_owner_read_storage_upgrades_atomically(base_world, monkeypatch):
+    """A busy session table must leave neither a partial schema nor a ledger row."""
+    _through_002(base_world)
+    apply_pending(base_world, MIGRATIONS_DIR, max_version=_ERASURE_VERSION)
+    with psycopg2.connect(base_world) as conn:
+        chain = seed_workspace_chain(conn, "storage-upgrade")
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO session_tokens (user_id, token_hash, expires_at)"
+                " VALUES (%s, gen_random_uuid()::text, now() + interval '1 day')"
+                " RETURNING id",
+                (chain["user"],),
+            )
+            session_id = cur.fetchone()[0]
+        conn.commit()
+        with conn.cursor() as cur, monkeypatch.context() as settings:
+            cur.execute("LOCK TABLE session_tokens IN ACCESS EXCLUSIVE MODE")
+            settings.setattr("scripts.migration_runner.LOCK_TIMEOUT", "100ms")
+            settings.setattr("scripts.migration_runner.LOCK_RETRY_DELAYS_S", ())
+            with pytest.raises(MigrationRunnerError) as failed:
+                apply_pending(base_world, MIGRATIONS_DIR)
+            assert isinstance(failed.value.__cause__, psycopg2.errors.LockNotAvailable)
+
+    assert fetch_one(
+        base_world,
+        "SELECT to_regclass('public.owner_read_people'),"
+        " to_regclass('public.owner_read_issued'), max(version)"
+        " FROM runner.schema_migrations",
+    ) == (None, None, _ERASURE_VERSION)
+    applied = apply_pending(base_world, MIGRATIONS_DIR, max_version=_OWNER_READ_VERSION)
+    assert [m.version for m in applied.applied] == [_OWNER_READ_VERSION]
+    assert not apply_pending(
+        base_world, MIGRATIONS_DIR, max_version=_OWNER_READ_VERSION
+    ).applied
+    assert fetch_one(
+        base_world,
+        "SELECT (SELECT count(*) FROM owner_read_people),"
+        " (SELECT count(*) FROM owner_read_connections),"
+        " (SELECT count(*) FROM owner_read_calls),"
+        " (SELECT count(*) FROM owner_read_issued),"
+        " (SELECT count(*) FROM workspace_members WHERE user_id=%s AND workspace_id=%s)",
+        (chain["user"], chain["ws"]),
+    ) == (0, 0, 0, 0, 1)
+    with psycopg2.connect(as_user(base_world, "svc_ingress")) as upgraded:
+        with upgraded.cursor() as cur:
+            cur.execute(
+                "UPDATE session_tokens SET revoked_at=now() WHERE id=%s AND revoked_at IS NULL",
+                (session_id,),
+            )
+            assert cur.rowcount == 1
+
+
+def test_owner_issuer_requires_independent_adoption_probes():
+    corpus = discover_migrations(MIGRATIONS_DIR)
+    issuer = next(m for m in corpus if m.version == _OWNER_OAUTH_VERSION)
+    assert issuer.execution_mode == "wrapped" and not issuer.manual
+    assert {name for name, _ in _definitions(issuer.sql)} == {
+        "fn_owner_read_exchange_route",
+        "trg_owner_read_epoch_retire",
+        "fn_owner_read_prune",
+    }
+    assert len(set(issuer.postconditions)) == 38
+    with pytest.raises(MigrationRunnerError, match="neither an adoption-manifest.*018"):
+        migration_runner._load_manifest(
+            MIGRATIONS_DIR / "adoption_manifest.json",
+            [replace(issuer, postconditions=())],
+            corpus,
+        )
+
+
+def test_owner_issuer_upgrade_preserves_017_and_rolls_back_as_a_unit(
+    base_world, monkeypatch
+):
+    """An unexpected selection must block upgrade. A late failed check must
+    also undo every new object, privilege change and ledger entry.
+    """
+    from scripts.schema_parity import schema_signature
+
+    _through_002(base_world)
+    apply_pending(base_world, MIGRATIONS_DIR, max_version=_OWNER_READ_VERSION)
+    report = adopt(
+        base_world, MIGRATIONS_DIR, MIGRATIONS_DIR / "adoption_manifest.json"
+    )
+    assert [m.version for m in report.pending] == [_OWNER_OAUTH_VERSION]
+    with txn(base_world) as conn, conn.cursor() as cur:
+        chain = seed_workspace_chain(conn, "issuer-upgrade")
+        user, ws = chain["user"], chain["ws"]
+        cur.execute(
+            "INSERT INTO session_tokens(user_id,token_hash,expires_at)"
+            " VALUES (%s,gen_random_uuid()::text,now()+interval '1 day') RETURNING id",
+            (user,),
+        )
+        session = cur.fetchone()[0]
+        cur.execute("INSERT INTO owner_read_people(user_id) VALUES (%s)", (user,))
+        cur.execute("INSERT INTO owner_read_issued VALUES (repeat('a',64))")
+        cur.execute(
+            "INSERT INTO owner_read_connections"
+            " (user_id,workspace_id,session_id,epoch,client_id,audience,resource,scopes)"
+            " VALUES (%s,%s,%s,0,'fixture','mcp','https://fixture.invalid/mcp',"
+            " ARRAY['workspace:status']) RETURNING id",
+            (user, ws, session),
+        )
+        unexpected = cur.fetchone()[0]
+        conn.commit()
+        before = schema_signature(base_world)["catalog"]
+        with pytest.raises(
+            MigrationRunnerError, match="018 refuses pre-issuer owner_read_connections"
+        ):
+            apply_pending(base_world, MIGRATIONS_DIR)
+        cur.execute("DELETE FROM owner_read_connections WHERE id=%s", (unexpected,))
+        assert cur.rowcount == 1
+        conn.commit()
+
+    check = migration_runner._run_postconditions
+
+    def disable_attachment(cursor, migration):
+        assert migration.version == _OWNER_OAUTH_VERSION
+        cursor.execute(
+            "ALTER TABLE owner_read_people DISABLE TRIGGER tg_owner_read_epoch_retire"
+        )
+        check(cursor, migration)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(migration_runner, "_run_postconditions", disable_attachment)
+        with pytest.raises(MigrationRunnerError, match="018 .*postcondition returned"):
+            apply_pending(base_world, MIGRATIONS_DIR)
+    assert schema_signature(base_world)["catalog"] == before
+    assert fetch_one(
+        base_world, "SELECT max(version) FROM runner.schema_migrations"
+    ) == (_OWNER_READ_VERSION,)
+
+    applied = apply_pending(base_world, MIGRATIONS_DIR)
+    assert [m.version for m in applied.applied] == [_OWNER_OAUTH_VERSION]
+    assert apply_pending(base_world, MIGRATIONS_DIR).applied == []
+    assert fetch_one(
+        base_world,
+        "SELECT (SELECT count(*) FROM owner_read_issued WHERE digest=repeat('a',64)),"
+        " (SELECT count(*) FROM owner_read_retirements),"
+        " (SELECT count(*) FROM session_tokens WHERE id=%s AND user_id=%s),"
+        " (SELECT count(*) FROM workspace_members WHERE workspace_id=%s AND user_id=%s)",
+        (session, user, ws, user),
+    ) == (1, 0, 1, 1)
+    with (
+        txn(as_user(base_world, "svc_ingress"), "svc_ingress") as conn,
+        conn.cursor() as cur,
+    ):
+        cur.execute("SET LOCAL app.actor_user_id=%s", (user,))
+        cur.execute(
+            "UPDATE owner_read_people SET epoch=epoch+1 WHERE user_id=%s", (user,)
+        )
+        cur.execute("SELECT user_id,epoch,operation_id FROM owner_read_retirements")
+        assert cur.fetchall() == [(user, 0, None)]
+
+
+def test_owner_issuer_probes_reject_role_and_policy_drift(world_db):
+    issuer = next(
+        m
+        for m in discover_migrations(MIGRATIONS_DIR)
+        if m.version == _OWNER_OAUTH_VERSION
+    )
+    with txn(world_db) as conn, conn.cursor() as cur:
+        migration_runner._run_postconditions(cur, issuer)
+        for mutation in (
+            "ALTER TABLE owner_read_refreshes DROP CONSTRAINT uq_owner_read_generation",
+            "ALTER TABLE owner_read_refreshes DROP CONSTRAINT ck_owner_read_generation,"
+            " ADD CONSTRAINT ck_owner_read_generation CHECK (generation > 1)",
+            "ALTER TABLE owner_read_exchanges ALTER COLUMN consumed_at SET NOT NULL",
+            "DROP INDEX uq_owner_read_unused",
+            "REVOKE INSERT (pending_until) ON owner_read_connections FROM svc_ingress",
+            "GRANT UPDATE (operation_id) ON owner_read_retirements TO svc_ingress",
+            "GRANT SELECT (digest) ON owner_read_refreshes TO svc_worker",
+            "GRANT EXECUTE ON FUNCTION fn_owner_read_prune() TO PUBLIC",
+            "DROP POLICY p_owner_read_bound ON owner_read_exchanges",
+            "DROP POLICY p_owner_read_bound ON owner_read_exchanges;"
+            " CREATE POLICY p_owner_read_bound ON owner_read_exchanges AS RESTRICTIVE"
+            " TO svc_ingress USING (user_id=nullif(current_setting('app.actor_user_id',true),'')::uuid"
+            " AND workspace_id=nullif(current_setting('app.tenant_id',true),'')::uuid)",
+            "ALTER TABLE owner_read_refreshes DISABLE ROW LEVEL SECURITY",
+        ):
+            cur.execute(mutation)
+            with pytest.raises(
+                MigrationRunnerError, match="018 .*postcondition returned"
+            ):
+                migration_runner._run_postconditions(cur, issuer)
+            conn.rollback()
+
+
+@pytest.fixture
+def before_review(base_world):
+    _through_002(base_world)
+    prior = apply_pending(base_world, MIGRATIONS_DIR, max_version=_REVIEW_VERSION - 1)
+    assert prior.applied[-1].path.name in {
+        "013_enrollment_intake.sql",
+        "014_suitability_reads_once.sql",
+    }
+    return {"owner": base_world, "ingress": as_user(base_world, "svc_ingress")}
+
+
+def _wait_for_blocked_session(dsn, blocker, future):
+    """Wait for a real lock dependency, not a presumed order of execution."""
+    deadline = time.monotonic() + 10
+    while not fetch_one(
+        dsn,
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity"
+        " WHERE datname = current_database() AND %s = ANY(pg_blocking_pids(pid)))",
+        (blocker.get_backend_pid(),),
+    )[0]:
+        if future.done():
+            future.result()
+            pytest.fail("Expected a blocked session")
+        assert time.monotonic() < deadline, "never observed the blocked session"
+        time.sleep(0.01)
+
+
+def test_review_upgrade_captures_a_generation_committing_during_install(before_review):
+    from tests.scripts import test_meta_receipt_doors_gate as doors
+    from tests.scripts.test_meta_deletion_review_gate import no_history
+
+    db = before_review
+    w, who = no_history(db)
+    receipt = doors.receive(db, who, [doors.fingerprint()], issued=doors.T0)
+    assert receipt["state"] == "needs_review"
+    assert not doors.frozen(db, receipt["id"])
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with psycopg2.connect(db["owner"]) as writer, writer.cursor() as cur:
+            cur.execute(
+                "INSERT INTO media_sources(workspace_id,provider,config,origin_ig_account_id)"
+                " VALUES (%s,'instagram_past_posts','{}',%s) RETURNING id",
+                (w["ws"], w["iga"]),
+            )
+            (source,) = cur.fetchone()
+            cur.execute(
+                "INSERT INTO instagram_past_posts_generations(workspace_id,source_id,"
+                "origin_ig_account_id,credential_id,authorization_id,app_id,subject_id,"
+                "authorized_at,lifecycle) VALUES (%s,%s,%s,%s,%s,'app','subject',now(),'active')"
+                " RETURNING id",
+                (w["ws"], source, w["iga"], w["credential"], w["authorization"]),
+            )
+            (generation,) = cur.fetchone()
+            upgrade = pool.submit(
+                apply_pending, db["owner"], MIGRATIONS_DIR, _REVIEW_VERSION
+            )
+            _wait_for_blocked_session(db["owner"], writer, upgrade)
+        upgrade.result(timeout=10)
+    assert doors.frozen(db, receipt["id"]) == {generation}
+
+
+def test_review_upgrade_holds_undated_intake_already_in_flight(before_review):
+    from tests.scripts import test_meta_receipt_doors_gate as doors
+    from tests.scripts.test_meta_deletion_review_gate import no_history
+
+    db = before_review
+    w, who = no_history(db)
+    fingerprint = doors.fingerprint()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with psycopg2.connect(db["owner"]) as blocker, blocker.cursor() as cur:
+            cur.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (f"meta_receipt:{doors.APP}:{fingerprint}",),
+            )
+            intake = pool.submit(doors.receive, db, who, [fingerprint])
+            _wait_for_blocked_session(db["owner"], blocker, intake)
+            apply_pending(db["owner"], MIGRATIONS_DIR, max_version=_REVIEW_VERSION)
+        receipt = intake.result(timeout=10)
+    assert doors.scopes(db, receipt["id"]) == [
+        (w["ws"], w["authorization"], "held", "held")
+    ]
+    assert receipt["state"] == "needs_review"
+
+
 def test_the_rename_refuses_where_past_posts_data_exists(base_world):
     """A stored item's identity and its tombstones name the provider, so the
     rename runs only where no Instagram source exists yet; with one it changes
@@ -460,7 +744,8 @@ def test_the_rename_carries_stored_jobs_to_the_new_kinds(base_world):
             )
         conn.commit()
 
-    assert [m.version for m in apply_pending(base_world, MIGRATIONS_DIR).applied] == [
+    applied = apply_pending(base_world, MIGRATIONS_DIR).applied
+    earlier = [
         3,
         4,
         5,
@@ -471,6 +756,13 @@ def test_the_rename_carries_stored_jobs_to_the_new_kinds(base_world):
         12,
         13,
         14,
+    ]
+    assert [m.version for m in applied] == [
+        *earlier,
+        _REVIEW_VERSION,
+        _ERASURE_VERSION,
+        _OWNER_READ_VERSION,
+        _OWNER_OAUTH_VERSION,
     ]
 
     assert fetch_all(
@@ -491,7 +783,8 @@ def test_base_with_catalog_refresh_equals_current_code(
     from scripts.schema_parity import schema_diff, schema_signature
 
     _through_002(base_world)
-    assert [m.version for m in apply_pending(base_world, MIGRATIONS_DIR).applied] == [
+    applied = apply_pending(base_world, MIGRATIONS_DIR).applied
+    earlier = [
         3,
         4,
         5,
@@ -502,6 +795,13 @@ def test_base_with_catalog_refresh_equals_current_code(
         12,
         13,
         14,
+    ]
+    assert [m.version for m in applied] == [
+        *earlier,
+        _REVIEW_VERSION,
+        _ERASURE_VERSION,
+        _OWNER_READ_VERSION,
+        _OWNER_OAUTH_VERSION,
     ]
     lifecycle = _scratch(admin_conn, owner=owner_actor)
     database = next(lifecycle)

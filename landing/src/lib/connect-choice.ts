@@ -194,7 +194,7 @@ export const CONNECT_MODE_COPY: Record<ConnectMode, string> = {
   simulation: "New API approvals simulate publishing. Rules can approve a Story for simulation.",
 };
 
-/** Account evidence can confirm a change in Accounts, but cannot attribute it to this attempt. */
+/** Account evidence can confirm a change in Connections, but cannot attribute it to this attempt. */
 export function hasConnectionChange(before: ConnectStatus, after: ConnectStatus, accountId: string | null) {
   return after.accounts.some((row) => {
     if (row.credential !== "active" || (accountId !== null && row.id !== accountId)) return false;
@@ -275,7 +275,7 @@ export function connectRefusalCopy(error: string, status: number): string {
 // ── Words ──────────────────────────────────────────────────────────────────
 
 export const HISTORY_INDEXING_COPY =
-  "We index your past posts' details — no media is downloaded until a post is picked or previewed. Media is checked when used.";
+  "When on, we store feed details, including available like and comment counts. We may check captions for credits. We wait until a post is picked or previewed to download media.";
 export const ADD_EXISTING_COPY =
   "A new account uses this choice. An existing account keeps its source settings.";
 export const PUBLISHING_ONLY_COPY =

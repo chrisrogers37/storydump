@@ -118,6 +118,35 @@ describe("the day view's pictures (#1634)", () => {
   });
 });
 
+describe("a day without a story", () => {
+  it("says so, and for which account when the calendar shows one", () => {
+    expect(textOf(day([]))).toContain("No stories on this day.");
+    expect(textOf(day([], [], false, { accountName: "Example Co" }))).toContain(
+      "No stories for Example Co on this day.",
+    );
+  });
+});
+
+describe("the way to a story that still waits", () => {
+  const links = (tree: ReactElement) => [...walk(tree)]
+    .map((el) => [(el.props as { href?: string }).href, textOf(el)])
+    .filter(([href]) => href?.startsWith("/dashboard/queue"));
+
+  it.each(["scheduled", "awaiting_approval", "review_required"] as const)("opens a story in the Queue while it is %s", (state) => {
+    const tree = day([story("a", { state, ig_account_id: "a1" })]);
+    expect(links(tree)).toEqual([["/dashboard/queue#story-media-a-a1", "a.jpg: open it in the Queue"]]);
+  });
+
+  it.each(["posted", "skipped", "rejected", "expired"] as const)("leads nowhere from a story that is %s: the Queue no longer lists it", (state) => {
+    expect(links(day([story("a", { state, ig_account_id: "a1" })]))).toEqual([]);
+  });
+
+  it("leads nowhere in the sample workspace, which has no Queue of its own to open", () => {
+    const waiting = story("a", { state: "awaiting_approval", ig_account_id: "a1" });
+    expect(links(day([waiting], [], false, { workspaceId: null }))).toEqual([]);
+  });
+});
+
 describe("the day view's repeating stories (#485)", () => {
   const rule = { unit: "day" as const, every: 2, days: null, at: "09:00" };
 
@@ -296,14 +325,13 @@ describe("the day view's predicted slots (#1634)", () => {
 });
 
 describe("the day view on a phone", () => {
-  // At 390 px the picture, the time and "awaiting approval" left a name 22 px:
-  // "m…". A story's row and a predicted slot's are separate branches, so both are read.
+  // A long state used to squeeze the name to "m…" or wrap below the picture.
   const classOf = (el: ReactElement) =>
     String((el.props as { className?: string }).className ?? "").split(/\s+/);
-  const rows = () =>
-    [...walk(day([story("a")], [slot("2026-10-09T16:00:00+00:00")]))].filter(
-      (el) => el.type === "li",
-    );
+  const rows = () => {
+    const tree = day([story("a", { state: "awaiting_approval" })], [slot("2026-10-09T16:00:00+00:00")]);
+    return [...walk(tree)].filter((el) => el.type === "li");
+  };
   /** Each row's name: the one piece of the row that grows. */
   const names = () =>
     rows().map((row) =>
@@ -313,9 +341,15 @@ describe("the day view on a phone", () => {
         .filter((classes) => classes.includes("grow")),
     );
 
-  it("wraps a row, so its state drops below the name rather than squeezing it", () => {
+  it("stacks the name over the time with the picture and status spanning both lines", () => {
     expect(rows()).toHaveLength(2);
-    for (const row of rows()) expect(classOf(row)).toContain("flex-wrap");
+    for (const row of rows()) {
+      const [picture, time, name, status] = (row.props as { children: ReactElement[] }).children;
+      expect(classOf(picture)).toContain("row-span-2");
+      expect(classOf(name)).toContain("row-start-1");
+      expect(classOf(time)).toContain("row-start-2");
+      expect(classOf(status)).toContain("row-span-2");
+    }
   });
 
   it("cuts a name with an ellipsis from sm up, and never below it", () => {

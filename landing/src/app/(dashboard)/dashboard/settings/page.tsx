@@ -31,6 +31,8 @@ import { SourceMixCard } from "@/components/dashboard/settings/source-mix-card";
 import type { CategoryMixResponse } from "@/lib/category-mix";
 import { parseSourceMix } from "@/lib/source-mix";
 import { IntegrationsTab } from "@/components/dashboard/settings/integrations-tab";
+import { HostedOwnerConnections, OwnerStopScope } from "@/components/dashboard/settings/owner-connections";
+import { OwnerConnectionRestart } from "@/components/dashboard/settings/owner-connections-restart";
 import { ApiTokensTab } from "@/components/dashboard/settings/api-tokens-tab";
 import { tokenRowsFrom } from "@/lib/tokens";
 import { InviteMember } from "@/components/dashboard/settings/invite-member";
@@ -45,6 +47,7 @@ import { PassiveSettingsTask } from "@/components/dashboard/settings/passive-tas
 import { ProviderInspection } from "@/components/dashboard/settings/provider-inspection";
 import { ConnectionResultBanner } from "@/components/dashboard/settings/connection-result-banner";
 import { parseConnectionResult } from "@/lib/connection-result";
+import { listedDriveSources } from "@/lib/drive";
 import { settingsAccounts, settingsBindings, settingsDrive, settingsLegacyMix, settingsMembers, settingsSources, settingsStats, settingsWorkspace } from "@/lib/settings-reads";
 
 export const metadata = { title: "Settings" };
@@ -61,7 +64,7 @@ export default async function SettingsPage({
   const { session, workspaceId, context } = await requireWorkspacePage();
 
   // Use the selected workspace from the same session read as the dashboard.
-  const membership = session.workspaces?.find((w) => w.id === workspaceId);
+  const membership = session.workspaces.find((w) => w.id === workspaceId);
   if (destination.kind === "passive") {
     return (
       <WorkspacePageScope scope={context}>
@@ -76,13 +79,19 @@ export default async function SettingsPage({
   async function inspectProvider(provider: ConnectionProvider | null, fromReturn: boolean) {
     // A flag can identify the task, never the origin workspace or a grant.
     const resource = provider === "instagram" ? "accounts" : provider === "drive" ? "drive" : null;
-    const read = resource ? await workspaceFetch(resource, workspaceId) : null;
+    const [read, sourcesRead] = await Promise.all([
+      resource ? workspaceFetch(resource, workspaceId) : null,
+      // Whether a folder is still to be added.
+      provider === "drive" ? workspaceFetch("sources", workspaceId) : null,
+    ]);
     const data = read?.ok ? read.data : null;
+    const sources = sourcesRead?.ok ? settingsSources(sourcesRead.data) : null;
     return (
       <WorkspacePageScope scope={context}>
-        <ProviderInspection workspaceId={workspaceId} fromReturn={fromReturn} status={
+        <ProviderInspection workspaceId={workspaceId} fromReturn={fromReturn} several={session.workspaces?.length !== 1}
+          isAdmin={membership?.role === "owner" || membership?.role === "admin"} status={
           provider === "instagram" ? { provider, accounts: settingsAccounts(data) }
-            : provider === "drive" ? { provider, drive: settingsDrive(data) }
+            : provider === "drive" ? { provider, drive: settingsDrive(data), folders: sources && listedDriveSources(sources).length }
             : { provider }
         } />
       </WorkspacePageScope>
@@ -143,7 +152,7 @@ export default async function SettingsPage({
     // Pending invitations carry the invitees' addresses, and only an
     // admin can invite, so a member's page never asks for them.
     isAdmin
-      ? readEditor<{ invitations?: unknown }>("invitations")
+      ? readEditor<{ invitations?: unknown; inviting_open?: unknown }>("invitations")
       : Promise.resolve(null),
   ]);
 
@@ -154,7 +163,7 @@ export default async function SettingsPage({
       <ScheduleDraftProvider
         actorId={session.userId}
         workspaceId={workspaceId}
-        editable={session.workspaces == null ? null : isAdmin}
+        editable={isAdmin}
         read={config?.id === workspaceId ? {
           posts_per_day: config.posts_per_day,
           posting_hours_start: config.posting_hours_start,
@@ -174,7 +183,11 @@ export default async function SettingsPage({
         </MixDrafts>
       </ScheduleDraftProvider>
     );
-    return <WorkspacePageScope key={workspaceEditorKey(context)} scope={context}>{editor}</WorkspacePageScope>;
+    return (
+      <OwnerStopScope key={session.userId} userId={session.userId}>
+        <WorkspacePageScope key={workspaceEditorKey(context)} scope={context}>{editor}</WorkspacePageScope>
+      </OwnerStopScope>
+    );
   }
 
   const config = configResult?.ok
@@ -200,6 +213,8 @@ export default async function SettingsPage({
   const invitations = invitationsResult?.ok
     ? completeList(invitationsResult.data?.invitations, pendingInvitationsFrom)
     : null;
+  // Closed only when the read says so: a failed read leaves the form, and the API answers.
+  const invitingOpen = !(invitationsResult?.ok && invitationsResult.data?.inviting_open === false);
   // The read says which protocol the workspace's mix speaks; nothing here
   // guesses it from the rows. A protocol this page does not know gets neither
   // editor: the protocol-1 card with no rows says the mix could not be loaded,
@@ -222,6 +237,10 @@ export default async function SettingsPage({
   ) : (
     <div className="space-y-6">
       <SettingsHeader />
+      {initialTab === "connections" && <>
+        <OwnerConnectionRestart />
+        <HostedOwnerConnections userId={session.userId} />
+      </>}
       {initialTab === "general" && (
         <>
           <ScrollToHash />
@@ -333,6 +352,7 @@ export default async function SettingsPage({
             <IntegrationsTab
               settings={settings}
               sources={sources ?? []}
+              tz={config?.tz ?? "UTC"}
               drive={drive}
               mix={sourceMix}
               mixEstablished={sourceMix !== null || legacyMix !== null}
@@ -343,6 +363,7 @@ export default async function SettingsPage({
               telegramDisplayName={session.telegramDisplayName}
               isAdmin={isAdmin && ready}
             />
+            <HostedOwnerConnections context={context} />
           </VisitedSettingsPanel>
 
           <VisitedSettingsPanel value="team">
@@ -357,6 +378,7 @@ export default async function SettingsPage({
                 <InviteMember
                   workspaceId={workspaceId}
                   invitations={invitations}
+                  open={invitingOpen}
                   tz={config?.tz ?? "UTC"}
                 />
               )}

@@ -43,7 +43,11 @@ from asyncpg.exceptions import CheckViolationError
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from src.config.defaults import DEFAULT_REPOST_TTL_DAYS, DEFAULT_SKIP_TTL_DAYS
+from src.config.defaults import (
+    DEFAULT_APPROVAL_TTL_MINUTES,
+    DEFAULT_REPOST_TTL_DAYS,
+    DEFAULT_SKIP_TTL_DAYS,
+)
 from src.exceptions.base import StorydumpError
 from src.services.target import vocabulary
 from src.services.target import (
@@ -242,9 +246,14 @@ async def _create_workspace(
             actor_user_id=str(owner_user_id),
             channel=channel,
         )
+    # Three checks a day, at 10 AM, 2 PM and 6 PM on the workspace's own clock:
+    # by day, when somebody is there to decide. This is the one place a
+    # workspace is created, so the columns' own defaults reach none.
     await _write(
         executor,
-        "INSERT INTO workspaces (id, name, tz) VALUES (:id, :name, COALESCE(:tz, 'UTC'))",
+        "INSERT INTO workspaces"
+        " (id, name, tz, posts_per_day, posting_hours_start, posting_hours_end)"
+        " VALUES (:id, :name, COALESCE(:tz, 'UTC'), 3, 10, 22)",
         id=ws_id,
         name=name,
         tz=tz,
@@ -301,20 +310,30 @@ async def get_workspace(executor, *, workspace_id: str) -> Optional[dict]:
         row["defaults"] = {
             "repost_ttl_days": DEFAULT_REPOST_TTL_DAYS,
             "skip_ttl_days": DEFAULT_SKIP_TTL_DAYS,
+            "approval_ttl_minutes": DEFAULT_APPROVAL_TTL_MINUTES,
         }
     return row
 
 
 async def list_members(executor, *, workspace_id: str) -> list[dict]:
+    """The members, the owner first. `connected_drive` marks the person whose
+    Google Drive the workspace reads: removing them disconnects it
+    (`command_executors.remove_member`)."""
     return await readers.rows(
         executor,
         "SELECT m.user_id, m.role, m.added_by_user_id, m.created_at,"
-        "       u.primary_email, u.state AS user_state"
+        "       u.primary_email, u.state AS user_state,"
+        "       EXISTS (SELECT 1 FROM oauth_credentials"
+        "                WHERE "
+        + google_drive_oauth.WORKSPACE_GRANT_WHERE
+        + "   AND state <> 'revoked'"
+        "                  AND granted_by_user_id = m.user_id) AS connected_drive"
         "  FROM workspace_members m JOIN users u ON u.id = m.user_id"
         " WHERE m.workspace_id = :ws"
         " ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END,"
         "          m.created_at",
         ws=str(workspace_id),
+        provider=GDRIVE_PROVIDER,
     )
 
 
@@ -404,9 +423,9 @@ async def may_browse_drive(executor, *, workspace_id: str, user_id: str) -> bool
 
     A grant with no recorded granter, including a deleted granter
     (`ON DELETE SET NULL`), is the owner's to browse
-    until a reconnect records one. A granter removed or demoted since fails
-    the admin floor before this is asked, so nobody browses until someone
-    reconnects. False with no grant at all.
+    until a reconnect records one. Removing the granter ends the grant. One
+    demoted since fails the admin floor before this is asked, so nobody
+    browses until someone reconnects. False with no grant at all.
     """
     row = await readers.row(
         executor,
@@ -427,8 +446,9 @@ async def may_browse_drive(executor, *, workspace_id: str, user_id: str) -> bool
 #: A `media_sources` row's `config.removed`, as a boolean — the flag Remove
 #: sets. Alias the table `s` wherever these are spliced.
 CONNECTED_FLAG_SQL = "COALESCE((s.config->>'removed')::boolean, false)"
-#: The predicate for a CONNECTED folder: not removed. State is not part of it
-#: — a folder whose grant died is paused, still connected, still weighted.
+#: The predicate for a CONNECTED folder: not removed. State is not part of it:
+#: a folder whose grant died is paused, still connected, and keeps its weight
+#: for the reconnect, while nothing is drawn from it (`category_mix.pool_folders`).
 CONNECTED_SQL = "NOT " + CONNECTED_FLAG_SQL
 
 #: The predicate for a LISTED destination, over `ig_accounts` aliased `a`: a
@@ -437,7 +457,11 @@ CONNECTED_SQL = "NOT " + CONNECTED_FLAG_SQL
 #: (:func:`list_accounts`) and the Overview's runway (`content_runway.runway`)
 #: both list with it and :data:`LISTED_ACCOUNT_ORDER_SQL`, so the two show the
 #: same accounts in the same order.
-LISTED_ACCOUNT_SQL = "a.state <> 'disabled'"
+# Erasure keeps a moved tombstone for ledger references only.
+LISTED_ACCOUNT_SQL = (
+    "a.state <> 'disabled' AND NOT (a.state = 'moved'"
+    " AND a.provider_account_ref = 'erased:' || a.id)"
+)
 #: The order the destinations are listed in: oldest first, the id breaking ties.
 LISTED_ACCOUNT_ORDER_SQL = "ORDER BY a.created_at, a.id"
 
@@ -580,10 +604,11 @@ async def list_bindings(executor, *, workspace_id: str) -> list[dict]:
 
 
 async def list_invitations(executor, *, workspace_id: str) -> list[dict]:
-    """Pending invitations the doors would still honour (invitation legitimacy checks): the workspace
-    is active and the sender is still an owner or admin there with an active
-    account. The others are dead links that age out with their expiry, so they
-    are not listed as pending. The predicate mirrors invitation legitimacy checks' two doors by hand.
+    """Pending invitations the doors would still honour
+    (`invitations.LIVE_SQL`): the workspace is active and the sender is still
+    an owner or admin there with an active account. The others are dead links
+    that age out with their expiry, so they are not listed as pending. The
+    predicate mirrors invitation legitimacy checks' two doors by hand.
 
     The doors' third check, a removal newer than the invitation, is not
     repeated: the runtime cannot read the removal record, and it needs
@@ -596,15 +621,7 @@ async def list_invitations(executor, *, workspace_id: str) -> list[dict]:
         executor,
         "SELECT i.id, i.delivery_channel, i.email, i.role, i.state, i.expires_at,"
         "       i.invited_by_user_id, i.created_at"
-        "  FROM workspace_invitations i"
-        "  JOIN workspaces w ON w.id = i.workspace_id AND w.state = 'active'"
-        "  JOIN workspace_members m ON m.workspace_id = i.workspace_id"
-        "                          AND m.user_id = i.invited_by_user_id"
-        "                          AND m.role IN ('owner', 'admin')"
-        "  JOIN users u ON u.id = i.invited_by_user_id AND u.state = 'active'"
-        " WHERE i.workspace_id = :ws AND i.state = 'pending'"
-        "   AND i.expires_at > now()"
-        " ORDER BY i.created_at, i.id",
+        f"{invitations.LIVE_SQL} ORDER BY i.created_at, i.id",
         ws=str(workspace_id),
     )
 
@@ -781,6 +798,14 @@ LOCAL_MIDNIGHT_SQL = (
 #: workspace's own as the statement names it.
 LOCAL_DAY_SQL = "to_char({slot} AT TIME ZONE {tz}, 'YYYY-MM-DD') AS day"
 
+#: Until when a story waits for a decision: the first run of `fn_reaper_sweep`
+#: after this instant expires it. Over a story in `awaiting_approval` (`i`) and
+#: its workspace (`w`).
+WAITS_UNTIL_SQL = (
+    "i.entered_state_at + COALESCE(w.approval_ttl_minutes,"
+    f" {DEFAULT_APPROVAL_TTL_MINUTES}) * interval '1 minute'"
+)
+
 #: The intent row plus the two joins the queue renders it with: the media it
 #: posts, and the account it posts to (the handle is how a person
 #: recognises the row; NULL when the account carries none, never absent). A
@@ -791,6 +816,9 @@ _INTENT_COLUMNS = (
     f" {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
     f" {intent_ledger.NOT_POSTED_SQL} AS not_posted_error,"
     " i.ig_permalink, i.entered_state_at, i.created_at,"
+    # when a story that waits for a decision expires, NULL for any other
+    f" CASE WHEN i.state = 'awaiting_approval' THEN {WAITS_UNTIL_SQL} END"
+    " AS waits_until,"
     " i.origin, i.scheduled_by_user_id,"
     # what approved the story, NULL for a person: the Queue's by-line
     " i.approval_rule,"
@@ -805,6 +833,11 @@ _INTENT_COLUMNS = (
     # a planned story's repeat rule as one value, NULL for none (repeat rules)
     f" {intent_ledger.repeat_sql('i.')} AS repeat,"
     " m.file_name, m.media_kind, m.caption, m.category, m.link_url,"
+    # the file a Drive item is, by Drive's own id, and the connected folder it
+    # came from, by the name the picker gave it; NULL for a past-posts item
+    " CASE WHEN ms.provider = 'gdrive' THEN m.provider_file_ref END AS drive_file_ref,"
+    " CASE WHEN ms.provider = 'gdrive' THEN ms.config->>'folder_name' END"
+    " AS drive_folder_name,"
     f" {_picture_sql('m.')},"
     " a.handle AS account_handle, a.display_name AS account_display_name"
 )
@@ -843,6 +876,18 @@ def _slot_range(
     return sql
 
 
+def _on_account(
+    params: dict[str, Any],
+    ig_account_id: Optional[str],
+    column: str = "i.ig_account_id",
+) -> str:
+    """The `AND` clause keeping one account's rows; nothing without an account."""
+    if ig_account_id is None:
+        return ""
+    params["acct"] = str(ig_account_id)
+    return f" AND {column} = :acct"
+
+
 async def list_intents(
     executor,
     *,
@@ -853,6 +898,7 @@ async def list_intents(
     limit: int = 50,
     from_date: Optional[date] = None,
     to_date: Optional[date] = None,
+    ig_account_id: Optional[str] = None,
 ) -> list[dict]:
     """The ledger read model ("reads pending approvals from the ledger").
     *states* narrows to any of several states — a history tab is one call —
@@ -860,9 +906,10 @@ async def list_intents(
     (one of :data:`INTENT_ORIGINS`) to the planned stories or the cadence's —
     "what is coming" is the planned ones still `scheduled`. *from_date* and
     *to_date* bound the slot to the workspace's local days ``[from_date,
-    to_date)``: the calendar's day view. Soonest first, or
-    *newest_first* for a history (the latest misses, not the oldest). Bounded
-    — *limit* is applied after the caller's clamp."""
+    to_date)``: the calendar's day view. *ig_account_id* keeps one account's
+    stories. Soonest first, or *newest_first* for a history (the latest
+    misses, not the oldest). Bounded: *limit* is applied after the caller's
+    clamp."""
     params: dict[str, Any] = {"ws": str(workspace_id), "lim": int(limit)}
     where = "i.workspace_id = :ws"
     if states:
@@ -871,6 +918,7 @@ async def list_intents(
     if origin is not None:
         where += " AND i.origin = :origin"
         params["origin"] = origin
+    where += _on_account(params, ig_account_id)
     where += _slot_range(params, from_date, to_date)
     order = "DESC" if newest_first else "ASC"
     rows = await readers.rows(
@@ -910,11 +958,13 @@ async def intent_days(
     from_date: date,
     to_date: date,
     per_day: int,
+    ig_account_id: Optional[str] = None,
 ) -> list[dict]:
     """The calendar's month: for each of the workspace's local days in
     ``[from_date, to_date)`` that holds an intent in *states*, how many it
     holds and its *per_day* newest. The count is a COUNT, never re-summed
-    from a bounded list; a day with none is absent.
+    from a bounded list; a day with none is absent. *ig_account_id* counts and
+    names one account's stories alone.
 
     *states* must be named, and validated against :data:`INTENT_STATES` as
     :func:`list_intents`'s are."""
@@ -926,6 +976,7 @@ async def intent_days(
         "states": list(states),
     }
     where = "i.workspace_id = :ws AND i.state = ANY(CAST(:states AS text[]))"
+    where += _on_account(params, ig_account_id)
     where += _slot_range(params, from_date, to_date)
     rows = await readers.rows(
         executor,
@@ -997,12 +1048,27 @@ async def list_media(
     return [_past_posts_row(row) for row in rows]
 
 
+_MARK_KINDS = ", ".join(f"'{kind}'" for kind in vocabulary.MARK_LOCKS)
+_MARKS = (
+    " FROM post_locks l WHERE l.workspace_id = m.workspace_id"
+    " AND l.media_item_id = m.id AND (l.expires_at IS NULL OR l.expires_at > now())"
+)
+#: What a person has set on the item that keeps it back (`vocabulary.MARK_LOCKS`),
+#: each with its end, or null for one that lasts until it is taken off.
+_MARKS_SQL = (
+    "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind', l.kind, 'until', l.expires_at)"
+    f" ORDER BY l.kind), '[]'){_MARKS}"
+    f" AND l.kind IN ({_MARK_KINDS}))"
+)
+_REJECTED_SQL = f"EXISTS (SELECT 1{_MARKS} AND l.kind = 'reject')"
+
 # The Library projects only fields needed for a card, scoped thumbnail and its
 # existing actions. In particular, link_url is the item's user-entered Story
 # link. No provider file reference, thumbnail URL, caption or raw post ID.
 _LIBRARY_COLUMNS = (
     "m.id, m.source_id, m.file_name, m.media_kind, m.mime_type, m.file_size,"
     " m.category, m.link_url, m.state, m.times_posted, m.created_at, m.auto_approve,"
+    f" {_MARKS_SQL} AS marks,"
     f" {_picture_sql('m.')}"
 )
 _LIBRARY_CONTEXT = (
@@ -1105,9 +1171,10 @@ async def library_page(
 
     With ``usable_on``, an account, the page lists only what the schedule command
     would take on it now, items it asks about first included, and carries each
-    one's answer as ``eligibility`` (`library_eligibility`). The whole archive is
-    asked before the page is cut. An account no story can be planned onto is None,
-    as a source that is not the workspace's is.
+    one's answer and its use on that account as ``eligibility``
+    (`library_eligibility`). The whole archive is asked before the page is cut. An
+    account no story can be planned onto is None, as a source that is not the
+    workspace's is.
     """
     context = await readers.row(
         executor, _LIBRARY_CONTEXT, ws=workspace_id, source=source
@@ -1176,13 +1243,17 @@ async def library_page(
         filters.append("m.times_posted = 0")
     elif use == "workspace_used":
         filters.append("m.times_posted > 0")
+    elif use == "workspace_rejected":
+        filters.append(_REJECTED_SQL)
     if boundary is not None:
         filters.append(
             "(m.created_at < :before OR (m.created_at = :before AND m.id > :item))"
         )
         params["before"], params["item"] = boundary
 
-    usable, answers, answered = "", "", ""
+    usable, answers, answered, used = "", "", "", ""
+    # The keys the page shows, without the one that only says there is more.
+    kept = "SELECT * FROM page_keys ORDER BY created_at DESC, id LIMIT :limit"
     if usable_on is not None:
         # The account is the last thing that can refuse the page. Past it, binds takes
         # the read's only locks, and the page is the one statement left under them.
@@ -1202,7 +1273,9 @@ async def library_page(
             " WHERE a.eligible OR a.overridable), "
         )
         answers = "".join(f" u.{field}," for field in library_eligibility.ANSWER_FIELDS)
+        answers += f" {library_eligibility.USE_COLUMNS},"
         answered = " JOIN usable u ON u.media_item_id = k.id"
+        used = library_eligibility.use_join(f"ARRAY(SELECT c.id FROM ({kept}) c)")
 
     # Take one extra key to tell whether a continuation exists. Hydrate only
     # the kept keys, within this same statement's snapshot.
@@ -1214,10 +1287,10 @@ async def library_page(
         " ORDER BY m.created_at DESC, m.id LIMIT :probe)"
         f" SELECT {_LIBRARY_COLUMNS},{answers}"
         " EXISTS (SELECT 1 FROM page_keys OFFSET :limit) AS has_next"
-        " FROM (SELECT * FROM page_keys ORDER BY created_at DESC, id LIMIT :limit) k"
+        f" FROM ({kept}) k"
         f"{answered}"
         " JOIN media_items m ON m.workspace_id = k.workspace_id AND m.id = k.id"
-        f"{picture_joins('m.')} ORDER BY k.created_at DESC, k.id",
+        f"{used}{picture_joins('m.')} ORDER BY k.created_at DESC, k.id",
         **params,
     )
     next_cursor = None
@@ -1239,12 +1312,9 @@ async def library_page(
         "workspace_tz": zone,
     }
     if usable_on is not None:
+        said = library_eligibility.ANSWER_FIELDS + library_eligibility.USE_FIELDS
         page["eligibility"] = [
-            {
-                "id": row["id"],
-                **{key: row.pop(key) for key in library_eligibility.ANSWER_FIELDS},
-            }
-            for row in rows
+            {"id": row["id"], **{key: row.pop(key) for key in said}} for row in rows
         ]
     return page
 
@@ -1422,12 +1492,15 @@ async def thumbnail_link(
     )
 
 
-#: The stats window: `posts_by_day` and `posted_by_source` count today and the
-#: `STATS_DAYS` local dates before it, on the date a post debited the daily cap.
+#: The stats window: `STATS_DAYS` local dates, today the last of them.
+#: `posts_by_day` and `posted_by_source` count on the date a post debited the
+#: daily cap, `recent` on the date a story ended.
 STATS_DAYS = 30
 
 
-async def stats(executor, *, workspace_id: str) -> dict[str, Any]:
+async def stats(
+    executor, *, workspace_id: str, ig_account_id: Optional[str] = None
+) -> dict[str, Any]:
     """Server-side aggregates for the dashboard headline.
 
     Every figure is a `count(*)`/`sum` over target tables under the claimed
@@ -1436,8 +1509,26 @@ async def stats(executor, *, workspace_id: str) -> dict[str, Any]:
     truncated set is a confident wrong number. `posts_by_day` reads the cap
     ledger (`daily_post_counts`) itself; `cap` is that day's capacity summed
     across the workspace's accounts.
+
+    `first_waits_until` is when the first of the stories that wait for a
+    decision expires, None while none waits.
+
+    `expired_unanswered` counts the stories that expired since a person last
+    posted, skipped or rejected one, or since the beginning where nobody ever
+    has, and says when the first of them did.
+
+    `recent` counts how the stories of the window ended (a dry run posted
+    nothing), and the `days` they are counted over: the window's, or fewer in a
+    workspace that is younger.
+
+    With *ig_account_id* the figures about stories are that account's:
+    `intents_by_state`, `first_waits_until`, `expired_unanswered`, `recent`,
+    `posted_by_source` and `posts_by_day`. The library's stay the workspace's, whose accounts share it.
     """
     ws = str(workspace_id)
+    account: dict[str, Any] = {}
+    on_account = _on_account(account, ig_account_id, "ig_account_id")
+    on_story = _on_account(account, ig_account_id)
 
     async def by(sql: str, **params: Any) -> dict[str, int]:
         return {
@@ -1446,7 +1537,48 @@ async def stats(executor, *, workspace_id: str) -> dict[str, Any]:
         }
 
     intents_by_state = await by(
-        "SELECT state AS k, count(*) AS n FROM post_intents WHERE workspace_id = :ws GROUP BY 1"
+        "SELECT state AS k, count(*) AS n FROM post_intents WHERE workspace_id = :ws"
+        f"{on_account} GROUP BY 1",
+        **account,
+    )
+    first = await readers.row(
+        executor,
+        f"SELECT min({WAITS_UNTIL_SQL}) AS waits_until"
+        "  FROM post_intents i JOIN workspaces w ON w.id = i.workspace_id"
+        " WHERE i.workspace_id = :ws AND i.state = 'awaiting_approval'" + on_story,
+        ws=ws,
+        **account,
+    )
+    expired = await readers.row(
+        executor,
+        "SELECT count(*) AS n, min(i.entered_state_at) AS since FROM post_intents i"
+        f" WHERE i.workspace_id = :ws AND i.state = 'expired'{on_story}"
+        "   AND i.entered_state_at > COALESCE((SELECT max(entered_state_at)"
+        "         FROM post_intents WHERE workspace_id = :ws"
+        f"          AND state IN ('posted','skipped','rejected'){on_account}),"
+        "       '-infinity')",
+        ws=ws,
+        **account,
+    )
+    recent = await readers.row(
+        executor,
+        "SELECT least(CAST(:days AS integer),"
+        "         t.today - (w.created_at AT TIME ZONE w.tz)::date + 1) AS days,"
+        "       count(*) FILTER (WHERE i.state = 'posted'"
+        "         AND i.published_via IS DISTINCT FROM 'dry_run') AS posted,"
+        "       count(*) FILTER (WHERE i.state = 'failed') AS failed,"
+        "       count(*) FILTER (WHERE i.state = 'skipped') AS skipped,"
+        "       count(*) FILTER (WHERE i.state = 'rejected') AS rejected"
+        "  FROM workspaces w"
+        " CROSS JOIN LATERAL (SELECT (now() AT TIME ZONE w.tz)::date AS today) t"
+        "  LEFT JOIN post_intents i ON i.workspace_id = w.id"
+        "   AND i.state IN ('posted','failed','skipped','rejected')"
+        "   AND (i.entered_state_at AT TIME ZONE w.tz)::date"
+        f"      > t.today - CAST(:days AS integer){on_story}"
+        " WHERE w.id = :ws GROUP BY 1",
+        ws=ws,
+        days=STATS_DAYS,
+        **account,
     )
     media_by_state = await by(
         "SELECT state AS k, count(*) AS n FROM media_items WHERE workspace_id = :ws GROUP BY 1"
@@ -1470,9 +1602,10 @@ async def stats(executor, *, workspace_id: str) -> dict[str, Any]:
         "  JOIN media_items m ON m.workspace_id = i.workspace_id AND m.id = i.media_item_id"
         " WHERE i.workspace_id = :ws AND i.state = 'posted'"
         "   AND i.published_via <> 'dry_run'"
-        "   AND i.cap_consumed_on >= current_date - make_interval(days => :days)"
-        "   AND " + _SPENDS_CAP_SQL + " GROUP BY 1",
+        "   AND i.cap_consumed_on > current_date - make_interval(days => :days)"
+        "   AND " + _SPENDS_CAP_SQL + on_story + " GROUP BY 1",
         days=STATS_DAYS,
+        **account,
     )
     counts = await readers.row(
         executor,
@@ -1488,13 +1621,20 @@ async def stats(executor, *, workspace_id: str) -> dict[str, Any]:
         "SELECT local_date, sum(count) AS count, sum(cap_at_write) AS cap"
         "  FROM daily_post_counts"
         " WHERE workspace_id = :ws"
-        "   AND local_date >= current_date - make_interval(days => :days)"
-        " GROUP BY 1 ORDER BY 1",
+        "   AND local_date > current_date - make_interval(days => :days)"
+        f"{on_account} GROUP BY 1 ORDER BY 1",
         ws=ws,
         days=STATS_DAYS,
+        **account,
     )
     return {
         "intents_by_state": intents_by_state,
+        "first_waits_until": first["waits_until"],
+        "expired_unanswered": {"count": int(expired["n"]), "since": expired["since"]},
+        "recent": {
+            key: int(recent[key])
+            for key in ("days", "posted", "failed", "skipped", "rejected")
+        },
         "media_by_state": media_by_state,
         "media_never_posted": int(counts["media_never_posted"]),
         "media_by_category": media_by_category,

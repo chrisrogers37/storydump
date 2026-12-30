@@ -53,6 +53,22 @@ describe("dates on a named clock", () => {
     expect(formatScheduleTime(at, "America/New_York", date)).toBe("Dec 22 at 9:00 AM EST (UTC-05:00)");
   });
 
+  it("calls London's winter time the same in Chrome as on the server", () => {
+    // Node writes it "GMT" and Chrome "GMT+0".
+    const { get } = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, "format")!;
+    vi.spyOn(Intl.DateTimeFormat.prototype as { format: unknown }, "format", "get")
+      .mockImplementation(function (this: Intl.DateTimeFormat) {
+        return (at: Date) => get!.call(this)(at).replace(/GMT$/, "GMT+0");
+      });
+    try {
+      const at = new Date("2026-12-22T14:00:00Z");
+      expect(formatInZone(at, "Europe/London", { hour: "numeric", timeZoneName: "short" })).toMatch(/GMT\+0$/);
+      expect(formatScheduleTime(at, "Europe/London", { month: "short", day: "numeric" })).toBe("Dec 22 at 2:00 PM GMT");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("knows one clock by either of its names, and tells apart two that differ for two days a year", () => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-06-15T12:00:00Z") });
     try {

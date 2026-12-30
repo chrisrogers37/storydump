@@ -27,14 +27,15 @@ Every intent edge's side effects:
   `ig_accounts.last_posted_at`. Mirrors `publish_pipeline._confirm`'s
   post-publish effects deliberately — one shape, two entry points.
 - `awaiting_approval → rejected`: terminal; upserts a workspace-scoped
-  permanent `reject` lock. `→ skipped`: terminal; a workspace-scoped `skip`
+  `reject` lock with no end, which only `allow_item` ends. `→ skipped`: terminal; a workspace-scoped `skip`
   lock with the workspace's skip TTL (the selection rule reads both).
 - `awaiting_approval → approved` (`approve`): in a workspace with
   `api_publishing_enabled`, the approval flip PRODUCES the `publish_pipeline`
   job (its registered producer is "approval flip"). In a manual-mode
   workspace there is nothing to approve INTO — the card offers Posted / Skip
   / Reject — so `approve` is refused as `manual_mode` and the
-  adapter says which command to use instead.
+  adapter says which command to use instead. A story whose item has a link to
+  add is refused the same way, as `has_link`: a person posts it with the link.
 - `cancel`: the user never writes a terminal state. `cancel_requested` is set
   and the worker terminalizes at its next checkpoint (every
   `→ cancelled` edge's actor is the worker; pre-publish it is always
@@ -58,8 +59,8 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime, time
-from typing import Any, Optional, Sequence
+from datetime import date, datetime, time, timedelta
+from typing import Any, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
 from sqlalchemy import text
@@ -73,6 +74,7 @@ from src.services.target import (
     oauth_states,
     past_posts_lifecycle,
     audit,
+    auto_approval,
     google_drive_oauth,
     identity,
     ig_credentials,
@@ -129,7 +131,6 @@ async def _intent_row(session, command: Command) -> dict[str, Any]:
         session,
         "SELECT i.id, i.workspace_id, i.state, i.media_item_id, i.ig_account_id,"
         "       i.provider_account_ref, i.cancel_requested, i.published_via, i.entered_state_at,"
-        f"      {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
         "       i.publish_step, i.ig_container_id, i.attempts_by_step,"
         "       i.origin, i.schedule_slot_at, i.transit_asset_ref, i.repeat_unit,"
         "       i.repeat_days,"
@@ -137,6 +138,7 @@ async def _intent_row(session, command: Command) -> dict[str, Any]:
         "       w.dry_run_mode, w.is_paused,"
         "       COALESCE(a.posts_per_day, w.posts_per_day) AS eff_ppd,"
         "       COALESCE(a.tz, w.tz) AS eff_tz, a.handle,"
+        "       m.link_url IS NOT NULL AS has_link,"
         # The publish precondition, read with the row rather than after it
         # a usable Instagram Login token for this account.
         "       "
@@ -147,6 +149,8 @@ async def _intent_row(session, command: Command) -> dict[str, Any]:
         "  FROM post_intents i"
         "  JOIN workspaces w ON w.id = i.workspace_id"
         "  JOIN ig_accounts a ON a.id = i.ig_account_id"
+        "  JOIN media_items m ON m.id = i.media_item_id"
+        "   AND m.workspace_id = i.workspace_id"
         " WHERE i.id = :id AND i.workspace_id = :ws"
         " FOR UPDATE OF i",
         id=intent_id,
@@ -434,29 +438,69 @@ def _result(intent: dict[str, Any], state: str, **extra: Any) -> CommandResult:
     )
 
 
+#: What refuses an approval Storydump cannot carry out itself, by the block
+#: `auto_approval.blocked_by` names: the reason and its detail.
+_APPROVE_REFUSALS = {
+    "api_off": (
+        "manual_mode",
+        "this workspace publishes manually; use mark_posted after posting by hand",
+    ),
+    # Said at the tap, not an hour later: without a token the publish leg
+    # cannot post, and a job minted anyway would only burn its ladder and
+    # land on a human.
+    "no_login": (
+        "not_connected",
+        "Instagram is not connected for this account — connect it in"
+        " Settings › Connections, or post by hand and use mark_posted",
+    ),
+    "link": (
+        "has_link",
+        "the item has a link to add, which a person adds in Instagram; post it"
+        " by hand and use mark_posted",
+    ),
+}
+#: The same for a review's retry, where the way out is another one.
+_RETRY_REFUSALS = {
+    "api_off": (
+        "manual_mode",
+        "this workspace publishes manually; give up here and post by hand",
+    ),
+    "no_login": (
+        "not_connected",
+        "Instagram is not connected for this account — connect it in"
+        " Settings › Connections, or post by hand",
+    ),
+    "link": (
+        "has_link",
+        "the item has a link to add, which a person adds in Instagram; post it"
+        " by hand and resolve this review",
+    ),
+}
+
+
+def _refuse_if_by_hand(
+    intent: dict[str, Any], refusals: Mapping[str, tuple[str, str]]
+) -> None:
+    """Refuse when Storydump cannot post this story itself, by the one rule the
+    automatic approval reads (`auto_approval.blocked_by`). Its facts were read
+    with the intent (`_intent_row`), under the lock on it."""
+    block = auto_approval.blocked_by(
+        api_publishing_enabled=bool(intent["api_publishing_enabled"]),
+        has_login=bool(intent.get("has_ig_credential")),
+        dry_run=bool(intent.get("dry_run_mode")),
+        has_link=bool(intent.get("has_link")),
+    )
+    if block is not None:
+        raise CommandRefused(*refusals[block])
+
+
 async def approve(session, command: Command) -> CommandResult:
     intent = await _intent_row(session, command)
     _refuse_if_cancelling(intent)
     settled = await _settle(session, intent, command)
     if settled is not None:
         return settled
-    if not intent["api_publishing_enabled"]:
-        raise CommandRefused(
-            "manual_mode",
-            "this workspace publishes manually; use mark_posted after posting by hand",
-        )
-    # A dry run posts nowhere, so it needs no token: the owner can rehearse
-    # the whole flow before Instagram is connected. The token's presence was
-    # read with the intent (`_intent_row`).
-    if not intent.get("dry_run_mode") and not intent.get("has_ig_credential"):
-        # Said at the tap, not an hour later: without a token the publish leg
-        # cannot post, and a job minted anyway would only burn its ladder and
-        # land on a human.
-        raise CommandRefused(
-            "not_connected",
-            "Instagram is not connected for this account — connect it in"
-            " Settings › Connections, or post by hand and use mark_posted",
-        )
+    _refuse_if_by_hand(intent, _APPROVE_REFUSALS)
     await _admit_media(session, command, intent, require_validation=True)
     await _flip(session, str(intent["id"]), "approved")
     await jobs.mint_publish_job(
@@ -644,7 +688,7 @@ async def resolve_review(session, command: Command) -> CommandResult:
 
     - `retry`: `review_required → approved`, debit-neutral
       (`publish_cap.resolve_retry`), and the publish job is minted again
-      under `approve`'s own gates (manual mode, a usable token). When the
+      under `approve`'s own gate (`auto_approval.blocked_by`). When the
       intent's publish answer was LOST (the latest publish op is
       `ambiguous`), Instagram may have posted: a plain retry would re-permit
       a second call beside an unresolved one — the permit rail's one
@@ -662,7 +706,9 @@ async def resolve_review(session, command: Command) -> CommandResult:
       published). Honoured even when a cancel was already requested; the op
       ends `failed` by verdict so it can retire.
 
-    A row in any other state answers (read-then-decide)."""
+    An answer from Telegram or the web names its review (`args.episode`, when the
+    review began); one that names another, or none, is refused. A row in any other
+    state answers (read-then-decide)."""
     resolution = _arg(command, "resolution")
     if resolution not in RESOLUTIONS:
         raise CommandRefused(
@@ -681,7 +727,8 @@ async def resolve_review(session, command: Command) -> CommandResult:
             raise CommandRefused("invalid_args", "invalid review episode") from exc
         if episode != intent["entered_state_at"]:
             raise CommandRefused("illegal_transition", "this review has changed")
-    elif intent.get("stopped_by_switch") and command.channel in ("web", "telegram"):
+    elif command.channel in ("web", "telegram"):
+        # A button drawn before it carried its review.
         raise CommandRefused("illegal_transition", "refresh this review")
     intent_id = str(intent["id"])
     op = await _latest_publish_op(session, intent_id)
@@ -711,25 +758,16 @@ async def resolve_review(session, command: Command) -> CommandResult:
             await _destroy_copy(session, intent, command)
         await _restate_outcome(session, intent, command, "posted")
         return _result(intent, "posted", published_via="manual" if by_hand else "api")
-    # retry: first whether it may have posted, then approve's gates again (the
-    # flag or the token may have gone since the card was approved).
+    # retry: first whether it may have posted, then approve's gate again (the
+    # flag or the token may have gone since the card was approved, or a link
+    # come).
     lost = op is not None and op["state"] in ("ambiguous", "permitted")
     if lost and command.args.get("verdict") != NOT_POSTED:
         raise CommandRefused(
             "may_have_posted",
             "Instagram may have posted this one — check the story first",
         )
-    if not intent["api_publishing_enabled"]:
-        raise CommandRefused(
-            "manual_mode",
-            "this workspace publishes manually; give up here and post by hand",
-        )
-    if not intent.get("dry_run_mode") and not intent.get("has_ig_credential"):
-        raise CommandRefused(
-            "not_connected",
-            "Instagram is not connected for this account — connect it in"
-            " Settings › Connections, or post by hand",
-        )
+    _refuse_if_by_hand(intent, _RETRY_REFUSALS)
     await _end_op_by_verdict(
         session, op, outcome="failed", verdict=NOT_POSTED, command=command
     )
@@ -969,6 +1007,78 @@ async def _planned_instant(session, *, local_at: str, tz: str) -> datetime:
     return at
 
 
+#: A day an item may run again, as the person gives it.
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+#: The lock an item's Not before date is, workspace-wide (`uq_lock_ws_scope`).
+_DATE_LOCK = "l.workspace_id = :ws AND l.media_item_id = :media AND l.kind = 'seasonal'"
+
+
+def _not_before(command: Command) -> Optional[date]:
+    """The day given, None for no date. A missing key is a mistake, never the
+    clear."""
+    if "not_before" not in command.args:
+        raise CommandRefused(
+            "invalid_args", "not_before is required: a day, or null for none"
+        )
+    value = command.args["not_before"]
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _DAY.fullmatch(value):
+        raise CommandRefused(
+            "invalid_args",
+            "not_before is a day: YYYY-MM-DD",
+            facts={"at_rule": "shape"},
+        )
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise CommandRefused(
+            "invalid_args",
+            f"not_before {value!r} is not a day",
+            facts={"at_rule": "not_a_date"},
+        ) from None
+
+
+async def _too_early(
+    session, *, workspace_id: str, media_id: str, at: datetime
+) -> Optional[dict[str, Any]]:
+    """What an item's Not before date says to a planned story at *at*: None
+    once the date has come by then, else the refusal's facts, which name the day
+    in the workspace's zone. The suitability relation judges the locks now, and
+    a planned story runs at its own time, when the serve door judges them
+    again."""
+    lock = await readers.row(
+        session,
+        "SELECT l.expires_at <= :at AS over,"
+        "       to_char(l.expires_at AT TIME ZONE w.tz, 'YYYY-MM-DD') AS day"
+        "  FROM post_locks l JOIN workspaces w ON w.id = l.workspace_id"
+        f" WHERE {_DATE_LOCK}"
+        "   AND (l.expires_at IS NULL OR l.expires_at > now())",
+        ws=workspace_id,
+        media=media_id,
+        at=at,
+    )
+    if lock is None or lock["over"]:
+        return None
+    facts: dict[str, Any] = {"in_the_way": ["seasonal"], "overridable": False}
+    if lock["day"]:
+        facts["not_before"] = lock["day"]
+    return facts
+
+
+def _waiting_story(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The story in the way of a command on its item, as a refusal's
+    `existing` fact names it."""
+    return {
+        "intent_id": str(row["id"]),
+        "state": row["state"],
+        "origin": row["origin"],
+        "cancel_requested": row["cancel_requested"],
+        "schedule_slot_at": row["schedule_slot_at"].isoformat(),
+    }
+
+
 async def _audit_intent(
     session,
     intent: dict[str, Any],
@@ -1181,7 +1291,8 @@ async def schedule_item(session, command: Command) -> CommandResult:
     the INSERT's to refuse, with no read before it. The lock and item rule is the one decision made
     here (`vocabulary.BLOCKING_LOCKS`: an item that cannot post, or a lock
     that would miss it at its time), and `override_locks` gets past only its
-    warnings.
+    warnings. An item's Not before date is judged by the story's own time
+    (:func:`_too_early`): from that day on it stops nothing.
 
     A `repeat` rule rides on the story (repeat rules). Nothing is computed
     here: the first occurrence is the chosen time, and each one's ending
@@ -1255,13 +1366,19 @@ async def schedule_item(session, command: Command) -> CommandResult:
         )
     blockers = list(verdict["blocking_locks"])
     warnings = list(verdict["warning_locks"])
+    dated: dict[str, Any] = {}
+    if blockers == ["seasonal"]:
+        early = await _too_early(
+            session, workspace_id=command.workspace_id, media_id=media_id, at=at
+        )
+        blockers, dated = (blockers, early) if early else ([], {})
     if blockers or (warnings and not override):
         in_the_way = blockers + warnings
         raise CommandRefused(
             "locked",
             f"item {media_id}: {', '.join(in_the_way)}"
             + ("" if blockers else " — override_locks schedules it anyway"),
-            facts={"in_the_way": in_the_way, "overridable": not blockers},
+            facts={**dated, "in_the_way": in_the_way, "overridable": not blockers},
         )
     born = await _write_rule(
         session,
@@ -1301,17 +1418,7 @@ async def schedule_item(session, command: Command) -> CommandResult:
         raise CommandRefused(
             "illegal_transition",
             f"item {media_id} is already waiting to post on account {account_id}",
-            facts={
-                "existing": {
-                    "intent_id": str(existing["id"]),
-                    "state": existing["state"],
-                    "origin": existing["origin"],
-                    "cancel_requested": existing["cancel_requested"],
-                    "schedule_slot_at": existing["schedule_slot_at"].isoformat(),
-                }
-            }
-            if existing
-            else {},
+            facts={"existing": _waiting_story(existing)} if existing else {},
         )
     detail: dict[str, Any] = {
         "event": "scheduled",
@@ -1335,7 +1442,7 @@ async def schedule_item(session, command: Command) -> CommandResult:
         local_at=local_at,
         repeat=born["repeat"],
         overridden=warnings,
-        # Nothing is served where no chat is bound: said, not refused.
+        # A missing Telegram delivery route leaves web review available.
         warnings=[] if bound else [vocabulary.NO_PUSH_BINDING],
     )
 
@@ -1375,8 +1482,6 @@ async def reschedule_item(session, command: Command) -> CommandResult:
     if waiting:
         # Clearing a rule is no lever on the story: it posts nothing.
         _refuse_if_cancelling(intent)
-        # Nor does a cleared rule ask the item's media to be postable.
-        await _admit_media(session, command, intent, require_validation=False)
     tz = _tz(intent)
     ids = {"id": str(intent["id"]), "ws": command.workspace_id}
     weekly = intent.get("repeat_days") if intent.get("repeat_unit") == "week" else None
@@ -1393,6 +1498,9 @@ async def reschedule_item(session, command: Command) -> CommandResult:
         if not moving:
             wall = await _local_wall(session, at=at, tz=tz)
         rule = _repeat_arg(command, wall=wall, kept_days=weekly)
+    if waiting:
+        # A cleared rule does not ask the item's media to be postable.
+        await _admit_media(session, command, intent, require_validation=False, at=at)
     repeat = None
     if moving:
         # The series follows the story it moves: its time of day, and a weekly
@@ -1529,6 +1637,18 @@ async def set_item_link(session, command: Command) -> CommandResult:
     return CommandResult("executed", {"media_item_id": media_id, "link_url": link})
 
 
+def _item_removed(media_id: str) -> CommandRefused:
+    """The refusal for an item that is out of the library until its folder is
+    picked again; its card offers no Configure. The closed reasons have no
+    `item_removed`, so it is refused as `schedule_item` refuses the same item:
+    `locked`, with the item's own state in the way."""
+    return CommandRefused(
+        "locked",
+        f"item {media_id}: item_removed",
+        facts={"in_the_way": ["item_removed"], "overridable": False},
+    )
+
+
 async def set_item_auto_approve(session, command: Command) -> CommandResult:
     """The item's Auto-approve flag: a member's standing Approve.
     While it is on, a story of the item is approved when it is served, unless
@@ -1570,16 +1690,8 @@ async def set_item_auto_approve(session, command: Command) -> CommandResult:
             )
         # Found, so the UPDATE skipped it as removed; its state is not checked
         # again (a revive committed since is the one race that could show it
-        # live, and it is answered as if the toggle came first). Out of the
-        # library until its folder is picked again, and its card offers no
-        # Configure. The closed reasons hold no `item_removed`, so it is
-        # refused as `schedule_item` refuses the same item: `locked`, with the
-        # item's own state in the way.
-        raise CommandRefused(
-            "locked",
-            f"item {media_id}: item_removed",
-            facts={"in_the_way": ["item_removed"], "overridable": False},
-        )
+        # live, and it is answered as if the toggle came first).
+        raise _item_removed(media_id)
     await _audit_same_state(
         session,
         command,
@@ -1590,6 +1702,166 @@ async def set_item_auto_approve(session, command: Command) -> CommandResult:
         item=media_id,
     )
     return CommandResult("executed", {"media_item_id": media_id, "auto_approve": on})
+
+
+async def allow_item(session, command: Command) -> CommandResult:
+    """A Reject taken back: the item is in rotation again, in the place it had.
+    A Reject moves neither its count nor the day it was last posted.
+
+    It ends the item's `reject` lock and nothing else. An item kept out for
+    another reason too (a Skip, its rest, media Instagram can't take) stays out
+    for that one, and a removed item is refused. The story that was rejected
+    stays rejected, and a series that ended with it stays ended.
+
+    The lock is ended, not deleted: this login may not delete one
+    (`09_grants.sql`), the reaper does. A Reject after it takes the same row.
+    An item nobody rejected is answered alike and writes nothing, so the second
+    of two taps is no error."""
+    media_id = _id_arg(command, "media_item_id")
+    item = await readers.row(
+        session,
+        "SELECT state FROM media_items WHERE id = :m AND workspace_id = :ws",
+        m=media_id,
+        ws=command.workspace_id,
+    )
+    if item is None:
+        raise CommandRefused("not_found", f"item {media_id}", facts={"missing": "item"})
+    if item["state"] == "removed":
+        raise _item_removed(media_id)
+    ended = await session.execute(
+        text(
+            "UPDATE post_locks SET expires_at = now()"
+            " WHERE workspace_id = :ws AND media_item_id = :m AND kind = 'reject'"
+            "   AND (expires_at IS NULL OR expires_at > now())"
+            " RETURNING id"
+        ),
+        {"m": media_id, "ws": command.workspace_id},
+    )
+    rejected = ended.first() is not None
+    if rejected:
+        await _audit_same_state(
+            session,
+            command,
+            entity_kind="media_item",
+            entity_id_sql="CAST(:item AS uuid)",
+            state=item["state"],
+            detail={"v": 1, "event": "allowed_again"},
+            item=media_id,
+        )
+    return CommandResult(
+        "executed", {"media_item_id": media_id, "was_rejected": rejected}
+    )
+
+
+async def set_item_not_before(session, command: Command) -> CommandResult:
+    """The day an item may run again: a `seasonal` lock that ends when the day
+    begins in the workspace's zone. Until then no account's schedule draws the
+    item, and a person can still plan it for a day from then on. `null` ends
+    the lock now. The login may not delete one, so the reaper takes an ended
+    lock away, as it does one whose day has come. An item without a date is
+    answered alike and writes nothing, so the second of two taps is no error.
+
+    Today or an earlier day is refused, since from today on is every item's
+    rule, and so is a day past the planning horizon. A story of the item that
+    waits for an earlier time is in the way, and is named: at its time the date
+    would refuse it, and end its series.
+
+    The prefix the planner takes comes first (`source_policy`), then the item's
+    row, as `schedule_item` takes them, so no story of the item is made between
+    that read and the write."""
+    media_id = _id_arg(command, "media_item_id")
+    day = _not_before(command)
+    from src.services.target import source_policy
+
+    await source_policy.suitability_context(session, workspace_id=command.workspace_id)
+    ids = {"ws": command.workspace_id, "media": media_id}
+    item = await readers.row(
+        session,
+        "SELECT m.state FROM media_items m"
+        " WHERE m.id = :media AND m.workspace_id = :ws FOR UPDATE",
+        **ids,
+    )
+    if item is None:
+        raise CommandRefused("not_found", f"item {media_id}", facts={"missing": "item"})
+    if item["state"] == "removed":
+        raise _item_removed(media_id)
+    given = day.isoformat() if day else None
+    if day:
+        await _write_date(session, command, media_id=media_id, day=day)
+        changed = True
+    else:
+        ended = await session.execute(
+            text(
+                f"UPDATE post_locks l SET expires_at = now() WHERE {_DATE_LOCK}"
+                "   AND (l.expires_at IS NULL OR l.expires_at > now())"
+                " RETURNING l.id"
+            ),
+            ids,
+        )
+        changed = ended.first() is not None
+    if changed:
+        await _audit_same_state(
+            session,
+            command,
+            entity_kind="media_item",
+            entity_id_sql="CAST(:item AS uuid)",
+            state=item["state"],
+            detail={"v": 1, "event": "not_before", "date": given},
+            item=media_id,
+        )
+    return CommandResult("executed", {"media_item_id": media_id, "not_before": given})
+
+
+async def _write_date(session, command: Command, *, media_id: str, day: date) -> None:
+    first = await readers.row(
+        session,
+        "SELECT (now() AT TIME ZONE tz)::date AS today,"
+        "       CAST(:day AS date)::timestamp AT TIME ZONE tz AS at"
+        "  FROM workspaces WHERE id = :ws",
+        day=day,
+        ws=command.workspace_id,
+    )
+    if day <= first["today"]:
+        raise CommandRefused(
+            "invalid_args", f"{day} is not after today", facts={"at_rule": "past"}
+        )
+    if day > first["today"] + timedelta(days=vocabulary.PLAN_HORIZON_DAYS):
+        raise CommandRefused(
+            "invalid_args",
+            f"{day} is more than {vocabulary.PLAN_HORIZON_DAYS} days ahead",
+            facts={"at_rule": "horizon"},
+        )
+    waiting = await readers.row(
+        session,
+        "SELECT id, state, origin, cancel_requested, schedule_slot_at"
+        "  FROM post_intents WHERE workspace_id = :ws AND media_item_id = :media"
+        f"  AND {intent_ledger.NOT_TERMINAL} AND schedule_slot_at < :at"
+        " ORDER BY schedule_slot_at, id LIMIT 1",
+        ws=command.workspace_id,
+        media=media_id,
+        at=first["at"],
+    )
+    if waiting is not None:
+        raise CommandRefused(
+            "illegal_transition",
+            f"a story of item {media_id} waits for a time before {day}",
+            facts={"existing": _waiting_story(waiting)},
+        )
+    await session.execute(
+        text(
+            "INSERT INTO post_locks (workspace_id, media_item_id, kind, expires_at,"
+            " created_by_user_id) VALUES (:ws, :media, 'seasonal', :at, :u)"
+            " ON CONFLICT (workspace_id, media_item_id, kind) WHERE ig_account_id IS NULL"
+            " DO UPDATE SET expires_at = EXCLUDED.expires_at,"
+            "               created_by_user_id = EXCLUDED.created_by_user_id"
+        ),
+        {
+            "ws": command.workspace_id,
+            "media": media_id,
+            "at": first["at"],
+            "u": command.actor_user_id,
+        },
+    )
 
 
 async def set_source_approval(session, command: Command) -> CommandResult:
@@ -1769,8 +2041,17 @@ async def remove_member(session, command: Command) -> CommandResult:
     """An admin removes membership explicitly. The revoke for every
     join edge — invitations and the Telegram group path alike. The owner is
     never removable here (`transfer_ownership` is that edge) and nobody
-    removes themselves through this command; both are `illegal_transition`."""
+    removes themselves through this command; both are `illegal_transition`.
+
+    The Google Drive they connected goes with them: the workspace's grant reads
+    that person's own Drive, and from here on they could not disconnect it. A
+    grant somebody else gave stays."""
     user_id = _id_arg(command, "user_id")
+    # First, as in `disconnect_account`: a callback landing their grant either
+    # commits before this and is ended below, or finds its state ended.
+    await source_state.lock_workspace_sources(
+        session, workspace_id=command.workspace_id
+    )
     try:
         role = await workspaces.remove_member(
             session,
@@ -1787,7 +2068,25 @@ async def remove_member(session, command: Command) -> CommandResult:
             if str(exc) == "owner"
             else "you cannot remove yourself",
         ) from None
-    return CommandResult("executed", {"user_id": user_id, "removed_role": role})
+    # Theirs alone: another admin may be connecting Drive at this moment.
+    await oauth_states.retire_live_states(
+        session,
+        provider=google_drive_oauth.PROVIDER,
+        user_id=user_id,
+        workspace_id=command.workspace_id,
+        reconnect_target=command.workspace_id,
+    )
+    drive_disconnected, _ = await _end_drive_grant(
+        session, command.workspace_id, granted_by=user_id
+    )
+    return CommandResult(
+        "executed",
+        {
+            "user_id": user_id,
+            "removed_role": role,
+            "drive_disconnected": drive_disconnected,
+        },
+    )
 
 
 async def disable_account(session, command: Command) -> CommandResult:
@@ -1878,6 +2177,54 @@ async def disable_account(session, command: Command) -> CommandResult:
     )
 
 
+async def _end_drive_grant(
+    session, workspace_id: str, *, granted_by: Optional[str] = None
+) -> tuple[bool, int]:
+    """Revoke the workspace's Drive grant here, pause its folders and record
+    that withdrawing it at Google is the account owner's to do. With
+    *granted_by*, only a grant that person gave: another's, or one with no
+    recorded granter, stays and pauses nothing. Returns whether a grant was
+    revoked and how many folders were paused. The caller holds the source lock
+    and has ended the pending connections."""
+    params = {"ws": workspace_id, "provider": google_drive_oauth.PROVIDER}
+    theirs = ""
+    if granted_by is not None:
+        theirs = "   AND granted_by_user_id = :by"
+        params["by"] = granted_by
+    revoked = (
+        await session.execute(
+            text(
+                "UPDATE oauth_credentials AS c SET state = 'revoked'"
+                " WHERE "
+                + google_drive_oauth.WORKSPACE_GRANT_WHERE
+                + "   AND state <> 'revoked'"
+                + theirs
+                + f" RETURNING id, {oauth_states.CIPHERTEXT_DIGEST_SQL}"
+            ),
+            params,
+        )
+    ).first()
+    if revoked is None and granted_by is not None:
+        return False, 0
+    paused = await session.execute(
+        text(
+            "UPDATE media_sources SET state = 'paused', alerted_at = NULL"
+            " WHERE workspace_id = :ws AND provider = :provider"
+            "   AND state <> 'paused'"
+        ),
+        {"ws": workspace_id, "provider": vocabulary.PROVIDER_GDRIVE},
+    )
+    if revoked is not None:
+        await credential_removal.record_manual_withdrawal(
+            session,
+            workspace_id=workspace_id,
+            credential_id=str(revoked[0]),
+            digest=revoked[1],
+            provider=google_drive_oauth.PROVIDER,
+        )
+    return revoked is not None, int(paused.rowcount or 0)
+
+
 async def disconnect_account(session, command: Command) -> CommandResult:
     """For the WORKSPACE's Drive grant (workspace Drive grant): revoke the one
     credential, KEEP the row, and pause every folder under it.
@@ -1907,41 +2254,14 @@ async def disconnect_account(session, command: Command) -> CommandResult:
         workspace_id=command.workspace_id,
         reconnect_target=command.workspace_id,
     )
-    revoked = (
-        await session.execute(
-            text(
-                "UPDATE oauth_credentials AS c SET state = 'revoked'"
-                " WHERE "
-                + google_drive_oauth.WORKSPACE_GRANT_WHERE
-                + "   AND state <> 'revoked'"
-                f" RETURNING id, {oauth_states.CIPHERTEXT_DIGEST_SQL}"
-            ),
-            {"ws": command.workspace_id, "provider": google_drive_oauth.PROVIDER},
-        )
-    ).first()
-    paused = await session.execute(
-        text(
-            "UPDATE media_sources SET state = 'paused', alerted_at = NULL"
-            " WHERE workspace_id = :ws AND provider = :provider"
-            "   AND state <> 'paused'"
-        ),
-        {"ws": command.workspace_id, "provider": vocabulary.PROVIDER_GDRIVE},
-    )
-    if revoked is not None:
-        await credential_removal.record_manual_withdrawal(
-            session,
-            workspace_id=command.workspace_id,
-            credential_id=str(revoked[0]),
-            digest=revoked[1],
-            provider=google_drive_oauth.PROVIDER,
-        )
+    revoked, paused = await _end_drive_grant(session, command.workspace_id)
     return CommandResult(
         "executed",
         {
             "provider": google_drive_oauth.PROVIDER,
-            "credential_revoked": revoked is not None,
-            "sources_paused": int(paused.rowcount or 0),
-            "manual_google_withdrawal_required": revoked is not None,
+            "credential_revoked": revoked,
+            "sources_paused": paused,
+            "manual_google_withdrawal_required": revoked,
         },
     )
 
@@ -2042,9 +2362,11 @@ async def invite_member(session, command: Command) -> CommandResult:
             email=email,
         )
     except invitations.InvitationRefused as exc:
-        # The port's closed vocabulary, not this module's: every one of these
-        # is the caller's input being wrong; the detail carries which.
-        raise CommandRefused("invalid_args", str(exc)) from exc
+        # The port's closed vocabulary, not this module's; the fact names
+        # which of `invitations.REASONS` it was.
+        raise CommandRefused(
+            "invalid_args", str(exc), facts={"invitation": exc.reason}
+        ) from exc
 
     expires_at, delivery, email_after_commit = await invitations.prepare_email(
         session,
@@ -2295,7 +2617,9 @@ async def offboard_workspace(session, command: Command) -> CommandResult:
     )
 
 
-async def _admit_media(session, command, intent, *, require_validation):
+async def _admit_media(session, command, intent, *, require_validation, at=None):
+    """Refuse a story whose media can't be used now or, for a planned story
+    with *at*, its time, whose item has a Not before date after it."""
     from src.services.target import source_policy
 
     verdict = await source_policy.intent_suitability(
@@ -2308,15 +2632,28 @@ async def _admit_media(session, command, intent, *, require_validation):
     override = command.args.get("override_locks", False)
     if type(override) is not bool:
         raise CommandRefused("invalid_args", "override_locks is true or false")
-    allowed = verdict and (
-        verdict["suitable"]
-        or (
-            not require_validation
-            and override
-            and verdict["base_suitable"]
-            and not verdict["live_intent_conflict"]
-            and not verdict["blocking_locks"]
+    usable = (
+        verdict
+        and verdict["base_suitable"]
+        and not verdict["live_intent_conflict"]
+        and not require_validation
+    )
+    if usable and at is not None and list(verdict["blocking_locks"]) == ["seasonal"]:
+        early = await _too_early(
+            session,
+            workspace_id=command.workspace_id,
+            media_id=str(intent["media_item_id"]),
+            at=at,
         )
+        if early:
+            raise CommandRefused(
+                "locked", "the story would come before its item's date", facts=early
+            )
+        # Nothing else is in the way: a planned story's warnings were answered
+        # when it was planned, and the relation counts them so.
+        return
+    allowed = verdict and (
+        verdict["suitable"] or (usable and override and not verdict["blocking_locks"])
     )
     if not allowed:
         raise CommandRefused(

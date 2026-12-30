@@ -120,7 +120,7 @@ describe("scheduledOutcome — what the dialog may say once the port has planned
     expect(scheduledOutcome(planned).when).toMatch(/Oct 4.*3:30/);
   });
 
-  it("flags a workspace with no chat bound, where nothing is asked until one is", () => {
+  it("flags missing Telegram notifications without disabling web review", () => {
     expect(scheduledOutcome({ ...planned, warnings: ["no_push_binding"] }).noChat).toBe(true);
     expect(scheduledOutcome(planned).noChat).toBe(false);
   });

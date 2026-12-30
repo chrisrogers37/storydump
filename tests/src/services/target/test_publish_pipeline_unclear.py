@@ -22,6 +22,7 @@ from src.services.target.meta_adapter import (
 from src.services.target.publish_pipeline import (
     CANCELLED,
     PARKED_MANUAL,
+    PARKED_STALE,
     POISONED,
     POSTED,
     RETRY_SCHEDULED,
@@ -66,7 +67,7 @@ class _Story:
     def records(self):
         return [call["state"] for call in self.calls]
 
-    async def run(self, attempts=1, **intent):
+    async def run(self, attempts=1, ttl=None, **intent):
         """One run of the publish job, the story back in its slot."""
         self.ctx = _Ctx(
             {**JOB, "attempts": attempts},
@@ -81,6 +82,7 @@ class _Story:
                 "media_kind": "image",
                 "repost_ttl_days": None,
                 "cancel_requested": False,
+                "has_link": False,
                 "attempts_by_step": self.counters,
                 **intent,
             },
@@ -92,6 +94,7 @@ class _Story:
             meta=self.meta,
             transit=None,
             media_fetch=None,
+            approved_ttl_seconds=ttl,
             sleep=_no_wait,
         )
         self.counters = self.ctx.counters()
@@ -250,13 +253,45 @@ async def test_a_cancel_meanwhile_keeps_the_day_s_debit(story):
     assert story.calls[0]["response_ref"]["verdict"] == "cancelled"
 
 
-async def test_publishing_switched_off_meanwhile_asks_as_well(story):
-    """A story that only the switch stopped is offered no "It posted". This one
-    may be out, so it parks with the question, not with the switch's words."""
+@pytest.mark.parametrize(
+    "meanwhile",
+    [
+        {"api_publishing_enabled": False},
+        {"api_publishing_enabled": True, "has_link": True},
+    ],
+    ids=["switched-off", "a-link-to-add"],
+)
+async def test_what_leaves_it_to_a_person_meanwhile_asks_as_well(story, meanwhile):
+    """A story that only the switch stopped is offered no "It posted", and one
+    that got a link is told as not posted. This one may be out, so it parks
+    with the question, not with their words."""
     story.meta = _Meta(publish_outcomes=["unclear"])
     assert await story.run(1) == RETRY_SCHEDULED
-    outcome = await story.run(2, state="approved", api_publishing_enabled=False)
+    outcome = await story.run(2, state="approved", **meanwhile)
     assert outcome == PARKED_MANUAL
+    assert story.records == ["ambiguous"]
+    assert story.reason["refusal"]["kind"] == "publish_unclear"
+    assert story.notice == publish_pipeline.UNCLEAR_NOTICE
+
+
+async def test_an_approval_a_long_pause_outlived_asks_as_well(story, monkeypatch):
+    """Of an old approval its chats hear that it hasn't gone out yet. Of this
+    one nobody knows, so they are asked."""
+    story.meta = _Meta(publish_outcomes=["unclear"])
+    assert await story.run(1) == RETRY_SCHEDULED
+
+    async def still_posting(session, sql, **params):
+        return {"api_publishing_enabled": True, "has_link": False}
+
+    async def past_the_ttl(statement, params=None):
+        return "ttl" in (params or {})
+
+    monkeypatch.setattr(publish_pipeline.readers, "row", still_posting)
+    monkeypatch.setattr(story, "scalar", past_the_ttl)
+    outcome = await story.run(
+        2, ttl=72 * 3600, state="approved", api_publishing_enabled=True
+    )
+    assert outcome == PARKED_STALE
     assert story.records == ["ambiguous"]
     assert story.reason["refusal"]["kind"] == "publish_unclear"
     assert story.notice == publish_pipeline.UNCLEAR_NOTICE

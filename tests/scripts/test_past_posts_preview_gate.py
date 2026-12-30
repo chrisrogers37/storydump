@@ -29,6 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from tests.fixtures.egress import policy_without
 from src.api.app import create_app
 from src.api.principal import Principal, current_principal
 from src.services.target import (
@@ -213,6 +214,11 @@ def linked_drive_story(sync_conn, chain) -> dict:
             "UPDATE media_items SET thumbnail_url = %s WHERE id = %s",
             (DRIVE_LINK, story["media"]),
         )
+        cur.execute(
+            "UPDATE media_sources s SET config = s.config || %s::jsonb"
+            "  FROM media_items m WHERE m.id = %s AND s.id = m.source_id",
+            ('{"folder_name": "Trips"}', story["media"]),
+        )
     sync_conn.commit()
     return story
 
@@ -340,9 +346,12 @@ def ports(
             access_provider=access,
             client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
             graph_version="v26.0",
-            policy=egress.EgressPolicy(
-                **({} if graph_cap is None else {"max_response_bytes": graph_cap})
-            ).without(enforce_private_address_block=False),
+            policy=policy_without(
+                egress.EgressPolicy(
+                    **({} if graph_cap is None else {"max_response_bytes": graph_cap})
+                ),
+                enforce_private_address_block=False,
+            ),
             admission_provider=admission_provider,
         )
         if after_fetch is None:
@@ -814,6 +823,16 @@ async def test_the_wire_carries_the_flag_the_version_and_the_provenance(
         assert library[str(origin["media"])]["provider_file_ref"] == (
             "ref-past-posts-service"
         )
+        # A story names the file its item is in Drive, and the folder. A past-posts
+        # item's reference is Instagram's id, so its story names none.
+        stories = ("list_intents", "get_intent", "upcoming")
+        files = ("drive_file_ref", "drive_folder_name")
+        assert {tuple(plain[read][f] for f in files) for read in stories} == {
+            ("ref-drive-planned", "Trips")
+        }
+        assert {tuple(wire[read][f] for f in files) for read in stories} == {
+            (None, None)
+        }
         # Advertising a picture asks no provider; only the request for it does.
         assert calls == []
         # The version goes into the URL as the web builds it; the route takes it.

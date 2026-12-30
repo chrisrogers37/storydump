@@ -129,6 +129,35 @@ class TestStepOneStopsEveryRule:
         assert named == set(telegram_dispatch._HELD_BACK), named
 
 
+class TestWhatLeavesAStoryToAPerson:
+    """`blocked_by` is the one rule: every approval asks it, whoever gives it."""
+
+    @pytest.mark.parametrize(
+        "facts, block",
+        [
+            ({}, None),
+            ({"api_publishing_enabled": False}, "api_off"),
+            ({"has_login": False}, "no_login"),
+            ({"has_link": True}, "link"),
+            # A dry run posts nowhere, so it needs no login. A link is still a
+            # person's to add, as the Queue says for a dry run too.
+            ({"has_login": False, "dry_run": True}, None),
+            ({"has_link": True, "dry_run": True}, "link"),
+            # The first one is the one that is told.
+            (
+                {"api_publishing_enabled": False, "has_login": False, "has_link": True},
+                "api_off",
+            ),
+            ({"has_login": False, "has_link": True}, "no_login"),
+        ],
+    )
+    def test_it_names_the_first_block(self, facts, block):
+        clear = dict(
+            api_publishing_enabled=True, has_login=True, dry_run=False, has_link=False
+        )
+        assert auto_approval.blocked_by(**{**clear, **facts}) == block
+
+
 class _Session:
     """Answers the facts read with *row*, and records it."""
 

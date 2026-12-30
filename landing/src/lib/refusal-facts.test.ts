@@ -43,6 +43,7 @@ describe("the allow-list", () => {
       in_the_way: ["skip", "recent"],
       at_rule: "past",
       repeat: "invalid",
+      invitation: "too_many_pending",
       missing: "item",
       source_reason: "source_off",
       existing: {
@@ -69,6 +70,7 @@ describe("free text never passes", () => {
       expect(
         refusalFacts({
           at_rule: text,
+          invitation: text,
           missing: text,
           source_reason: text,
           in_the_way: [text],

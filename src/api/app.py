@@ -29,17 +29,17 @@ front end, because buttons already sent still navigate there (see
 process-local mutable singleton): pre-auth admission is the durable
 `rate_counters` ``preauth_ip`` scope inside the auth routes.
 
-The engine comes from `TARGET_DATABASE_URL` and from nothing else. Unset means
-``app.state.engine is None`` and every data route answers 503 naming the
-variable. It never falls back to the settings-built URL, which could point
-at the wrong database on a misconfigured service.
+The engine comes from `TARGET_DATABASE_URL` and from nothing else. Production
+requires a verified ingress connection before serving. Outside production,
+an unset URL leaves the engine absent and data routes answer 503.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
-from contextlib import asynccontextmanager
+import signal
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Mapping, Optional
 
 from sqlalchemy.exc import TimeoutError as PoolTimeout
@@ -54,6 +54,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 # `_TrustedHosts` and `_parse_host_port` are uvicorn's private parsing, used so
 # the edge-hop removal reads entries exactly as the walk does; the tests drive
 # both through `create_app`, so a uvicorn change that moves them fails there.
+from uvicorn import Server
 from uvicorn.middleware.proxy_headers import (
     ProxyHeadersMiddleware,
     _parse_host_port,
@@ -71,14 +72,16 @@ from src.api.routes.v1 import IDEMPOTENCY_HEADER, LibraryReadTimedOut
 from src.api.routes.v1 import router as v1_router
 from src.api.routes.tokens import router as tokens_router
 from src.api.routes.ops import router as ops_router
-from src.api.routes import webhooks
+from src.api.routes import owner_oauth, webhooks
 from src.api.routes.meta import router as meta_router
 from src.api.routes.public import WaitlistSlots, full_notices
 from src.api.routes.public import router as public_router
+from src.runtime_startup import exit_for_unverified_role
 from src.config import release
 from src.config.settings import parse_ops_user_ids, settings
 from src.exceptions.tenancy import (
     CrossSiteRefused,
+    RecentSigninRequired,
     TenantResolutionError,
     TokenRefused,
 )
@@ -86,6 +89,7 @@ from src.services.target import (
     past_posts_activation,
     past_posts_composition,
     email_sender,
+    instagram_graph,
     oauth_states,
     source_policy,
 )
@@ -109,6 +113,9 @@ from src.services.target.unit_of_work import (
     engine_url_from_env,
     INGRESS_POOL_TIMEOUT_SEAM,
     PoolWatch,
+    register_runtime_close,
+    wait_for_runtime,
+    RuntimeRoleRefused,
 )
 from src.services.target.vocabulary import DATABASE_URL_VAR, is_production
 from src.services.target.telegram_dispatch import TelegramDispatcher
@@ -127,9 +134,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Strict-Transport-Security"] = (
             "max-age=63072000; includeSubDomains"
         )
-        if loggable_path(request.scope).startswith("/auth/"):
-            response.headers["Cache-Control"] = "no-store"
-            response.headers["Referrer-Policy"] = "no-referrer"
+        if loggable_path(request.scope).startswith(
+            ("/auth/", *owner_oauth.PRIVATE_PREFIXES)
+        ):
+            response.headers.update(owner_oauth.PRIVATE_HEADERS)
         else:
             response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["X-Frame-Options"] = "DENY"
@@ -311,6 +319,8 @@ class BodySizeLimitMiddleware:
             content={"detail": BODY_TOO_LARGE_DETAIL},
             headers={"Connection": "close"},
         )
+        if loggable_path(scope).startswith(owner_oauth.PRIVATE_PREFIXES):
+            response.headers.update(owner_oauth.PRIVATE_HEADERS)
         await response(scope, receive, send)
 
 
@@ -358,6 +368,10 @@ _TOKEN_STATUS = {
 #: post says why. Pinned total by the factory test.
 _CROSS_SITE_STATUS = {"cross_site": 403}
 
+#: `RecentSigninRequired.reason` → 403 WITH the reason, so the web can offer to
+#: sign in again. Pinned total by the factory test.
+_RECENT_SIGNIN_STATUS = {"recent_signin_required": 403}
+
 #: `CommandRefused.reason` → status. Pinned TOTAL over `commands.REASONS` by
 #: the factory test, so a new reason cannot ship without a row here.
 _COMMAND_STATUS = {
@@ -369,6 +383,7 @@ _COMMAND_STATUS = {
     "illegal_transition": 409,
     "manual_mode": 409,
     "not_connected": 409,
+    "has_link": 409,
     "cancelling": 409,
     "may_have_posted": 409,
     "locked": 409,
@@ -437,8 +452,11 @@ _INVITATION_STATUS = {
     # wrong rather than a state or an authorization fact, so 400 — and
     # `already_invited` stays 400 rather than 409 for the same reason. A send
     # replaces the address's pending invitation (`invitations.create`, under a
-    # per-addressee lock), so it is a backstop no product path reaches.
+    # per-workspace lock), so it is a backstop no product path reaches.
     "already_invited": 400,
+    # A state the workspace or the site is in, not the caller's input.
+    "too_many_pending": 409,
+    "inviting_closed": 409,
     "email_required": 400,
     "email_invalid": 400,
     "invalid_channel": 400,
@@ -448,6 +466,8 @@ _INVITATION_DETAIL = {
     "not_acceptable": "invitation not acceptable",
     "identity_mismatch": "identity proof mismatch",
     "already_invited": "that address already has a pending invitation",
+    "too_many_pending": "the workspace has as many pending invitations as it can have",
+    "inviting_closed": "invitations are off while intake is not open",
     "email_required": "an email invitation needs an address",
     "email_invalid": "that is not an address an invitation can be sent to",
     "invalid_role": "role must be admin or member",
@@ -630,6 +650,10 @@ def _register_handlers(app: FastAPI) -> None:
         CrossSiteRefused, _mapped(_CROSS_SITE_STATUS, _reason_detail)
     )
 
+    app.add_exception_handler(
+        RecentSigninRequired, _mapped(_RECENT_SIGNIN_STATUS, _reason_detail)
+    )
+
     @app.exception_handler(TokenArgsInvalid)
     async def _token_args(request: Request, exc: TokenArgsInvalid):
         return JSONResponse(
@@ -721,7 +745,7 @@ def _engine_from_env(env: Mapping[str, str]) -> Optional[AsyncEngine]:
     if url is None:
         logger.warning(
             f"{DATABASE_URL_VAR} is unset or blank: the API has no target engine "
-            "and every data route answers 503 until it is configured"
+            "and production startup requires one"
         )
         return None
     # The API's pool waits `INGRESS_POOL_TIMEOUT_SEAM`, not the worker's 3 s:
@@ -756,8 +780,7 @@ async def _sample_webhook_live(app: FastAPI, env: Mapping[str, str]) -> None:
     """Cache each live webhook sample on `app.state.webhook_live` for the
     operating details (`/api/v1/ops/health`). The loop, its cadence and its
     never-raise rule are `reg.live_samples`; this task exists to hold the
-    latest one where the probe can read it, and is cancelled at shutdown like
-    the other two."""
+    latest one where the probe can read it, and is cancelled at shutdown."""
     from src.channels import telegram_webhook_registration as reg
 
     async for sample in reg.live_samples(
@@ -769,19 +792,43 @@ async def _sample_webhook_live(app: FastAPI, env: Mapping[str, str]) -> None:
 
 
 async def _sample_db_role(app: FastAPI) -> None:
-    """Fill `app.state.db_role` once, from the catalog; never raise.
-
-    Diagnostic: a login with BYPASSRLS makes every tenant policy inert,
-    and this is how the login a deploy runs under is verified. A failure
-    leaves None — "not sampled" — never a guessed-safe value.
-    """
+    """Sample once in the background outside production."""
     if app.state.engine is None:
         return
     try:
         async with app.state.engine.connect() as conn:
             app.state.db_role = await connection_role(conn)
-    except Exception as exc:  # noqa: BLE001 — diagnostic; never fails startup
-        logger.warning("database role not sampled at startup: %s", exc)
+    except Exception:  # noqa: BLE001 — diagnostic; never fails startup
+        logger.warning("database role not sampled at startup")
+
+
+class _ServerStop:
+    """Observe Uvicorn's stop flag until ASGI startup finishes.
+
+    The pinned server owns SIGTERM and SIGINT. Its handler sets should_exit
+    but never cancels a pending lifespan. Leave signal handling with Uvicorn.
+    """
+
+    def __init__(self, server: Server):
+        self.server = server
+
+    def is_set(self) -> bool:
+        return self.server.should_exit
+
+    async def wait(self) -> None:
+        while not self.is_set():
+            await asyncio.sleep(0.1)
+
+
+async def _qualify_ingress(engine: AsyncEngine | None) -> dict:
+    if engine is None:
+        raise RuntimeRoleRefused("Production API requires a database connection")
+    # Server.capture_signals installs its bound handle_exit before lifespan.
+    # Embedded factories still take cancellation from the calling task.
+    server = getattr(signal.getsignal(signal.SIGTERM), "__self__", None)
+    stop = _ServerStop(server) if isinstance(server, Server) else None
+    _, role = await wait_for_runtime(engine, expected="svc_ingress", stop=stop)
+    return role
 
 
 def _warn_about_ops_user_ids(raw: str) -> None:
@@ -811,9 +858,7 @@ def _require_key_ring() -> None:
     through it, and the Drive folder browser decrypts the workspace's grant
     (`oauth_states.ring`). Built lazily, a missing or malformed key passed
     Railway's health check and failed at those routes — a connect only after
-    the person had granted access at Meta or Google. A missing engine is
-    answered per route instead (503, and `/api/v1/ops/health` says so); nothing on the
-    probe would say the key is missing. Raised from startup, the lifespan
+    the person had granted access at Meta or Google. Raised from startup, the lifespan
     fails and uvicorn exits (one process: `WEB_CONCURRENCY` is unset in
     production), the deploy fails its check, and the previous deploy keeps
     serving.
@@ -867,6 +912,7 @@ def create_app(
     engine: Optional[AsyncEngine] = None,
     env: Optional[Mapping[str, str]] = None,
     past_posts_client=None,
+    owner_profile: owner_oauth.IssuerProfile | None = None,
 ) -> FastAPI:
     """Assemble the app. *engine* injects the target engine (tests, or a
     composition root that owns the pool); otherwise it comes from *env*
@@ -878,35 +924,38 @@ def create_app(
     # seam is a single place. The `_lifespan` closure below captures the
     # resolved mapping, not the decision.
     env = os.environ if env is None else env
+    if owner_profile is not None and (engine is None or is_production(env)):
+        raise ValueError("Owner reads require an injected engine outside production")
 
     @asynccontextmanager
     async def _lifespan(app_: FastAPI):
-        # First, so a process that cannot encrypt starts no task — in
-        # particular it never re-registers the production bot's webhook.
-        _require_key_ring()
-        _warn_about_ops_user_ids(settings.OPS_USER_IDS)
-        if app_.state.is_production and not (settings.AUTH_RELAY_SECRET or "").strip():
-            logger.warning(
-                "Production browser sign-in requires AUTH_RELAY_SECRET on the API and web relay"
-            )
-        # The role sample and the webhook registration run as background
-        # tasks so startup never waits on the database or on Telegram (see
-        # `app.state.db_role` / `app.state.webhook` below); a task still
-        # pending at shutdown is cancelled rather than left to die with the loop.
-        tasks = [
-            asyncio.create_task(_sample_db_role(app_)),
-            asyncio.create_task(_register_webhook(app_, env)),
-            asyncio.create_task(_sample_webhook_live(app_, env)),
-        ]
-        try:
-            yield
-        finally:
-            for task in tasks:
-                if not task.done():
+        async with AsyncExitStack() as resources:
+            if engine is None and app_.state.engine is not None:
+                register_runtime_close(resources, app_.state.engine.dispose)
+            for client in (bot, app_.state.past_posts_client):
+                if client is not None:
+                    register_runtime_close(resources, client.aclose)
+
+            _require_key_ring()
+            _warn_about_ops_user_ids(settings.OPS_USER_IDS)
+            tasks = []
+            if app_.state.is_production:
+                # No registration, live sample or serving before qualification.
+                app_.state.db_role = await _qualify_ingress(app_.state.engine)
+                if not (settings.AUTH_RELAY_SECRET or "").strip():
+                    logger.warning(
+                        "Production browser sign-in requires AUTH_RELAY_SECRET on the API and web relay"
+                    )
+            else:
+                tasks.append(asyncio.create_task(_sample_db_role(app_)))
+            tasks.append(asyncio.create_task(_register_webhook(app_, env)))
+            tasks.append(asyncio.create_task(_sample_webhook_live(app_, env)))
+            try:
+                yield
+            finally:
+                for task in tasks:
                     task.cancel()
-            past_posts_http = getattr(app_.state, "past_posts_client", None)
-            if past_posts_http is not None:
-                await past_posts_http.aclose()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     # The interactive docs and the schema map every route for whoever asks,
     # and nothing deployed reads them (the CLI and the web know their routes),
@@ -929,7 +978,7 @@ def create_app(
         env.get(release.COMMIT_VAR)
     )
     app.state.source_mix_capability = mix_conversion.capability(
-        env, "api", app.state.mix_conversion_evidence
+        env, app.state.mix_conversion_evidence
     )
     app.state.is_production = is_production(env)
     app.state.commit = release.short_commit(env)
@@ -947,6 +996,7 @@ def create_app(
     app.state.past_posts_capability = past_posts.capability if past_posts else None
     app.state.past_posts_preview = past_posts.preview if past_posts else None
     app.state.past_posts_client = past_posts.client if past_posts else None
+    logger.info(instagram_graph.version_line(env))
     # The invitation email's transport: sent from here,
     # after the invitation commits, so its link never rests in a job row. None
     # when RESEND_API_KEY and EMAIL_FROM are not both set — an invitation then
@@ -966,12 +1016,8 @@ def create_app(
             "admitted or not"
         )
     # Which database login this process holds, and whether it bypasses RLS.
-    # Sampled ONCE, in the background, after startup — the
-    # operating details (`/api/v1/ops/health`) report the cached answer and
-    # still opens no connection of its own, so a database blip cannot fail the
-    # probe. None means "not sampled", never "safe": a login with BYPASSRLS
-    # makes every tenant policy inert, and this field is how the login a deploy
-    # runs under is verified.
+    # Production verifies it before startup completes. The operating details
+    # report the same two fields from the cache without opening a connection.
     app.state.db_role = None
     # The webhook registration report (`_register_webhook`): None until the
     # startup task has run; then `ok`, what Telegram holds, or why it was
@@ -1073,20 +1119,15 @@ def create_app(
     _register_handlers(app)
 
     # Middleware. Starlette prepends, so the LAST added runs FIRST on the
-    # request path: CORS outermost, then the ambiguous-XFF drop and
-    # the removal of Railway's edge hop ahead of the trusted-proxy walk,
-    # then the body limit — after the walk,
+    # request path. Normalize the forwarded chain and scheme first, using
+    # only trusted peers. The owner boundary then checks HTTPS and Origin
+    # ahead of CORS. Next comes the body limit after the proxy walk,
     # so its refusal names the attributed client, and ahead of everything
     # that could read a body — then security headers innermost.
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(
         BodySizeLimitMiddleware, max_bytes=settings.API_REQUEST_BODY_MAX_BYTES
     )
-    app.add_middleware(
-        ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxy_hosts
-    )
-    app.add_middleware(DropEdgeHopMiddleware, hop_hosts=settings.edge_hop_hosts)
-    app.add_middleware(DropAmbiguousForwardedForMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_cors_origins(),
@@ -1095,6 +1136,16 @@ def create_app(
         allow_headers=["Content-Type", "Authorization", IDEMPOTENCY_HEADER],
     )
 
+    if owner_profile is not None:
+        # The resource Origin check must run before CORS answers a preflight.
+        owner_oauth.install(app, owner_profile)
+    elif app.state.is_production:
+        owner_oauth.install_release(app, env)
+    app.add_middleware(
+        ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxy_hosts
+    )
+    app.add_middleware(DropEdgeHopMiddleware, hop_hosts=settings.edge_hop_hosts)
+    app.add_middleware(DropAmbiguousForwardedForMiddleware)
     app.include_router(auth_router, prefix="/auth")
     app.include_router(v1_router, prefix="/api/v1")
     # The token routes and `/me/principal` share the
@@ -1125,4 +1176,21 @@ def create_app(
     return app
 
 
-app = create_app()
+def _entrypoint() -> FastAPI:
+    service = create_app()
+    if service.state.is_production:
+        lifespan = service.router.lifespan_context
+
+        @asynccontextmanager
+        async def process_lifespan(instance):
+            try:
+                async with lifespan(instance) as state:
+                    yield state
+            except RuntimeRoleRefused as failure:
+                exit_for_unverified_role(failure)
+
+        service.router.lifespan_context = process_lifespan
+    return service
+
+
+app = _entrypoint()

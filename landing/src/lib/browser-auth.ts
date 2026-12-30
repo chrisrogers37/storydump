@@ -143,8 +143,10 @@ export async function relayBrowserAuth(request: NextRequest, path: Route): Promi
         const value = incoming.get(key);
         if (value !== null) target.searchParams.set(key, value);
       }
-    } else if (path === "/auth/google" && incoming.get("verify") === "mailbox") {
-      target.searchParams.set("verify", "mailbox");
+    } else if (path === "/auth/google") {
+      // Fixed words, never an address: the API decides where each one leads.
+      if (incoming.get("verify") === "mailbox") target.searchParams.set("verify", "mailbox");
+      else if (incoming.get("to") === "api-tokens") target.searchParams.set("to", "api-tokens");
     }
     let body: URLSearchParams | undefined;
     if (isForm) {
@@ -180,7 +182,8 @@ export async function relayBrowserAuth(request: NextRequest, path: Route): Promi
     if (location.startsWith("https://accounts.google.com/") && (
       !delivered.has(NONCE) || (path === "/auth/google/claim" && !delivered.has(CLAIM))
     )) return unavailable(path, "required_cookie", upstream.status);
-    if ((location === "/welcome" || location === "/login/mailbox?error=unavailable")
+    if ((location === "/welcome" || location === "/login/mailbox?error=unavailable"
+      || (path === "/auth/google/callback" && location.startsWith("/dashboard/settings")))
       && !delivered.has(SESSION_COOKIE)) return unavailable(path, "required_cookie", upstream.status);
     if (location === "/login/mailbox" && !delivered.has(MAILBOX)) return unavailable(path, "required_cookie", upstream.status);
     return response;

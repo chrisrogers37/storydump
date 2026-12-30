@@ -254,6 +254,7 @@ class TestWhatALogLinePrintsOfARequest:
             # a misdirected invitation link.
             (f"/join/{FAKE_TOKEN}", "/join/<redacted>"),
             (f"/join/{FAKE_TOKEN}/start", "/join/<redacted>"),
+            (f"/claim/{FAKE_TOKEN}", "/claim/<redacted>"),
             # The first prefix in the path decides: what follows it is masked
             # whole, a later prefix included, whichever prefix comes first.
             (f"/join/{FAKE_TOKEN}/api/v1/invitations/x", "/join/<redacted>"),
@@ -510,6 +511,12 @@ class TestUvicornsOwnAccessLine:
                 "/webhooks/meta/data-deletion/status?<redacted>",
             ),
             ("", "GET", "/health", "/health"),
+            (
+                "/x",
+                "GET",
+                f"/claim/{FAKE_TOKEN}/extra?code={FAKE_CODE}",
+                "/x/claim/<redacted>?<redacted>",
+            ),
             # `--root-path /x` (or UVICORN_ROOT_PATH): uvicorn prints the path
             # with the root path in front of it.
             (
@@ -532,6 +539,7 @@ class TestUvicornsOwnAccessLine:
             "oauth-callback",
             "deletion-status",
             "plain",
+            "claim",
             "root-path",
             "double-slash",
         ],

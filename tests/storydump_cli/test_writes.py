@@ -500,6 +500,16 @@ def test_a_not_connected_refusal_points_at_connections(tmp_path):
     assert "Settings › Connections" in fix and "Integrations" not in fix
 
 
+def test_a_story_with_a_link_is_told_to_be_posted_by_hand(tmp_path):
+    api = write_api({route(WS, "approve"): (409, {"reason": "has_link"})})
+    result = run(write_runtime(tmp_path, api), "approve", INTENT, "--workspace", WS)
+    assert result.exit_code == EXIT_REFUSED, result.output
+    assert REASON_SENTENCES["has_link"] in result.stderr
+    fix = result.stderr.split("fix:", 1)[1]
+    assert "with the link, then storydump posted" in fix
+    assert "resolve <story> posted" in fix
+
+
 def test_a_lost_publish_answer_names_the_resolve_verb(tmp_path):
     api = write_api(
         {

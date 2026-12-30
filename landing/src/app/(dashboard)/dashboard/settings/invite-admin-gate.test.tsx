@@ -160,6 +160,13 @@ describe("the Members card's invite section, by the viewer's role", () => {
       const { invitations } = seen.invites[0].props as { invitations: { email: string }[] };
       expect(invitations.map((i) => i.email)).toEqual(["partner@example.com"]);
     });
+
+    it(`tells ${role === "admin" ? "an admin" : "the owner"} when no invitation can be sent, only if the read says so`, async () => {
+      expect((await renderAs(role)).invites[0].props).toMatchObject({ open: true });
+      workspaceFetch.mockImplementation(async (path: string) =>
+        path === "invitations" ? ok({ invitations: [], inviting_open: false }) : answer(path));
+      expect((await renderAs(role)).invites[0].props).toMatchObject({ open: false });
+    });
   }
 });
 

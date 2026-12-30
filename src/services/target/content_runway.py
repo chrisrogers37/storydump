@@ -291,6 +291,7 @@ async def after_mint(
         session,
         workspace_id=workspace_id,
         bindings=bindings,
+        ig_account_id=ig_account_id,
         text=notice_text(
             label=prompts.account_label(account["handle"]),
             days=days,
@@ -333,7 +334,7 @@ async def runway(executor, *, workspace_id: str, below_days: int) -> dict:
     worker's level (`WorkerConfig.low_runway_days`), so the card marks
     exactly the accounts the notice is about. The folders are read once, for
     every account."""
-    from src.services.target import source_policy, versioned_mix
+    from src.services.target import source_policy
 
     accounts = await readers.rows(
         executor,
@@ -350,19 +351,9 @@ async def runway(executor, *, workspace_id: str, below_days: int) -> dict:
     # resource's empty RLS shape without constructing a policy context for it.
     if not accounts:
         return {"below_days": below_days, "accounts": []}
-    # The Overview loads this for every workspace. One that has not converted
-    # draws from the legacy pool, which reads no past-posts fact and none of the
-    # context's binds, so its context is read with no lock and the page does not
-    # row-lock what the worker writes. A converted one takes the prefix, as every
-    # past-posts read does.
-    if versioned_mix.converted(await versioned_mix.state(executor, str(workspace_id))):
-        context = await source_policy.suitability_context(
-            executor, workspace_id=workspace_id
-        )
-    else:
-        context = await source_policy.unlocked_context(
-            executor, workspace_id=workspace_id
-        )
+    # The Overview loads this for every workspace, and a decision on a story
+    # waits for the locks a context can take.
+    context = await source_policy.display_context(executor, workspace_id=workspace_id)
     folders = await category_mix.pool_folders(executor, workspace_id=str(workspace_id))
     out = []
     for account in accounts:

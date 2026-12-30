@@ -10,7 +10,8 @@ Both doors run here as the production role (`svc_ingress`) on the replayed
 advertised stream, and the removal runs through `workspaces.remove_member`, the
 service the command port calls, so the token half is proven in the same
 transaction the API uses. invitation legitimacy checks adds the invitations the removed member sent or
-was sent: the service revokes the pending ones in that same transaction.
+was sent: the service revokes the pending ones in that same transaction. The
+Google Drive they connected is the command's to end, so those tests run it.
 """
 
 from __future__ import annotations
@@ -22,7 +23,13 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from src.services.target import invitations, service_tokens, workspaces
+from src.services.target import (
+    commands,
+    invitations,
+    oauth_states,
+    service_tokens,
+    workspaces,
+)
 from tests.scripts.conftest import (
     _scratch,
     as_user,
@@ -346,3 +353,100 @@ def test_the_invitations_addressed_to_the_removed_person_are_revoked_too(world):
     out = asyncio.run(_in_tenant(world["ingress"], world["ws"], world["owner"], accept))
     assert out["role"] == "member"
     assert _is_member(world, world["admin"])
+
+
+def _as_owner(world, work):
+    return asyncio.run(_in_tenant(world["ingress"], world["ws"], world["owner"], work))
+
+
+def _connect_drive(world, granted_by: str) -> None:
+    """The workspace's Google Drive grant, given by *granted_by*; the seeded
+    source is its folder."""
+    execute(
+        world["owner_dsn"],
+        "SET app.actor_kind = 'migration';"
+        " INSERT INTO oauth_credentials (workspace_id, provider, encrypted_payload,"
+        " state, granted_by_user_id) VALUES (%s, 'gdrive', 'sealed', 'active', %s)",
+        (world["ws"], granted_by),
+    )
+
+
+def _drive(world) -> tuple[str, str]:
+    """How the grant and its folder stand."""
+    return fetch_one(
+        world["owner_dsn"],
+        "SELECT c.state, s.state FROM oauth_credentials c"
+        " JOIN media_sources s ON s.workspace_id = c.workspace_id"
+        " WHERE c.workspace_id = %s AND c.provider = 'gdrive' AND s.provider = 'gdrive'",
+        (world["ws"],),
+    )
+
+
+def _command_remove(world, user: str):
+    command = commands.Command(
+        kind="remove_member",
+        workspace_id=world["ws"],
+        actor_user_id=world["owner"],
+        channel="web",
+        args={"user_id": user},
+    )
+    return _as_owner(
+        world, lambda conn: commands.REGISTRY["remove_member"](conn, command)
+    )
+
+
+def test_the_drive_the_removed_person_connected_is_disconnected(world):
+    _connect_drive(world, world["admin"])
+    members = _as_owner(
+        world, lambda conn: workspaces.list_members(conn, workspace_id=world["ws"])
+    )
+    assert {str(m["user_id"]): m["connected_drive"] for m in members} == {
+        world["owner"]: False,
+        world["admin"]: True,
+    }
+
+    result = _command_remove(world, world["admin"])
+
+    assert result.data == {
+        "user_id": world["admin"],
+        "removed_role": "admin",
+        "drive_disconnected": True,
+    }
+    assert _drive(world) == ("revoked", "paused")
+    assert fetch_one(
+        world["owner_dsn"],
+        "SELECT count(*) FROM audit_events WHERE workspace_id = %s"
+        " AND detail->>'event' = 'manual_withdrawal_required'",
+        (world["ws"],),
+    ) == (1,)
+
+
+def test_a_drive_somebody_else_connected_stays(world):
+    _connect_drive(world, world["owner"])
+    result = _command_remove(world, world["admin"])
+    assert result.data["drive_disconnected"] is False
+    assert _drive(world) == ("active", "active")
+
+
+def test_a_drive_connection_still_being_made_ends_with_its_person_only(world):
+    """Google has answered, and the callback waits to write the grant: the
+    removed person's must not land, another admin's still may."""
+    for person in ("admin", "owner"):
+        execute(
+            world["owner_dsn"],
+            "INSERT INTO oauth_states (state, user_id, workspace_id, purpose, provider,"
+            " reconnect_target, expires_at, consumed_at) VALUES (%s, %s, %s, 'connect',"
+            " 'gdrive', %s, now() + interval '10 minutes', now())",
+            (person, world[person], world["ws"], world["ws"]),
+        )
+    _command_remove(world, world["admin"])
+
+    async def may_land(conn):
+        return {
+            person: await oauth_states.connect_state_current(
+                conn, state=person, workspace_id=world["ws"]
+            )
+            for person in ("admin", "owner")
+        }
+
+    assert _as_owner(world, may_land) == {"admin": False, "owner": True}

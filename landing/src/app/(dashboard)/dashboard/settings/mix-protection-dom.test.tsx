@@ -146,7 +146,7 @@ async function draw(mix: unknown, { scope = A, failed, plain = false, fromAddres
       <NavDrawer />
       <ScopedDashboardHeader user={{
         displayName: "Example", isOps: false, userId: scope.userId, activeWorkspaceId: scope.workspaceId,
-        workspaces: [{ ...scope, id: scope.workspaceId }], degraded: [], telegramLinked: false, telegramDisplayName: null,
+        workspaces: [{ ...scope, id: scope.workspaceId }], telegramLinked: false, telegramDisplayName: null,
       }} />
       <MobileNavigation />
       {page}
@@ -1262,7 +1262,9 @@ describe("scope and deliberate departure", () => {
     expect(button("Couldn't sign out. Try again").closest("details:not([open])")).toBeNull();
     expect(request).toHaveBeenCalledExactlyOnceWith(
       label === "Sign out" ? "/api/auth/logout" : "/api/auth/logout?everywhere=1",
-      { method: "POST" },
+      label === "Sign out"
+        ? { method: "POST" }
+        : { method: "POST", mode: "same-origin", headers: { Accept: "application/json" } },
     );
   });
 });

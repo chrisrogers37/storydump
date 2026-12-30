@@ -334,11 +334,11 @@ export function sourceTitle(row: SourceMixRow): string {
   return row.name.trim() || "Unnamed source";
 }
 
-/** The line under the title: "@<handle> · Instagram", or "Google Drive". */
+/** The line under the title: "@<handle> · Instagram", or "Google Drive", with "Paused" where a disconnect paused it. */
 export function sourceSubtitle(row: SourceMixRow): string {
   const provider = PROVIDER_LABEL[row.provider] ?? row.provider;
   if (isInstagram(row) && row.originHandle) return `@${row.originHandle} · ${provider}`;
-  return provider;
+  return row.state === "paused" ? `${provider} · Paused` : provider;
 }
 
 /** What a control on this row is called: the title AND the handle or provider. */

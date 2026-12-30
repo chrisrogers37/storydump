@@ -2,13 +2,15 @@
 Telegram user whose identity is linked makes that user a workspace member.
 
 Message-driven, because the Bot API has no "list the members" for a group:
-the door sees people as they speak or are added — which, under Telegram's
-default privacy mode, means commands, replies, mentions and service messages
-only. The runbook names the precondition (privacy mode off, or the bot a
-group admin). The write is the `fn_group_member_seen`
-door — `svc_ingress` holds no grant on `workspace_members` and
-needs none; the door sets the actor GUCs and never downgrades. Leaving a
-group removes nothing: an admin removes membership explicitly.
+the door sees people as they write. Under Telegram's default privacy mode the
+bot gets no more of that than commands, replies to its own messages and
+mentions, so the runbook names the precondition (privacy mode off, or the bot a
+group admin). It gets every service notice in either mode, and those join
+nobody. The write is the
+`fn_group_member_seen` door — `svc_ingress` has no grant on
+`workspace_members` and needs none; the door sets the actor GUCs and never
+downgrades. Leaving a group removes nothing: an admin removes membership
+explicitly.
 
 Every outcome is named and none is answered in the chat: this is not a
 `/start`, and a bot that greeted every first message would be noise.
@@ -17,6 +19,7 @@ Every outcome is named and none is answered in the chat: this is not a
 from __future__ import annotations
 
 import logging
+from typing import Optional
 
 from sqlalchemy import text
 
@@ -29,47 +32,61 @@ PROVIDER = identity.PROVIDER_TELEGRAM
 GROUP_CHAT_TYPES = bindings.GROUP_CHAT_TYPES
 
 
-def group_members_of(update: dict) -> list[tuple[str, str, str]]:
-    """`[(chat_type, external_ref, telegram_user_id), …]` for the people a
-    group message shows the bot: the sender, and — on a `new_chat_members`
-    service message — the people added (the sender of that message is the
-    adder). Empty for a DM, a channel post, an edit, a message with no
-    sender, and a message whose sender is a stand-in (`sent_as_a_chat`: an
-    anonymous admin's, a channel's, an automatic forward's — the people such a
-    message adds join when they are next seen speaking); and bots, which
-    cannot link an identity, are never observed."""
+#: The Bot API's `Message` fields that carry something a person sent. A message
+#: with none of them is a service notice (somebody was added, a pin, a new title),
+#: which Telegram sends from whoever caused it and nobody wrote. Named by what
+#: counts, so a kind of notice Telegram adds makes nobody a member.
+CONTENT_FIELDS = frozenset(
+    {
+        "text",
+        "rich_message",
+        "animation",
+        "audio",
+        "document",
+        "live_photo",
+        "paid_media",
+        "photo",
+        "sticker",
+        "story",
+        "video",
+        "video_note",
+        "voice",
+        "widget",
+        "checklist",
+        "contact",
+        "dice",
+        "game",
+        "poll",
+        "venue",
+        "location",
+    }
+)
+
+
+def group_message_of(update: dict) -> Optional[tuple[str, str, str]]:
+    """`(chat_type, external_ref, telegram_user_id)` of the person who wrote a
+    group message, or None: for a DM, a channel post, an edit, a service notice
+    (none of :data:`CONTENT_FIELDS`), a message with no sender, one whose sender
+    is a stand-in (`sent_as_a_chat`: an anonymous admin's, a channel's, an
+    automatic forward's), and a bot's, which cannot link an identity."""
     message = update.get("message")
     if not isinstance(message, dict) or sent_as_a_chat(message):
-        return []
+        return None
+    if CONTENT_FIELDS.isdisjoint(message):
+        return None
     chat = message.get("chat") or {}
-    chat_type = chat.get("type")
-    if chat_type not in GROUP_CHAT_TYPES or chat.get("id") is None:
-        return []
-    people = [message.get("from") or {}] + list(message.get("new_chat_members") or [])
-    seen: list[tuple[str, str, str]] = []
-    for person in people:
-        if (
-            not isinstance(person, dict)
-            or person.get("id") is None
-            or person.get("is_bot")
-        ):
-            continue
-        entry = (str(chat_type), str(chat["id"]), str(person["id"]))
-        if entry not in seen:
-            seen.append(entry)
-    return seen
-
-
-def group_message_of(update: dict):
-    """The sender alone — the first of `group_members_of`, or None."""
-    people = group_members_of(update)
-    return people[0] if people else None
+    person = message.get("from") or {}
+    if chat.get("type") not in GROUP_CHAT_TYPES or chat.get("id") is None:
+        return None
+    if person.get("id") is None or person.get("is_bot"):
+        return None
+    return str(chat["type"]), str(chat["id"]), str(person["id"])
 
 
 async def observe(
     conn, *, chat_type: str, external_ref: str, telegram_user_id: str
 ) -> StartResult:
-    """One person seen speaking in one group. Idempotent."""
+    """One person seen writing in one group. Idempotent."""
     user_id = await identity.user_for_identity(
         conn, provider=PROVIDER, external_id=telegram_user_id
     )

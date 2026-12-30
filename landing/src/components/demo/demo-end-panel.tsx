@@ -15,7 +15,7 @@ export function DemoEndPanel() {
     <section
       role="status"
       aria-label="Sample workspace"
-      className="relative flex max-h-[35dvh] shrink-0 flex-wrap items-center justify-between gap-3 overflow-y-auto border-t bg-card p-4 pr-12 sm:pl-6"
+      className="relative flex max-h-[35dvh] shrink-0 flex-wrap items-center justify-between gap-3 overflow-y-auto border-t bg-card p-4 pr-14 sm:pl-6"
     >
       <div>
         <p className="font-medium">You tried the sample decisions.</p>

@@ -5,7 +5,7 @@ the Drive connect leg's callback — the same shape with a different purpose.
 to Google; `GET /auth/google/callback` consumes that state one-shot, exchanges
 the code server-side, verifies the ID token, upserts the identity keyed on the
 subject, mints the opaque session and sets the cookie; `POST /auth/signout`
-revokes it (``?everywhere=true``: every live session of that user). One
+revokes it (``?everywhere=true``: every live session and API token of that user). One
 verifier, one credential, and no secret anywhere that could mint a session
 for an arbitrary user — the reason this lives here and not on the front end.
 
@@ -52,7 +52,9 @@ or the claim page posted no token of a claim's shape) — those two land on
 `/login?error=…`, beside the waitlist, rather than on this page ·
 ``grant_incomplete`` (Drive: Google answered
 with a grant the leg will not keep; `google_drive_oauth.REDIRECT_REASON` maps
-each refusal) · ``already_connected`` (Instagram: the real account is already
+each refusal) · ``workspace_closing`` (the workspace is no longer active)
+· ``permissions_unconfirmed`` (Instagram could not confirm both
+requested permissions) · ``already_connected`` (Instagram: the real account is already
 another destination in this workspace) · ``history_setup_failed`` (Instagram,
 where the past-posts source is live: the history choice could not be applied, and
 nothing the callback wrote landed). A Drive failure also carries
@@ -102,6 +104,7 @@ from src.services.target import (
     identity_mappings,
     ig_login_oauth,
     media_sync,
+    owner_connections,
     provisioning,
     sessions,
     signin_mailbox,
@@ -151,6 +154,14 @@ CLAIM_MAX_FIELDS = 4
 CLAIM_MAX_VALUE_BYTES = 1024
 MAILBOX_MAX_BODY_BYTES = 64
 
+#: Where a finished sign-in lands by default.
+SIGNIN_LANDING = "/welcome"
+#: Where `GET /auth/google?to=api-tokens` lands: one fixed word, never an
+#: address, carried through Google in the nonce cookie as ``verify`` is. Any
+#: other word, and a sign-in that still owes a mailbox proof, lands on
+#: `SIGNIN_LANDING`.
+API_TOKENS_LANDING = "/dashboard/settings?tab=tokens"
+
 #: The pre-auth guard's 429 (`principal.preauth_guard`).
 SIGNIN_LIMITED = "too many sign-in attempts"
 
@@ -193,7 +204,7 @@ def _fail(reason: str, *, flow: Optional[str] = None) -> Response:
     return _refuse("/auth/error", "reason", reason, **({"flow": flow} if flow else {}))
 
 
-def _landing(path: str = "/welcome") -> str:
+def _landing(path: str = SIGNIN_LANDING) -> str:
     """Where a finished leg lands on the front end: sign-in on `/welcome`, the
     Drive connect on the settings screen the button that started it lives on.
     `/` without a front end."""
@@ -319,7 +330,12 @@ def _clear_signin_cookie(response: Response, name: str) -> None:
 
 
 async def _start_signin(
-    request: Request, *, status_code: int, verify: str | None, visitor: str | None
+    request: Request,
+    *,
+    status_code: int,
+    verify: str | None,
+    visitor: str | None,
+    to: str | None = None,
 ) -> Response:
     """The start both sign-in routes share: the pre-auth debit and an
     anonymous `signin` state in one transaction, then the redirect to Google
@@ -332,6 +348,8 @@ async def _start_signin(
     cookie_nonce = new_state()
     if verify == "mailbox":
         cookie_nonce = "verify-" + cookie_nonce
+    elif to == "api-tokens":
+        cookie_nonce = "api-tokens-" + cookie_nonce
     async with engine.begin() as conn:
         await preauth_guard(conn, request, detail=SIGNIN_LIMITED, client=visitor)
         state = await issue_state(
@@ -352,9 +370,15 @@ async def _start_signin(
 
 
 @router.get("/google")
-async def google_signin(request: Request, verify: str | None = None) -> Response:
+async def google_signin(
+    request: Request, verify: str | None = None, to: str | None = None
+) -> Response:
     response = await _start_signin(
-        request, status_code=302, verify=verify, visitor=_signin_visitor(request)
+        request,
+        status_code=302,
+        verify=verify,
+        visitor=_signin_visitor(request),
+        to=to,
     )
     _clear_signin_cookie(response, CLAIM_COOKIE)
     return response
@@ -469,16 +493,20 @@ async def _signin_callback(
     # Existing subjects retain their accounts and memberships even when they
     # cannot receive email. Only continuing an invitation or explicitly
     # asking to verify requires proof on these sign-ins.
-    verify = request.cookies.get(NONCE_COOKIE, "").startswith("verify-") or bool(
+    nonce = request.cookies.get(NONCE_COOKIE, "")
+    verify = nonce.startswith("verify-") or bool(
         request.cookies.get(INVITE_MARKER_COOKIE)
     )
+    landing = API_TOKENS_LANDING if nonce.startswith("api-tokens-") else SIGNIN_LANDING
     sender = getattr(request.app.state, "email", None)
     signup_open = _local_signup_open(request)
     engine = require_engine(request)
     async with engine.begin() as conn:
         await signin_mailbox.retire_superseded(conn, who=who)
         if not who.email or who.email_authoritative:
-            return await _finish_signin(conn, who, claim=claim, signup_open=signup_open)
+            return await _finish_signin(
+                conn, who, claim=claim, signup_open=signup_open, path=landing
+            )
         user_id = await _subject_only_user(
             conn, who, claim, allow_signup=not verify, signup_open=signup_open
         )
@@ -486,7 +514,7 @@ async def _signin_callback(
             not verify
             or await identity.has_email_proof(conn, user_id=user_id, email=who.email)
         ):
-            return await _signin_session(conn, user_id)
+            return await _signin_session(conn, user_id, path=landing)
         challenge = None
         if sender is not None:
             needs_claim = not (
@@ -623,7 +651,9 @@ async def google_mailbox(request: Request) -> Response:
     return response
 
 
-async def _signin_session(conn, user_id: str, *, path: str = "/welcome") -> Response:
+async def _signin_session(
+    conn, user_id: str, *, path: str = SIGNIN_LANDING
+) -> Response:
     value = await sessions.issue(conn, user_id=user_id)
     response = RedirectResponse(_landing(path), status_code=302)
     set_session_cookie(response, value)
@@ -631,7 +661,13 @@ async def _signin_session(conn, user_id: str, *, path: str = "/welcome") -> Resp
 
 
 async def _finish_signin(
-    conn, who, *, claim, signup_open: bool, mailbox_proven: bool = False
+    conn,
+    who,
+    *,
+    claim,
+    signup_open: bool,
+    mailbox_proven: bool = False,
+    path: str = SIGNIN_LANDING,
 ) -> Response:
     try:
         user_id = await _signed_in_user(
@@ -647,7 +683,7 @@ async def _finish_signin(
         return _fail("identity_collision")
     if user_id is None:
         return _refuse("/login", "error", "claim_refused")
-    return await _signin_session(conn, user_id)
+    return await _signin_session(conn, user_id, path=path)
 
 
 async def _signed_in_user(
@@ -685,8 +721,10 @@ async def signout(request: Request, everywhere: bool = False) -> Response:
     signed out the same way, and nothing is disclosed either way.
 
     ``?everywhere=true`` revokes every live session of the presenting user —
-    every browser and device they are signed in on, this one included
-    (`sessions.revoke_all_for_user`). A dead presented session revokes
+    every browser and device they are signed in on, this one included —
+    and withdraws their delegated reads and live personal API tokens in
+    the same transaction. Workspace service identities are independent.
+    A dead presented session revokes
     nothing, so a stale cookie cannot reach its siblings, and the answer's
     ``revoked`` count says so: the front end shows 0 as not done.
 
@@ -696,18 +734,20 @@ async def signout(request: Request, everywhere: bool = False) -> Response:
     """
     engine = require_engine(request)
     value = presented_token(request)
-    revoked = 0
+    counts = owner_connections.SignOutCounts()
     if value is not None:
         require_same_origin(request)
         digest = sessions.session_hash(value)
         async with engine.begin() as conn:
             if everywhere:
-                revoked = await sessions.revoke_all_for_user(conn, token_hash=digest)
+                counts = await owner_connections.sign_out_counts(
+                    conn, token_hash=digest
+                )
             else:
                 await sessions.revoke(conn, token_hash=digest)
     body = {"signed_out": True}
     if everywhere:
-        body["revoked"] = revoked
+        body.update(revoked=counts.revoked, revoked_tokens=counts.revoked_tokens)
     response = JSONResponse(body)
     clear_session_cookie(response)
     return response
@@ -803,13 +843,17 @@ async def google_drive_callback(
                 str(row["user_id"]),
                 minimum_role=commands.connect_floor(row["purpose"]),
             )
-            await source_state.lock_workspace_sources(
+            workspace_state = await source_state.lock_workspace_sources(
                 session, workspace_id=workspace_id
             )
             if not await connect_state_current(
                 session, state=row["state"], workspace_id=workspace_id
             ):
                 return _fail("state_refused", flow=DRIVE_FLOW)
+            # Deletion can win during the exchange. The workspace lock now
+            # holds through both the credential write and the folder rearm.
+            if workspace_state != "active":
+                return _fail(_ATTACH_REASON["workspace_inactive"], flow=DRIVE_FLOW)
             # The state's user is the granter (`oauth_credentials.granted_by_user_id`): the presenter
             # check above proved the returning browser is theirs, so the
             # Google account just consented is theirs, and only they browse it.
@@ -873,9 +917,12 @@ async def instagram_login_callback(
                 client_secret=app_secret,
             )
     except StorydumpError as exc:
-        # Which of the three provider calls failed is in the log line; to the
-        # person every one of them is "the last step did not complete".
         logger.warning("instagram connect: exchange refused: %s", exc)
+        if (
+            isinstance(exc, ig_login_oauth.IgOAuthRefused)
+            and exc.reason == ig_login_oauth.PERMISSIONS_UNCONFIRMED
+        ):
+            return _fail(exc.reason, flow=INSTAGRAM_FLOW)
         return _fail("exchange_failed", flow=INSTAGRAM_FLOW)
 
     workspace_id = str(row["workspace_id"])
@@ -915,8 +962,11 @@ async def instagram_login_callback(
                 )
                 is not None
             )
-            if target is not None and not await connect_state_current(
-                session, state=row["state"], workspace_id=workspace_id
+            if not await connect_state_current(
+                session,
+                state=row["state"],
+                workspace_id=workspace_id,
+                ig_account_ref=grant.ig_user_id,
             ):
                 return _fail("state_refused", flow=INSTAGRAM_FLOW)
             account_id, _ = await provisioning.connect_destination(
@@ -998,7 +1048,7 @@ async def instagram_login_callback(
     )
 
 
-#: `provisioning.connect_destination`'s refusals on the error page. Each is a
+#: Connection refusals on the error page. Each is a
 #: DIFFERENT remedy, which is why they are not folded into `state_refused`
 #: ("start again and it should work" is false for every one of them). A
 #: reason outside this table is not a grant outcome at all — `slot_not_seeded`

@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
-import type { ReactElement, ReactNode } from "react";
+import { describe, expect, it, vi } from "vitest";
+import { createElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { CopyButton } from "@/components/setup/copy-button";
 import type { MintedToken } from "@/lib/tokens";
+import { SignInSessions } from "./sign-in-sessions-card";
 import {
+  ApiTokensTab,
   DEFAULT_MINT_ROLE,
   MintedSecretBlock,
   SERVICE_ROLE_NOTE,
@@ -12,15 +15,15 @@ import {
   tokenStateBadge,
 } from "./api-tokens-tab";
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
+
 /**
  * The pure decisions behind Settings › API tokens, and the one render
  * contract that matters most: THE SECRET IS ON SCREEN ONLY WHILE ONE IS IN
  * STATE, and then in exactly one place.
  *
- * NO DOM, deliberately — `vitest.config.ts` pins `environment: "node"` and
- * says why. The tab itself calls hooks and cannot be invoked here; the block
- * that shows the secret is hook-free on purpose, so its element tree can be
- * read without a renderer (the `media-loading-contract` walk).
+ * Read the hook-free block as an element tree and render the settings and
+ * account copy on the server.
  */
 
 /** Depth-first walk of a React element tree, children flattened. */
@@ -112,6 +115,19 @@ describe("the badge per row state", () => {
 });
 
 describe("the words", () => {
+  it("explains both withdrawals and the workspace exception before sign-out", () => {
+    const account = renderToStaticMarkup(createElement(SignInSessions));
+    const tab = renderToStaticMarkup(createElement(ApiTokensTab, {
+      workspaceId: "fixture", personalTokens: [], serviceTokens: [], isAdmin: true,
+    }));
+    for (const html of [account, tab]) {
+      expect(html).toContain("revokes your personal API tokens");
+      expect(html).toMatch(/stops your (workspace )?read connections/);
+      expect(html).toContain("Workspace service identities");
+    }
+    expect(account.indexOf("personal API tokens")).toBeLessThan(account.indexOf("Sign out of all devices"));
+  });
+
   it("the role sentence says what each role may do", () => {
     expect(roleCopy("operator")).toMatch(/write/i);
     expect(roleCopy("readonly")).toMatch(/read/i);

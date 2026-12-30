@@ -6,6 +6,7 @@
 - `storydump approve <story>` (posts to Instagram)
 - `storydump resolve <story> retry` (posts it again)
 - `storydump cancel <story>` / `storydump resolve <story> cancel`
+- `storydump owner connect --alias <alias>` (member-only authorization)
 - `storydump tokens revoke <id>`
 - `storydump webhook register` / `storydump webhook deregister` (the production bot's webhook)
 - `storydump admit <email>` (admits a person and emails them a sign-up link)
@@ -32,6 +33,7 @@ correctly).
 
 **SAFE commands** (read-only):
 - `storydump whoami` / `storydump story <id>` / `storydump cards <id>` / `storydump floating` / `storydump account <handle>`
+- `storydump owner list` and the `workspace_status` and `planned_stories` reads (one explicit workspace, isolated profiles only)
 - `storydump jobs` / `storydump outbox` / `storydump burst` / `storydump posture` / `storydump planned`
 - `storydump waitlist` (its rows are people's addresses: they never go into the repository)
 - `storydump health` / `storydump doctor` / `storydump deploys` / `storydump webhook status`

@@ -25,3 +25,12 @@ When storage needs change, operators should use the established deployment and
 database procedures and account for the retention state above when planning
 capacity and backups. Do not add a class to the periodic sweep without updating
 the database allowlist and this policy together.
+
+## Instagram deletion requests
+
+[Owner review](meta-deletion-review.md) and the deletion job perform
+targeted removal. The [residual inventory](meta-callback-endpoints.md#what-a-completed-deletion-leaves)
+includes coded decisions and replay evidence, tombstones, operational
+records, legacy notices and external copies. None acquires an automatic
+expiry from this process. The privacy owner must verify and approve
+retention and handling of exceptions before making a representation to Meta.

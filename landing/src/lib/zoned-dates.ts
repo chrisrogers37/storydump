@@ -138,10 +138,13 @@ export function scheduleInstant(value: unknown): Date | null {
 /**
  * Include the offset so both occurrences of a repeated local hour are distinct.
  * A zero offset says nothing new, and Intl writes it as "GMT" or "GMT+00:00".
+ * London's winter clock is "GMT" to Node and "GMT+0" to Chrome. It is "GMT" here:
+ * React draws a page again when the browser's text is not the server's.
  */
 export function formatScheduleTime(at: Date, zone: string, dateOptions: Intl.DateTimeFormatOptions): string {
   const date = formatInZone(at, zone, dateOptions);
-  const time = formatInZone(at, zone, { hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+  const time = formatInZone(at, zone, { hour: "numeric", minute: "2-digit", timeZoneName: "short" })
+    .replace(/GMT\+0$/, "GMT");
   const offset = formatter(zone, { timeZoneName: "longOffset" }).format.formatToParts(at)
     .find((part) => part.type === "timeZoneName")?.value.replace("GMT", "");
   return `${date} at ${time}${offset && offset !== "+00:00" ? ` (UTC${offset})` : ""}`;

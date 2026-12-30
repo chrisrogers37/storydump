@@ -9,12 +9,14 @@ supersedes the intent's cards in every binding with the outcome line."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
 
 from src.services.target import commands  # noqa: I001 — the port first: the registry cycle
 from src.services.target import (
+    auto_approval,
     command_executors,
     intent_ledger,
     jobs,
@@ -318,6 +320,39 @@ class TestAnAwaitingCardFlipsOnceAndSupersedesEverywhere:
             await command_executors.approve(_Session(), _cmd("approve"))
         assert info.value.reason == "not_connected" and world["flips"] == []
 
+    @pytest.mark.parametrize("channel", ["web", "telegram", "cli"])
+    @pytest.mark.parametrize("dry_run", [False, True])
+    async def test_a_link_to_add_refuses_post_before_any_write(
+        self, world, channel, dry_run
+    ):
+        """Storydump cannot add a link, so a person posts the story, wherever
+        the approval comes from and in a dry run too."""
+        world["row"].update(has_link=True, dry_run_mode=dry_run)
+        with pytest.raises(commands.CommandRefused) as info:
+            await command_executors.approve(
+                _Session(), replace(_cmd("approve"), channel=channel)
+            )
+        assert info.value.reason == "has_link"
+        assert world["flips"] == [] and world["jobs"] == []
+
+    @pytest.mark.parametrize(
+        "refusals",
+        [command_executors._APPROVE_REFUSALS, command_executors._RETRY_REFUSALS],
+    )
+    def test_every_block_has_its_refusal(self, refusals):
+        """A block of the one rule (`auto_approval.blocked_by`) that a door has
+        no refusal for would crash the tap instead of answering it."""
+        blocks = {
+            auto_approval.blocked_by(
+                api_publishing_enabled=on, has_login=login, dry_run=False, has_link=link
+            )
+            for on in (True, False)
+            for login in (True, False)
+            for link in (True, False)
+        } - {None}
+        assert set(refusals) == blocks
+        assert {reason for reason, _ in refusals.values()} <= set(commands.REASONS)
+
 
 class TestDryRunAndPauseAtApprove:
     """Settings › General: a dry run needs no Instagram token, and the tap's
@@ -340,13 +375,22 @@ class TestDryRunAndPauseAtApprove:
         assert out.outcome == "enqueued" and out.data["paused"] is True
 
 
+#: When the review in these tests began: an answer carries it.
+REVIEW = datetime(2026, 9, 12, tzinfo=timezone.utc)
+
+
 def _review(resolution: str, **extra) -> Command:
     return Command(
         kind="resolve_review",
         workspace_id="ws",
         actor_user_id="u1",
         channel="telegram",
-        args={"intent_id": "i1", "resolution": resolution, **extra},
+        args={
+            "intent_id": "i1",
+            "resolution": resolution,
+            "episode": REVIEW.isoformat(),
+            **extra,
+        },
         actor_label="Sam",
     )
 
@@ -361,6 +405,7 @@ def parked(world):
     world["row"].update(
         {
             "state": "review_required",
+            "entered_state_at": REVIEW,
             "publish_step": "publish_called",
             "ig_container_id": "c-1",
             "attempts_by_step": {"v": 1},
@@ -381,6 +426,22 @@ class TestTheReviewCardIsTheTenantsToResolve:
     each an audited edge: `retry` re-approves debit-neutral and
     mints the publish job; `posted` confirms what a publish call did; `cancel`
     gives up and keeps the debit. `failed` (a refund) stays the operator's."""
+
+    @pytest.mark.parametrize("channel", ["web", "telegram"])
+    @pytest.mark.parametrize("resolution", command_executors.RESOLUTIONS)
+    async def test_an_answer_that_names_no_review_is_refused(
+        self, parked, channel, resolution
+    ):
+        """A button drawn before it carried its review: nobody can say which
+        review it answers."""
+        command = _review(resolution, **NOT_POSTED)
+        del command.args["episode"]
+        with pytest.raises(commands.CommandRefused) as exc:
+            await command_executors.resolve_review(
+                _Session(), replace(command, channel=channel)
+            )
+        assert exc.value.reason == "illegal_transition"
+        assert parked["verdicts"] == [] and parked["jobs"] == []
 
     async def test_retry_on_a_lost_answer_needs_the_members_verdict(self, parked):
         """The publish op is `ambiguous`: Instagram MAY have posted. A plain
@@ -489,6 +550,13 @@ class TestTheReviewCardIsTheTenantsToResolve:
                 _Session(), _review("retry", **NOT_POSTED)
             )
         assert exc.value.reason == "not_connected"
+        parked["connected"] = True
+        parked["row"]["has_link"] = True
+        with pytest.raises(commands.CommandRefused) as exc:
+            await command_executors.resolve_review(
+                _Session(), _review("retry", **NOT_POSTED)
+            )
+        assert exc.value.reason == "has_link"
         assert parked["retries"] == [] and parked["jobs"] == []
         assert parked["verdicts"] == [], "a refused retry leaves the op as it was"
 
@@ -973,6 +1041,75 @@ class TestTheItemsAutoApproveFlag:
             await command_executors.set_item_auto_approve(ex, command)
         assert refused.value.reason == "invalid_args"
         assert "media_item_id" in str(refused.value)
+        assert ex.statements == []
+
+
+def _allow(media_item_id=ITEM) -> Command:
+    """`allow_item`, as a tap in the Library sends it."""
+    return Command(
+        kind="allow_item",
+        workspace_id="ws",
+        actor_user_id="u1",
+        channel="web",
+        args={"media_item_id": media_item_id},
+    )
+
+
+class TestARejectTakenBack:
+    """At the SQL seam: the item is read, its `reject` lock ended, one audit row
+    says so. What only PostgreSQL can say is the gate's:
+    `tests/scripts/test_allow_item_gate.py`."""
+
+    async def test_ends_the_reject_lock_alone_with_an_audit_row(self):
+        ex = _ScriptedExecutor(
+            (1, {"state": "available"}), (1, {"id": "lock"}), (1, None)
+        )
+        result = await command_executors.allow_item(ex, _allow())
+
+        assert result.outcome == "executed"
+        assert result.data == {"media_item_id": ITEM, "was_rejected": True}
+        _, (sql, params), (audit_sql, audit) = ex.statements
+        assert "UPDATE post_locks SET expires_at = now()" in sql
+        assert "workspace_id = :ws AND media_item_id = :m AND kind = 'reject'" in sql
+        assert params == {"m": ITEM, "ws": "ws"}
+        assert "INSERT INTO audit_events" in audit_sql
+        assert audit["from_state"] == audit["to_state"] == "available"
+        assert json.loads(audit["detail"]) == {"v": 1, "event": "allowed_again"}
+
+    async def test_an_item_nobody_rejected_is_answered_alike_and_not_audited(self):
+        ex = _ScriptedExecutor((1, {"state": "available"}), (0, None))
+        result = await command_executors.allow_item(ex, _allow())
+        assert result.outcome == "executed"
+        assert result.data == {"media_item_id": ITEM, "was_rejected": False}
+        assert len(ex.statements) == 2, "the read and the write: no audit row"
+
+    @pytest.mark.parametrize(
+        "found, reason, facts",
+        [
+            ((0, None), "not_found", {"missing": "item"}),
+            (
+                (1, {"state": "removed"}),
+                "locked",
+                {"in_the_way": ["item_removed"], "overridable": False},
+            ),
+        ],
+        ids=["another workspace's", "removed"],
+    )
+    async def test_an_item_out_of_the_library_is_refused_before_any_write(
+        self, found, reason, facts
+    ):
+        ex = _ScriptedExecutor(found)
+        with pytest.raises(commands.CommandRefused) as refused:
+            await command_executors.allow_item(ex, _allow())
+        assert refused.value.reason == reason
+        assert refused.value.facts == facts
+        assert len(ex.statements) == 1
+
+    async def test_an_item_id_that_is_not_one_is_refused_by_name(self):
+        ex = _ScriptedExecutor()
+        with pytest.raises(commands.CommandRefused) as refused:
+            await command_executors.allow_item(ex, _allow("not-an-id"))
+        assert refused.value.reason == "invalid_args"
         assert ex.statements == []
 
 

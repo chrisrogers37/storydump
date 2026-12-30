@@ -1,5 +1,6 @@
 "use client";
 
+import { rememberSignOut, takeSignOutReceipt } from "@/lib/signout-receipt";
 import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 
@@ -10,15 +11,15 @@ export const SIGNOUT_FAILED = "Couldn't sign out. Try again";
  * Where a sign-out landed. `failed` means this browser is still signed in:
  * the request never arrived (offline) or the route refused it (a 403 from the
  * cross-site check, a 5xx), so its cookies were not cleared. A string is the
- * route's `?signout=` notice: this browser is signed out but the server side
- * did not fully happen (`SIGNOUT_NOTICES` in the login page's content says
- * which). `done` is everything else.
+ * route's `?signout=` notice for an unconfirmed outcome.
+ * `done` is the plain redirect used by older servers and single-device logout.
  */
 export function signOutOutcome(
   response: Pick<Response, "ok" | "redirected" | "url"> | null,
 ): "done" | "failed" | { notice: string } {
   if (!response || !response.ok || !response.redirected) return "failed";
   const notice = new URL(response.url).searchParams.get("signout");
+  if (notice?.startsWith("complete")) return { notice: "incomplete" };
   return notice ? { notice } : "done";
 }
 
@@ -58,8 +59,8 @@ export function SignOutButton({
   redirectTo?: string;
   /**
    * Sign out of EVERY device, not only this browser: the API revokes every
-   * live session of this person (`?everywhere=1` on the route). Only
-   * Account › Signed-in devices offers this action.
+   * live session and API token of this person (`?everywhere=1` on the route).
+   * Only Account › Signed-in devices offers this action.
    */
   everywhere?: boolean;
 }) {
@@ -71,14 +72,23 @@ export function SignOutButton({
 
   async function signOut() {
     setStatus("pending");
+    takeSignOutReceipt();
     let response: Response | null = null;
     try {
       response = await fetch(
         everywhere ? "/api/auth/logout?everywhere=1" : "/api/auth/logout",
-        { method: "POST" },
+        everywhere
+          ? { method: "POST", mode: "same-origin", headers: { Accept: "application/json" } }
+          : { method: "POST" },
       );
     } catch {
       // Offline, or the request was cut off: nothing was signed out.
+    }
+    if (everywhere && response?.status === 200 && !response.redirected) {
+      const confirmed = await rememberSignOut(response);
+      router.push(confirmed ? "/login?signout=complete" : "/login?signout=incomplete");
+      router.refresh();
+      return;
     }
     const outcome = signOutOutcome(response);
     // Stay put and say so: the session is still live, so landing on /login
@@ -87,10 +97,11 @@ export function SignOutButton({
       setStatus("failed");
       return;
     }
-    // A notice says what did not happen server-side; it outranks `redirectTo`.
+    // An older relay may redirect without confirming withdrawal of API tokens.
+    const fallback = everywhere ? "/login?signout=incomplete" : redirectTo;
     router.push(
       outcome === "done"
-        ? redirectTo
+        ? fallback
         : `/login?signout=${encodeURIComponent(outcome.notice)}`,
     );
     // Needed when `redirectTo` IS the current route, which is the invitation

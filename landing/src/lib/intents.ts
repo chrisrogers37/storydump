@@ -86,7 +86,8 @@ export type Intent = {
    * and never changed, so a story keeps it through publishing and review.
    */
   approval_rule: ApprovalRule | null;
-  published_via: string | null;
+  /** `api` from birth, `manual` once a person posted it by hand, `dry_run` for a simulation. */
+  published_via: "api" | "manual" | "dry_run";
   publish_step: string | null;
   /** The worker saw direct publishing off before starting or retrying. */
   stopped_by_switch?: boolean;
@@ -99,6 +100,8 @@ export type Intent = {
   cancel_requested: boolean;
   ig_permalink: string | null;
   entered_state_at: string;
+  /** When a Story that waits for a decision expires; null for any other. The words are `waiting.ts`'s. */
+  waits_until?: string | null;
   created_at: string;
   /**
    * `planned`: a story a person scheduled for a chosen time.
@@ -120,6 +123,10 @@ export type Intent = {
    * every read projects it, a row stored as `Instagram <Graph id>` included.
    */
   file_name: string;
+  /** Drive's own id of the file, for a Drive item; null for one from Instagram. */
+  drive_file_ref?: string | null;
+  /** The connected folder it came from; null for one added by link, and for an item from Instagram. */
+  drive_folder_name?: string | null;
   media_kind: string;
   /** Whether the media has a thumbnail to fetch through `thumbnailSrc`. */
   has_thumbnail: boolean;
@@ -168,6 +175,11 @@ export const PLANNED_QUEUE_HREF = `${QUEUE_HREF}?origin=planned`;
  */
 export function storyAnchor(mediaItemId: string, accountId: string): string {
   return `story-${mediaItemId}-${accountId}`;
+}
+
+/** An item's live story in the Queue, which lists every one that lives (`isLive`). */
+export function liveStoryHref(mediaItemId: string, accountId: string): string {
+  return `${QUEUE_HREF}#${storyAnchor(mediaItemId, accountId)}`;
 }
 
 /** An item's live story in the Queue's Planned view: where a series' occurrence opens. */
@@ -338,10 +350,9 @@ export type ActionsInput = Pick<Intent, "state"> &
  * cancel. A planned story still in `scheduled` can be rescheduled or
  * cancelled — the port allows the move nowhere else. A story whose
  * item carries a link to add by hand gets no Approve: an app cannot attach a
- * link to a story it publishes, so such a story is posted by hand. Telegram
- * keeps Post now visible on waiting cards. Post again on a review card
- * publishes the same way and is offered whatever the link. Every other state
- * renders read-only with its badge.
+ * link to a story it publishes, so such a story is posted by hand. Post again
+ * publishes the same way, so it gets none either. Every other state renders
+ * read-only with its badge.
  *
  * A repeating story offers Edit series in Reschedule's place, and,
  * while it lives, Stop repeating: a cancel landing included, since clearing a
@@ -364,7 +375,7 @@ function storyLevers(intent: ActionsInput, apiPublishingEnabled: boolean): RowAc
     if (intent.not_posted_line || (intent.publish_step === "publish_called" && !intent.stopped_by_switch)) {
       actions.push("resolve_posted");
     }
-    if (apiPublishingEnabled) actions.push("retry");
+    if (apiPublishingEnabled && !intent.link_url) actions.push("retry");
     actions.push("resolve_cancel");
     return actions;
   }
@@ -401,6 +412,9 @@ export function refusalCopy(reason: unknown, action?: TapAction): string {
       : "Reconnect Instagram in Settings › Connections.";
     return `${cause} The retry was refused. Check Instagram before deciding whether to retry or give up.`;
   }
+  if (action === "retry" && reason === "has_link") {
+    return "This Story has a link to add, so Storydump can't post it. Check Instagram first, then post it there yourself with the link.";
+  }
   switch (reason) {
     case "illegal_transition":
       return "This post already moved on — the list has been refreshed.";
@@ -408,6 +422,8 @@ export function refusalCopy(reason: unknown, action?: TapAction): string {
       return "This workspace posts by hand. Post the story on Instagram, then tap Posted myself.";
     case "not_connected":
       return "Instagram is not connected for this account. Connect it in Settings › Connections, or post by hand.";
+    case "has_link":
+      return "This Story has a link to add. Post it on Instagram with the link, then choose Posted myself.";
     case "may_have_posted":
       return "Instagram may have posted this one. Check your story first: choose It posted if it is there.";
     case "cancelling":

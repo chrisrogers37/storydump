@@ -69,6 +69,7 @@ const DRIVE: SourceRow = {
   created_at: "2026-08-01T00:00:00Z",
   folder_ref: "folder-abc",
   folder_name: "Stories",
+  removed: false,
   approval_mode: null,
 };
 

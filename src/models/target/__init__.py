@@ -53,6 +53,7 @@ from src.models.target.identity_and_tenancy import (
 )
 
 from src.models.target.meta_receipts import (
+    MetaDeletionDecision,
     MetaDeletionReceipt,
     MetaDeletionReceiptCapability,
     MetaDeletionReceiptGeneration,
@@ -71,7 +72,26 @@ from src.models.target.instagram_catalog import (
     InstagramOperationProvenance,
 )
 
+from src.models.target.owner_connections import (
+    OwnerReadCall,
+    OwnerReadConnection,
+    OwnerReadIssued,
+    OwnerReadPerson,
+)
+from src.models.target.owner_oauth import (
+    OwnerReadExchange,
+    OwnerReadRefresh,
+    OwnerReadRetirement,
+)
+
 __all__ = [
+    "OwnerReadCall",
+    "OwnerReadConnection",
+    "OwnerReadExchange",
+    "OwnerReadIssued",
+    "OwnerReadPerson",
+    "OwnerReadRefresh",
+    "OwnerReadRetirement",
     "MediaSourceDestination",
     "InstagramPastPostsGeneration",
     "InstagramSourcePolicy",
@@ -81,6 +101,7 @@ __all__ = [
     "InstagramArtifact",
     "InstagramIntentProvenance",
     "InstagramOperationProvenance",
+    "MetaDeletionDecision",
     "MetaDeletionReceipt",
     "MetaDeletionReceiptCapability",
     "MetaDeletionReceiptGeneration",

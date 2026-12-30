@@ -29,7 +29,7 @@ from src.api.principal import (
 )
 from src.api import principal as principal_mod
 from src.exceptions.tenancy import TokenRefused
-from src.services.target import service_tokens, workspaces
+from src.services.target import owner_connections, service_tokens, sessions, workspaces
 
 router = APIRouter(tags=["tokens"])
 
@@ -123,15 +123,18 @@ async def mint_my_token(
     request: Request, principal: Principal = Depends(require_session)
 ):
     """Mint a person-bound token: the secret is in this answer and nowhere
-    else, ever."""
+    else, ever. An ``operator`` token, the one that writes, needs a recent
+    sign-in."""
     body = await principal_mod.json_object(request)
     engine = require_engine(request)
+    actor = sessions.Session(principal.session_id, principal.user_id)
     async with engine.begin() as conn:
+        await owner_connections.lock_personal_mint(conn, actor, role=body.get("role"))
         secret, row = await service_tokens.mint(
             conn,
             name=body.get("name"),
             role=body.get("role"),
-            user_id=principal.user_id,
+            user_id=actor.user_id,
             expires_in_days=_days(body),
         )
     return _created(_minted(row, secret, workspace=False))

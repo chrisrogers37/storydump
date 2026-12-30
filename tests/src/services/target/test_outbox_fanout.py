@@ -2,7 +2,7 @@
 
 Every customer-visible failure goes to the workspace's bindings, and every
 producer goes through this door, so the door is where the `{v, text}`
-envelope, the `notification` kind and the str() coercions are pinned — a
+envelope, the optional local account reference, the `notification` kind and the str() coercions are pinned — a
 change to any of them is one edit here and one failing test, not a silent
 divergence between the sync sweep, the reauth prompt and the pipeline.
 """
@@ -78,3 +78,20 @@ async def test_no_intent_stays_null(enqueued):
         object(), workspace_id="ws-1", bindings=["b-1"], text="hi"
     )
     assert enqueued[0]["intent_id"] is None
+
+
+@pytest.mark.unit
+async def test_account_notice_keeps_its_local_owner_for_later_erasure(enqueued):
+    await outbox.fanout_notification(
+        object(),
+        workspace_id="ws",
+        bindings=["b"],
+        text="Account update",
+        ig_account_id="local-account",
+    )
+    assert enqueued[0]["intent_id"] is None
+    assert enqueued[0]["payload"] == {
+        "v": 1,
+        "text": "Account update",
+        "ig_account_id": "local-account",
+    }

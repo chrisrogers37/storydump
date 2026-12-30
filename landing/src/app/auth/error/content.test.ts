@@ -22,6 +22,7 @@ const DRIVE_REASONS = [
   "state_refused",
   "exchange_failed",
   "grant_incomplete",
+  "workspace_closing",
 ] as const;
 
 describe("the error page knows which leg it is rendering for", () => {
@@ -70,6 +71,15 @@ describe("the error page knows which leg it is rendering for", () => {
     }
   });
 
+  it("explains why a Drive grant could not be saved while the workspace was inactive", () => {
+    const result = asRendered("workspace_closing");
+    expect(result.heading).toMatch(/workspace.*inactive/i);
+    expect(result.body).toMatch(/didn’t save.*Google Drive/i);
+    expect(result.body).toContain("the workspace owner can restore it during the grace period");
+    expect(resolveContent("instagram", "workspace_closing").body).toContain("the workspace owner can restore it during the grace period");
+    expect(result.body).not.toContain("Instagram");
+  });
+
   it("still renders sign-in copy for the sign-in leg", () => {
     // The positive control. A test that only ever checks the Drive table
     // cannot tell per-leg routing from "everything is Drive now".
@@ -115,9 +125,30 @@ describe("the Instagram connect leg has its own table", () => {
       "destination_gone",
       "workspace_closing",
       "history_setup_failed",
+      "permissions_unconfirmed",
     ]) {
       expect(resolveContent("instagram", reason)).not.toBe(INSTAGRAM.generic);
     }
+  });
+
+  it("checks saved access before restarting an expired or superseded Instagram connection", () => {
+    const content = resolveContent("instagram", "state_refused");
+    expect(content.body).toMatch(/Instagram may have granted access/i);
+    expect(content.body).toMatch(/Settings › Connections first.*If you still want to connect/i);
+    expect(content.primary).toBe("Check Instagram status");
+  });
+
+  it("distinguishes an unsaved connection from access Instagram may have granted", () => {
+    const reason = "permissions_unconfirmed";
+    const content = resolveContent("instagram", reason);
+    expect(content.body).toMatch(/didn’t save|did not save/i);
+    expect(content.body).toMatch(/Instagram may have granted access/i);
+    expect(content.body).toContain("Settings › Connections");
+    expect(content.body).toMatch(/account access and content publishing/i);
+    expect(content.primary).toBe("Check Instagram status");
+    expect(content.secondary).toMatch(/contact/i);
+    expect(resolveContent("drive", reason)).toBe(DRIVE.generic);
+    expect(resolveContent("signin", reason)).toBe(SIGNIN.generic);
   });
 
   it("says a failed past-posts setup left nothing connected, and to try again (#1644)", () => {
@@ -127,8 +158,8 @@ describe("the Instagram connect leg has its own table", () => {
     expect(content).toBe(INSTAGRAM.history_setup_failed);
     const prose = `${content.heading} ${content.body}`;
     expect(prose).toMatch(/past posts/i);
-    expect(prose).toMatch(/not connected/i);
-    expect(prose).toMatch(/nothing was changed/i);
+    expect(prose).toContain("Instagram granted access");
+    expect(prose).toContain("Storydump didn’t save this connection");
     expect(content.primary).toBe("Check Instagram status");
     // The reason is the Instagram leg's alone: the other legs fall back.
     expect(resolveContent("drive", "history_setup_failed")).toBe(DRIVE.generic);
@@ -142,7 +173,10 @@ describe("the Instagram connect leg has its own table", () => {
     }
   });
 
-  it("says why on already_connected, because retrying identically reproduces it", () => {
-    expect(INSTAGRAM.already_connected.body).toMatch(/already/i);
+  it("helps recover the existing Instagram destination without removing it", () => {
+    const { body } = INSTAGRAM.already_connected;
+    expect(body).toMatch(/already/i);
+    expect(body).toContain("Connect Instagram");
+    expect(body).not.toMatch(/remove|delete|disconnect/i);
   });
 });

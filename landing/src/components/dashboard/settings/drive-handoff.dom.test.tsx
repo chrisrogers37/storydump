@@ -51,7 +51,7 @@ afterEach(() => {
 function draw(status: "none" | "active" = "none", held = false) {
   act(() => root.render(
     <PortalScope.Provider value={{ held, label: "Example studio" }}>
-      <DriveCard workspaceId={WS} drive={{ status, connected_at: null }} isAdmin canSync
+      <DriveCard workspaceId={WS} tz="UTC" drive={{ status, connected_at: null }} isAdmin canSync
         sources={[]} mix={null} mixEstablished onError={vi.fn()} onNotice={vi.fn()} />
     </PortalScope.Provider>,
   ));

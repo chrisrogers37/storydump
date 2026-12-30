@@ -216,13 +216,13 @@ async def data_deletion(request: Request):
     secret — freezes which authorizations are in scope, and the response
     carries a fresh random capability, of which the database keeps only the
     digest. An exact retry is the same receipt behind a new capability; a
-    request made after a reconnect is a new one. The cleanup is the worker's
-    and happens afterwards; the status endpoint reports it.
+    distinct signed payload starts a new request. The worker cleans up imports.
+    The schema owner reviews retained data and can erase a matching grant.
+    Public status stays open until every scope is resolved.
 
     **Without the key ring nothing changes:** the receipt is derived from the
-    app secret, logged and not stored, and the status page says only that the
-    request was received. A deletion request does not itself revoke the
-    publishing credential (deauthorize does).
+    app secret and returned without storing it, and the status page says only that the
+    request was received. Intake never revokes a grant inline.
 
     A door failure is a 500, which Meta retries.
     """
@@ -231,7 +231,7 @@ async def data_deletion(request: Request):
     keys = getattr(request.app.state, "past_posts_keys", None)
     if keys is None:
         code = meta_callbacks.confirmation_code(subject, verified.secret)
-        logger.info("meta data-deletion requested, receipt %s", code)
+        logger.info("meta data-deletion received without durable storage")
         return {"url": f"{status_url}?code={code}", "confirmation_code": code}
     if not meta_callbacks.RECEIPT_SUBJECT.fullmatch(subject):
         # A verified payload whose user_id is no app-scoped id is not a request
@@ -262,43 +262,32 @@ async def data_deletion(request: Request):
 
 #: The status page is never cached: a receipt's answer changes as its cleanup does.
 _NO_STORE = {"Cache-Control": "no-store"}
-#: What the status page says, by what the receipt door reports. Fixed sentences:
-#: nothing of the request, the subject or the accounts is echoed. None claims a
-#: credential was revoked: a deletion request does not do that. Both states
-#: record the limit that is not Storydump's to lift, and "completed" speaks only
-#: of what Storydump itself holds: a remote erasure is never counted as done.
-_CANNOT_WITHDRAW_DELIVERED = (
-    "Storydump cannot withdraw copies that were already delivered to a Telegram"
-    " chat, such as approval cards."
-)
-_OWNER_REMOVES_WORKSPACES = (
-    "A workspace itself is removed only by its owner, through a confirmed"
-    " offboarding with a grace window."
+# A held receipt is still open. Completion can mean no matches, and a newer
+# authorization may already have imported posts again. Never reveal which case.
+_DELETION_LIMITS = (
+    "Cleanup can remove the matching local Instagram connection. A later"
+    " connection may remain active. To withdraw access at Instagram, remove"
+    " Storydump under Apps and websites. We keep limited records of requests"
+    " and posting history. We cannot withdraw copies already delivered to a"
+    " Telegram chat, including approval cards. For help, see"
+    " https://storydump.app/privacy#instagram-deletion."
 )
 _STATUS_DETAIL = {
     "in_progress": (
-        "Your deletion request was received and is being carried out: content"
-        " imported from the Instagram accounts you authorized is removed from"
-        " Storydump as that work finishes. "
-        + _CANNOT_WITHDRAW_DELIVERED
-        + " "
-        + _OWNER_REMOVES_WORKSPACES
+        "Your request is still open. We may need to verify the connection,"
+        " finish cleanup or review retained data. " + _DELETION_LIMITS
     ),
     "completed": (
-        "Your deletion request was carried out: Storydump no longer holds content"
-        " imported from the Instagram accounts you authorized. "
-        + _CANNOT_WITHDRAW_DELIVERED
-        + " "
-        + _OWNER_REMOVES_WORKSPACES
+        "Storydump finished processing the Instagram data matched to this request."
+        " This status also applies when no records matched. " + _DELETION_LIMITS
     ),
 }
-#: The page for a deployment without the key ring: a receipt that was logged,
-#: not stored, so the one thing it can say is that the request arrived.
+#: Without durable storage we can only confirm that the request arrived.
 _RECEIVED_DETAIL = (
-    "Your deletion request was received. Removing a workspace and its contents"
-    " is performed by that workspace's owner through a confirmed offboarding"
-    " with a grace window, and is not carried out automatically from this"
-    " request."
+    "Your deletion request was received. Automatic cleanup is unavailable"
+    " for this request. Please email us using the contact information at"
+    " https://storydump.app/privacy#instagram-deletion so we can follow up."
+    " This request does not remove a workspace."
 )
 
 
@@ -314,7 +303,7 @@ async def data_deletion_status(request: Request, response: Response, code: str =
     code of no known shape, 404 for a well-formed one nothing issued.
 
     A 16-hex code is the receipt a deployment without the key ring hands out.
-    It was logged, not stored, so it is answered `received`, with nothing
+    It was never stored, so it is answered `received`, with nothing
     about its progress, without touching the database.
 
     The code is shape-checked before it is echoed, so the page cannot be used
@@ -334,4 +323,6 @@ async def data_deletion_status(request: Request, response: Response, code: str =
     if meta_callbacks.LEGACY_CODE.fullmatch(code):
         response.headers.update(_NO_STORE)
         return {"code": code, "status": "received", "detail": _RECEIVED_DETAIL}
-    raise HTTPException(status_code=400, detail="malformed confirmation code")
+    raise HTTPException(
+        status_code=400, detail="malformed confirmation code", headers=_NO_STORE
+    )

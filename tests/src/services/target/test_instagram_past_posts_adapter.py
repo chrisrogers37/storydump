@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 
+from tests.fixtures.egress import policy_without
 from src.services.target import instagram_past_posts_adapter as past_posts
 from src.services.target import refusal_evidence
 from src.services.target.instagram_catalog import (
@@ -82,7 +83,7 @@ def adapter(
         graph_version="v26.0",
         page_size=size,
         clock=lambda: now,
-        policy=EgressPolicy().without(enforce_private_address_block=False),
+        policy=policy_without(EgressPolicy(), enforce_private_address_block=False),
         graph_limit=graph_limit,
     )
 
@@ -1375,7 +1376,7 @@ async def test_every_preview_request_is_admitted_and_a_drop_stops_the_download()
                 )
             ),
             graph_version="v26.0",
-            policy=EgressPolicy().without(enforce_private_address_block=False),
+            policy=policy_without(EgressPolicy(), enforce_private_address_block=False),
         )
 
     assert await preview(build(refuse_at=0)) == JPEG

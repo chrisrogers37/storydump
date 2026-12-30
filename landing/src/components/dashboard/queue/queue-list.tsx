@@ -10,7 +10,7 @@ import {
   submitRescheduleItem,
   type RescheduleChange,
 } from "@/lib/command-client";
-import { QueueView, type RowNote } from "@/components/dashboard/queue/queue-view";
+import { QueueView, rowLine, type RowLine, type RowNote, type RowPlace } from "@/components/dashboard/queue/queue-view";
 import {
   accountLabel,
   actionsFor,
@@ -55,7 +55,43 @@ export function sendQueueAction(
   return callBff(commandPath(workspaceId, command), postJson(body));
 }
 
-type Notice = RowNote & { intentId: string; subject?: string };
+/**
+ * What a tap did: a line under its row or, with a `place`, in the row's place once
+ * that is gone.
+ */
+type Notice = RowNote & { intentId: string; place?: RowPlace };
+
+type Decision = { state: string; text: string };
+
+/** The taps that end a Story: the state each leaves it in, and what that means. */
+const DECISIONS: Partial<Record<TapAction, Decision>> = {
+  mark_posted: { state: "posted", text: "Marked as posted." },
+  skip: { state: "skipped", text: "Skipped. It can come up again later." },
+  reject: { state: "rejected", text: "Rejected. It stays out until someone allows it again in the Library." },
+};
+
+/** How a Story had ended before the tap. */
+const ALREADY: Record<string, string> = {
+  posted: "Already posted", skipped: "Already skipped", rejected: "Already rejected",
+  approved: "Already approved", expired: "Already expired", cancelled: "Already cancelled",
+};
+
+/**
+ * What became of a tap that ends a Story: done by it, or by someone or something
+ * else first. Null for an answer that settles neither, so nothing is claimed.
+ */
+function decisionCopy(result: Record<string, unknown>, intentId: string, decision: Decision): string | null {
+  if (result.outcome === "replayed") return "Storydump had already received this tap.";
+  if (result.intent_id !== intentId) return null;
+  if (result.outcome === "executed" && result.state === decision.state) return decision.text;
+  if (result.outcome !== "answered") return null;
+  const by = typeof result.settled_by === "string" && result.settled_by ? ` by ${result.settled_by}` : "";
+  // A simulation is never called posted: someone may still have to post it.
+  const how = result.state === "posted" && result.published_via === "dry_run"
+    ? "This Story already finished as a simulation" : typeof result.state === "string" && Object.hasOwn(ALREADY, result.state)
+    ? `${ALREADY[result.state]}${by}` : "This Story had already moved on";
+  return `${how}. Your tap changed nothing.`;
+}
 
 /** A stale Give up tap can succeed over HTTP after another member retried. */
 function cancellationNote(result: Record<string, unknown> | undefined, intentId: string): RowNote {
@@ -129,6 +165,8 @@ export function QueueList({
   const router = useRouter();
   const [pending, setPending] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  // The Stories a tap has ended. Their rows go at once, and stay away until the list is read without them.
+  const [ended, setEnded] = useState<readonly string[]>([]);
 
   async function run(intent: Intent, action: TapAction) {
     setPending(intent.id);
@@ -143,32 +181,45 @@ export function QueueList({
           ? await submitRescheduleItem(workspaceId, intent.id, { repeat: null })
           : await sendQueueAction(workspaceId, intent, action);
 
-      const subject = `${intent.file_name} · ${accountLabel(intent)}`;
+      const place: RowPlace = {
+        subject: `${intent.file_name} · ${accountLabel(intent)}`,
+        below: intents.slice(0, intents.findIndex(({ id }) => id === intent.id)).map(({ id }) => id),
+      };
+      const decision = DECISIONS[action];
       const approving = action === "approve" || (action === "retry" && intent.stopped_by_switch);
       if (action === "resolve_cancel" && intent.stopped_by_switch) {
-        setNotice({ intentId: intent.id, subject, ...cancellationNote(result.ok ? result.data : undefined, intent.id) });
+        setNotice({ intentId: intent.id, place, ...cancellationNote(result.ok ? result.data : undefined, intent.id) });
         router.refresh();
         return;
       }
       if (!result.ok) {
+        const aboutRow = result.status === 409 || result.status === 404;
         const uncertain = approving &&
           (result.status === 0 || result.status === 408 || result.status >= 500);
         setNotice(uncertain
-          ? { intentId: intent.id, subject, text: UNCERTAIN_APPROVAL, tone: "alert" }
-          : { intentId: intent.id, text: refusalCopy(result.error, action), tone: "alert" });
+          ? { intentId: intent.id, place, text: UNCERTAIN_APPROVAL, tone: "alert" }
+          // A refusal about the row outlives it. One about the request does not: the tap may have gone through.
+          : { intentId: intent.id, text: refusalCopy(result.error, action), tone: "alert",
+              ...(decision && aboutRow && { place }) });
         // A refusal about the ROW (already moved on, no longer here) means the
         // list is stale; a refusal about the request or the session does not.
-        if ((uncertain && action === "retry") || result.status === 409 || result.status === 404) router.refresh();
+        if ((uncertain && action === "retry") || aboutRow) router.refresh();
         return;
       }
 
       if (approving) {
         setNotice({
           intentId: intent.id,
-          subject,
+          place,
           text: approvalCopy(result.data, intent.id),
           tone: "status",
         });
+      } else if (decision) {
+        const text = decisionCopy(result.data, intent.id, decision);
+        if (text) {
+          setNotice({ intentId: intent.id, place, text, tone: "status" });
+          if (result.data.outcome === "executed") setEnded((ids) => [...ids, intent.id]);
+        }
       }
       router.refresh();
     } finally {
@@ -199,9 +250,19 @@ export function QueueList({
     }
   }
 
-  const queue = intents.length === 0 && emptyState ? emptyState : (
+  const rows = intents.filter(({ id }) => !ended.includes(id));
+  const line: RowLine | null = notice?.place && !rows.some(({ id }) => id === notice.intentId)
+    ? { ...notice.place, text: notice.text }
+    : null;
+  const queue = intents.length === 0 && emptyState ? (
+    <>
+      {line && <div className="rounded-lg border bg-card">{rowLine(line)}</div>}
+      {emptyState}
+    </>
+  ) : (
     <QueueView
-      intents={intents}
+      intents={rows}
+      line={line}
       workspaceId={workspaceId}
       tz={tz}
       truncatedAt={truncatedAt}
@@ -219,14 +280,12 @@ export function QueueList({
   );
   // Keep the list in the same position as notices appear and disappear so
   // other Stories keep their previews and open dialogs.
-  const showAbove = notice?.subject && !intents.some((intent) => intent.id === notice.intentId);
   return (
     <>
-      {showAbove && (
-        <p role={notice.tone} className="wrap-anywhere text-sm">
-          <strong>{notice.subject}</strong> {notice.text}
-        </p>
-      )}
+      {/* The line, for a screen reader. Always there: it hears what changes in it, and may miss one that comes with its words. */}
+      <div role="status" className="sr-only">
+        {line && <p role={notice?.tone === "alert" ? "alert" : undefined}>{line.subject} {line.text}</p>}
+      </div>
       {queue}
     </>
   );

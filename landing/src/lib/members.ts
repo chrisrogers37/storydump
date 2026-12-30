@@ -41,3 +41,17 @@ export function stillInTelegramGroupCopy(email: string | null): string {
     "seeing new Stories there. Remove them from the group in Telegram too."
   );
 }
+
+/** Under the name of the member who connected Google Drive, for whoever can remove them. */
+export const CONNECTED_DRIVE_NOTE =
+  "Connected Google Drive. Removing them disconnects it here: nothing from its folders can be posted until " +
+  "a Google account that can open them is connected. If the folders are theirs, have them shared first.";
+
+/** What the Members card says after removing the member who had connected Google Drive. */
+export function driveDisconnectedCopy(email: string | null): string {
+  return (
+    `Google Drive is disconnected here, because ${email ?? "this person"} had connected it. ` +
+    "Its folders are paused, and Stories planned from them can't be posted until you connect " +
+    "a Google account that can open them, under Settings › Connections."
+  );
+}

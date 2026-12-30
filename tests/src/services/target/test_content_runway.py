@@ -346,10 +346,10 @@ class TestTheRunway:
         ]
 
 
-class TestTheRunwaysLocks:
-    """Which context the Overview's read builds, and so whether it row-locks the
-    workspace (`source_policy.suitability_context`) or not (`unlocked_context`).
-    The statements themselves are the readiness gate's."""
+class TestTheRunwaysContext:
+    """The Overview only shows the count, so its read asks for the context of a
+    page that shows (`source_policy.display_context`), once for every account.
+    Which locks that takes is the readiness gate's."""
 
     ACCOUNT = {
         "id": "a-1",
@@ -360,55 +360,23 @@ class TestTheRunwaysLocks:
         "posting": True,
     }
 
-    async def test_a_workspace_that_has_not_converted_is_read_with_no_lock(self):
+    async def test_every_account_is_counted_in_one_display_context(self):
         from src.services.target import source_policy
 
         executor = _Executor(
-            [self.ACCOUNT],
+            [self.ACCOUNT, {**self.ACCOUNT, "id": "a-2"}],
             [{"source_id": "s-1", "ratio": None}],
             [{"source_id": "s-1", "n": 4}],
+            [{"source_id": "s-1", "n": 5}],
         )
 
         out = await content_runway.runway(executor, workspace_id="ws-1", below_days=7)
 
-        assert out["accounts"][0]["eligible"] == 4
-        source_policy.unlocked_context.assert_awaited_once_with(
+        assert [a["eligible"] for a in out["accounts"]] == [4, 5]
+        source_policy.display_context.assert_awaited_once_with(
             executor, workspace_id="ws-1"
         )
         source_policy.suitability_context.assert_not_awaited()
-
-    async def test_a_converted_workspace_takes_the_prefix_as_every_past_posts_read_does(
-        self, monkeypatch
-    ):
-        from unittest.mock import AsyncMock
-
-        from src.services.target import source_policy, versioned_mix
-
-        monkeypatch.setattr(
-            versioned_mix,
-            "state",
-            AsyncMock(
-                return_value={
-                    "converted": True,
-                    "source_mix_policy_version": 1,
-                    "source_mix_conversion_version": 1,
-                }
-            ),
-        )
-        monkeypatch.setattr(
-            category_mix,
-            "pool",
-            AsyncMock(return_value=Pool(weights={"s-1": 1.0}, counts={"s-1": 4})),
-        )
-        executor = _Executor([self.ACCOUNT], [{"source_id": "s-1", "ratio": None}])
-
-        out = await content_runway.runway(executor, workspace_id="ws-1", below_days=7)
-
-        assert out["accounts"][0]["eligible"] == 4
-        source_policy.suitability_context.assert_awaited_once_with(
-            executor, workspace_id="ws-1"
-        )
-        source_policy.unlocked_context.assert_not_awaited()
 
     async def test_a_workspace_with_no_account_builds_no_context_at_all(self):
         from src.services.target import source_policy
@@ -418,7 +386,7 @@ class TestTheRunwaysLocks:
         )
 
         assert out == {"below_days": 7, "accounts": []}
-        source_policy.unlocked_context.assert_not_awaited()
+        source_policy.display_context.assert_not_awaited()
         source_policy.suitability_context.assert_not_awaited()
 
 
@@ -488,8 +456,10 @@ class _Collaborators:
         async def record(executor, **kwargs):
             self.rows.append(kwargs)
 
-        async def fanout_notification(session, *, workspace_id, bindings, text):
-            self.sent.append((list(bindings), text))
+        async def fanout_notification(
+            session, *, workspace_id, bindings, text, ig_account_id
+        ):
+            self.sent.append((list(bindings), text, ig_account_id))
 
         monkeypatch.setattr(content_runway.readers, "row", row)
         monkeypatch.setattr(content_runway.prompts, "push_bindings", push_bindings)
@@ -530,6 +500,7 @@ class TestAfterMint:
         }
         assert len(c.sent) == 1 and c.sent[0][0] == ["b-1", "b-2"]
         assert "@acme has about 6 days of content left" in c.sent[0][1]
+        assert c.sent[0][2] == "acct-1"
 
     async def test_a_latched_account_is_not_told_again(self, monkeypatch):
         c = _Collaborators(
@@ -633,7 +604,7 @@ def trusted_policy_seam(monkeypatch):
     )
     monkeypatch.setattr(
         source_policy,
-        "unlocked_context",
+        "display_context",
         AsyncMock(return_value=SimpleNamespace(binds=lambda: {})),
     )
     monkeypatch.setattr(source_policy, "intent_context", AsyncMock(return_value=None))

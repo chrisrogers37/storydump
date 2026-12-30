@@ -69,7 +69,6 @@ class _Executor:
 async def test_worker_freshness_reports_success_age_and_overdue_backlog():
     ex = _Executor(
         {
-            "succeeded_ever": 78,
             "last_success_age_seconds": 4021.9,
             "overdue_ready": 0,
             "max_overdue_seconds": None,
@@ -80,7 +79,6 @@ async def test_worker_freshness_reports_success_age_and_overdue_backlog():
     out = await scheduling_health.worker_freshness(ex)
 
     assert out == {
-        "succeeded_ever": 78,
         "last_success_age_seconds": 4021,
         "overdue_ready": 0,
         "max_overdue_seconds": None,
@@ -100,7 +98,6 @@ async def test_a_system_that_has_never_run_reports_none_rather_than_a_zero_age()
     """
     ex = _Executor(
         {
-            "succeeded_ever": 0,
             "last_success_age_seconds": None,
             "overdue_ready": 0,
             "max_overdue_seconds": None,
@@ -112,4 +109,3 @@ async def test_a_system_that_has_never_run_reports_none_rather_than_a_zero_age()
 
     assert out["last_success_age_seconds"] is None
     assert out["last_success_age_seconds"] != 0
-    assert out["succeeded_ever"] == 0

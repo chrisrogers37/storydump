@@ -187,13 +187,15 @@ async def issue_state(
     # Before any statement: a ring that cannot be built refuses the mint whole.
     sealed = None if code_verifier is None else ring().encrypt(code_verifier)
 
+    # Also serialize unpinned Instagram starts with current-grant erasure.
+    if reconnect_target is not None or provider == vocabulary.PROVIDER_IG_LOGIN:
+        await source_state.lock_workspace_sources(conn, workspace_id=str(workspace_id))
     if reconnect_target is not None:
         # Last issued wins, for EVERY purpose that pins a target (not only
         # reconnect: two live `connect` states for one destination,
         # consented with two different Instagram accounts, would let the
         # second callback re-point the row — so a connect retires its
         # predecessors exactly as a reconnect does).
-        await source_state.lock_workspace_sources(conn, workspace_id=str(workspace_id))
         await retire_live_states(
             conn,
             workspace_id=workspace_id,
@@ -233,19 +235,29 @@ async def issue_state(
     return state
 
 
-async def connect_state_current(conn, *, state: str, workspace_id: str) -> bool:
-    """Recheck a consumed, pinned state under the caller's workspace source lock.
+async def connect_state_current(
+    conn, *, state: str, workspace_id: str, ig_account_ref: Optional[str] = None
+) -> bool:
+    """Recheck under the source lock held through credential and mapping writes.
 
-    A later start may have superseded this exchange while no transaction was
-    open. The caller keeps the lock through the credential and mapping writes.
+    A pinned start can be superseded and erasure can expire an in-flight Add.
+    Only now do we know which Instagram account an Add would replace. Refuse
+    both kinds of Instagram callback if that account received a new grant
+    since the start. Compare database timestamps, independent of API clocks.
     """
     result = await conn.execute(
         text(
-            "SELECT 1 FROM oauth_states WHERE state = :state AND workspace_id = :ws"
-            " AND reconnect_target IS NOT NULL AND consumed_at IS NOT NULL"
-            " AND expires_at > clock_timestamp()"
+            "SELECT 1 FROM oauth_states s WHERE s.state = :state AND s.workspace_id = :ws"
+            " AND s.consumed_at IS NOT NULL AND s.expires_at > clock_timestamp()"
+            " AND ((s.provider = 'gdrive' AND s.reconnect_target IS NOT NULL)"
+            " OR (s.provider = 'ig_login'"
+            " AND CAST(:account_ref AS text) IS NOT NULL AND NOT EXISTS ("
+            "   SELECT 1 FROM meta_identity_mappings m"
+            "    WHERE m.workspace_id = s.workspace_id AND m.account_ref = :account_ref"
+            "      AND m.is_current AND m.method = 'oauth_exchange'"
+            "      AND m.created_at >= s.created_at)))"
         ),
-        {"state": state, "ws": workspace_id},
+        {"state": state, "ws": workspace_id, "account_ref": ig_account_ref},
     )
     return result.first() is not None
 

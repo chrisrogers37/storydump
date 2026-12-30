@@ -138,6 +138,7 @@ names every one something reads.
 - `storydump approve <story>` (posts to Instagram — the user's decision)
 - `storydump resolve <story> retry` (posts it again)
 - `storydump cancel <story>` / `storydump resolve <story> cancel` (destructive)
+- `storydump owner connect --alias <alias>` (member-only authorization)
 - `storydump tokens revoke <id>`
 - `storydump webhook register` / `storydump webhook deregister` (the production bot's webhook)
 - `storydump admit <email>` (admits a person and emails them a sign-up link — the owner's decision)
@@ -164,6 +165,7 @@ correctly).
 
 **SAFE to suggest:**
 - `storydump whoami` / `storydump story <id>` / `storydump cards <id>` / `storydump floating` / `storydump account <handle>` (reads)
+- `storydump owner list` and the `workspace_status` and `planned_stories` reads (one explicit workspace, isolated profiles only)
 - `storydump jobs` / `storydump outbox` / `storydump burst` / `storydump posture` / `storydump planned` (reads)
 - `storydump waitlist` (a read; its rows are people's addresses, which never go into the repository)
 - `storydump health` / `storydump deploys` / `storydump doctor` / `storydump webhook status` (the deployment; nothing changes)

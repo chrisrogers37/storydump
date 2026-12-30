@@ -17,7 +17,11 @@ from __future__ import annotations
 
 import asyncio
 
-from src.config.defaults import DEFAULT_REPOST_TTL_DAYS, DEFAULT_SKIP_TTL_DAYS
+from src.config.defaults import (
+    DEFAULT_APPROVAL_TTL_MINUTES,
+    DEFAULT_REPOST_TTL_DAYS,
+    DEFAULT_SKIP_TTL_DAYS,
+)
 from src.services.target import workspaces
 
 
@@ -58,6 +62,7 @@ class TestTheConfigCarriesItsFallbacks:
         assert got["defaults"] == {
             "repost_ttl_days": DEFAULT_REPOST_TTL_DAYS,
             "skip_ttl_days": DEFAULT_SKIP_TTL_DAYS,
+            "approval_ttl_minutes": DEFAULT_APPROVAL_TTL_MINUTES,
         }
 
     def test_they_are_the_fallbacks_and_not_the_row(self):

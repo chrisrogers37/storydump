@@ -37,6 +37,11 @@ FIXES: Mapping[str, str] = {
         " An owner or admin can turn on Post to Instagram for me under Settings › Publishing"
     ),
     "not_connected": "connect the Instagram account under Settings › Connections",
+    "has_link": (
+        "post it on Instagram with the link, then storydump posted <story>;"
+        " for a Story in review, look at Instagram first, then"
+        " storydump resolve <story> posted"
+    ),
     "may_have_posted": (
         "look at Instagram, then storydump resolve <story> retry --not-posted"
         " or storydump resolve <story> posted"

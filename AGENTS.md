@@ -27,11 +27,33 @@ storydump approve <story>            # Posts a story to Instagram — the user's
 storydump cancel <story>             # Cancels a story: refunds its debit, destroys its upload
 storydump resolve <story> cancel     # Gives up on a story parked for review; its debit is retained
 storydump resolve <story> retry      # Posts the story again; --not-posted overrides the lost-answer guard
+storydump owner connect --alias <alias>  # Starts an authorization that only the member may approve
 storydump tokens revoke <id>         # Revokes an API token; it stops working at once
 storydump webhook register           # Re-points the production bot's webhook; --drop-pending discards queued taps
 storydump webhook deregister         # Detaches the bot's webhook — Telegram delivers nothing until it is registered again
 storydump admit <email>              # Admits a person and emails them a sign-up link — the owner's decision, never an agent's
 ```
+
+### Workspace read connections
+
+Only the member may start or approve a connection. The installed
+`storydump owner --help` works offline. Discovery with `storydump owner list`
+and the `workspace_status` and `planned_stories` reads require one explicit
+workspace alias or reference. The production API can select one member
+and workspace for the CLI and Codex. Keep that selection private. Each client
+requires separate member consent. Never start its login, approve a callback,
+substitute an API token or use operator credentials for these reads.
+
+Signing out everywhere revokes personal API tokens and delegated reads across
+workspaces. Stopping read connections alone leaves API tokens intact. Neither
+action revokes a workspace service identity. Creating an operator token
+requires a sign-in within the last ten minutes.
+
+In production both services must verify their restricted database login before
+becoming ready. Keep the last healthy release serving if verification fails.
+Never substitute the migration login or disable the role check.
+The production API command includes `--no-proxy-headers` so Storydump alone
+processes trusted forwarding headers.
 
 ### Before ANY posting-related action
 
@@ -253,7 +275,8 @@ before this.
 environment — in the web service, the tests and the `storydump` CLI. A process
 needs what it reads: the worker refuses to boot without `TARGET_DATABASE_URL`,
 or with one that names a pooled host, no host, or cannot be read (exit 2,
-naming it), the API answers 503 on every data route without it, both
+naming it). Without it the API refuses production startup and answers 503 on
+every data route elsewhere. Both
 refuse to start without a credential key ring that loads (`ENCRYPTION_KEY`, or
 `ENCRYPTION_KEYS`), and the CLI imports from `src` only
 `src/services/target/vocabulary.py` and needs no variable but its token. Tests
@@ -284,7 +307,8 @@ client, never a database connection. Install it with
 
 1. Mint a token on the web: **Settings › API tokens**. A person-bound token
    acts as you in every workspace you belong to, never above your role; the
-   secret is shown once.
+   secret is shown once. "Sign out of all devices" on the web ends it. An
+   operator token needs a web sign-in from the last 10 minutes.
 2. `storydump login` — paste the secret at the prompt (or pipe it on stdin).
    It is kept in the OS keychain; `--insecure-storage` writes a 0600 file
    instead; agents and CI set `STORYDUMP_TOKEN` and never run `login`.

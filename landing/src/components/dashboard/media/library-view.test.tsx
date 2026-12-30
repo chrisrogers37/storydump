@@ -19,7 +19,7 @@ vi.mock("@/lib/library-previews", async (load) => ({
 const item: LibraryItem = {
   id: "item", source_id: "source", file_name: "Photo", media_kind: "image",
   mime_type: "image/jpeg", file_size: 500, category: "Trips", has_thumbnail: true,
-  thumbnail_version: "version", link_url: null, state: "available", times_posted: 0,
+  thumbnail_version: "version", link_url: null, auto_approve: false, state: "available", times_posted: 0,
   created_at: "2026-01-01T10:00:00Z",
   provenance: { provider: "instagram_past_posts", origin_handle: null, original_at: null },
 };
@@ -308,6 +308,49 @@ it("restores the Posting mix route for a complete list of Off Instagram sources"
   expect(host.querySelector('a[href="/dashboard/settings?tab=general#posting-mix"]')).toBeTruthy();
 });
 
+const folder = { id: "33333333-3333-4333-8333-333333333333", label: "Trips", provider: "gdrive", status: "connected" } as const;
+const AFTER_THE_SYNC = "Photos and videos from Google Drive appear here after a folder’s first sync.";
+it.each([
+  ["beside past posts that are Off", [off, { ...folder, coverage: "not_synced" }]],
+  ["alone", [{ ...folder, coverage: "not_synced" }]],
+  // It syncs while it is Off in Posting mix too.
+  ["and Off", [{ ...folder, status: "off" as const, coverage: "not_synced" }]],
+  ["beside one that has synced", [{ ...folder, id: "other", coverage: "complete" }, { ...folder, coverage: "not_synced" }]],
+])("says when the photos come of a folder that has not synced yet, %s", async (_, sources) => {
+  await show("visible", [], { ...choices, sources });
+  expect(host.textContent).toContain(AFTER_THE_SYNC);
+  expect(host.querySelector('a[href="/dashboard/settings?tab=integrations"]')?.textContent).toBe("Open Connections");
+  expect(host.textContent).not.toMatch(/You can also use|past posts are Off in Posting mix/);
+});
+
+it.each(["complete", "partial", "error", "paused", null])("promises nothing of a folder whose coverage is %s, and offers no other", async (coverage) => {
+  await show("visible", [], { ...choices, sources: [off, { ...folder, coverage }] });
+  expect(host.textContent).not.toContain(AFTER_THE_SYNC);
+  expect(host.textContent).toContain("Your past posts are Off in Posting mix.");
+  expect(host.textContent).not.toContain("You can also use");
+});
+
+const read = { id: "posts", label: "Example", provider: "instagram_past_posts", status: "connected", handle: "example", coverage: "complete" } as const;
+it("leads to a Drive folder when the past posts were all read and there are none", async () => {
+  await show("visible", [], { ...choices, sources: [read] });
+  expect(stops()[0].textContent).toBe("Add a Drive folder");
+  expect(host.textContent).toContain("@example has no past posts to reuse. To get Stories, add a Google Drive folder with photos or videos.");
+  expect(host.textContent).not.toContain("optional");
+  await show("visible", [], { ...choices, sources: [read, { ...read, id: "more", handle: "second" }] });
+  expect(host.textContent).toContain("Your Instagram accounts have no past posts to reuse.");
+  // A folder is there: its first sync brings something, or it needs a look.
+  await show("visible", [], { ...choices, sources: [read, { ...folder, coverage: "not_synced" }] });
+  expect(host.textContent).toContain(AFTER_THE_SYNC);
+  await show("visible", [], { ...choices, sources: [read, { ...folder, coverage: "complete" }] });
+  expect(host.textContent).toContain("Check your Google Drive folder.");
+});
+
+it.each(["indexing", "partial", "stalled", "needs_reconnect", null])("doesn't say there are no past posts while their coverage is %s", async (coverage) => {
+  await show("visible", [], { ...choices, sources: [{ ...read, coverage }] });
+  expect(host.textContent).not.toContain("no past posts to reuse");
+  expect(host.querySelector('a[href="/dashboard/settings?tab=general#posting-mix"]')).toBeTruthy();
+});
+
 it.each([null, { ...choices, sources_truncated: true, sources: [off] },
   { ...choices, sources_truncated: true },
   { ...choices, categories_truncated: true },
@@ -471,6 +514,21 @@ it("opens every dialog on the checked account, whatever the last one was changed
   expect(await plannedOnto()).toBe(second.id);
 });
 
+it("gives an item allowed again its Schedule… back, which takes the focus of the button that went", async () => {
+  contextRead.mockImplementation(async () => Response.json({ outcome: "executed" }));
+  await show("visible", [{ ...item, marks: [{ kind: "reject", until: null }] }]);
+  const allow = host.querySelector<HTMLButtonElement>('button[aria-label^="Allow "]')!;
+  expect(allow.parentElement!.textContent).toBe("RejectedAllow again");
+  allow.focus();
+  await act(async () => allow.click());
+  expect(contextRead.mock.calls.map(([url]) => url)).toEqual(["/api/workspaces/A/commands/allow_item"]);
+  expect(refresh).toHaveBeenCalledTimes(1);
+
+  await show("visible", [{ ...item, marks: [] }]);
+  expect(allow.isConnected).toBe(false);
+  expect(document.activeElement?.textContent).toBe("Schedule…");
+});
+
 const usableOnly = { filters: { kind: "image", account: second.id, show: "usable" } };
 const asks = { eligible: false, reason: "locked", in_the_way: ["recent"], overridable: true };
 const link = (text: string) => [...host.querySelectorAll("a")].find(({ textContent }) => textContent === text);
@@ -498,7 +556,6 @@ it("folds the filters into one button on a phone, which says whether they are op
   const form = host.querySelector("form")!;
   expect(form.id).toBeTruthy();
   expect(button.getAttribute("aria-controls")).toBe(form.id);
-  expect(button.classList.contains("h-11")).toBe(true);
   // A wide screen has the form, and neither the button nor the links beside it.
   expect(button.parentElement!.classList.contains("sm:hidden")).toBe(true);
   expect(form.classList.contains("sm:block")).toBe(true);
@@ -517,7 +574,6 @@ it("folds the filters into one button on a phone, which says whether they are op
 });
 
 const moved = { ...first, id: "55555555-5555-4555-8555-555555555555", display_name: "Old account", state: "moved" };
-const folder = { id: "33333333-3333-4333-8333-333333333333", label: "Trips", provider: "gdrive", status: "connected" } as const;
 it.each<[string, LibraryQuery["filters"], string[]]>([
   ["nothing", {}, []],
   ["the length of a page, which nobody sets", { limit: "12" }, []],
@@ -530,6 +586,7 @@ it.each<[string, LibraryQuery["filters"], string[]]>([
     ["Original post · From Oct 1, 2026 · Before Oct 8, 2026"]],
   ["a date that is unknown", { date: "unknown" }, ["Original date unavailable (Instagram)"]],
   ["a rotation use", { use: "workspace_unused" }, ["Workspace rotation · None recorded"]],
+  ["the rejected items", { use: "workspace_rejected" }, ["Workspace rotation · Rejected"]],
   ["the checked account", { account: second.id }, ["Second account"]],
   ["an account it can't name", { account: folder.id }, ["Selected account (details unavailable)"]],
   ["an account that takes no Stories any more", { account: moved.id }, ["Old account \u2014 Moved"]],
@@ -609,19 +666,32 @@ it("gives every filter 44 px and 16 px text on a phone", async () => {
   expect([...form.querySelector('input[type="checkbox"]')!.closest("label")!.classList]).toEqual(expect.arrayContaining(["min-h-11", "sm:min-h-0"]));
   const buttons = [...form.querySelectorAll('[data-slot="button"]')];
   expect(buttons).toHaveLength(2);
-  for (const button of buttons) expect([...button.classList]).toEqual(expect.arrayContaining(["h-11", "sm:h-9"]));
+  for (const button of buttons) expect(button.classList.contains("pointer-coarse:min-h-11")).toBe(true);
 });
 
-it("shows a photo whole on a phone, in a box that is as high before it loads", async () => {
+it("shows a photo whole at every width, in a box that is as high before it loads and starts the card", async () => {
   await show("visible", [item, { ...item, id: "bare", file_name: "Bare", has_thumbnail: false }]);
-  const [box, bare] = [...host.querySelectorAll('[data-slot="card"]')].map((card) => card.firstElementChild!);
-  expect(box.className).toContain("h-64 sm:h-32");
-  expect(bare.classList.contains("h-32")).toBe(true);
-  expect(bare.className).not.toContain("h-64");
+  const cards = [...host.querySelectorAll('[data-slot="card"]')];
+  const [box, bare] = cards.map((card) => card.firstElementChild!);
+  const height = (of: Element) => [...of.classList].filter((name) => /(^|:)h-/.test(name));
+  expect(height(box)).toEqual(["h-64"]);
+  // Beside others it keeps their height, and alone in a row on a phone it takes less.
+  expect(height(bare)).toEqual(["h-32", "sm:h-64"]);
+  for (const card of cards) expect([...card.classList]).toEqual(expect.arrayContaining(["gap-0", "py-0", "overflow-hidden"]));
   vi.mocked(loadLibraryPreview).mockResolvedValueOnce("data:image/jpeg;base64,YQ==");
   await click("Show preview");
-  expect([...host.querySelector("img")!.classList]).toEqual(["absolute", "inset-0", "h-full", "w-full", "object-contain", "sm:static", "sm:object-cover"]);
-  expect(box.className).toContain("h-64 sm:h-32");
+  expect([...host.querySelector("img")!.classList]).toEqual(["absolute", "inset-0", "h-full", "w-full", "object-contain"]);
+  expect(height(box)).toEqual(["h-64"]);
+});
+
+it("lets the rotation badge take two lines on a narrow card rather than run out of it", async () => {
+  await show("visible", [{ ...item, auto_approve: true }]);
+  const badge = [...host.querySelectorAll('[data-slot="badge"]')].find((each) => each.textContent!.startsWith("Workspace rotation"))!;
+  expect([...badge.classList]).toEqual(expect.arrayContaining(["min-w-0", "shrink", "whitespace-normal"]));
+  expect([...badge.classList].filter((name) => ["shrink-0", "whitespace-nowrap"].includes(name))).toEqual([]);
+  expect(badge.parentElement!.classList.contains("min-w-0")).toBe(true);
+  // The dot stays with the word before it, so the second line starts with what it says.
+  expect(badge.querySelector(".whitespace-nowrap")!.textContent).toBe("rotation ·");
 });
 
 it("lists what the account can use, each item with its answer from the start", async () => {
@@ -701,16 +771,15 @@ it("previews once across views and swaps, dismisses and resets without any write
   expect(picture).toBeTruthy();
   await press("Show shortlist");
   expect(names()).toEqual(["Schedule Instagram post", "Schedule B", "Schedule C"]);
-  expect(host.textContent).toContain("from this page only");
+  expect(host.textContent).toContain("Up to three picks from this page that can be scheduled now.");
   expect(host.querySelector("img")).toBe(picture);
   // Whole on every width while comparing.
   expect(picture!.className).toBe("absolute inset-0 h-full w-full object-contain");
   expect(picks()[1].closest('[data-slot="card"]')!.textContent).toContain("Preview unavailable");
   for (const button of picks()) {
     const card = button.closest('[data-slot="card"]')!;
-    expect(card.textContent).toContain("Workspace rotation · None recorded");
-    expect(card.textContent).toContain("Can be scheduled on Second account.");
-    expect(card.textContent).not.toMatch(/Never|Auto-approve|Link…/);
+    // The record says nothing here, so the card gives no reason and makes none up.
+    expect(card.textContent).not.toMatch(/Never|Last used|Around|Can be scheduled|Workspace rotation|Added|Auto-approve|Link…/);
   }
   await click("Swap B");
   expect(names()).toEqual(["Schedule Instagram post", "Schedule D", "Schedule C"]);
@@ -732,6 +801,29 @@ it("previews once across views and swaps, dismisses and resets without any write
   expect(loadLibraryPreview).toHaveBeenCalledTimes(1);
   expect(contextRead).not.toHaveBeenCalled();
   expect(refresh).not.toHaveBeenCalled();
+});
+
+it("starts each pick with one line about it, for the account that was checked", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-24T15:00:00Z") });
+  try {
+    const old = { ...item, provenance: { ...item.provenance!, original_at: "2024-12-26T09:00:00Z" } };
+    const usable = {
+      item: { ...answer, last_used_at: "2026-04-12T09:00:00Z" },
+      B: { ...answer, last_used_at: "2026-11-20T09:00:00Z" },
+      C: { ...answer, never_used: true },
+    };
+    await show("visible", [old, drive("B"), drive("C")], choices, usableOnly, { accounts, usable });
+    const starts = () => [...host.querySelectorAll('[data-slot="card"]:not([hidden]) [data-slot="card-content"]')]
+      .map((card) => card.firstElementChild!.textContent);
+    // Among the results a card says what it is, and counts for the whole workspace.
+    expect(starts()).toEqual(["Instagram post", "B", "C"]);
+    expect(host.textContent).toContain("Workspace rotation · None recorded");
+    await press("Show shortlist");
+    expect(host.textContent).toContain("Shortlist for Second account");
+    expect(starts()).toEqual(["Around this day, 2 years ago", "Last used here on Nov 20", "Never used here"]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("ranks swaps against the retained picks and leaves the whole outgoing carousel out", async () => {
@@ -780,6 +872,7 @@ it("withdraws picks while refreshing and never suggests an override, a missing i
   await show("visible", items, choices, checking, { accounts, check: next.promise });
   expect(picks()).toHaveLength(0);
   expect(host.textContent).toContain("Checking suggestions");
+  expect(host.textContent).not.toContain("can be scheduled now");
   await act(async () => next.resolve({ item: asks }));
   expect(picks()).toHaveLength(0);
   await press("Back to results");
@@ -851,6 +944,7 @@ it("offers one Story only from a shortlist and retries an unanswered request wit
   expect(submissions()).toHaveLength(2);
   expect(submissions()[1]).toEqual(submissions()[0]);
   expect(dialog.textContent).toContain("One extra Story planned for Second account.");
+  expect(dialog.querySelector('a[href*="/calendar"]')).toBeNull();
   await press("Done");
   expect(refresh).toHaveBeenCalledOnce();
 });
@@ -906,7 +1000,21 @@ it("still lets an ordinary Library schedule repeat and asks separately to overri
   expect(submissions()[1]).toMatchObject({ repeat: submissions()[0].repeat, override_locks: true });
 });
 
-it("opens the existing Calendar link only for a confirmed pick and waits for fresh answers on return", async () => {
+it("links a fresh pick to the exact Story on the submitted account and the workspace's day", async () => {
+  const dialog = await openCheckedDialog("shortlist");
+  const id = "33333333-3333-4333-8333-333333333333";
+  contextRead.mockResolvedValueOnce(Response.json({
+    outcome: "executed", intent_id: id, schedule_slot_at: "2027-03-09T18:00:00Z", tz: "UTC",
+  }));
+  await press("Schedule");
+  expect(submissions()).toHaveLength(1);
+  expect(submissions()[0].ig_account_id).toBe(second.id);
+  expect(dialog.querySelector("a")?.getAttribute("href")).toBe(
+    `/dashboard/media/calendar?day=2027-03-09&account=${second.id}&story=${id}`,
+  );
+});
+
+it("keeps the day link without a receipt ID and waits for fresh answers on return", async () => {
   const rows = [item, drive("B")];
   await show("visible", rows, choices, usableOnly, { accounts, usable: { item: answer, B: answer } });
   await press("Show shortlist");

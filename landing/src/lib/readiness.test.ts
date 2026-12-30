@@ -380,11 +380,81 @@ describe("the guidance, for an admin and for a member", () => {
       { active: 1, ready: 0, intentional: null, incomplete: [{ account_id: A, state: "zero_eligible", remedy: "review_policy" }] },
     );
     const [line] = readinessView(read(none), { isAdmin: true })!.lines;
-    expect(line.detail).toBe("No posts match for @example_a yet. 42 items are left out because they are newer than the minimum age.");
+    expect(line.detail).toMatch(/^No posts match for @example_a yet\. 42 items are left out because they are newer than the minimum age\./);
     expect(line.action).toEqual({ href: RESOLVED_IN.mix.href, label: "Review @example_a's past-posts settings" });
-    expect(readinessView(read(none), { isAdmin: false })!.lines[0].ask).toBe(
-      "Ask an admin to review @example_a's past-posts settings.",
+  });
+
+  const FOLDER = { href: RESOLVED_IN.integrations.href, label: "Add a Drive folder" };
+
+  it("offers a younger minimum age and a folder while posts only have to get older", () => {
+    const over = { remedy: "review_policy", leading_exclusion: { reason: "too_recent", count: 42 } };
+    const recent = zero([igRow(IG_A, "example_a")], over, { first_old_enough_on: "2027-03-04" });
+    const [admin] = readinessView(recent, { isAdmin: true })!.lines;
+    expect(admin.detail).toMatch(/on March 4, 2027\. To get a Story sooner, lower the minimum age or add a Google Drive folder\.$/);
+    expect([admin.action?.label, admin.also]).toEqual(["Review @example_a's past-posts settings", FOLDER]);
+    // A member is told whom to ask, and gets no button to a page that refuses them.
+    const [member] = readinessView(recent, { isAdmin: false })!.lines;
+    expect(member).toMatchObject({ action: null, ask: "Ask an admin to review @example_a's past-posts settings or add a Drive folder." });
+    expect(JSON.stringify(member)).not.toMatch(/sooner|"also"/);
+    // With a folder, on or Off, and for another reason, the settings alone are the way.
+    for (const other of [
+      zero([driveRow(), igRow(IG_A, "example_a")], over),
+      zero([driveRow({ enabled: false }), igRow(IG_A, "example_a")], over),
+      zero([igRow(IG_A, "example_a")], { ...over, leading_exclusion: { reason: "credited_excluded", count: 42 } }),
+    ]) {
+      expect(JSON.stringify(readinessView(other, { isAdmin: true }))).not.toMatch(/sooner|"also"/);
+      expect(readinessView(other, { isAdmin: false })!.lines[0].ask).toBe("Ask an admin to review @example_a's past-posts settings.");
+    }
+  });
+
+  it("says the day the next one is free once everything was used, and the way not to wait", () => {
+    const over = { remedy: null, leading_exclusion: { reason: "locked", count: 22 }, next_free_on: "2027-01-25" };
+    const said =
+      `Nothing is free for @example_a right now. The next one is free on January 25, 2027. ${exclusionSentence(over.leading_exclusion)}`;
+    const used = zero([igRow(IG_A, "example_a")], over);
+    const [admin] = readinessView(used, { isAdmin: true })!.lines;
+    expect(admin.detail).toBe(`${said} To go on sooner, add a Google Drive folder.`);
+    expect([admin.action?.label, admin.also]).toEqual(["Open the Library", FOLDER]);
+    expect(runwayNotes(used)[A]).toBe(said);
+    // No button for a member, and none where a folder is there already.
+    for (const [view, isAdmin] of [[used, false], [zero([driveRow(), igRow(IG_A, "example_a")], over), true]] as const) {
+      const [line] = readinessView(view, { isAdmin })!.lines;
+      expect(line.detail).toBe(said);
+      expect(line.also).toBeUndefined();
+    }
+    // Whatever leaves out the most, the day is the next one's, and it is the only one named.
+    const young = zero(
+      [igRow(IG_A, "example_a")],
+      { ...over, remedy: "review_policy", leading_exclusion: { reason: "too_recent", count: 40 } },
+      { first_old_enough_on: "2027-03-04" },
     );
+    expect(readinessView(young, { isAdmin: true })!.lines[0].detail).toBe(
+      "Nothing is free for @example_a right now. The next one is free on January 25, 2027. " +
+      "40 items are left out because they are newer than the minimum age. " +
+      "To get a Story sooner, lower the minimum age or add a Google Drive folder.",
+    );
+    for (const next_free_on of [undefined, null, "", "soon", 20270125]) {
+      const [line] = readinessView(zero([igRow(IG_A, "example_a")], { ...over, next_free_on }), { isAdmin: true })!.lines;
+      expect(line.detail).toBe(`No posts match for @example_a yet. ${exclusionSentence(over.leading_exclusion)}`);
+      expect(line.also).toBeUndefined();
+    }
+  });
+
+  it("says that there are no past posts only once they were all read", () => {
+    const row = [igRow(IG_A, "example_a")];
+    const none = zero(row, { remedy: "add_source" });
+    expect(readinessView(none, { isAdmin: true })!.lines[0]).toMatchObject({
+      detail: "@example_a has no past posts to reuse.", action: { ...FOLDER, label: "Add a Drive folder for @example_a" },
+    });
+    expect(runwayNotes(none)[A]).toBe("@example_a has no past posts to reuse.");
+    for (const some of [
+      zero(row, { partial_coverage: true }),
+      zero(row, { leading_exclusion: { reason: "locked", count: 1 } }),
+      zero(row, {}, { oldest_observed_at: "2026-12-01T00:00:00Z" }),
+      zero([driveRow(), ...row], {}),
+    ]) {
+      expect(readinessView(some, { isAdmin: true })!.lines[0].detail).toMatch(/^No posts match for @example_a yet\./);
+    }
   });
 
   /** A with nothing that matches, drawing on `rows`, each with its entry's facts. */
@@ -418,7 +488,7 @@ describe("the guidance, for an admin and for a member", () => {
     // The earliest day of the sources it draws on.
     const two = [source(IG_A, { first_old_enough_on: "2027-03-09" }), source(IG_B, day)];
     const both = zero([igRow(IG_A, "example_a"), igRow(IG_B, "example_b")], { ...over, sources: two });
-    expect(readinessView(both, { isAdmin: true })!.lines[0].detail).toBe(detail);
+    expect(readinessView(both, { isAdmin: false })!.lines[0].detail).toBe(detail);
     const undated = [
       ...[undefined, null, "", "soon", 20270304].map((first_old_enough_on) =>
         zero([igRow(IG_A, "example_a")], over, { first_old_enough_on }),

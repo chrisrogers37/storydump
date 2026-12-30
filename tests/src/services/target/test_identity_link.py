@@ -1,6 +1,6 @@
 """Telegram identity linking — `identity_link`'s handler.
 
-Two steps: opening the link only ASKS (a masked email, Confirm and Cancel);
+Two steps: opening the link only ASKS (whose it is, Confirm and Cancel);
 only a Confirm by the same Telegram user, on a live state, links.
 
 `link_identity`'s two refusals are the load-bearing part: they are opposite
@@ -54,10 +54,8 @@ class _Fake:
         self.peeked: list[dict] = []
         self.link = True
         self.linked: list[dict] = []
-        self.account = {
-            "primary_email": "ada.lovelace@example.com",
-            "display_name": None,
-        }
+        self.account = {"primary_email": "ada.lovelace@example.com"}
+        self.account_reads: list[str] = []
 
 
 @pytest.fixture()
@@ -84,6 +82,7 @@ def patched(monkeypatch):
         return f.link
 
     async def row(conn, sql, **params):
+        f.account_reads.append(sql)
         return f.account
 
     monkeypatch.setattr(identity_link.oauth_states, "peek_live_state", peek)
@@ -114,7 +113,12 @@ class TestOpeningTheLinkOnlyAsks:
     ):
         r = await identity_link.handle_link(None, ctx())
         assert (r.outcome, r.handled) == ("confirmation_offered", True)
-        assert "a•••@example.com" in r.reply
+        assert r.reply == (
+            "This link belongs to the Storydump account ada.lovelace@example.com.\n\n"
+            "Confirm only if this is your own Storydump account. It will then be able"
+            " to join the workspaces of the groups you write in.\n\n"
+            "If someone sent you this link, tap Cancel."
+        )
         assert patched.linked == [], "opening the link linked an identity"
         assert patched.consumed == [], "opening the link spent the state"
         assert STATE in patched.live
@@ -134,16 +138,23 @@ class TestOpeningTheLinkOnlyAsks:
         ]
 
     @pytest.mark.asyncio
-    async def test_the_full_address_is_never_shown(self, patched):
+    async def test_an_account_without_a_confirmed_address_is_named_so(self, patched):
+        patched.account = None
         r = await identity_link.handle_link(None, ctx())
-        assert "ada.lovelace@example.com" not in r.reply
-        assert "ada.lovelace" not in r.reply
+        assert r.reply.startswith(
+            "This link belongs to an account without a confirmed address.\n"
+        )
+        assert (await tapped()).edit_text == (
+            "✅ This Telegram account is now linked to an account without a"
+            " confirmed address."
+        )
 
     @pytest.mark.asyncio
-    async def test_an_account_without_email_is_named_by_its_display_name(self, patched):
-        patched.account = {"primary_email": None, "display_name": "Ada L"}
-        r = await identity_link.handle_link(None, ctx())
-        assert "Ada L" in r.reply
+    async def test_the_account_is_read_by_its_confirmed_address_alone(self, patched):
+        await identity_link.handle_link(None, ctx())
+        (sql,) = patched.account_reads
+        assert sql.endswith(identity.EMAIL_CONFIRMED_SQL)
+        assert "display_name" not in sql
 
     @pytest.mark.asyncio
     async def test_the_state_is_peeked_pinned_to_purpose_AND_provider(self, patched):
@@ -168,6 +179,31 @@ class TestOpeningTheLinkOnlyAsks:
         assert (r.outcome, r.handled, r.reply) == ("not_private", False, None)
         assert patched.peeked == [] and patched.linked == []
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("chat_type", ["group", "supergroup", "channel"])
+    async def test_a_group_never_gets_the_address(self, patched, caplog, chat_type):
+        """Neither step reads the account outside the opener's private chat."""
+        caplog.set_level("DEBUG")
+        said = [
+            await identity_link.handle_link(
+                None, ctx(chat_id="-5", chat_type=chat_type)
+            )
+        ]
+        for action in (callback_tokens.LINK_CONFIRM, callback_tokens.LINK_CANCEL):
+            said.append(
+                await identity_link.handle_tap(
+                    None,
+                    link_tap(action),
+                    from_user_id="4242",
+                    chat_ref="-5",
+                    chat_type=chat_type,
+                    display_name="ada",
+                )
+            )
+        assert "ada.lovelace" not in repr(said) + caplog.text
+        assert patched.account_reads == [] and patched.linked == []
+        assert STATE in patched.live
+
 
 class TestConfirmingLinks:
     @pytest.mark.asyncio
@@ -177,8 +213,10 @@ class TestConfirmingLinks:
         (linked,) = patched.linked
         assert linked["user_id"] == "user-1" and linked["external_id"] == "4242"
         assert linked["provider"] == "telegram"
-        assert "a•••@example.com" in r.edit_text
-        assert "ada.lovelace@example.com" not in r.edit_text
+        assert r.edit_text == (
+            "✅ This Telegram account is now linked to the Storydump account"
+            " ada.lovelace@example.com."
+        )
 
     @pytest.mark.asyncio
     async def test_the_state_is_consumed_pinned_to_purpose_AND_provider(self, patched):
@@ -277,25 +315,6 @@ class TestCancellingAndRefusing:
         assert r.outcome == "state_without_user" and r.handled is False
         assert (await tapped()).outcome == "state_without_user"
         assert patched.linked == [], "wrote an identity for a NULL user"
-
-
-class TestTheMask:
-    @pytest.mark.parametrize(
-        "email,masked",
-        [
-            ("ada@example.com", "a•••@example.com"),
-            ("ada.lovelace+x@example.co.uk", "a•••@example.co.uk"),
-            ("a@b.io", "a•••@b.io"),
-            ("odd@name@example.com", "o•••@example.com"),
-        ],
-    )
-    def test_first_character_then_the_domain(self, email, masked):
-        assert identity_link.mask_email(email) == masked
-        assert email not in identity_link.confirmation_text(masked)
-
-    @pytest.mark.parametrize("email", [None, "", "no-at-sign", "@example.com", "x@"])
-    def test_not_an_address_is_not_masked(self, email):
-        assert identity_link.mask_email(email) is None
 
 
 class TestTheDeepLinkAndRegistration:

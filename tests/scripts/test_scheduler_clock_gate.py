@@ -1460,6 +1460,36 @@ class TestTheCategoryMixShapesTheDraw:
         assert out.intent_id is None, "news is empty and the removed folder is no pool"
 
     @pytest.mark.asyncio
+    async def test_a_folder_paused_by_a_disconnect_is_not_drawn_until_drive_is_back(
+        self, clock_db
+    ):
+        """A disconnected Drive leaves its folders paused and connected. Nothing in
+        them can be fetched, so a slot spent on one is lost: the others take its
+        share, and a reconnect gives it back."""
+        account = _new_account(clock_db)
+        news, events = _new_source(clock_db, "news"), _new_source(clock_db, "events")
+        for _ in range(8):
+            _new_media_in(clock_db, news)
+            _new_media_in(clock_db, events)
+        _set_mix(clock_db, [(news, 0.5), (events, 0.5)])
+
+        async def drawn(seeds):
+            minted = [await self._plan(clock_db, account, seed) for seed in seeds]
+            return {self._source_of(clock_db, out.intent_id) for out in minted}
+
+        def folder(state):
+            _owner_exec(
+                clock_db,
+                "UPDATE media_sources SET state = %s WHERE id = %s",
+                (state, events),
+            )
+
+        folder("paused")
+        assert await drawn(range(6)) == {news}
+        folder("active")
+        assert await drawn(range(10, 18)) == {news, events}
+
+    @pytest.mark.asyncio
     async def test_a_name_keyed_row_from_before_071_is_ignored(self, clock_db):
         """A name-keyed mix row (no source_id) shapes nothing: every
         folder is automatic while the mix holds no source-keyed row."""

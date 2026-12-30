@@ -131,6 +131,8 @@ CREDENTIAL_PATH_PREFIXES: tuple[str, ...] = (
     # The site's invitation link, /join/{token} (`landing/src/app/join/`). The
     # API serves no such route, so a request for one is a misdirected link.
     "/join/",
+    # A misdirected admission link carries the same kind of bearer credential.
+    "/claim/",
 )
 
 #: Each of `CREDENTIAL_PATH_PREFIXES` as the segment names `redact_path` matches.

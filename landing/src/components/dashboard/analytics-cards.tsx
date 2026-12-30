@@ -2,7 +2,7 @@ import { StatCard } from "@/components/ui/card";
 import type { SummaryView } from "@/lib/dashboard-payloads";
 
 /**
- * The headline counts, from `stats.intents_by_state` (#1044).
+ * The headline counts over the days the page names, from `stats.recent`.
  *
  * ── Why there is no method split, and no fallback for one ──────────────────
  *
@@ -14,7 +14,7 @@ import type { SummaryView } from "@/lib/dashboard-payloads";
  * figure (#466) under a label saying "Instagram".
  *
  * It is not needed either, and that is the better reason to have none: the
- * divisor is drawn from `intents_by_state`, and Telegram delivery is NOT an
+ * divisor is drawn from how Stories ended, and Telegram delivery is NOT an
  * intent state. There is nothing of the other kind in the data to lump. So the
  * cards name what they count — publish outcomes — and the lumping is excluded
  * by construction rather than by a field that has to keep arriving.
@@ -36,15 +36,22 @@ import type { SummaryView } from "@/lib/dashboard-payloads";
  */
 const WITHHELD = "—";
 
-export function AnalyticsCards({ summary }: { summary: SummaryView }) {
+/** `workspaces.STATS_DAYS`: what Overview's own heading says. */
+const WINDOW_DAYS = 30;
+
+function averageLine({ avg_per_day: average, days }: SummaryView): string {
+  // Rounded to one decimal, a post or two in a month would read as none.
+  const rate = average > 0 && average < 0.1 ? "under 0.1" : average.toFixed(1);
+  return `${rate}/day avg${days < WINDOW_DAYS ? ` over ${days} ${days === 1 ? "day" : "days"}` : ""}`;
+}
+
+export function AnalyticsCards({ summary }: { summary: SummaryView | null }) {
+  if (!summary) return null;
   const cards = [
     {
       title: "Posts published",
       value: summary.posted,
-      detail:
-        summary.avg_per_day === null
-          ? "Daily average unavailable"
-          : `${summary.avg_per_day.toFixed(1)}/day avg`,
+      detail: averageLine(summary),
     },
     {
       title: "Publish success rate",
@@ -57,7 +64,7 @@ export function AnalyticsCards({ summary }: { summary: SummaryView }) {
           : `${(summary.success_rate * 100).toFixed(0)}%`,
       detail:
         summary.success_rate === null
-          ? "No publish attempts yet"
+          ? "No publish attempts"
           : summary.failed > 0
             ? `${summary.posted} posted / ${summary.failed} failed`
             : `${summary.posted} posted`,

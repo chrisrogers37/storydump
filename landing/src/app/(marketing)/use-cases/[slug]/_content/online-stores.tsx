@@ -46,7 +46,7 @@ export const onlineStores: UseCaseContent = {
       <Section title="Sold out? Skip it or reject it.">
         <p>
           Skip sets a Story aside for later, 45 days by default. Reject means
-          it won’t be offered again.
+          it stays out until someone allows it again in the Library.
         </p>
       </Section>
 

@@ -73,6 +73,53 @@ separate runtime connection string. Row-level security binds tenant work to
 The owner login applies schema changes. The API's operating details report
 `db_role`, and `src.worker.run` logs the worker's database role at boot.
 
+In production each attempt gets 20 seconds to check out a connection and
+verify its role. The API waits before accepting traffic or starting webhook
+tasks. The worker's early health socket answers 503 and no work starts.
+Temporary connection failures and timeouts retry in the same process after
+1, 2, 4, 8, 16 and then 30 seconds between attempts. A shutdown signal
+interrupts the wait and closes startup resources. A deployment health
+deadline can still reject the replacement. Outside production the sample
+remains diagnostic.
+
+An authentication rejection, a wrong login, incomplete or unsafe evidence,
+or a probe that cannot be stopped safely ends startup with exit code 2.
+The startup message gives a fixed reason and, for missing protections, the
+affected schema names. Never paste connection strings or driver output into
+a report. Keep the last healthy release serving. Restore the correct
+restricted configuration before retrying. Never use the migration login.
+
+#### Owner preflight
+
+Rehearse both logins against a disposable copy of the current schema.
+Only the owner can check production. From the exact candidate revision,
+print the catalog query locally without opening a connection.
+
+```bash
+python -c 'from src.services.target.unit_of_work import _ROLE_EVIDENCE_SQL as query; print(query + ";")'
+```
+
+In a private, read-only session for each direct runtime login, the owner
+runs that SELECT once. Require one row with both `user` and `login` equal
+to `svc_ingress` for the API or `svc_worker` for the worker. Require
+`enabled` and `protected` true, `unprotected` empty and `bypassrls`,
+`rolsuper`, `rolbypassrls`, `owns_tables` and `privileged` false. Report
+only pass or fail per service. The current API's `db_role` alone cannot
+confirm these checks or the worker. Verify both deployed revisions and
+their readiness separately.
+
+#### Retiring a protected table
+
+One release before a drop or rename, leave the name in `_RLS_RELATIONS`
+and add it to `_RETIRING_RLS_RELATIONS` in
+`src/services/target/unit_of_work.py`. The previous application must
+tolerate absence while still checking every protection if the table exists.
+First remove runtime dependencies on the old name and test that release on
+both schema versions. For a replacement, introduce and protect the new
+table before moving readers. After both services have upgraded and earlier
+versions are outside the rollback window, retire the old table and remove
+its name from both lists with the schema change. No table is retiring now.
+
 **The direct host, never the pooled one.** Neon gives each endpoint two
 hosts: the direct one (`ep-<id>.<region>.aws.neon.tech`) and a pooled one
 whose first label ends in `-pooler` (PgBouncer in transaction mode). Use the
@@ -148,7 +195,7 @@ process the service runs. See [Railway's start-command configuration](https://do
 | Service | Start command | What it is |
 |---|---|---|
 | `worker` | `python -m src.main` | the target worker (`src.worker`) |
-| `storydump` | `uvicorn src.api.app:app --host 0.0.0.0 --port ${PORT:-8000}` | the API |
+| `storydump` | `uvicorn src.api.app:app --no-proxy-headers --host 0.0.0.0 --port ${PORT:-8000}` | the API |
 
 The names matter: `storydump deploys` reads exactly these two
 (`storydump_cli.railway.SERVICES`), and the runbooks address them with
@@ -230,7 +277,7 @@ reads. Variables are per service on Railway.
 | `OPS_USER_IDS` | Set after the first sign-in (Quick Start step 11); the user ids (comma-separated, the `user` line of `storydump whoami`) that may read the API's operating details at `GET /api/v1/ops/health` — usage counts, the database login, the pool, the webhook, the queue — and `GET /api/v1/ops/posture`, and so run `storydump health` and `storydump posture`. Unset, nobody can, and `storydump health` cannot exit 0: the webhook reads `not_checked`. Public `/health` says only ok, the version and the commit. Each person it names who has linked Telegram, while their account is active, also gets a direct message from the bot for every waitlist signup the API accepts (a repeat address too): "New waitlist signup!", the address and the time. It is sent after the answer, one at a time (at most 20 waiting; past that a ping is dropped and logged), and retried on a 429; best effort, so one still waiting when the API's process stops is lost. A refusal (`bot was blocked by the user`, say) is logged on a line starting `waitlist ping:`, and so is a signup when none of those people has linked Telegram. Since the message carries the address, adding someone here also shares the waitlist with them. The message also carries ✅ Admit, so a person named here can admit an address from it, and that emails the address a link to sign up. The same people can list the waitlist and admit any address, on it or not, from the CLI: `storydump waitlist` and `storydump admit <email>` (`GET /api/v1/ops/waitlist`, `POST /api/v1/admissions`), and on the site's owner page, `/ops/waitlist`, which the dashboard header links as Owner for them alone, and the ping as Open waitlist ↗ when `WEB_APP_URL` is https. To anyone else, `/ops` is the site's 404 | a user id (a UUID) |
 | `ENROLLMENT_OWNER_USER_ID`, `ENROLLMENT_PAUSE_USER_IDS` | Optional API settings. The owner must be one existing operator. That owner can pause, open a finite managed wave, resume an eligible wave, and issue its new admissions. Other designated operators can pause only. With no valid owner designation, the policy console is read-only. | Leave empty until an owner decision |
 | `WAITLIST_SITE_SECRET` | Required for production waitlist intake. Configure the matching value on Vercel before deploying the API. A missing API value closes intake with HTTP 503. Accepted signups always share an aggregate limit. | `openssl rand -hex 32` |
-| `TRUSTED_PROXY_HOSTS` | Optional; the proxies whose `X-Forwarded-For` the API believes (private ranges and `100.64.0.0/10`, the range Railway's edge connects from, by default). **Never `*`** — it lets a caller choose its own IP and defeats every IP-keyed control. Leave it unset on Railway: a value without `100.64.0.0/10` makes every visitor one address to the rate limits. Never set uvicorn's `FORWARDED_ALLOW_IPS` either: its own proxy layer runs first and, at `*`, takes the caller's leftmost entry | `10.0.0.0/8,…` |
+| `TRUSTED_PROXY_HOSTS` | Optional; the proxies whose `X-Forwarded-For` the API believes (private ranges and `100.64.0.0/10`, the range Railway's edge connects from, by default). **Never `*`** — it lets a caller choose its own IP and defeats every IP-keyed control. Leave it unset on Railway: a value without `100.64.0.0/10` makes every visitor one address to the rate limits. Leave `FORWARDED_ALLOW_IPS` unset. Verify the API dashboard Start Command includes `--no-proxy-headers`. Only the application's trusted peers may supply forwarding information | `10.0.0.0/8,…` |
 | `EDGE_HOP_HOSTS` | Optional, default `152.233.47.0/24`: the hop Railway appends after the visitor in `X-Forwarded-For`. When the header ends in one, the API removes that one entry and reads the visitor before it; never more than one, never the only entry, and never a trusted peer. A hop outside the list is kept, so its visitors share that hop's limits. **Never `*`** | `152.233.47.0/24` |
 | `TARGET_TELEGRAM_WEBHOOK_URL` | Optional; the URL the API registers with Telegram. **The default is production's** `https://api.storydump.app/webhooks/telegram` (`src/services/target/vocabulary.py`), so a staging or preview API that registers a webhook — by hand with `storydump webhook register`, or by autoregistering — must set its own, and needs its own bot: one bot holds one webhook | `https://staging.example.com/webhooks/telegram` |
 | `TARGET_TELEGRAM_WEBHOOK_AUTOREGISTER` | Optional; `0` stops the API registering the webhook at startup even where `RAILWAY_ENVIRONMENT_NAME` is `production` | `0` |
@@ -256,10 +303,15 @@ issues fresh admissions during compatibility mode.
 A pause takes effect when the database change commits. Reconcile admissions
 committed before that point, including email jobs still in the queue. Valid
 links, existing invitations and sign-ins, and explicit resends of unused
-admissions stay available under their existing rules. If rolling back after
-a cutover, retain the enrollment schema and keep API and web versions that
-understand the enrollment refusal outcomes. Confirm the database gate is
-paused. If the pause cannot be confirmed, stop issuing and escalate.
+admissions stay available under their existing rules. A workspace can invite
+only while admissions are open (`invitations.INVITING_STATES`): during a
+pause, or once a wave is full or closed, Settings › Team says that invitations
+are off.
+
+If rolling back after a cutover, retain the enrollment schema and keep API and
+web versions that understand the enrollment refusal outcomes. Confirm the
+database gate is paused. If the pause cannot be confirmed, stop issuing and
+escalate.
 
 ### The worker
 
@@ -270,7 +322,7 @@ paused. If the pause cannot be confirmed, stop issuing and escalate.
 | `TARGET_ACTIVATION_NUDGE_ENABLED` | Optional, default off: the activation nudge, one email, once, to a person who stopped part-way through setup. It also needs `RESEND_API_KEY` and `EMAIL_FROM` and the web origin | `true` |
 | `TARGET_ACTIVATION_NUDGE_LIMIT` | Optional, default 3: the nudge's emails per daily run. Each person is marked nudged as their email is queued, so a provider mistake uses up that run. Arm the nudge at the default once email is on and a send has been confirmed, then raise it | `20` |
 | `TARGET_WORKER_INTERACTIVE_CONCURRENCY`, `TARGET_WORKER_BULK_CONCURRENCY`, `TARGET_WORKER_MEDIA_CONCURRENCY` | Optional, defaults 2, 2 and 1: claim-and-run tasks per lane; the worker refuses a sum the pool cannot fit (`src/worker.py`) | `2`, `2`, `1` |
-| `META_GRAPH_VERSION` | Optional; overrides the Graph API version the publish adapter and the Instagram past-posts adapter call (`instagram_graph.graph_version`) | `v21.0` |
+| `META_GRAPH_VERSION` | Optional; overrides the Graph API version the publish adapter and the Instagram past-posts adapter call (`instagram_graph.graph_version`). It counts per service: the worker posts and reads past posts, the API loads their previews. Each one logs its version when it starts, and whether this variable set it | `v21.0` |
 | `OPS_USER_IDS` | The worker's ops notice: each person it names who has linked Telegram, while their account is active, gets a direct message from the bot when storydump gives something up, at most once a day per cause: a sign-up email after its last try, a story that the media storage or Instagram did not take, or that got nothing usable from Instagram or Google Drive in time (not a reused post still waiting for its file, nor a lost publish answer), and a job that ended on an error nobody expected. The message says how many there were since the last one and what can be done about it. What a workspace mends itself (lost access, a folder no longer shared, a file no story can use) is not in it. Set it to the API's value. Unset, the worker logs `ops notice: off` at startup, and what it gives up on lines with `given up` only | a user id (a UUID) |
 | `RESEND_API_KEY`, `EMAIL_FROM` | The worker's `send_email` jobs, which serve the activation nudge and admissions from the waitlist. An admission's link lasts seven days from successful delivery to the mail provider. Existing links use their recorded send time. An owner can use **Send again** for an unused admission. Set them on the worker, the same values the API has, once the claim link works at sign-in; the nudge keeps its own switch, `TARGET_ACTIVATION_NUDGE_ENABLED`. Invitations need them on the API | |
 | `WORKER_LOG_LEVEL` | Optional; the API's is `LOG_LEVEL` | `INFO` |
@@ -297,7 +349,13 @@ serve the test harness and `make` only.
    webhooks on the API origin. Configure web ingress logging and log exports
    to omit OAuth callback query strings and credential-bearing request headers.
 2. Set `WEB_APP_URL` on the API and worker to that web origin. Set
-   `TARGET_API_URL` on the web server to the API origin. Set the same
+   `TARGET_API_URL` on the web server to the API origin. For hosted connections,
+   verify Vercel production resolves to `https://api.storydump.app` with at
+   most one trailing slash. If unset, verify the `BACKEND_URL` fallback.
+   A different destination blocks the connection relay before forwarding a
+   session. Settings, Welcome and Workspaces can show an unavailable notice
+   even when enrollment is off. Correct the server setting and redeploy the
+   web app before enabling connections. Keep the issuer check in place. Set the same
    dedicated `AUTH_RELAY_SECRET` on the API and Vercel server. Remove the
    old `OAUTH_REDIRECT_BASE_URL`, `SESSION_COOKIE_DOMAIN` and
    `SESSION_COOKIE_SECURE` settings when retiring the old deployment.
@@ -494,11 +552,10 @@ an OAuth callback's code and state reach neither the access line, the trace
 line nor a refusal line, and an invitation token reaches them only in a path
 that carries neither prefix before it.
 
-One deliberate exception: a deployment without the `PAST_POSTS_HMAC_KEYS` ring
-logs each Meta data-deletion request's receipt code
-(`src/api/routes/meta.py`). It is that deployment's only record of the
-request, and the code's status page says only `received`. A deployment with
-the ring never logs it.
+When the past-posts key ring is unavailable the Meta data-deletion route
+logs only that it received the request without durable storage. The route
+omits the confirmation code from logs in both modes. The non-durable
+status page says only `received` and directs the person to support.
 
 httpx and httpcore log at WARNING in both processes, so neither library prints
 an outbound provider URL. Railway's HTTP logs, and Vercel's for the site, are

@@ -1,8 +1,11 @@
+import { resolveEntrySession } from "@/lib/entry-session";
 import { requireWorkspacePage } from "@/lib/page-guards";
+import { resolveWorkspaceContext } from "@/lib/workspace-context";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { workspaceFetch } from "@/lib/workspaces";
 import {
   HISTORY_STATES,
+  REVIEW_REQUIRED_STATE,
   deriveFolderMix,
   deriveSourceShares,
   deriveSummary,
@@ -12,15 +15,18 @@ import {
   type WorkspaceConfig,
 } from "@/lib/dashboard-payloads";
 import type { CategoryMixResponse } from "@/lib/category-mix";
-import { deriveConditions, stoppedConditions } from "@/lib/conditions";
-import type { IntentsResponse } from "@/lib/intents";
+import { connectInstagramStep, deriveConditions, stoppedConditions } from "@/lib/conditions";
+import type { Intent, IntentsResponse } from "@/lib/intents";
+import { sourcesBeingRead, whatIsHeard } from "@/lib/overview-reading";
 import { overviewSetup, parseReadiness, runwayNotes } from "@/lib/readiness";
 import { deriveRunway, type RunwayResponse } from "@/lib/runway";
 import { parseSourceMix } from "@/lib/source-mix";
 import { describeNextCheck } from "@/lib/next-check";
+import { instant } from "@/lib/zoned-dates";
 import type { BindingsResponse } from "@/lib/types";
 import { RouterUnavailable } from "@/components/workspace/router-unavailable";
 import { ConditionsPanel } from "@/components/dashboard/conditions-panel";
+import { LiveNotice, LiveOverview, type OverviewView } from "@/components/dashboard/live-overview";
 import { AnalyticsCards } from "@/components/dashboard/analytics-cards";
 import { PostingChart } from "@/components/dashboard/posting-chart";
 import { PostingMixCard, SourcePostingMixCard } from "@/components/dashboard/posting-mix-card";
@@ -38,9 +44,15 @@ import { PageHeader } from "@/design/page-header";
  */
 const HISTORY_LIMIT = 10;
 
-export default async function DashboardPage() {
-  const { session, workspaceId, context } = await requireWorkspacePage();
+/** The outcomes of both reads as one strip, newest first. */
+const newestOutcomes = (stories: Intent[]) => stories
+  .sort((a, b) => instant(b.entered_state_at).getTime() - instant(a.entered_state_at).getTime())
+  .slice(0, HISTORY_LIMIT);
 
+/** Everything under the shell, or null when one of its reads failed. */
+async function readOverview(
+  { session, workspaceId, context }: Awaited<ReturnType<typeof requireWorkspacePage>>,
+): Promise<OverviewView | null> {
   // ONE CALL FOR THE COUNTS (#1044).
   //
   // The analytics, the categories and the media count are all one `stats`
@@ -73,9 +85,9 @@ export default async function DashboardPage() {
       // size. Its review count comes from `stats`.
       workspaceFetch<AccountsResponse>("accounts", workspaceId),
       workspaceFetch<SourcesResponse>("sources", workspaceId),
-      // Whether Stories still go out (`stoppedConditions`): the newest one that
-      // expired, and the chats they are sent to.
-      workspaceFetch<IntentsResponse>("intents?state=expired&order=desc&limit=1", workspaceId),
+      // The newest that expired, for the same strip. With the chats Stories are
+      // sent to they also say whether Stories still go out (`stoppedConditions`).
+      workspaceFetch<IntentsResponse>(`intents?state=expired&order=desc&limit=${HISTORY_LIMIT}`, workspaceId),
       workspaceFetch<BindingsResponse>("bindings", workspaceId),
       // The mix card's plan per connected folder; what each posted is `stats`.
       // A converted workspace's answer (protocol 2) also carries each
@@ -103,19 +115,11 @@ export default async function DashboardPage() {
     !mixResult.ok ||
     !configResult.ok
   ) {
-    return (
-      <WorkspacePageScope scope={context}>
-        <RouterUnavailable
-          what="Your dashboard"
-          detail="We couldn’t load Overview. Try again."
-          retryHref="/dashboard"
-        />
-      </WorkspacePageScope>
-    );
+    return null;
   }
 
   const stats = statsResult.data;
-  const summary = deriveSummary(stats);
+  const summary = deriveSummary(stats.recent);
   // The read says which protocol the mix speaks; nothing here guesses it from
   // the rows. Protocol 1 (or an API that predates the field) has
   // `PostingMixCard`; protocol 2 has `SourcePostingMixCard`, which says when
@@ -124,7 +128,7 @@ export default async function DashboardPage() {
   const mixProtocol = mixResult.data.protocol_version;
   const legacyMix = mixProtocol === undefined || mixProtocol === 1;
   const sourceMix = legacyMix ? null : parseSourceMix(mixResult.data);
-  const role = session.workspaces?.find((w) => w.id === workspaceId)?.role;
+  const role = session.workspaces.find((w) => w.id === workspaceId)?.role;
   const isAdmin = role === "owner" || role === "admin";
   const conditions = [
     ...stoppedConditions({
@@ -132,6 +136,7 @@ export default async function DashboardPage() {
       config: configResult.data,
       history: historyResult.data.intents ?? [],
       expired: expiredResult.data.intents,
+      unanswered: stats.expired_unanswered,
       bindings: bindingsResult.data.bindings,
       sources: sourcesResult.data.sources,
       isAdmin,
@@ -159,7 +164,9 @@ export default async function DashboardPage() {
         mix: sourceMix,
         sourceRows: sourcesResult.data.sources,
         conditions,
+        bindings: bindingsResult.data.bindings,
         intentsByState: stats.intents_by_state,
+        firstWaitsUntil: stats.first_waits_until,
         now: new Date(),
       })
     : null;
@@ -170,16 +177,17 @@ export default async function DashboardPage() {
         { accounts, sources: sourcesResult.data.sources },
         { isAdmin },
       );
-  // The panel already explains supply for this account. Avoid a duplicate
-  // Ready badge or mixing candidate-based days with verified-file counts.
-  const notes = runwayNotes(readinessRead);
+  // The panel already says why for its account, so the row has the days alone,
+  // and none stands beside a panel that can't confirm the matches they count.
+  const notes = nextCheck ? {} : runwayNotes(readinessRead);
   const runway = deriveRunway(runwayResult.data)
-    .filter((row) => !nextCheck || row.key !== account.id)
+    .filter((row) => !nextCheck || row.key !== account.id || nextCheck.supplyKnown)
     .map((row) => notes[row.key] ? { ...row, note: notes[row.key] } : row);
 
   // Nothing is left to fix, set up or fill in a workspace being deleted. The
   // notice above the page says so, and the history below it stays.
   const beingDeleted = context.state === "offboarding";
+  const reading = beingDeleted ? [] : sourcesBeingRead(sourceMix, readinessRead, sourcesResult.data.sources, new Date());
 
   const content = (
     <div className="space-y-6">
@@ -196,11 +204,16 @@ export default async function DashboardPage() {
           nextCheck={nextCheck ? { workspaceId, ...nextCheck } : null}
         />
       )}
+      <LiveNotice />
 
       <AnalyticsCards summary={summary} />
 
       {!beingDeleted && (!nextCheck || runway.length > 0) && (
-        <RunwayCard rows={runway} belowDays={runwayResult.data.below_days} />
+        <RunwayCard
+          rows={runway}
+          belowDays={runwayResult.data.below_days}
+          told={bindingsResult.data.bindings.some((chat) => chat.state === "active")}
+        />
       )}
 
       <div className="grid gap-6 lg:grid-cols-2">
@@ -208,15 +221,59 @@ export default async function DashboardPage() {
         {legacyMix ? (
           <PostingMixCard mix={deriveFolderMix(stats, mixResult.data)} />
         ) : (
-          <SourcePostingMixCard mix={sourceMix ? deriveSourceShares(stats, sourceMix) : null} />
+          <SourcePostingMixCard
+            mix={sourceMix ? deriveSourceShares(stats, sourceMix) : null}
+            connect={accounts.length === 0 ? connectInstagramStep({ isAdmin }) : null}
+          />
         )}
       </div>
 
       <RecentActivity
-        items={historyResult.data.intents ?? []}
+        items={newestOutcomes([...(historyResult.data.intents ?? []), ...expiredResult.data.intents])}
+        waiting={["awaiting_approval", REVIEW_REQUIRED_STATE].some((state) => stats.intents_by_state[state] > 0)}
         tz={configResult.data.tz ?? "UTC"}
       />
     </div>
   );
-  return <WorkspacePageScope scope={context}>{content}</WorkspacePageScope>;
+  return { content, reading, heard: whatIsHeard(readinessRead, reading) };
+}
+
+/** Which build draws the page. The page an older one drew may not have the code a newer page needs. */
+const build = () => process.env.VERCEL_DEPLOYMENT_ID ?? "";
+
+/**
+ * The page again, for `LiveOverview` to put in its own place. Null leaves what
+ * is there: a read failed, the session no longer has that workspace selected, or
+ * another build drew it.
+ */
+async function refreshOverview(drawnBy: string, shown: string): Promise<OverviewView | null> {
+  "use server";
+  if (drawnBy !== build()) return null;
+  const entry = await resolveEntrySession();
+  const selected = entry.kind === "session" ? resolveWorkspaceContext(entry.session) : null;
+  if (entry.kind !== "session" || selected?.kind !== "ready" || selected.context.workspaceId !== shown) return null;
+  return readOverview({ session: entry.session, workspaceId: selected.context.workspaceId, context: selected.context });
+}
+
+export default async function DashboardPage() {
+  const page = await requireWorkspacePage();
+  const overview = await readOverview(page);
+  return (
+    <WorkspacePageScope scope={page.context}>
+      {overview ? (
+        <LiveOverview
+          workspaceId={page.workspaceId} refresh={refreshOverview.bind(null, build())}
+          reading={overview.reading} heard={overview.heard}
+        >
+          {overview.content}
+        </LiveOverview>
+      ) : (
+        <RouterUnavailable
+          what="Your dashboard"
+          detail="We couldn’t load Overview. Try again."
+          retryHref="/dashboard"
+        />
+      )}
+    </WorkspacePageScope>
+  );
 }

@@ -18,6 +18,7 @@ this package must never need it, and tests hand in a fake module instead.
 
 from __future__ import annotations
 
+import json
 import stat
 from pathlib import Path
 from typing import Any, Mapping, Optional, Protocol
@@ -158,10 +159,12 @@ class FileBackend:
     """A 0600 file under the config directory, only ever by explicit opt-in.
     Reading refuses a file whose mode is not exactly 0600: a token anyone
     else can read is already compromised, and reading it anyway would hide
-    that."""
+    that. The file must name the API host used at login. An old plaintext
+    token has no binding and the current config cannot prove its origin."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, host: str) -> None:
         self.path = path
+        self.host = host
 
     def get(self) -> Optional[str]:
         try:
@@ -174,11 +177,31 @@ class FileBackend:
                 " others can read",
                 f"chmod 600 {self.path}, or run `storydump login --insecure-storage` again",
             )
-        return self.path.read_text(encoding="utf-8").strip() or None
+        try:
+            record = json.loads(self.path.read_text(encoding="utf-8"))
+        except ValueError:
+            record = None  # Legacy or damaged file. Never echo its contents.
+        if not isinstance(record, dict):
+            record = {}
+        host, token = record.get("host"), record.get("token")
+        if not (
+            isinstance(host, str) and host and isinstance(token, str) and token.strip()
+        ):
+            raise StorageUnavailable(
+                "the token file has no valid API host and token",
+                "check the API address and run `storydump login --insecure-storage` again",
+            )
+        if host != self.host:
+            raise StorageUnavailable(
+                f"the stored token belongs to a different API host than {self.host}",
+                "check --api or STORYDUMP_API, or run `storydump login` for this API",
+            )
+        return token.strip()
 
     def set(self, secret: str) -> None:
         ensure_dir(self.path.parent)
-        write_private(self.path, secret + "\n")
+        record = {"host": self.host, "token": secret}
+        write_private(self.path, json.dumps(record, indent=2) + "\n")
 
     def delete(self) -> None:
         try:
@@ -233,15 +256,15 @@ class MemoryBackend:
 def resolve_token(
     *,
     env: Mapping[str, str],
-    config_dir: Path,
+    file_store: Backend,
     token_storage: str,
     keychain: Backend,
 ) -> Optional[str]:
     """The token to send: ``STORYDUMP_TOKEN`` first, then the store the
-    config names — the file under *config_dir* or *keychain*."""
+    config names, both bound to the selected API host."""
     from_env = EnvBackend(env).get()
     if from_env:
         return from_env
     if token_storage == "file":
-        return FileBackend(token_path(config_dir)).get()
+        return file_store.get()
     return keychain.get()

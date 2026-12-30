@@ -20,7 +20,7 @@ const WORKSPACE = "ws-example";
 const story: Intent = {
   id: "story-example", state: "awaiting_approval", ig_account_id: "ig-example",
   media_item_id: "older-photo", schedule_slot_at: "2027-11-07T06:30:00Z",
-  approval_mode: "manual", approval_rule: null, published_via: null, publish_step: null,
+  approval_mode: "manual", approval_rule: null, published_via: "api", publish_step: null,
   cancel_requested: false, ig_permalink: null, entered_state_at: "2027-11-07T06:31:00Z",
   created_at: "2027-11-07T06:30:00Z", origin: "cadence", scheduled_by_user_id: null,
   scheduled_by: null, tz: "America/New_York", miss_reason: null, repeat: null,
@@ -38,6 +38,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   refresh.mockReset();
   send.mockReset();
+  HTMLElement.prototype.scrollIntoView = vi.fn();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -46,6 +47,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -59,7 +61,8 @@ function render(row: Intent, api: boolean | null = false, dryRun: boolean | null
   ));
 }
 
-const buttonNames = () => [...host.querySelectorAll("button")].map((button) => button.textContent);
+/** The Story's buttons by their words. The one on the photo has none. */
+const buttonNames = () => [...host.querySelectorAll("button")].map((button) => button.textContent).filter(Boolean);
 const buttonNamed = (name: string, scope: ParentNode = host) =>
   [...scope.querySelectorAll("button")].find((button) => button.textContent === name)!;
 
@@ -80,6 +83,15 @@ it("lets long planner names, repeat details and approval bylines wrap inside the
   }
 });
 
+it("says until when the Story waits, on the workspace's clock, before anything else", () => {
+  render({ ...story, waits_until: "2027-11-08T06:31:00Z" });
+  const [title, first] = [...host.querySelectorAll("p")].filter((line) => /Review this Story|Waits until/.test(line.textContent ?? ""));
+  expect(title.nextElementSibling).toBe(first);
+  expect(first.textContent).toMatch(/^Waits until .+\. After that it expires, and Storydump may pick the item again\.$/);
+  render({ ...story, waits_until: null });
+  expect(host.textContent).not.toContain("Waits until");
+});
+
 it("keeps the real manual review and source visible with a missing version, without offering a pretend Retry", () => {
   render({ ...story, has_thumbnail: false, thumbnail_version: null });
 
@@ -87,7 +99,7 @@ it("keeps the real manual review and source visible with a missing version, with
   expect(host.textContent).toContain("From @example_creator · Instagram, posted Oct 1, 2020");
   expect(host.textContent).toContain("Preview unavailable. Find the original in Instagram before posting, or come back to this Story.");
   expect(host.textContent).toContain("Post it in Instagram, then choose Posted myself.");
-  expect(host.textContent).toContain("Reject excludes the item from rotation across this workspace.");
+  expect(host.textContent).toContain("Reject excludes the item from rotation across this workspace until someone allows it again in the Library.");
   expect(host.querySelector("img")).toBeNull();
   expect(host.querySelector('button[aria-label="Retry Instagram preview"]')).toBeNull();
   expect(buttonNames()).toEqual(["Posted myself", "Skip", "Reject"]);
@@ -160,8 +172,11 @@ it.each([
     const statuses = [...host.querySelectorAll("li [role=status]")].map((node) => node.textContent);
     expect(statuses).toContainEqual(expect.stringContaining(confirmation));
     await drawQueue([other], before);
-    expect(host.querySelector("li")).toBe(otherRow);
-    expect(host.querySelector("li")?.textContent).not.toContain(confirmation);
+    // The line stands where the Story stood, and the other row stays the one it was.
+    const [line, row] = host.querySelectorAll("li");
+    expect(line.textContent).toContain(confirmation);
+    expect(row).toBe(otherRow);
+    expect(row.textContent).not.toContain(confirmation);
     expect(host.querySelector("[role=status]")?.textContent).toContain(confirmation);
     await drawQueue([], before);
     expect(host.textContent).toContain("Nothing to review is visible here");

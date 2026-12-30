@@ -27,6 +27,9 @@ import psycopg2
 import pytest
 from sqlalchemy import text
 
+from src.api import principal as principal_mod
+from src.exceptions.tenancy import TenantResolutionError
+from src.services.target import service_tokens, sessions, vocabulary
 from tests.scripts.conftest import (
     _scratch,
     as_user,
@@ -34,7 +37,7 @@ from tests.scripts.conftest import (
     seed_intent_chain,
 )
 from tests.src.api import conftest as api_conftest
-from tests.src.api.conftest import api_client, sign_in
+from tests.src.api.conftest import api_client, owned_workspace, sign_in
 
 google_configured = api_conftest.google_configured
 
@@ -50,6 +53,14 @@ def world(admin_conn, owner_actor):
         yield {"stream": stream, "ingress": as_user(db, "svc_ingress")}
     finally:
         gen.close()
+
+
+@pytest.fixture(autouse=True)
+def fresh_preauth_budget(world):
+    """Every sign-in spends the one-minute pre-auth admission of one client
+    address (`principal.PREAUTH_LIMIT`), and this module shares a database. Each
+    test starts with the budget whole."""
+    _sql(world["stream"], "DELETE FROM rate_counters WHERE scope = 'preauth_ip'")
 
 
 def _run(coro):
@@ -467,6 +478,276 @@ def test_a_disabled_person_token_dies_at_the_door(
             assert not stamped, "a refused authentication is not a use"
 
     _run(main())
+
+
+def test_signing_out_of_all_devices_ends_every_token_of_the_person(
+    world, google_configured, monkeypatch
+):
+    """Their tokens stop with their sessions. The workspace's service
+    identity they minted goes on, and so does somebody else's token. Signing
+    out of one browser ends none."""
+
+    async def main():
+        async with api_client(world["ingress"]) as (client, engine):
+            here, _, ws = await owned_workspace(client, monkeypatch, tag="all-devices")
+            there = await sign_in(
+                client,
+                monkeypatch,
+                sub="sub-all-devices",
+                email="all-devices@example.test",
+            )
+            somebody = await sign_in(
+                client, monkeypatch, sub="sub-somebody", email="somebody@example.test"
+            )
+
+            async def mint(headers, role, path="/api/v1/me/tokens"):
+                minted = await client.post(
+                    path, json={"name": role, "role": role}, headers=headers
+                )
+                assert minted.status_code == 201, minted.text
+                return minted.json()["secret"]
+
+            secrets = [
+                await mint(here, "operator"),
+                await mint(there, "readonly"),
+                await mint(here, "readonly", f"/api/v1/workspaces/{ws}/tokens"),
+                await mint(somebody, "operator"),
+            ]
+
+            async def answers():
+                return [
+                    (
+                        await client.get("/api/v1/me/principal", headers=_bearer(s))
+                    ).status_code
+                    for s in secrets
+                ]
+
+            one = await client.post("/auth/signout", headers=there)
+            assert one.status_code == 200, one.text
+            assert await answers() == [200, 200, 200, 200]
+
+            out = await client.post("/auth/signout?everywhere=true", headers=here)
+            assert out.json() == {"signed_out": True, "revoked": 1, "revoked_tokens": 2}
+            assert await answers() == [401, 401, 200, 200]
+
+    _run(main())
+
+
+def _age_session(world, headers: dict, seconds: int) -> None:
+    """Make the sign-in behind *headers* that many seconds old."""
+    value = headers["Authorization"].removeprefix("Bearer ")
+    _sql(
+        world["ingress"],
+        "UPDATE session_tokens SET created_at = now() - make_interval(secs => %s)"
+        " WHERE token_hash = %s",
+        (seconds, sessions.session_hash(value)),
+    )
+
+
+async def _mint(client, headers, role, path="/api/v1/me/tokens"):
+    return await client.post(path, json={"name": role, "role": role}, headers=headers)
+
+
+def test_a_token_that_can_write_needs_a_recent_sign_in(
+    world, google_configured, monkeypatch
+):
+    """Ten minutes after the sign-in an operator token is refused by name and
+    none is made. A readonly token, a service identity and the tokens made
+    before go on, and a new sign-in makes an operator token again."""
+
+    async def main():
+        async with api_client(world["ingress"]) as (client, _):
+            person = {"sub": "sub-recent", "email": "recent@example.test"}
+            here, _, ws = await owned_workspace(client, monkeypatch, tag="recent")
+            _age_session(world, here, 570)
+            before = await _mint(client, here, "operator")
+            assert before.status_code == 201, before.text
+
+            for seconds in (600, 7200):
+                _age_session(world, here, seconds)
+                late = await _mint(client, here, "operator")
+                assert late.status_code == 403, (seconds, late.text)
+                assert late.json()["reason"] == "recent_signin_required"
+            listed = await client.get("/api/v1/me/tokens", headers=here)
+            assert [t["id"] for t in listed.json()["tokens"]] == [before.json()["id"]]
+
+            assert (await _mint(client, here, "readonly")).status_code == 201
+            service = f"/api/v1/workspaces/{ws}/tokens"
+            assert (await _mint(client, here, "readonly", service)).status_code == 201
+            who = await client.get(
+                "/api/v1/me/principal", headers=_bearer(before.json()["secret"])
+            )
+            assert who.status_code == 200, who.text
+
+            again = await sign_in(client, monkeypatch, **person)
+            assert (await _mint(client, again, "operator")).status_code == 201
+
+    _run(main())
+
+
+def test_the_recent_sign_in_ends_exactly_at_the_limit(
+    world, google_configured, monkeypatch
+):
+    """One transaction has one `now()`, so both sides of the limit are exact:
+    a microsecond inside it is recent, and the limit itself is not."""
+
+    async def main():
+        async with api_client(world["ingress"]) as (client, engine):
+            headers = await sign_in(
+                client, monkeypatch, sub="sub-limit", email="limit@example.test"
+            )
+            digest = sessions.session_hash(
+                headers["Authorization"].removeprefix("Bearer ")
+            )
+            async with engine.connect() as conn:
+                for inside, recent in ((1, True), (0, False)):
+                    sid, uid = (
+                        await conn.execute(
+                            text(
+                                "UPDATE session_tokens SET created_at = now()"
+                                " - make_interval(mins => :mins)"
+                                " + :inside * interval '1 microsecond'"
+                                " WHERE token_hash = :h RETURNING id, user_id"
+                            ),
+                            {
+                                "mins": vocabulary.RECENT_SIGNIN_MINUTES,
+                                "inside": inside,
+                                "h": digest,
+                            },
+                        )
+                    ).one()
+                    created = await sessions.hold_for_mint(
+                        conn, session_id=str(sid), user_id=str(uid)
+                    )
+                    assert (
+                        sessions.recent_signin(
+                            created, await conn.scalar(text("SELECT now()"))
+                        )
+                        is recent
+                    ), inside
+                await conn.rollback()
+
+    _run(main())
+
+
+@pytest.mark.parametrize("role", ["operator", "readonly"])
+@pytest.mark.parametrize("first", ["mint", "sign-out"])
+def test_no_token_outlives_a_sign_out_of_all_devices_in_the_same_instant(
+    world, google_configured, monkeypatch, first, role
+):
+    """The two overlap for real. When the mint is first, the sign-out waits for
+    it and ends the new token. When the sign-out is first, no token is made."""
+    tag = f"{first}-{role}"
+
+    async def main():
+        async with api_client(world["ingress"]) as (client, _):
+            person = {"sub": f"sub-{tag}", "email": f"{tag}@example.test"}
+            here = await sign_in(client, monkeypatch, **person)
+            there = await sign_in(client, monkeypatch, **person)
+
+            async def sign_out():
+                out = await client.post("/auth/signout?everywhere=true", headers=there)
+                assert out.json() == {
+                    "signed_out": True,
+                    "revoked": 2,
+                    "revoked_tokens": int(first == "mint"),
+                }, out.text
+
+            leaving = []
+            with monkeypatch.context() as overlap:
+                if first == "mint":
+                    mint = service_tokens.mint
+
+                    async def overlapped(conn, **kw):
+                        made = await mint(conn, **kw)
+                        # Not committed yet: the sign-out runs to its end, or waits.
+                        leaving.append(asyncio.create_task(sign_out()))
+                        await _until(lambda: leaving[0].done() or _waiting(world))
+                        return made
+
+                    overlap.setattr(service_tokens, "mint", overlapped)
+                else:
+                    read_body = principal_mod.json_object
+
+                    async def overtaken(request):
+                        # The session has resolved. The mint has not begun.
+                        await sign_out()
+                        return await read_body(request)
+
+                    overlap.setattr(principal_mod, "json_object", overtaken)
+
+                minted = await _mint(client, here, role)
+            if first == "sign-out":
+                assert minted.status_code == 401, minted.text
+                return
+            assert minted.status_code == 201, minted.text
+            await leaving[0]
+            who = await client.get(
+                "/api/v1/me/principal", headers=_bearer(minted.json()["secret"])
+            )
+            assert who.status_code == 401, who.text
+
+    _run(main())
+
+
+@pytest.mark.parametrize("everywhere", ["false", "true"])
+def test_a_sign_out_takes_its_turn_before_the_next_mint(
+    world, google_configured, monkeypatch, everywhere
+):
+    """A sign-out waits for the mint under way and for no other: one that comes
+    meanwhile has its turn after it, and finds no live session."""
+
+    async def main():
+        async with api_client(world["ingress"]) as (client, engine):
+            tag = f"turns-{everywhere}"
+            headers = await sign_in(
+                client, monkeypatch, sub=f"sub-{tag}", email=f"{tag}@example.test"
+            )
+            value = headers["Authorization"].removeprefix("Bearer ")
+            ((sid, uid),) = _sql(
+                world["ingress"],
+                "SELECT id, user_id FROM session_tokens WHERE token_hash = %s",
+                (sessions.session_hash(value),),
+            )
+            session = {"session_id": str(sid), "user_id": str(uid)}
+
+            async def next_mint():
+                async with engine.begin() as conn:
+                    return await sessions.hold_for_mint(conn, **session)
+
+            async with engine.begin() as conn:
+                assert await sessions.hold_for_mint(conn, **session)
+                leaving = asyncio.create_task(
+                    client.post(
+                        f"/auth/signout?everywhere={everywhere}", headers=headers
+                    )
+                )
+                await _until(lambda: _waiting(world) == 1)
+                following = asyncio.create_task(next_mint())
+                await _until(lambda: following.done() or _waiting(world) == 2)
+                assert not following.done(), "it went ahead of the sign-out"
+            assert (await leaving).json()["signed_out"] is True
+            with pytest.raises(TenantResolutionError) as refused:
+                await following
+            assert refused.value.reason == "revoked_session"
+
+    _run(main())
+
+
+async def _until(reached) -> None:
+    async with asyncio.timeout(10):
+        while not reached():
+            await asyncio.sleep(0.01)
+
+
+def _waiting(world) -> int:
+    """How many connections wait for a lock another one has."""
+    ((waiting,),) = _sql(
+        world["ingress"],
+        "SELECT count(*) FROM pg_stat_activity"
+        " WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0",
+    )
+    return waiting
 
 
 def test_a_members_token_acts_as_a_member_never_above(

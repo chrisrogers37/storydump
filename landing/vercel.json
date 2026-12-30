@@ -3,5 +3,19 @@
   "framework": "nextjs",
   "ignoreCommand": "sh scripts/vercel-ignore-build.sh",
   "installCommand": "npm install",
-  "outputDirectory": ".next"
+  "outputDirectory": ".next",
+  "git": {
+    "deploymentEnabled": {
+      "codex/157-calendar-entry": false,
+      "codex/consent-focus-556c": false,
+      "codex/hosted-runtime-556c": false,
+      "codex/owner-canary-556c": false,
+      "codex/owner-clients-556c": false,
+      "codex/owner-issuer-556c": false,
+      "codex/owner-read-storage-556c": false,
+      "codex/owner-read-release-556c": false,
+      "codex/persistent-556c": false,
+      "codex/storydump-owner-reads-pr": false
+    }
+  }
 }

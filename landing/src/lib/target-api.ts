@@ -62,7 +62,7 @@ export type TargetResult<T> =
 export async function targetFetch<T = unknown>(
   path: string,
   sessionToken: string | null,
-  init?: RequestInit & { revalidate?: number; plane?: ApiPlane; refusalFacts?: boolean; resourceMetadata?: boolean },
+  init?: RequestInit & { revalidate?: number; plane?: ApiPlane; refusalFacts?: boolean; resourceMetadata?: boolean; expectedStatus?: number },
 ): Promise<TargetResult<T>> {
   const headers = new Headers(init?.headers);
   headers.set("Accept", "application/json");
@@ -70,7 +70,8 @@ export async function targetFetch<T = unknown>(
     headers.set("Content-Type", "application/json");
   }
 
-  const response = await send(path, sessionToken, headers, init);
+  const { expectedStatus, ...options } = init ?? {};
+  const response = await send(path, sessionToken, headers, options);
   if (response === null) {
     // The router is not reachable, which must not be reported as "no data".
     return { ok: false, status: 503, error: "target_router_unreachable" };
@@ -100,6 +101,10 @@ export async function targetFetch<T = unknown>(
       : { ok: false, status: response.status, error };
   }
 
+  // A pending or partial response cannot confirm operations that require a receipt.
+  if (expectedStatus !== undefined && response.status !== expectedStatus) {
+    return { ok: false, status: 502, error: "malformed_response" };
+  }
   if (response.status === 204) return { ok: true, data: undefined as T };
 
   try {

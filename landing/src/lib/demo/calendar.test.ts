@@ -11,7 +11,7 @@ function story(file: string, state: IntentState): Intent {
     schedule_slot_at: "2026-10-15T14:00:00.000Z",
     approval_mode: "manual",
     approval_rule: null,
-    published_via: null,
+    published_via: "api",
     publish_step: null,
     cancel_requested: false,
     ig_permalink: null,

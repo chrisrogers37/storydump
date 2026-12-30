@@ -947,7 +947,40 @@ def _render_planned(console: Console, data: Any) -> None:
             )
 
 
+def _owner_connected(console: Console, data: Any) -> None:
+    console.print(
+        f"Connected to {data['workspace_ref']}. Run a permitted read to verify access."
+    )
+
+
+def _owner_tools(console: Console, data: Any) -> None:
+    for tool in data["tools"]:
+        console.print(tool["name"], tool["description"])
+    if not data["tools"]:
+        console.print("No reads available on this connection.")
+
+
+def _owner_status(console: Console, data: Any) -> None:
+    console.print("Paused" if data["paused"] else "Running")
+    console.print("Dry run on" if data["dry_run"] else "Dry run off")
+
+
+def _owner_planned(console: Console, data: Any) -> None:
+    for row in data["stories"]:
+        console.print(row["at"], row["state"])
+    if not data["stories"]:
+        console.print("No stories on this page.")
+    if data["next_offset"] is not None:
+        console.print(f"Next page with --offset {data['next_offset']}")
+    if data["truncated"]:
+        console.print("The result limit was reached.")
+
+
 RENDERERS: Mapping[str, Callable[[Console, Any], None]] = {
+    "owner": _owner_connected,
+    "tools/list": _owner_tools,
+    "workspace_status": _owner_status,
+    "planned_stories": _owner_planned,
     "approve": _render_write,
     "skip": _render_write,
     "reject": _render_write,

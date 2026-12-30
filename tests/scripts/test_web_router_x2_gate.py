@@ -142,6 +142,25 @@ def test_web_only_approval_as_svc_ingress(world, google_configured, monkeypatch)
             )
             assert (replay.status_code, replay.json()) == (200, {"outcome": "replayed"})
 
+            # A time zone the database doesn't know refuses the whole create, its
+            # key included: the site then asks again under it, without one.
+            no_zone = {**owner, "Idempotency-Key": "create-2"}
+            refused = await client.post(
+                "/api/v1/workspaces",
+                json={"name": "No zone", "tz": "Mars/Olympus_Mons"},
+                headers=no_zone,
+            )
+            assert refused.status_code == 400, refused.text
+            assert refused.json()["reason"] == "invalid_args"
+            second = await client.post(
+                "/api/v1/workspaces", json={"name": "No zone"}, headers=no_zone
+            )
+            assert second.status_code == 201, second.text
+            on_utc = await client.get(
+                f"/api/v1/workspaces/{second.json()['workspace_id']}", headers=owner
+            )
+            assert on_utc.json()["tz"] == "UTC"
+
             got = await client.get(f"/api/v1/workspaces/{ws}", headers=owner)
             assert got.status_code == 200, got.text
             assert got.json()["name"] == "Gate"
@@ -245,14 +264,14 @@ def test_web_only_approval_as_svc_ingress(world, google_configured, monkeypatch)
                 "SELECT count(*) FROM jobs WHERE workspace_id = %s AND kind = 'publish_pipeline'",
                 (ws,),
             ) == (1,)
-            # create-1, settings-1, approve-1, mark_posted:<by_hand> — and
-            # NEITHER approve-0 NOR settings-0: a refused command rolled back
-            # with its dedup row, so its key is free to retry. That is the
-            # one-transaction property, measured.
+            # create-1, create-2, settings-1, approve-1, mark_posted:<by_hand>,
+            # and NEITHER approve-0 NOR settings-0, nor create-2 twice: a
+            # refused command rolled back with its dedup row, so its key is
+            # free to retry. That is the one-transaction property, measured.
             assert fetch_one(
                 world["stream"],
                 "SELECT count(*) FROM command_dedup WHERE channel = 'web'",
-            ) == (4,)
+            ) == (5,)
 
     _run(main())
 

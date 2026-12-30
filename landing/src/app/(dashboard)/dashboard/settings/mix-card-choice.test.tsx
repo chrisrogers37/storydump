@@ -47,6 +47,7 @@ vi.mock("@/lib/session", async (importOriginal) => ({
 }));
 
 import SettingsPage from "./page";
+import { OwnerStopScope } from "@/components/dashboard/settings/owner-connections";
 import { MixDrafts } from "@/components/dashboard/settings/mix-drafts";
 import { SettingsEditorReads } from "@/components/dashboard/settings/editor-read-state";
 import { CategoryWeightsCard } from "@/components/dashboard/settings/category-weights-card";
@@ -143,7 +144,11 @@ function answer(path: string) {
 async function draw(read: unknown, role = "admin") {
   viewer.role = role;
   mixRead.current = read;
-  const tree = await SettingsPage({ searchParams: Promise.resolve({}) });
+  const account = await SettingsPage({ searchParams: Promise.resolve({}) });
+  expect(account.type).toBe(OwnerStopScope);
+  expect(account.key).toBe("u-1");
+  expect(account.props.userId).toBe("u-1");
+  const tree = account.props.children;
   // Match the initial render. The page also passes the editor subtree on
   // failed refreshes so that already mounted drafts can be held in place.
   const mix = tree.props.children.props.children;

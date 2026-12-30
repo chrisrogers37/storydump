@@ -21,10 +21,11 @@ death into `WorkerTaskDied`, and `main()` turns that into `SystemExit(1)`. A
 dead task therefore takes the process with it, and the socket stops answering —
 a stronger signal than a 503, and one this endpoint could not improve on.
 
-So the one failure this endpoint can see that the supervisor cannot is a worker
+After production role verification, the failure this endpoint can see that
+the supervisor cannot is a worker
 that is ALIVE but STUCK: a task blocked forever inside its loop has not exited,
 so `supervise` never fires, and the counters simply stop moving. That is the
-condition a restart actually repairs, and it is the only one that 503s here.
+condition a restart actually repairs.
 (When the event loop itself stops turning, this listener stops with it: that
 case is `loop_watchdog`'s.)
 
@@ -35,11 +36,9 @@ would raise them on a worker that is going to recover, and 503-ing would spend
 `restartPolicyMaxRetries` restarting through an outage no restart can fix. They
 are diagnostic here, not a gate.
 
-**No startup grace constant.** This endpoint's staleness clock starts at the
-first observation of a
-STARTED clock, so a booting worker is healthy by construction — there is no
-window to paper over. The listener also binds before the first database
-connection, so it answers during startup regardless of how slow that is.
+The listener binds before checkout. In production it answers 503 until the
+database login and policies have been verified. Clock staleness still starts
+at the first observation of a started clock, with no grace constant.
 """
 
 from __future__ import annotations
@@ -47,6 +46,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from contextlib import suppress
 from time import monotonic
 
 from src.utils.logger import logger
@@ -54,6 +54,9 @@ from src.utils.logger import logger
 #: Multiple of the clock interval after which a non-advancing clock is stale:
 #: twice the expected interval (#1216).
 STALE_INTERVAL_MULTIPLE = 2.0
+
+HEALTH_READ_TIMEOUT_SECONDS = 3.0
+MAX_HEALTH_CONNECTIONS = 32
 
 
 class HealthState:
@@ -126,7 +129,11 @@ class HealthState:
     def response(self) -> bytes:
         stalled = self._clock_stalled_for()
         payload: dict = {"observables": self.observables()}
-        if stalled is None:
+        if self._app.is_production and not getattr(self._app, "role_ready", False):
+            payload["status"] = "unhealthy"
+            payload["reason"] = "database role not verified"
+            status_line = "HTTP/1.1 503 Service Unavailable"
+        elif stalled is None:
             payload["status"] = "healthy"
             status_line = "HTTP/1.1 200 OK"
         else:
@@ -153,16 +160,34 @@ async def serve_health(app) -> asyncio.AbstractServer:
     state = HealthState(app)
     port = int(os.environ.get("PORT", 8080))
 
+    host = os.environ.get("WORKER_HEALTH_HOST") or "0.0.0.0"
+    active = 0
+
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        nonlocal active
+        # Check and reserve without yielding. Excess probes never queue for a slot.
+        admitted = active < MAX_HEALTH_CONNECTIONS
+        if admitted:
+            active += 1
         try:
-            await reader.readline()  # consume the request line; path is ignored
-            writer.write(state.response())
-            await writer.drain()
+            if not admitted:
+                return
+            async with asyncio.timeout(HEALTH_READ_TIMEOUT_SECONDS):
+                if not await reader.readline():
+                    return
+                writer.write(state.response())
+                await writer.drain()
+        except TimeoutError:
+            return
         except Exception as exc:  # noqa: BLE001 — a probe must never kill the worker
             logger.warning("health probe failed: %s", exc)
         finally:
+            if admitted:
+                active -= 1
             writer.close()
+            with suppress(OSError):
+                await writer.wait_closed()
 
-    server = await asyncio.start_server(handle, "0.0.0.0", port)
+    server = await asyncio.start_server(handle, host, port)
     logger.info("health endpoint listening on :%s", port)
     return server

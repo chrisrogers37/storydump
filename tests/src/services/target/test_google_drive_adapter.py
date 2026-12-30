@@ -18,6 +18,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests.fixtures.egress import policy_without
 from src.services.target.drive_adapter import (
     checkpoint_incomplete,
     DriveLostResponse,
@@ -45,7 +46,7 @@ JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
 
 
 def _policy() -> EgressPolicy:
-    return EgressPolicy().without(enforce_private_address_block=False)
+    return policy_without(EgressPolicy(), enforce_private_address_block=False)
 
 
 def _file(fid, name="a.jpg", mime="image/jpeg", md5="hash1", size="10"):

@@ -44,7 +44,7 @@ use the ledger verbs — `storydump jobs`, `storydump floating`,
   retention class only, `rate_counters` (7 d,
   `scheduler.execute_retention_sweep`).
   A claimed job of a parked kind is rescheduled alive, attempt restored, every
-  `park_seconds` (900 s) — never finalized dead (`_run_parked`, `work_loop.py:1265`).
+  `park_seconds` (900 s) — never finalized dead (`work_loop.WorkLoop._run_parked`).
 - `run` (`:809`) binds the health endpoint before the first database connection,
   then starts the clock, the lease heartbeat, K claim loops per lane
   (interactive 2, bulk 2, media 1; `TARGET_WORKER_*_CONCURRENCY`), the sender sweeper
@@ -54,7 +54,7 @@ use the ledger verbs — `storydump jobs`, `storydump floating`,
   watchdog thread's (`loop_watchdog.py`, armed by `run` for the whole run): exit
   3 with every thread's stack after `loop_stall_seconds` (300 s). It never acts
   on a wait, so bound a wait where it is made.
-- The numbers are `WorkerConfig`'s defaults (`work_loop.py:73`), passed as
+- The numbers are `work_loop.WorkerConfig`'s defaults, passed as
   parameters to the doors. Do not hardcode one in a service or a door body.
 
 ## The clock (`scheduler.py`)
@@ -73,7 +73,9 @@ use the ledger verbs — `storydump jobs`, `storydump floating`,
   outlives the worker and can keep the lock, and no successor elects: `main`
   refuses a pooled `TARGET_DATABASE_URL`. Today that connection also sits in
   one open transaction for the worker's life (SQLAlchemy begins one at its
-  first statement, the role sample, and nothing commits it). That is current
+  first statement, the role sample, and nothing commits it). Production binds
+  the health listener early but reports 503 until the restricted login passes.
+  Neither the clock nor a lane starts before that verdict. The transaction is current
   behaviour, not a rule: behind a direct host it changes nothing, and behind a
   pooler the name rule cannot see, it is what pins the election to one server
   session while the worker runs.
@@ -101,7 +103,7 @@ use the ledger verbs — `storydump jobs`, `storydump floating`,
   breaks them.
 - Every scheduling decision reads the DATABASE clock (`now()` inside the door);
   the loop paces on `asyncio.sleep`. Do not pass a host timestamp into a door.
-- The recurring kinds this worker asks for are `compose`'s (`worker.py:415`):
+- The recurring kinds this worker asks for are `worker.compose`'s:
   `reap_expired`, `reconcile_ambiguous` and `past_posts_lifecycle_sweep` (it mints
   the deletion-cleanup jobs a Meta deletion receipt is owed, which needs no
   activation, and, only with the activation evidence and an armed past-posts source, at
@@ -277,6 +279,12 @@ be written. Only the empty library's notice, where nothing was minted, parks a
   see ORM or Core writes, a built or schema-qualified name, or a write
   outside `src/`), because a writer that forgot the rule would drift the
   day's count.
+- **What leaves a story to a person is one rule, `auto_approval.blocked_by`**:
+  Post to Instagram for me is off, no working login outside dry run, or a link to
+  add. The automatic approval, a person's `approve` and a review's retry ask it,
+  and the admission asks it again right before the start (`_park_if_by_hand`), so
+  a switch turned off or a link added since the approval parks the story for
+  review. Once a story is `publishing`, neither stops it.
 - **An approval is carried out within `WorkerConfig.approved_ttl_seconds` (72 h)
   or asks again.** The reaper parks an older one for review. So does the
   admission (`_park_if_stale`), because after a long pause the job can meet the

@@ -42,23 +42,60 @@ class TestWhatCountsAsAGroupMessage:
         )
 
 
-class TestWhoElseTheBotCanSee:
+class TestWhoIsNotTheWriter:
     def test_bots_are_never_observed(self):
         update = _update()
         update["message"]["from"]["is_bot"] = True
-        assert membership_sync.group_members_of(update) == []
+        assert membership_sync.group_message_of(update) is None
 
-    def test_people_added_by_a_service_message_count_too(self):
+    @pytest.mark.parametrize(
+        "notice",
+        [
+            {"new_chat_members": [{"id": 8}]},
+            {"new_chat_members": [{"id": 42}]},
+            {"left_chat_member": {"id": 42}},
+            {"community_chat_joined": {}},
+            {"pinned_message": {"message_id": 7, "text": "hello"}},
+            {"new_chat_title": "Stories"},
+            {"new_chat_photo": [{"file_id": "p"}]},
+            {"boost_added": {"boost_count": 1}},
+            {"video_chat_started": {}},
+            {"forum_topic_created": {"name": "Stories"}},
+            {"a_notice_telegram_adds_later": {}},
+        ],
+        ids=lambda notice: next(iter(notice)),
+    )
+    def test_a_notice_was_written_by_nobody(self, notice):
         update = _update()
-        update["message"]["new_chat_members"] = [
-            {"id": 8},
-            {"id": 42},
-            {"id": 9, "is_bot": True},
-        ]
-        assert membership_sync.group_members_of(update) == [
-            ("supergroup", "-100777", "42"),
-            ("supergroup", "-100777", "8"),
-        ]
+        del update["message"]["text"]
+        update["message"] |= notice
+        assert membership_sync.group_message_of(update) is None
+
+    @pytest.mark.parametrize(
+        "field",
+        # Spelled out, so a field the module loses fails here.
+        (
+            "text rich_message animation audio document live_photo paid_media photo"
+            " sticker story video video_note voice widget checklist contact dice game"
+            " poll venue location"
+        ).split(),
+    )
+    def test_whatever_a_person_sends_counts(self, field):
+        update = _update()
+        del update["message"]["text"]
+        update["message"][field] = {}
+        assert membership_sync.group_message_of(update) == (
+            "supergroup",
+            "-100777",
+            "42",
+        )
+
+    def test_a_person_who_was_added_counts_once_they_write(self):
+        assert membership_sync.group_message_of(_update(sender=8)) == (
+            "supergroup",
+            "-100777",
+            "8",
+        )
 
 
 class _Conn:
@@ -162,4 +199,4 @@ class TestASenderThatIsNotAPersonDrivesNoJoin:
     def test_a_sender_chat_message_observes_nobody(self):
         update = _update(sender=42)
         update["message"]["sender_chat"] = {"id": -100777, "type": "supergroup"}
-        assert membership_sync.group_members_of(update) == []
+        assert membership_sync.group_message_of(update) is None

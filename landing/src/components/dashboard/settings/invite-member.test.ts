@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ReactElement, ReactNode } from "react";
+import { createElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/setup/copy-button";
 import type { PendingInvitation } from "@/lib/invitations";
-import { InviteLinkBlock, InviteLinkSlot, PendingInvitations } from "./invite-member";
+import { InviteLinkBlock, InviteLinkSlot, InviteMember, PendingInvitations } from "./invite-member";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
 /**
  * The render contract of inviting a person (#1563, #1564): THE JOIN LINK IS ON
@@ -132,6 +135,22 @@ describe("the pending invitations an admin sees", () => {
   });
 });
 
+describe("while no invitation can be sent", () => {
+  const card = (open: boolean) =>
+    renderToStaticMarkup(createElement(InviteMember, { workspaceId: "ws-1", invitations: [EMAIL_ROW], open, tz: "UTC" }))
+      .replace(/&#x27;/g, "'");
+
+  it("says so in place of the form, and keeps Revoke for the ones already sent", () => {
+    const closed = card(false);
+    expect(closed).toContain("Invitations are off while Storydump isn't taking new people. The ones already sent still work.");
+    expect(closed).not.toMatch(/<form|Resend/);
+    expect(closed).toMatch(/partner@example\.com.*Revoke/);
+    const open = card(true);
+    expect(open).not.toContain("Invitations are off");
+    expect(open).toMatch(/<form.*Resend.*Revoke/);
+  });
+});
+
 describe("an admin resends or revokes a pending invitation from its row", () => {
   const BOTH = [EMAIL_ROW, TELEGRAM_ROW];
 
@@ -177,4 +196,11 @@ describe("an admin resends or revokes a pending invitation from its row", () => 
       expect(labelled(tree, "Revoke"), busy.action).toHaveLength(2);
     }
   });
+});
+
+it("has fields as high as the button beside them for a finger", () => {
+  const form = renderToStaticMarkup(createElement(InviteMember, { workspaceId: "w", invitations: [], tz: "UTC" }));
+  const row = [...form.matchAll(/<(?:input|button)[^>]*? class="([^"]*)"/g)].map((match) => match[1].split(" "));
+  expect(row).toHaveLength(3);
+  for (const names of row) expect(names).toContain("pointer-coarse:min-h-11");
 });

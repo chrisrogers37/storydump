@@ -8,6 +8,8 @@ property of a real connection being handed to a second borrower.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 
 import pytest
 from sqlalchemy import text
@@ -15,11 +17,14 @@ from sqlalchemy import text
 from src.config.settings import settings
 from src.services.target.unit_of_work import (
     CONNECTION_ROLE_SQL,
+    _RLS_RELATIONS,
     connection_role,
     MAX_OVERFLOW_SEAM,
     POOL_RECYCLE_SEAM,
     POOL_SIZE_SEAM,
     POOL_TIMEOUT_SEAM,
+    require_runtime_role,
+    RuntimeRoleRefused,
     TenantContextRequired,
     UnitOfWork,
     async_database_url,
@@ -29,6 +34,7 @@ from src.services.target.unit_of_work import (
     unit_of_work,
 )
 from src.utils.logger import logger
+from tests.src.runtime_role import RoleProbe
 
 TENANT_A = "aaaaaaaa-0000-0000-0000-00000000000a"
 TENANT_B = "bbbbbbbb-0000-0000-0000-00000000000b"
@@ -496,7 +502,7 @@ class TestTheWorkerSessionsAreCoveredToo:
 
 
 class TestConnectionRole:
-    """`connection_role` is the one place that asks a live connection who it is.
+    """The two-field projection is shared by diagnostics and the read guard.
 
     It exists because a login with `BYPASSRLS` makes every tenant policy inert
     (#751), and the estate has to be able to SAY which login it runs as: the API
@@ -547,6 +553,110 @@ class TestConnectionRole:
 
     async def test_an_empty_answer_is_none(self):
         assert await connection_role(_Conn(row=None)) is None
+
+
+class TestRuntimeRole:
+    def test_required_protections_match_the_schema(self):
+        ddl = (
+            Path(__file__).resolve().parents[4]
+            / "src/models/target/ddl/07_row_security.sql"
+        )
+        tables = re.findall(
+            r"ALTER TABLE (?:public\.)?(\w+) ENABLE ROW LEVEL SECURITY", ddl.read_text()
+        )
+        assert sorted(tables) == sorted(_RLS_RELATIONS)
+
+    @pytest.mark.parametrize("role", ["svc_ingress", "svc_worker"])
+    async def test_success_reports_only_the_compatibility_fields(self, role):
+        assert await require_runtime_role(RoleProbe(role), expected=role) == {
+            "user": role,
+            "bypassrls": False,
+        }
+
+    @pytest.mark.parametrize(
+        "field, unsafe",
+        [
+            ("user", "svc_worker"),
+            ("login", "owner"),
+            ("bypassrls", True),
+            ("rolsuper", True),
+            ("rolbypassrls", True),
+            ("owns_tables", True),
+            ("privileged", True),
+            ("enabled", False),
+            ("protected", False),
+        ],
+    )
+    async def test_requires_every_field(self, field, unsafe):
+        conn = RoleProbe("svc_ingress")
+        for value in (unsafe, None):
+            conn.row[field] = value
+            with pytest.raises(RuntimeRoleRefused):
+                await require_runtime_role(conn, expected="svc_ingress")
+        del conn.row[field]
+        with pytest.raises(RuntimeRoleRefused):
+            await require_runtime_role(conn, expected="svc_ingress")
+
+    @pytest.mark.parametrize(
+        "state, transient",
+        [
+            ("08006", True),
+            ("53300", True),
+            ("57P03", True),
+            ("28P01", False),
+            ("42501", False),
+        ],
+    )
+    async def test_query_diagnostics_exclude_driver_text(self, state, transient):
+        from sqlalchemy.exc import DBAPIError
+
+        from src.services.target import unit_of_work as uow
+
+        cause = Exception("private driver message")
+        cause.sqlstate = state
+        probe = RoleProbe("svc_ingress")
+        probe.row = DBAPIError("private query", None, cause)
+        with pytest.raises(RuntimeRoleRefused) as exc:
+            await require_runtime_role(probe, expected="svc_ingress")
+        assert isinstance(exc.value, uow._DatabaseUnavailable) is transient
+        assert "private" not in str(exc.value)
+
+    async def test_retry_delay_is_capped_and_never_accepts_a_wrong_login(
+        self, monkeypatch
+    ):
+        from src.services.target import unit_of_work as uow
+
+        delays = []
+        probe = RoleProbe("svc_worker")
+        connect = probe.connect
+
+        async def offline():
+            if len(delays) < 8:
+                raise OSError("private address list")
+            return await connect()
+
+        async def wait(seconds):
+            delays.append(seconds)
+
+        monkeypatch.setattr(probe, "connect", offline)
+        monkeypatch.setattr(uow.asyncio, "sleep", wait)
+        with pytest.raises(
+            RuntimeRoleRefused, match="expected login and role svc_ingress"
+        ):
+            await uow.wait_for_runtime(probe, expected="svc_ingress")
+        assert delays == [1, 2, 4, 8, 16, 30, 30, 30]
+        probe.close.assert_awaited_once()
+
+    async def test_names_only_known_tables_when_protection_is_missing(self):
+        probe = RoleProbe("svc_ingress")
+        probe.row.update(protected=False, unprotected=["audit_events", "private text"])
+        with pytest.raises(RuntimeRoleRefused) as exc:
+            await require_runtime_role(probe, expected="svc_ingress")
+        assert str(exc.value) == "missing table or row protection: audit_events"
+
+    async def test_no_other_role_can_be_requested(self):
+        with pytest.raises(RuntimeRoleRefused):
+            await require_runtime_role(RoleProbe("owner"), expected="owner")
 
 
 class TestTheIngressPoolSeam:

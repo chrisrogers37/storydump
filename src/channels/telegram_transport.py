@@ -197,12 +197,24 @@ def _with_line(body: Optional[str], line: Optional[str]) -> str:
     return str(body or line or "")
 
 
+#: A story's card may carry its item's link to add. Telegram would open that
+#: address and draw a preview of the page under the card, which shows a story.
+_NO_PREVIEW = {"link_preview_options": {"is_disabled": True}}
+
+
 def _line_edit(
-    chat_id: str, message_id, body: str, markup: dict, *, caption: bool
+    chat_id: str,
+    message_id,
+    body: str,
+    markup: dict,
+    *,
+    caption: bool,
+    of_a_story: bool,
 ) -> tuple[str, dict]:
     """The call that writes a card's header and line, *body*, onto its message
     with the keyboard: the caption of a photo or video (*caption*), the text of
-    a text message otherwise, each within Telegram's limit."""
+    a text message otherwise, each within Telegram's limit. A caption's links
+    have no preview; a text's have none on a story's card (*of_a_story*)."""
     method, field, limit = (
         ("editMessageCaption", "caption", 1024)
         if caption
@@ -213,6 +225,7 @@ def _line_edit(
         "message_id": message_id,
         field: body[:limit],
         "reply_markup": markup,
+        **(_NO_PREVIEW if of_a_story and not caption else {}),
     }
 
 
@@ -464,6 +477,7 @@ class TelegramTransport:
         sent_as = payload.get("sent_as")
         media = payload.get("media")
         body = _with_line(payload.get("header"), outcome)
+        of_a_story = row.get("intent_id") is not None
         done = SendReceipt(ref, sent_as="edit")
         if media and sent_as != "media":
             fetched = None
@@ -497,7 +511,12 @@ class TelegramTransport:
         if outcome:
             caption = sent_as == "media"
             method, call = _line_edit(
-                external_ref, message_id, body, markup, caption=caption
+                external_ref,
+                message_id,
+                body,
+                markup,
+                caption=caption,
+                of_a_story=of_a_story,
             )
             try:
                 await self._edit(method, call)
@@ -510,7 +529,12 @@ class TelegramTransport:
                 if _NO_TEXT in str(exc):
                     # A lost upload landed late: the caption edit, once.
                     method, call = _line_edit(
-                        external_ref, message_id, body, markup, caption=True
+                        external_ref,
+                        message_id,
+                        body,
+                        markup,
+                        caption=True,
+                        of_a_story=of_a_story,
                     )
                     try:
                         await self._edit(method, call)
@@ -541,12 +565,20 @@ class TelegramTransport:
         return str(result.get("username", ""))
 
     async def send_text(
-        self, chat_id: str, text: str, *, reply_markup: Optional[dict] = None
+        self,
+        chat_id: str,
+        text: str,
+        *,
+        reply_markup: Optional[dict] = None,
+        previews: bool = True,
     ) -> str:
         """One `sendMessage`: the text to the chat, the message id back. The
         outbox's per-binding sender and the `/start` door's acknowledgement
-         are both this call."""
+         are both this call. Without *previews*, Telegram shows none of a link
+        in the text."""
         message: dict = {"chat_id": chat_id, "text": text}
+        if not previews:
+            message.update(_NO_PREVIEW)
         if reply_markup:
             message["reply_markup"] = reply_markup
         result = await self._call("sendMessage", message, policy=self._once)
@@ -751,6 +783,7 @@ class TelegramTransport:
                     external_ref,
                     _with_line(text_body, payload.get("outcome_text")),
                     reply_markup=payload.get("reply_markup"),
+                    previews=row.get("kind") != "approval_prompt",
                 ),
                 sent_as="text",
             )

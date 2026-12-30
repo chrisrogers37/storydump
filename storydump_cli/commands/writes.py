@@ -307,7 +307,8 @@ approve = _story_verb(
     """Approve a story: it posts through the Instagram API at its slot.
 
     Refused with `manual_mode` where Post to Instagram for me is off for the
-    workspace, and `not_connected` where no Instagram account is connected.
+    workspace, `not_connected` where no Instagram account is connected, and
+    `has_link` where the item has a link to add, which a person adds by hand.
 
     \b
     Example:
@@ -413,7 +414,8 @@ def resolve(
     or give up (its debit is retained).
 
     A retry after a LOST publish answer is refused (`may_have_posted`)
-    unless --not-posted carries your verdict. The key carries the story's
+    unless --not-posted carries your verdict. A retry is refused for what
+    refuses `approve`, too. The key carries the story's
     review episode, read from the story view first (a --idempotency-key of
     your own skips that read).
 
@@ -647,6 +649,16 @@ def _repeat_body(
     return rule
 
 
+def _date_refused(exc: ApiError) -> Optional[tuple[str, str]]:
+    """The day an item is not to run before, for a time that is earlier."""
+    if exc.reason != "locked" or not exc.facts.get("not_before"):
+        return None
+    return (
+        f"this item is not to run before {exc.facts['not_before']}",
+        "pick that day or a later one, or remove the date in the Library",
+    )
+
+
 def _schedule_refused(exc: ApiError) -> Optional[tuple[str, str]]:
     if exc.reason == "locked":
         in_the_way = "; ".join(
@@ -658,7 +670,7 @@ def _schedule_refused(exc: ApiError) -> Optional[tuple[str, str]]:
                 f"this item is held back: {in_the_way}",
                 "run it again with --override-locks to schedule it anyway",
             )
-        return (
+        return _date_refused(exc) or (
             f"this item cannot be scheduled: {in_the_way}",
             "pick another item — --override-locks does not get past this",
         )
@@ -702,7 +714,7 @@ def _reschedule_refused(exc: ApiError) -> Optional[tuple[str, str]]:
             " repeat, and only one not yet ended can stop repeating",
             "storydump story <story> shows where the story is",
         )
-    return _repeat_refused(exc) or _time_refused(exc)
+    return _date_refused(exc) or _repeat_refused(exc) or _time_refused(exc)
 
 
 def _account_id(client: Client, ws: str, key: str) -> str:

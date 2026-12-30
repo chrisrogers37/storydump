@@ -76,7 +76,9 @@ export function runwayHeadline(daysLeft: number | null): string {
  */
 export function deriveRunway(runway: RunwayResponse): RunwayRow[] {
   return runway.accounts.map((account) => {
-    const empty = account.posting && account.eligible === 0;
+    // The files the days are counted from.
+    const left = account.candidates ?? account.eligible;
+    const empty = account.posting && left === 0;
     return {
       key: account.id,
       name: destinationName(account),
@@ -85,8 +87,8 @@ export function deriveRunway(runway: RunwayResponse): RunwayRow[] {
       detail: empty
         ? `${account.posts_per_day} a day`
         : account.posting
-          ? `${files(account.eligible)} at ${account.posts_per_day} a day`
-          : `${files(account.eligible)} ready`,
+          ? `${files(left)} at ${account.posts_per_day} a day`
+          : `${files(left)} ready`,
       low: account.low,
     };
   });

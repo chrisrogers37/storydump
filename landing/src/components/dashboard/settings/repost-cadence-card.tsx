@@ -73,7 +73,7 @@ function CadenceField({ id, label, field, workspaceId, editable, stored, fallbac
       {saved === undefined ? <Unavailable /> : (
         <>
           <div className="flex gap-2">
-            <Input id={id} type="text" inputMode="numeric" value={draft.value} className="max-w-[120px]"
+            <Input id={id} type="text" inputMode="numeric" value={draft.value} className="max-w-[120px] pointer-coarse:min-h-11"
               disabled={disabled} onChange={(event) => draft.edit(event.target.value)} />
             {editable && (
               <Button type="button" onClick={save} disabled={disabled || entered === undefined || entered === stored}>

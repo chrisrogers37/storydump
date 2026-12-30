@@ -502,20 +502,18 @@ describe("connected folders and nested picks", () => {
       { folder_ref: "A", removed: false },
       { folder_ref: "B", removed: true },
       { folder_ref: null, removed: false },
-      { folder_ref: "C", state: "active" },
-      { folder_ref: "D", state: "paused" },
     ]);
-    expect([...refs].sort()).toEqual(["A", "C"]);
+    expect([...refs]).toEqual(["A"]);
   });
   it("lists the Drive folders still connected, in order: the Drive card's and the Approvals card's", () => {
     const listed = listedDriveSources([
-      { id: "a", provider: "gdrive", state: "active" },
+      { id: "a", provider: "gdrive", state: "active", removed: false },
       { id: "b", provider: "gdrive", state: "paused", removed: false },
-      { id: "c", provider: "gdrive", state: "error" },
-      { id: "d", provider: "other", state: "active" },
+      { id: "c", provider: "gdrive", state: "error", removed: false },
+      { id: "d", provider: "other", state: "active", removed: false },
       { id: "e", provider: "gdrive", state: "paused", removed: true },
       { id: "f", provider: "gdrive", state: "active", removed: true },
-      { id: "g", provider: "gdrive", state: "paused" },
+      { id: "g", provider: "gdrive", state: "paused", removed: false },
     ]);
     // Disconnect pauses a connected folder; only removal takes it off the cards.
     expect(listed.map((s) => s.id)).toEqual(["a", "b", "c", "g"]);

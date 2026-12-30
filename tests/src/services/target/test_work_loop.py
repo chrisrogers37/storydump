@@ -17,6 +17,7 @@ import json
 import logging
 import pytest
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 
@@ -1724,7 +1725,9 @@ class TestWeightedCategorySelection:
         assert out.intent_id is None
         assert not any("SELECT m.id FROM media_items" in st[0] for st in s.statements)
         rows_sql = s.statements[0][0]
-        assert "s.state <> 'error'" in rows_sql, "a folder gone in Drive is never drawn"
+        assert "s.state = 'active'" in rows_sql, (
+            "a folder gone in Drive or paused by a disconnect is never drawn"
+        )
         # The full selection rule still holds on the pick: the workspace-wide
         # locks and this account's recent ones ride the eligibility clause.
         counts_sql = s.statements[1][0]
@@ -1912,6 +1915,16 @@ class TestTheBudgetCeiling:
         assert ws == "ws-1" and bindings == ("b-1",)
         assert text == work_loop.FAILURE_NOTICES["sync_media_source"]
         assert "boom" not in text, "the machine detail stays in the log"
+
+    def test_a_folders_notice_names_a_button_its_card_has(self):
+        """A folder that is connected cannot be picked again."""
+        repo = Path(__file__).resolve().parents[4]
+        card = repo / "landing/src/components/dashboard/settings/drive-card.tsx"
+        assert '"Sync Now"' in card.read_text(encoding="utf-8")
+        for kind in ("sync_media_source", "first_ingest_chunk"):
+            notice = work_loop.FAILURE_NOTICES[kind]
+            assert notice.endswith("or choose Sync Now there.")
+            assert "pick it again" not in notice
 
     async def test_a_passed_deadline_fails_the_job_whatever_the_attempts(
         self, monkeypatch
