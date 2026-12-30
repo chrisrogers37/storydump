@@ -130,6 +130,97 @@ it.each(clients)("requires explicit consent for $label with a client-specific ca
   expect(paths()).toEqual(["/profile", list, "/review", "/decision"]);
 });
 
+const sameUser = {
+  userId: context.userId, activeWorkspaceId: context.workspaceId,
+  workspaces: [{ id: context.workspaceId, name: context.name, role: context.role, state: context.state }],
+};
+
+async function startCodexReview() {
+  history.replaceState(null, "", settings + "#" + new URLSearchParams(setup()));
+  fetcher.mockImplementation(async path => Response.json(String(path) === api + "/profile" ? profile : empty));
+  await act(async () => root.render(
+    <WorkspaceContextBoundary scope={context}>
+      <WorkspacePageScope scope={context}>
+        <HostedOwnerConnections context={context} navigate={navigate} />
+      </WorkspacePageScope>
+    </WorkspaceContextBoundary>,
+  ));
+  expect(button("Use this workspace")).toBeDefined();
+  expect(location.hash).toBe("");
+}
+
+async function regainFocus() {
+  let finish!: (response: Response) => void;
+  fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(fetcher.mock.calls.at(-1)?.[0]).toBe("/api/auth/session");
+  return (user: unknown) => act(async () => { finish(Response.json({ user })); });
+}
+
+async function chooseForCodex() {
+  const request = setup();
+  fetcher.mockResolvedValueOnce(Response.json({
+    connection_ref: crypto.randomUUID(), client_id: request.client_id, workspace_ref: "ws_" + "a".repeat(32),
+    scopes: request.scope.split(" ").sort(), resource: request.resource, audience: "mcp",
+    redirect_uri: request.redirect_uri, pending_until: new Date(Date.now() + 300000).toISOString(),
+  }));
+  await click("Use this workspace");
+  return request.redirect_uri + "?" + new URLSearchParams({ iss: issuer, state: request.state, code: "a".repeat(43) });
+}
+
+it("keeps the same inline consent step across focus checks without replaying it", async () => {
+  await startCodexReview();
+  const choose = button("Use this workspace")!;
+  const checked = await regainFocus();
+  expect(choose.closest("[inert]")).not.toBeNull();
+  await click("Use this workspace");
+  expect(paths()).not.toContain("/review");
+  await checked(sameUser);
+  expect(button("Use this workspace")).toBe(choose);
+  const redirect_uri = await chooseForCodex();
+  const allow = button("Allow read access")!;
+  const again = await regainFocus();
+  expect(allow.closest("[inert]")).not.toBeNull();
+  await click("Allow read access");
+  await again(sameUser);
+  expect(button("Allow read access")).toBe(allow);
+  expect(paths().filter(p => p === "/review")).toHaveLength(1);
+  expect(paths()).not.toContain("/decision");
+  expect(navigate).not.toHaveBeenCalled();
+  expect(location.hash).toBe("");
+  expect(sessionStorage.length).toBe(0);
+  fetcher.mockResolvedValueOnce(Response.json({ redirect_uri }));
+  await click("Allow read access");
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(redirect_uri);
+});
+
+it.each([
+  null,
+  { ...sameUser, userId: crypto.randomUUID() },
+  { ...sameUser, activeWorkspaceId: null, workspaces: [] },
+])("discards consent if the returning tab loses its member or workspace %#", async user => {
+  await startCodexReview();
+  const checked = await regainFocus();
+  await checked(user);
+  expect(button("Use this workspace")).toBeUndefined();
+  expect(paths()).not.toContain("/review");
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it("never follows a late decision callback across a focus check", async () => {
+  await startCodexReview();
+  const redirect_uri = await chooseForCodex();
+  let finish!: (response: Response) => void;
+  fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+  await click("Allow read access");
+  const checked = await regainFocus();
+  await checked(sameUser);
+  await act(async () => { finish(Response.json({ redirect_uri })); });
+  expect(navigate).not.toHaveBeenCalled();
+  expect(paths().filter(p => p === "/decision")).toHaveLength(1);
+  expect(button("Allow read access")).toBeUndefined();
+});
+
 it("checks the registered client, issuer and resource independently of a callback's transport", () => {
   for (const client of [clients[0], clients[2]]) {
     for (const port of [1023, 1024, 65535, 65536]) {
