@@ -20,11 +20,12 @@ export function FinalCTA({
           {heading}
         </h2>
         <p className="mt-5 font-medium text-ink">
-          Free during beta · No credit card required.
+          We email invitations in small batches as spots open.
         </p>
-        <div className="mx-auto mt-8 max-w-lg">
+        <div className="mx-auto mt-6 max-w-lg">
           <WaitlistForm variant="footer" />
         </div>
+        <p className="mt-3 text-sm text-ink">Free during beta · No credit card required</p>
         <p className="mt-6 text-sm text-ink">
           Already using Storydump?{" "}
           <TextLink href="/login" track={{ event: "Sign In Click", props: { location: "closing" } }}>

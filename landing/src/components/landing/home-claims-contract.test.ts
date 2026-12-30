@@ -34,6 +34,8 @@ function filesOfUseCases() {
   ]
 }
 const FILES = [
+  "app/(marketing)/blog/blog-waitlist.tsx",
+  "app/(marketing)/blog/page.tsx",
   "app/(marketing)/blog/[slug]/page.tsx",
   ...readdirSync(path.join(SRC, ARTICLES)).map((f) => `${ARTICLES}/${f}`),
   ...filesOfUseCases(),
@@ -94,6 +96,7 @@ describe("the home page's claims", () => {
     for (const file of [
       "components/landing/hero-signup.tsx",
       "components/landing/final-cta.tsx",
+      "app/(marketing)/blog/blog-waitlist.tsx",
     ]) {
       expect(read(file)).toContain("Free during beta · No credit card required")
     }

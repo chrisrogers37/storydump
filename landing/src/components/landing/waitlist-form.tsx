@@ -125,8 +125,7 @@ export function WaitlistForm({
   // Only a refused address marks the field. A signup without a clear answer
   // says nothing against the address.
   const addressRefused = status === "error" && message !== UNCONFIRMED
-  // Header links and the blog's call to action point at #waitlist: the hero's
-  // form. The closing section's form takes its own id so the page has one.
+  // #waitlist points at the hero form or, on the blog, the closing section.
   const anchorId = variant === "hero" ? "waitlist" : "waitlist-footer"
   const field = wall ? fields.wall : fields.page
   // The closing form sits on the orange band, where the alarm red reads at
@@ -262,6 +261,7 @@ export function WaitlistForm({
           ref={input}
           id={`waitlist-email-${variant}`}
           type="email"
+          autoComplete="email"
           placeholder="you@example.com"
           value={email}
           onFocus={() => {

@@ -32,6 +32,7 @@ export function HeroSignup({ wall = false }: { wall?: boolean }) {
         <WaitlistForm variant="hero" wall={wall} />
       </div>
       <p className={layout.note}>
+        <span className="block">We email invitations in small batches.</span>
         Free during beta · No credit card required{" "}
         <span className="whitespace-nowrap">
           {layout.signIn}
