@@ -6,8 +6,9 @@ the signed-in app (all one Next.js app under `landing/`). It lives in
 
 | File | What it holds |
 |---|---|
-| `tokens.css` | The palette (tap, tap-ink, paper, ink, alarm and the warm greys), the `surface-app` utility, the font roles, the radius, the shadcn semantic tokens (`--primary`, `--muted-foreground`, `--ring`, …) and the type utilities `kicker`, `section-title` and `page-title`. Imported once, by `app/globals.css`. |
+| `tokens.css` | The palette (tap, tap-ink, paper, ink, alarm and the warm greys), the `surface-app` and `surface-wall` utilities, the font roles, the radius, the shadcn semantic tokens (`--primary`, `--muted-foreground`, `--ring`, …) and the type utilities `kicker`, `section-title` and `page-title`. Imported once, by `app/globals.css`. |
 | `fonts.ts` | Geist, Geist Mono and Bricolage Grotesque, self-hosted by next/font. The root layout applies `fontVariables` to `<body>`. |
+| `wall.ts`, `wall-font.ts` | What stands on a wall: its colour, the white pill, the outlined call to action, and Young Serif for its headline. |
 | `palette.ts` | The palette for code that can't read CSS (the OG image, the manifest). `palette.test.ts` holds it equal to `tokens.css`. |
 | `brand.tsx` | `Wordmark`: the mark and the name. |
 | `screen.tsx` | `Screen`: a standalone page on paper (sign-in, welcome, workspaces, an invitation, a sign-in error). |
@@ -23,7 +24,15 @@ the signed-in app (all one Next.js app under `landing/`). It lives in
   line, ink-muted) in place of the neutral ones, because the neutral muted grey
   is under 4.5:1 on paper. `Screen` and the dashboard layout set it; a new
   standalone app page should use `Screen` rather than set it by hand.
-- **Focus is a solid 2px tap-ink ring** (`--ring`, 5.9:1 on white). Don't add
+- **A wall is a first screen in one flat colour out of its photo.** `PairScreen`
+  (`landing/src/components/pair/`) draws it for the homepage and for the
+  sample's Overview and Queue: a line, the photo as post and Story, one white
+  pill, the words. The colour stands beside the photo in `creator-examples.ts`
+  and carries white words at 7:1, which a test checks. On a wall the semantic
+  tokens turn white by themselves. Where a class names a colour, add its
+  `on-wall:` twin. One black button per wall; any other is an outline
+  (`outlineOnWall`).
+- **Focus is a solid 2px tap-ink ring** (`--ring`, 5.9:1 on white), white on a wall. Don't add
   an alpha to `ring-ring`, and hide the browser outline with
   `focus-visible:outline-hidden`, never `outline-none`, so Windows
   high-contrast mode still draws one.

@@ -1,82 +1,86 @@
-main:has(> .hero) {
-  scroll-margin-top: calc(4rem + 1px);
+/* The first line fills its column: 47.5px on a 375px phone. */
+.headline {
+  font-size: min((100cqw - 2rem) * 0.1385, 4.43rem);
+  line-height: 1.01;
 }
-.hero :is(input, button, a) {
-  scroll-margin-block: 5rem 1rem;
+.kicker {
+  display: none;
 }
-.gallery {
-  width: min(100%, 19rem);
-  margin-inline: auto;
-  align-self: center;
+/* The pair takes what the window leaves it, so that the pill under it ends
+   inside the first screen, down to a window of 375 x 553: 10.4rem for all the
+   lines around it, 28cqw for the headline, and the pair is 116 units high. */
+.hero > div {
+  --pair-unit: min(1cqw, max(0.155rem, (100svh - 10.4rem - 28cqw) / 116));
 }
-.controls {
+/* One quiet line. Each name is 44px high to tap and reaches over the empty
+   wall above and below it, so that the line itself takes 26px. */
+.names {
   display: flex;
   flex-wrap: wrap;
+  column-gap: 1rem;
+  margin-block: -0.4375rem -0.6875rem;
+  font-size: clamp(0.75rem, 3.47cqw, 1rem);
+}
+.name {
+  position: relative;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 0.25rem;
-  margin-top: 0.75rem;
-}
-.controls button {
+  height: 2.75rem;
+  font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
-  display: grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
+  opacity: 0.82;
 }
-.controls button:disabled {
-  cursor: default;
-  opacity: 0.55;
+.name:is(:hover, :has(:focus-visible), :has(:checked)) {
+  opacity: 1;
 }
-.controls button:focus-visible {
-  outline: 2px solid var(--color-ink);
-  outline-offset: 1px;
+/* The line under the chosen name. A border, since a contrast theme drops a
+   background. */
+.name:has(:checked)::before {
+  position: absolute;
+  inset: auto 0 0.625rem;
+  border-bottom: 2px solid;
+  content: "";
 }
-.thumb span {
-  width: calc(100% - 10px);
-  height: calc(100% - 10px);
-  background: var(--color-sand) center / cover;
-  border-radius: 50%;
+/* 44px wide too, for the short names. The outer two grow into the margin. */
+.name::after {
+  position: absolute;
+  inset-block: 0;
+  left: 50%;
+  width: max(100%, 2.75rem);
+  translate: -50%;
+  content: "";
 }
-.thumb[aria-pressed="true"] span {
-  box-shadow: 0 0 0 2px white, 0 0 0 4px var(--color-tap);
+.name:first-of-type::after {
+  right: 0;
+  left: auto;
+  translate: none;
 }
-@media (forced-colors: active) {
-  .thumb[aria-pressed="true"] span { outline: 3px solid Highlight; }
+.name:last-of-type::after {
+  left: 0;
+  translate: none;
 }
-.play svg {
-  color: var(--color-ink);
-  width: 2rem;
-  height: 2rem;
-  padding: 0.5rem;
-  border-radius: 50%;
-  fill: currentColor;
-  background: #15130f0d;
-}
-.play:hover svg { background: #15130f1c; }
-@media (scripting: none) { .controls { display: none; } }
-@media (prefers-reduced-motion: no-preference) {
-  .pair { animation: reveal 320ms ease-out; }
-  .thumb span { transition: transform 160ms; }
-  .thumb:hover span { transform: scale(1.07); }
-}
-@keyframes reveal {
-  from { opacity: 0.78; transform: translateY(3px); }
-}
-@media (min-width: 640px) {
-  .gallery { width: min(100%, 26rem); }
-  .controls { gap: 0.5rem; margin-top: 1.5rem; }
-  .controls .thumb { width: 3.25rem; height: 3.25rem; }
-}
-@media (min-width: 1024px) {
-  .gallery {
-    grid-area: 1 / 2 / span 3;
-    width: min(100%, clamp(27rem, 74vh, 32rem));
+@container (min-width: 22.5rem) {
+  .names {
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    column-gap: 0.5rem;
   }
 }
-@media (max-width: 359px) {
-  .controls { gap: 0; }
-  .gallery { width: min(100%, 17rem); }
+@container (min-width: 56rem) {
+  .hero > div {
+    --pair-unit: initial;
+    min-height: min(100svh - 4rem, 52rem);
+  }
+  .headline {
+    font-size: min(6.2cqw, 4.8rem);
+  }
+  .kicker {
+    display: flex;
+  }
+  .names {
+    justify-content: flex-start;
+    column-gap: 1.75rem;
+    margin-block: 0.75rem -0.75rem;
+  }
 }

@@ -10,6 +10,9 @@
    variant they would follow the OS setting while the tokens stay light. */
 @custom-variant dark (&:is(.dark *));
 
+/* Anything standing on a wall (surface-wall, below). */
+@custom-variant on-wall (&:is(.surface-wall *));
+
 /* The palette. Tap orange, its darker shade for text on light backgrounds
    (4.5:1 on paper), warm paper and ink, the site's error red, and the warm
    greys the app's surfaces use (see surface-app below). "static" emits every
@@ -36,6 +39,8 @@
   /* The generic fallbacks keep a sans face if the font is late on a device
      without the metric-matched fallback's Arial. */
   --font-display: var(--font-bricolage), ui-sans-serif, system-ui, sans-serif;
+  /* A wall's headline (wall-font.ts). */
+  --font-headline: var(--font-young-serif), ui-serif, Georgia, serif;
   --color-chart-1: var(--chart-1);
   --color-ring: var(--ring);
   --color-input: var(--input);
@@ -113,6 +118,22 @@
   --accent-foreground: var(--color-ink);
   --border: var(--color-line);
   --input: var(--color-line-strong);
+}
+
+/* A wall: a first screen in one flat colour, taken out of the photo it shows
+   (--wall, set with wallOf in ./wall.ts), with white words at 7:1 or more.
+   PairScreen draws one, and the bar above it wears the same colour. What stands
+   on it reads these tokens, or on-wall: where a class names a colour itself. */
+@utility surface-wall {
+  background-color: var(--wall);
+  color: var(--color-white);
+  --background: var(--wall);
+  --foreground: var(--color-white);
+  --muted-foreground: var(--color-white);
+  --accent: rgb(255 255 255 / 0.16);
+  --accent-foreground: var(--color-white);
+  --border: transparent;
+  --ring: var(--color-white);
 }
 
 @layer base {

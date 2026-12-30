@@ -15,6 +15,10 @@ export default defineConfig({
     include: ["src/**/*.test.{ts,tsx}"],
   },
   resolve: {
-    alias: { "@": path.resolve(__dirname, "./src") },
+    alias: {
+      "@": path.resolve(__dirname, "./src"),
+      // It loads fonts only inside a Next.js build.
+      "next/font/google": path.resolve(__dirname, "./src/design/wall-font.stub.ts"),
+    },
   },
 });
