@@ -24,6 +24,7 @@ const clients = [
   { label: "Codex", client_id: "storydump-codex", audience: "mcp", redirect_uri: local },
 ] as const;
 const profile = { issuer, clients };
+const planning = { issuer, clients: [clients[0], clients[2]], contract: "sd3" };
 const closed = { issuer, clients: [] };
 const settings = "/dashboard/settings?tab=connections";
 const list = "?workspace_id=" + context.workspaceId;
@@ -32,6 +33,11 @@ const setup = (client = clients[2] as (typeof clients)[number]) => ({
   redirect_uri: client.redirect_uri === local ? "http://127.0.0.1:51432/callback" : client.redirect_uri,
   scope: "workspace:status stories:planned", state: "fixture state", response_type: "code",
   code_challenge_method: "S256", code_challenge: "A".repeat(43),
+});
+const reviewFor = (request: ReturnType<typeof setup>) => ({
+  connection_ref: crypto.randomUUID(), client_id: request.client_id, workspace_ref: "ws_" + "a".repeat(32),
+  scopes: request.scope.split(" ").sort(), resource: request.resource, audience: request.resource.endsWith("/owner") ? "cli" : "mcp",
+  redirect_uri: request.redirect_uri, pending_until: new Date(Date.now() + 300000).toISOString(),
 });
 const empty = { connections: [], next_cursor: null };
 const api = "/api/me/owner-connections";
@@ -102,20 +108,74 @@ it("explains separate setup only for the eligible clients", async () => {
   expect(paths()).toEqual(["/profile", list]);
 });
 
-it.each(clients)("requires explicit consent for $label with a client-specific callback and resource", async client => {
+it("offers all four tools in the expanded Codex configuration and only matching reads on active grants", async () => {
+  const stamp = "2026-01-05T09:45:00Z";
+  const existing = {
+    client_id: clients[2].client_id, workspace_ref: "ws_" + "a".repeat(32),
+    scopes: ["stories:planned"], resource: issuer + "/mcp", audience: "mcp",
+    state: "verified", first_read_at: stamp, last_read_at: stamp, expires_at: stamp, access_until: stamp,
+  };
+  const connections = [
+    { ...existing, contract: "sd3" }, { ...existing, contract: "sd3", scopes: ["workspace:status"] },
+    { ...existing, contract: "sd3", state: "blocked" }, existing,
+  ].map(row => ({ ...row, connection_ref: crypto.randomUUID() }));
+  fetcher.mockResolvedValueOnce(Response.json(planning))
+    .mockResolvedValueOnce(Response.json({ connections, next_cursor: null }));
+  await show();
+  expect(host.querySelector("pre")?.textContent).toContain(
+    'enabled_tools = ["workspace_status", "planned_stories", "planning_calendar", "planned_reviews"]',
+  );
+  const reads = host.querySelectorAll('[aria-label="Your connections"] details');
+  expect(reads).toHaveLength(2);
+  expect(reads[0].textContent).toMatch(/planned_stories.*planning_calendar.*planned_reviews/);
+  expect(reads[0].textContent).not.toContain("workspace_status");
+  expect(reads[1].textContent).toContain("workspace_status");
+  expect(reads[1].textContent).not.toMatch(/planned|calendar/);
+  expect([...host.querySelectorAll("button")].filter(b => b.textContent === "Revoke")).toHaveLength(4);
+  expect(paths()).toEqual(["/profile", list]);
+});
+
+it.each([
+  { selected: planning, marker: {} },
+  { selected: profile, marker: { contract: "sd3" } },
+  { selected: planning, marker: { contract: "sd4" } },
+])("refuses a changed review contract before showing the decision controls %#", async ({ selected, marker }) => {
+  const request = setup();
+  history.replaceState(null, "", settings + "#" + new URLSearchParams(request));
+  fetcher.mockResolvedValueOnce(Response.json(selected));
+  await show();
+  fetcher.mockResolvedValueOnce(Response.json({ ...reviewFor(request), ...marker }));
+  await click("Use this workspace");
+  expect(button("Allow read access")).toBeUndefined();
+  expect(host.textContent).toContain("Couldn’t verify this request");
+  expect(paths()).not.toContain("/decision");
+});
+
+it("keeps the planning tools out of a status-only approval", async () => {
+  const request = { ...setup(), scope: "workspace:status" };
+  history.replaceState(null, "", settings + "#" + new URLSearchParams(request));
+  fetcher.mockResolvedValueOnce(Response.json(planning));
+  await show();
+  fetcher.mockResolvedValueOnce(Response.json({ ...reviewFor(request), contract: "sd3" }));
+  await click("Use this workspace");
+  expect(button("Allow read access")).toBeDefined();
+  expect(host.textContent).toContain("workspace_status");
+  expect(host.textContent).not.toMatch(/planned_stories|planning_calendar|planned_reviews|daily counts/);
+});
+
+it.each([
+  ...clients.map(client => ({ client, marker: {} })),
+  ...planning.clients.map(client => ({ client, marker: { contract: "sd3" } })),
+])("requires explicit consent with a client-specific callback and resource %#", async ({ client, marker }) => {
   const request = setup(client);
   history.replaceState(null, "", settings + "#" + new URLSearchParams(request));
-  fetcher.mockResolvedValueOnce(Response.json({ issuer, clients: [client] }));
+  fetcher.mockResolvedValueOnce(Response.json({ issuer, clients: [client], ...marker }));
   await show();
   expect(location.hash).toBe("");
   expect(paths()).toEqual(["/profile", list]);
   expect(host.textContent).not.toContain(request.state);
   expect(host.textContent).toContain("Choose your workspace");
-  const review = {
-    connection_ref: crypto.randomUUID(), client_id: client.client_id, workspace_ref: "ws_" + "a".repeat(32),
-    scopes: request.scope.split(" ").sort(), resource: request.resource, audience: client.audience,
-    redirect_uri: request.redirect_uri, pending_until: new Date(Date.now() + 300000).toISOString(),
-  };
+  const review = { ...reviewFor(request), ...marker };
   fetcher.mockResolvedValueOnce(Response.json(review));
   await click("Use this workspace");
   expect(body(2)).toEqual({ workspace_id: context.workspaceId, request });
@@ -123,7 +183,14 @@ it.each(clients)("requires explicit consent for $label with a client-specific ca
     expect(host.textContent).toContain(text);
   }
   expect(host.textContent).toContain("planned_stories");
-  expect(host.textContent).not.toMatch(/planning_calendar|planned_reviews/);
+  if ("contract" in marker) {
+    expect(host.textContent).toContain("daily counts in UTC");
+    expect(host.textContent).toContain("planning_calendar");
+    expect(host.textContent).toContain("planned_reviews");
+    expect(host.textContent).toContain("Approve each client separately");
+  } else {
+    expect(host.textContent).not.toMatch(/planning_calendar|planned_reviews/);
+  }
   expect(host.textContent?.includes("on this device")).toBe(client.redirect_uri === local);
   expect(paths()).toEqual(["/profile", list, "/review"]);
   const redirect_uri = request.redirect_uri + "?" + new URLSearchParams({
@@ -164,11 +231,7 @@ async function regainFocus() {
 
 async function chooseForCodex() {
   const request = setup();
-  fetcher.mockResolvedValueOnce(Response.json({
-    connection_ref: crypto.randomUUID(), client_id: request.client_id, workspace_ref: "ws_" + "a".repeat(32),
-    scopes: request.scope.split(" ").sort(), resource: request.resource, audience: "mcp",
-    redirect_uri: request.redirect_uri, pending_until: new Date(Date.now() + 300000).toISOString(),
-  }));
+  fetcher.mockResolvedValueOnce(Response.json(reviewFor(request)));
   await click("Use this workspace");
   return request.redirect_uri + "?" + new URLSearchParams({ iss: issuer, state: request.state, code: "a".repeat(43) });
 }

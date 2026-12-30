@@ -146,31 +146,34 @@ function HostedSelection({ userId, context, navigate }: Screen) {
 
 type Call = (path: string, body?: Record<string, unknown>) => Promise<unknown>;
 
-function readTools(profile: OwnerProfile, scopes: OwnerScope[]) {
-  const catalog = synthetic(profile) ? planningReads : hostedReads;
-  return catalog.filter(tool => scopes.includes(tool.scope));
+function readCatalog(profile: OwnerProfile) {
+  return profile.contract === "sd3" || synthetic(profile) ? planningReads : hostedReads;
 }
 
-function clientSetup(client: OwnerProfile["clients"][number], issuer: string) {
+function readTools(profile: OwnerProfile, scopes: OwnerScope[]) {
+  return readCatalog(profile).filter(tool => scopes.includes(tool.scope));
+}
+
+function clientSetup(client: OwnerProfile["clients"][number], profile: OwnerProfile) {
   if (client.audience === "cli") {
-    return <>With Storydump installed and your OS keychain available, run <code>storydump owner connect --alias studio</code> in a terminal. Choose a fresh alias after expiry.
+    return <>With Storydump installed and your OS keychain available, run <code>storydump owner connect --alias studio</code> in a terminal. Use a fresh alias for each new connection.
       After approval, run <code>storydump owner list --workspace studio</code> with your alias to see your reads.</>;
   }
-  if (client.client_id !== "storydump-codex" || issuer !== OWNER_ISSUER) {
+  if (client.client_id !== "storydump-codex" || profile.issuer !== OWNER_ISSUER) {
     return <>In {client.label}, open the Storydump connector and choose Connect.</>;
   }
   return <>
-    Add this server once to <code>~/.codex/config.toml</code> and run <code>codex mcp login storydump</code>.
+    Add or update this server in <code>~/.codex/config.toml</code> and run <code>codex mcp login storydump</code>.
     <pre className="mt-2 whitespace-pre-wrap break-all rounded bg-muted p-3 text-xs"><code>{`[mcp_servers.storydump]
 url = "${OWNER_ISSUER}/mcp"
 scopes = ["stories:planned", "workspace:status"]
-enabled_tools = [${hostedReads.map(tool => JSON.stringify(tool.name)).join(", ")}]
+enabled_tools = [${readCatalog(profile).map(tool => JSON.stringify(tool.name)).join(", ")}]
 
 [mcp_servers.storydump.oauth]
 client_id = "storydump-codex"
 callback_url = "http://127.0.0.1/callback"
 resource = "${OWNER_ISSUER}/mcp"`}</code></pre>
-    After approval, ask Codex which Storydump tools this connection can use.
+    After approval, open a new Codex session and ask which Storydump tools this connection can use.
   </>;
 }
 
@@ -224,7 +227,7 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh }: 
     const data = await call("/review", { workspace_id: context.workspaceId, request });
     if (!current() || data === undefined) return;
     setBusy(false);
-    if (isOwnerReview(data, request) && Date.parse(data.pending_until) > Date.now()) {
+    if (isOwnerReview(data, request) && data.contract === profile.contract && Date.parse(data.pending_until) > Date.now()) {
       setReview(data);
     } else {
       setRequest(null);
@@ -261,7 +264,7 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh }: 
       <p className="mt-2">Connect each client separately. You can add the other later. Only start a connection on your own device.</p>
       <ul className="mt-2 space-y-3 break-words text-muted-foreground">
         {profile.clients.map(client => <li key={client.client_id}>
-          {clientSetup(client, profile.issuer)}
+          {clientSetup(client, profile)}
         </li>)}
       </ul>
       <p className="mt-2">Sign in and check the workspace and read permissions before approving. Run one listed read, then refresh here to verify access. Listing tools alone won’t verify it. Sessions expire and you can revoke either connection at any time.</p>
@@ -275,9 +278,15 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh }: 
       {review ? <>
         <p><strong>{review.client_id}</strong> · {review.audience.toUpperCase()} · {context.name} only</p>
         <p>Read from <strong>{review.resource}</strong> using your current Storydump session.</p>
+        {review.contract === "sd3" && <p>
+          Approve each client separately. This client can only read. It cannot change or publish Stories.
+        </p>}
         <ul className="space-y-2">
           {review.scopes.map(scope => <li key={scope}>
             {fields[scope]} <code className="text-xs text-muted-foreground">{scope}</code>
+            {review.contract === "sd3" && scope === "stories:planned" && <p>
+              Includes daily counts in UTC and a list of planned Stories awaiting approval. Results can be partial.
+            </p>}
             <p className="break-words text-sm">{readTools(profile, [scope]).map(tool => tool.name).join(", ")}</p>
           </li>)}
         </ul>
@@ -485,7 +494,8 @@ function Panel({ userId, context: selected, profile, navigate, receiveRequest }:
                         <Badge className={TONE_CLASS[tone]}>{row.state[0].toUpperCase() + row.state.slice(1)}</Badge>
                       </div>
                       <p>{row.audience.toUpperCase()} · {row.connection_ref.slice(0, 8)} · {row.scopes.map(s => fields[s]).join(" · ")}</p>
-                      {(row.state === "verified" || row.state === "unverified") && profile.clients.some(c => c.client_id === row.client_id) &&
+                      {(row.state === "verified" || row.state === "unverified") && row.contract === profile.contract &&
+                        profile.clients.some(c => c.client_id === row.client_id) &&
                         <details className="mt-1 break-words">
                           <summary className="cursor-pointer py-2 font-medium pointer-coarse:min-h-11">What can I read?</summary>
                           <ul className="space-y-2">

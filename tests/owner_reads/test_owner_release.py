@@ -70,6 +70,7 @@ def test_no_fallback_for_missing_or_different_deployment(selected, monkeypatch, 
     "index, value",
     [
         (0, "sd1"),
+        (0, "sd4"),
         (1, "g" * 36),
         (2, "-" * 36),
         (1, "0" * 36),
@@ -162,3 +163,37 @@ def test_only_selected_production_api_installs_reads(monkeypatch):
     for selection in ("management", "invalid", b""):
         env["OWNER_READ_SELECTION"] = selection
         check(reads=False, management=True)
+
+
+def test_sd3_has_an_independent_catalog_and_selection(selected, monkeypatch):
+    env, member, workspace = selected
+    sd3 = dict(env)
+    _, sd3["OWNER_READ_SELECTION"] = enrollment_record(
+        member,
+        workspace,
+        int(NOW.timestamp()),
+        contract="sd3",
+        environment=env["RAILWAY_ENVIRONMENT_ID"],
+        service=env["RAILWAY_SERVICE_ID"],
+    )
+    seat = member, workspace, "storydump-codex"
+    enrollment = owner_release.selection(sd3)
+    assert enrollment.contract == "sd3"
+    assert seat in enrollment.seats
+    assert owner_release.selection(env).contract == "sd2"
+    copied = dict(
+        env, OWNER_READ_SELECTION=env["OWNER_READ_SELECTION"].replace("sd2:", "sd3:")
+    )
+    assert seat not in owner_release.selection(copied).seats
+
+    # Drift in the extended catalog closes sd3 without disturbing sd2.
+    catalog = (
+        *owner_reads.PLANNING_CATALOG[:-1],
+        replace(owner_reads.PLANNING_CATALOG[-1], description="changed"),
+    )
+    monkeypatch.setattr(owner_reads, "PLANNING_CATALOG", catalog)
+    monkeypatch.setattr(
+        owner_reads, "PLANNING_BY_NAME", {op.name: op for op in catalog}
+    )
+    assert not owner_release.selection(sd3).seats
+    assert seat in owner_release.selection(env).seats

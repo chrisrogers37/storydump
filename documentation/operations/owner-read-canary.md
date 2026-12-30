@@ -22,9 +22,12 @@ shell history, analytics, logs or public evidence.
 1. Use the ordinary production API command. Leave `OWNER_READ_SELECTION` absent
    for management only. Never set it on the worker, frontend, previews or
    shared environments. No custom launcher, storage volume or migration is needed.
-2. On a trusted device, construct the ASCII context by joining `sd2`, the
-   Railway environment and API service IDs and a ten-digit generation with
-   colons. Use lowercase canonical UUIDv4s throughout. The generation is the
+2. Use the reviewed contract version for this selection. Keep `sd2` for the
+   existing two reads. Use `sd3` only for a separately authorized four-read
+   selection after the replacement procedure below. On a trusted device,
+   construct the ASCII context by joining that version, the Railway environment
+   and API service IDs and a ten-digit generation with colons. Use lowercase
+   canonical UUIDv4s throughout. The generation is the
    earliest permitted consent creation time in UTC Unix seconds. Append the
    member and workspace IDs in that order with colon separators, then take
    SHA-256 over the resulting bytes with no newline. Set the **sealed** API
@@ -36,11 +39,21 @@ shell history, analytics, logs or public evidence.
    mismatch or contract drift leaves management only. A well-formed unmatched
    digest offers no clients to the member. Never broaden eligibility to debug.
 4. Preserve the selection across compatible releases. The contract fingerprint
-   covers the sorted-key JSON of the v1 catalog tools for `ws_selected`.
+   covers the sorted-key JSON of that catalog's tools for `ws_selected`.
+   The same API build serves either version without a feature flag. Deploying it
+   leaves existing consents, grants and the selected catalog unchanged.
    Review any drift. A wider contract requires a new version, new selection
    and new consent. A client's session and credential deadlines still apply.
 
 ### Disable or replace
+
+After the first sd3 review, keep an sd3-aware API and dashboard for connection
+management, including when enrollment is closed. A pending, expired or revoked
+sd3 row can prevent older builds from showing the entire page of connections.
+If an older build is unavoidable, keep reads closed and restore a compatible
+management build before relying on individual revoke controls. Personal stop
+and receipt lookup remain available independently of that list. Stop affects
+all of the member's connections and requires their explicit decision.
 
 Remove the variable, deploy and drain **all** older API instances. Verify
 discovery and both resources are unavailable and authenticated management
@@ -48,7 +61,10 @@ still works. A running instance retains its original selection. Obtain
 confirmed withdrawal of previous connections before reactivation. A removed
 setting alone does not revoke stored approvals. Never restore an enabled
 snapshot or reuse a retired selection. Only after verified drain and withdrawal
-use a fresh generation strictly later than drain. A restored old configuration
+use a fresh generation strictly later than drain. Verify the new deployment,
+then have the member start separate CLI and Codex approvals. Check that
+each consent screen lists exactly the tools expected for its scopes.
+Stop on any mismatch. A restored old configuration
 cannot detect its own retirement. Keep access closed on uncertainty.
 
 ## Local rehearsal
@@ -67,8 +83,10 @@ REQUIRE_TEST_DATABASE=1 python -m pytest --noconftest -o addopts= \
 
 The demo compares fixture adapters. The PostgreSQL suite creates its own
 socket-only cluster. Its composed-app test runs the CLI parser and MCP requests
-through the injected FastAPI app with separate credentials. Browser consent
-and keychain storage are simulated. Require no skips. Check the installed CLI
+through FastAPI with separate credentials, including both sealed contract
+versions using fictional identities. Browser consent and keychain storage
+are simulated. Exercise overlapping generations locally to prove earlier
+approvals, codes and credentials cannot cross versions. Require no skips. Check the installed CLI
 package separately and run the Settings tests with
 `npm --prefix landing test -- owner-connections`. Verify the panel at phone
 and desktop widths, including reload after a lost stop response.
@@ -124,6 +142,14 @@ callback_url = "http://127.0.0.1/callback"
 resource = "https://api.storydump.app/mcp"
 ```
 
+The example keeps the sd2 allowlist. Only for a newly authorized sd3 setup,
+use the Settings snippet with this line in place of the previous allowlist.
+Keep the same scopes, client ID and callback. Start a new session after login.
+
+```toml
+enabled_tools = ["workspace_status", "planned_stories", "planning_calendar", "planned_reviews"]
+```
+
 For each approved MCP client, use the API origin plus `/mcp` and the client's
 preassigned ID. Verify the installed version supports a pre-registered public
 client, S256, the exact callback and the bound resource at authorization and
@@ -149,11 +175,15 @@ client. Record unsupported versions as blocked. Never relax server checks for a 
 2. As a current member, explicitly select one workspace in Settings. Check the
    client, audience, workspace and fields before consenting. Allow only
    `workspace:status` for pause and dry-run flags and `stories:planned` for
-   state, UTC time and pagination. Start unverified. Never substitute an API
+   state, UTC time and pagination. Under sd3 the latter also includes UTC day
+   counts and planned slots awaiting approval. Start unverified. Never substitute an API
    token or share a credential between clients.
 3. Discover with `storydump owner list --workspace <alias> --json` or MCP
    `tools/list`. Expect exactly the allowed subset of `workspace_status` and
-   `planned_stories`. Discovery alone must leave the last read unset.
+   `planned_stories` for sd2. For sd3, also expect `planning_calendar` and
+   `planned_reviews` when granted `stories:planned`. Check the
+   [partial count and unknown total rules](../guides/owner-planning.md).
+   Discovery alone must leave the last read unset.
 4. Run each permitted read with the same explicit CLI selection and JSON output
    or MCP `tools/call`. Check the result visible to the client against the
    expected values, including pagination. Refresh Settings and verify the last

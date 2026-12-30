@@ -236,8 +236,9 @@ API token cannot stand in for this permission. Discovery lists the permitted
 operations. Only a successful product read updates the last verified read time.
 See [CLI and Codex setup](documentation/operations/owner-read-canary.md#client-setup)
 and [planning examples and limits](documentation/guides/owner-planning.md).
-The hosted connection keeps its two reads. The local demo also shows UTC
-day counts and planned Stories waiting for approval.
+Existing connections keep their two reads. When Settings offers the planning
+catalog, a fresh approval for each client adds UTC day counts and planned
+Stories waiting for approval. Installing the new CLI leaves consent unchanged.
 
 Revoke one connection to end its access. **Stop all my connections** covers
 your active and pending connections across all workspaces and leaves teammates
