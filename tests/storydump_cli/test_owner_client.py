@@ -160,6 +160,8 @@ def client(tmp_path, monkeypatch):
 
 def test_catalog_is_generated_from_cli_operations():
     assert owner_catalog.TARGET.read_text() == owner_catalog.render()
+    assert owner_catalog.SETTINGS.read_text() == owner_catalog.render_settings()
+    assert SCOPES == {"workspace:status", "stories:planned"}
 
 
 def test_installed_two_workspaces_discovery_reads_and_withdrawal(
@@ -361,6 +363,8 @@ def test_scoped_human_output(client, capsys):
         (["list", "--workspace", "studio"], "workspace_status"),
         (["workspace_status", "--workspace", "studio"], "Dry run on"),
         (["planned_stories", "--workspace", "studio", "--limit", "1"], "scheduled"),
+        (["planning_calendar", "--workspace", "studio"], "2026-12-27 UTC"),
+        (["planned_reviews", "--workspace", "studio"], "2026-12-27T13:00:00Z"),
     ):
         runtime = replace(client.runtime, json_mode=False)
         assert cli.main(args=["owner", *args], standalone_mode=False, obj=runtime) == 0

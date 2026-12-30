@@ -234,7 +234,10 @@ Only the member can start or approve a connection. Codex requires its own
 approval. After the CLI connection expires, reconnect with a fresh alias. An
 API token cannot stand in for this permission. Discovery lists the permitted
 operations. Only a successful product read updates the last verified read time.
-[CLI and Codex setup](documentation/operations/owner-read-canary.md#client-setup)
+See [CLI and Codex setup](documentation/operations/owner-read-canary.md#client-setup)
+and [planning examples and limits](documentation/guides/owner-planning.md).
+The hosted connection keeps its two reads. The local demo also shows UTC
+day counts and planned Stories waiting for approval.
 
 Revoke one connection to end its access. **Stop all my connections** covers
 your active and pending connections across all workspaces and leaves teammates

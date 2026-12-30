@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Awaitable, Callable, Generic, Literal, TypeVar
+from enum import StrEnum
+from itertools import groupby
+from typing import Annotated, Awaitable, Callable, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -54,15 +57,55 @@ class Status(Closed):
     dry_run: bool
 
 
+Slot = Annotated[str, Field(pattern=r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z$")]
+
+
 class Story(Closed):
     state: Literal["scheduled", "awaiting_approval"]
-    at: str = Field(pattern=r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z$")
+    at: Slot
 
 
 class Planned(Closed):
     stories: list[Story] = Field(max_length=PAGE)
     next_offset: int | None
     truncated: bool
+
+
+class DayWindow(Window):
+    limit: int = Field(
+        default=5, ge=1, le=PAGE, description="Maximum occupied UTC days to return"
+    )
+
+
+class Day(Closed):
+    date: str = Field(pattern=r"^\d{4}-\d\d-\d\d$")
+    scheduled: int = Field(ge=0, le=HORIZON)
+    awaiting_approval: int = Field(ge=0, le=HORIZON)
+    complete: bool = Field(
+        description="False when counts are lower bounds for this day"
+    )
+
+
+class Calendar(Closed):
+    days: list[Day] = Field(max_length=PAGE)
+    next_offset: int | None
+    truncated: bool
+
+
+class ReviewExplanation(StrEnum):
+    EMPTY = "No planned Stories are awaiting approval."
+    WAITING = "Check the Queue for planned Stories awaiting approval."
+    PARTIAL = "More planned Stories exist. The review total is unknown."
+
+
+class Reviews(Closed):
+    slots: list[Slot] = Field(max_length=PAGE)
+    total: int | None = Field(
+        ge=0, le=HORIZON, description="All planned reviews, unknown if truncated"
+    )
+    next_offset: int | None
+    truncated: bool
+    explanation: ReviewExplanation
 
 
 class Error(Closed):
@@ -138,17 +181,17 @@ async def _status(session, workspace, args: Selection) -> Status:
     return Status(paused=workspace["is_paused"], dry_run=workspace["dry_run_mode"])
 
 
-async def _planned(session, workspace, args: Window) -> Planned:
-    end = min(args.offset + args.limit, HORIZON)
+async def _slots(session, workspace, start: int, end: int) -> tuple[list[Story], bool]:
     rows = await workspaces.list_intents(
         session,
         workspace_id=str(workspace["id"]),
         states=("scheduled", "awaiting_approval"),
         origin="planned",
         limit=end + 1,
+        slots_only=True,
     )
     stories = []
-    for row in rows[args.offset : end]:
+    for row in rows[start:end]:
         slot = row["schedule_slot_at"]
         if not isinstance(slot, datetime) or slot.utcoffset() is None:
             raise ValueError("Missing time zone")
@@ -158,7 +201,12 @@ async def _planned(session, workspace, args: Window) -> Planned:
                 at=slot.astimezone(UTC).isoformat().replace("+00:00", "Z"),
             )
         )
-    more = len(rows) > end
+    return stories, len(rows) > end
+
+
+async def _planned(session, workspace, args: Window) -> Planned:
+    end = min(args.offset + args.limit, HORIZON)
+    stories, more = await _slots(session, workspace, args.offset, end)
     return Planned(
         stories=stories,
         next_offset=end if more and end < HORIZON else None,
@@ -166,6 +214,45 @@ async def _planned(session, workspace, args: Window) -> Planned:
     )
 
 
+def _page(items, args: Window):
+    end = args.offset + args.limit
+    return items[args.offset : end], end if end < len(items) else None
+
+
+async def _calendar(session, workspace, args: DayWindow) -> Calendar:
+    stories, truncated = await _slots(session, workspace, 0, HORIZON)
+    days = []
+    for date, group in groupby(stories, key=lambda story: story.at[:10]):
+        states = [story.state for story in group]
+        days.append(
+            Day(
+                date=date,
+                scheduled=states.count("scheduled"),
+                awaiting_approval=states.count("awaiting_approval"),
+                complete=not truncated or date != stories[-1].at[:10],
+            )
+        )
+    page, following = _page(days, args)
+    return Calendar(days=page, next_offset=following, truncated=truncated)
+
+
+async def _reviews(session, workspace, args: Window) -> Reviews:
+    # Filter AFTER the shared horizon. Moving this into the query could reveal
+    # slots outside the range the member approved.
+    stories, truncated = await _slots(session, workspace, 0, HORIZON)
+    slots = [story.at for story in stories if story.state == "awaiting_approval"]
+    page, following = _page(slots, args)
+    explanation = ReviewExplanation.WAITING if slots else ReviewExplanation.EMPTY
+    return Reviews(
+        slots=page,
+        total=None if truncated else len(slots),
+        next_offset=following,
+        truncated=truncated,
+        explanation=ReviewExplanation.PARTIAL if truncated else explanation,
+    )
+
+
+# The sealed sd2 release fingerprints this exact tuple, including descriptions.
 CATALOG = (
     Operation(
         "workspace_status",
@@ -185,6 +272,33 @@ CATALOG = (
     ),
 )
 BY_NAME = {op.name: op for op in CATALOG}
+
+# Extend the existing descriptors without amending any current consent.
+# A hosted release must explicitly select and pin the next catalog.
+PLANNING_CATALOG = (
+    *CATALOG,
+    Operation(
+        "planning_calendar",
+        "Count scheduled and awaiting-approval Stories by UTC day, earliest first. "
+        f"Only days with plans appear. Counts cover the first {HORIZON} planned Stories. If truncated, the last day may be partial.",
+        "stories:planned",
+        DayWindow,
+        Calendar,
+        _calendar,
+        version=2,
+    ),
+    Operation(
+        "planned_reviews",
+        f"List UTC slots awaiting approval among the first {HORIZON} planned Stories, earliest first. "
+        "Page by review. Excludes automatic cadence. If truncated, the total is unknown.",
+        "stories:planned",
+        Window,
+        Reviews,
+        _reviews,
+        version=2,
+    ),
+)
+PLANNING_BY_NAME = {op.name: op for op in PLANNING_CATALOG}
 
 # The CLI envelope's exit codes are also the tool's structured error codes.
 _FAILURES = {
@@ -245,11 +359,17 @@ async def active_workspace_for(
 
 
 async def execute(
-    session, grant: Grant, audience: str, name: str, arguments: dict
+    session,
+    grant: Grant,
+    audience: str,
+    name: str,
+    arguments: dict,
+    *,
+    operations: Mapping[str, Operation],
 ) -> dict:
     """Caller binds this actor and tenant, then revalidates before delivery."""
     listing = name == "tools/list"
-    operation = BY_NAME.get(name)
+    operation = operations.get(name)
     if not listing and operation is None:
         return failure("unknown_command")
     try:
@@ -271,7 +391,7 @@ async def execute(
             {
                 "tools": [
                     op.tool(grant.workspace_ref)
-                    for op in CATALOG
+                    for op in operations.values()
                     if audience in op.transports and op.scope in grant.scopes
                 ]
             },

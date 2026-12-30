@@ -62,7 +62,17 @@ def test_every_verbs_help_carries_an_example(tmp_path, name):
     [
         ("tokens", {"list", "revoke"}),
         ("webhook", {"status", "register", "deregister"}),
-        ("owner", {"connect", "list", "workspace_status", "planned_stories"}),
+        (
+            "owner",
+            {
+                "connect",
+                "list",
+                "workspace_status",
+                "planned_stories",
+                "planning_calendar",
+                "planned_reviews",
+            },
+        ),
     ],
 )
 def test_groups_list_their_subcommands(tmp_path, group, subcommands):

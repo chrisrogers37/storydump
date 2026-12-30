@@ -7,23 +7,15 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from src.api.routes.owner_reads import VERSION
-from src.services.target.owner_reads import CATALOG
+from storydump_cli.owner_catalog import TOOLS
 from storydump_cli.commands.owner import owner_command
 from storydump_cli.main import Cli, Runtime
 from tests.owner_reads.fixture import Fixture, ORIGIN, PROFILES
 
 
 def cli(fixture, argv):
-    tools = [
-        {
-            "name": op.name,
-            "description": op.description,
-            "inputSchema": op.inputs.model_json_schema(),
-        }
-        for op in CATALOG
-    ]
     root = Cli(
-        "storydump", commands={"owner": owner_command(tools, PROFILES, fixture.post)}
+        "storydump", commands={"owner": owner_command(TOOLS, PROFILES, fixture.post)}
     )
     return root.main(args=argv, standalone_mode=False, obj=Runtime(Path("."), ORIGIN))
 
@@ -42,7 +34,7 @@ def proof(fixture, transcript=None):
         )
         assert init.json()["result"]["protocolVersion"] == VERSION
         listed = fixture.rpc("tools/list", alias=alias).json()["result"]["tools"]
-        assert [t["name"] for t in listed] == [op.name for op in CATALOG]
+        assert [t["name"] for t in listed] == [tool["name"] for tool in TOOLS]
         if transcript is not None:
             transcript[alias] = {
                 "initialize": init.json(),

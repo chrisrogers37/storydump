@@ -90,6 +90,9 @@ it("explains separate setup only for the eligible clients", async () => {
   const help = host.querySelector("details")!;
   expect(help.textContent).toContain("storydump owner connect --alias studio");
   expect(help.textContent).toContain("codex mcp login storydump");
+  expect(help.textContent).toContain("storydump owner list --workspace studio");
+  expect(help.textContent).toContain("Listing tools alone");
+  expect(host.textContent).not.toMatch(/planning_calendar|planned_reviews/);
   expect(help.textContent).not.toContain("Claude");
   const config = help.querySelector("pre")!.textContent;
   expect(config).toContain('client_id = "storydump-codex"');
@@ -119,6 +122,8 @@ it.each(clients)("requires explicit consent for $label with a client-specific ca
   for (const text of [client.client_id, request.resource, request.redirect_uri, "Studio only", "current Storydump session"]) {
     expect(host.textContent).toContain(text);
   }
+  expect(host.textContent).toContain("planned_stories");
+  expect(host.textContent).not.toMatch(/planning_calendar|planned_reviews/);
   expect(host.textContent?.includes("on this device")).toBe(client.redirect_uri === local);
   expect(paths()).toEqual(["/profile", list, "/review"]);
   const redirect_uri = request.redirect_uri + "?" + new URLSearchParams({
