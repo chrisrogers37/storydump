@@ -207,8 +207,7 @@ const sameUser = {
   workspaces: [{ id: context.workspaceId, name: context.name, role: context.role, state: context.state }],
 };
 
-async function startCodexReview() {
-  history.replaceState(null, "", settings + "#" + new URLSearchParams(setup()));
+async function showInWorkspace() {
   fetcher.mockImplementation(async path => Response.json(String(path) === api + "/profile" ? profile : empty));
   await act(async () => root.render(
     <WorkspaceContextBoundary scope={context}>
@@ -217,6 +216,11 @@ async function startCodexReview() {
       </WorkspacePageScope>
     </WorkspaceContextBoundary>,
   ));
+}
+
+async function startCodexReview() {
+  history.replaceState(null, "", settings + "#" + new URLSearchParams(setup()));
+  await showInWorkspace();
   expect(button("Use this workspace")).toBeDefined();
   expect(location.hash).toBe("");
 }
@@ -235,6 +239,72 @@ async function chooseForCodex() {
   await click("Use this workspace");
   return request.redirect_uri + "?" + new URLSearchParams({ iss: issuer, state: request.state, code: "a".repeat(43) });
 }
+
+function mockBlockedConnection(stamp: string) {
+  const existing = {
+    connection_ref: crypto.randomUUID(), client_id: clients[2].client_id, workspace_ref: "ws_" + "a".repeat(32),
+    scopes: ["workspace:status"], resource: issuer + "/mcp", audience: "mcp",
+    state: "blocked", first_read_at: stamp, last_read_at: stamp, expires_at: stamp, access_until: stamp,
+  };
+  fetcher.mockResolvedValueOnce(Response.json(closed))
+    .mockResolvedValueOnce(Response.json({ connections: [existing], next_cursor: null }));
+}
+
+async function showMeasuredPanel() {
+  await showInWorkspace();
+  const slot = button("Refresh")!.closest('[data-slot="card"]')!.parentElement!;
+  Object.defineProperty(slot, "offsetHeight", { value: 561 });
+  return slot;
+}
+
+it("reserves the list height, but discards stale controls, until fresh connections arrive", async () => {
+  mockBlockedConnection("2026-01-05T09:45:00Z");
+  const slot = await showMeasuredPanel();
+  await click("Revoke");
+  expect(button("Confirm revoke")).toBeDefined();
+  const checked = await regainFocus();
+  expect(button("Refresh")).toBeUndefined();
+  expect(button("Confirm revoke")).toBeUndefined();
+  expect(slot.isConnected).toBe(true);
+  expect(slot.style.minHeight).toBe("561px");
+
+  let finish!: (response: Response) => void;
+  fetcher.mockResolvedValueOnce(Response.json(planning))
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+  await checked(sameUser);
+  expect(paths().slice(-2)).toEqual(["/profile", list]);
+  expect(slot.style.minHeight).toBe("561px");
+  await act(async () => { finish(Response.json(empty)); });
+  expect(slot.style.minHeight).toBe("");
+  expect(button("Refresh")).toBeDefined();
+  expect(button("Confirm revoke")).toBeUndefined();
+  expect(paths()).not.toContain("/revoke");
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it("releases the reserved height when the selection changes during the profile read", async () => {
+  const slot = await showMeasuredPanel();
+  const checked = await regainFocus();
+  let finish!: (response: Response) => void;
+  fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+  await checked(sameUser);
+  expect(slot.style.minHeight).toBe("561px");
+  document.cookie = "storydump_workspace=" + crypto.randomUUID() + "; path=/";
+  await act(async () => { finish(Response.json(planning)); });
+  expect(slot.style.minHeight).toBe("");
+  expect(button("Refresh")).toBeUndefined();
+  expect(paths().at(-1)).toBe("/profile");
+});
+
+it("releases the reserved height when the refreshed profile is unavailable", async () => {
+  const slot = await showMeasuredPanel();
+  const checked = await regainFocus();
+  fetcher.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await checked(sameUser);
+  expect(host.textContent).toContain("Agent connections unavailable");
+  expect(slot.style.minHeight).toBe("");
+  expect(button("Refresh")).toBeUndefined();
+});
 
 it("keeps the same inline consent step across focus checks without replaying it", async () => {
   await startCodexReview();
@@ -318,13 +388,7 @@ it("rejects a valid registration outside the member's projection without startin
 
 it("with enrollment stopped, recovers a lost reply after losing the last workspace through the same operation ID", async () => {
   const stamp = "2026-01-05T09:45:00Z";
-  const existing = {
-    connection_ref: crypto.randomUUID(), client_id: clients[2].client_id, workspace_ref: "ws_" + "a".repeat(32),
-    scopes: ["workspace:status"], resource: issuer + "/mcp", audience: "mcp",
-    state: "blocked", first_read_at: stamp, last_read_at: stamp, expires_at: stamp, access_until: stamp,
-  };
-  fetcher.mockResolvedValueOnce(Response.json(closed))
-    .mockResolvedValueOnce(Response.json({ connections: [existing], next_cursor: null }));
+  mockBlockedConnection(stamp);
   await show();
   expect(host.textContent).toContain("Last verified read");
   expect(host.textContent).toContain("Blocked");
