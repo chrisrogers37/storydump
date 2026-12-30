@@ -89,6 +89,7 @@ from src.services.target import (
     past_posts_activation,
     past_posts_composition,
     email_sender,
+    instagram_graph,
     oauth_states,
     source_policy,
 )
@@ -995,6 +996,7 @@ def create_app(
     app.state.past_posts_capability = past_posts.capability if past_posts else None
     app.state.past_posts_preview = past_posts.preview if past_posts else None
     app.state.past_posts_client = past_posts.client if past_posts else None
+    logger.info(instagram_graph.version_line(env))
     # The invitation email's transport: sent from here,
     # after the invitation commits, so its link never rests in a job row. None
     # when RESEND_API_KEY and EMAIL_FROM are not both set — an invitation then

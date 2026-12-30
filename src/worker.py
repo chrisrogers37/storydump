@@ -255,13 +255,18 @@ def _meta_from_env(engine, env):
     `oauth_credentials` through `ig_credentials.token_for_account`.
     `META_GRAPH_VERSION` overrides the Graph version."""
     from src.services.target import ig_credentials
-    from src.services.target.instagram_graph import InstagramGraphAdapter, graph_version
+    from src.services.target.instagram_graph import (
+        InstagramGraphAdapter,
+        graph_version,
+        version_line,
+    )
 
     async def token_for_account(ref: str, *, workspace_id=None) -> str:
         return await ig_credentials.token_for_account(
             engine, ref, workspace_id=workspace_id
         )
 
+    logger.info(version_line(env))
     return InstagramGraphAdapter(
         token_for_account=token_for_account, version=graph_version(env)
     )
