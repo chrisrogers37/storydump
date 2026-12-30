@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { LockKeyhole, RefreshCw } from "lucide-react";
 import { TONE_CLASS } from "@/components/dashboard/tone";
 import { Badge } from "@/components/ui/badge";
@@ -98,20 +98,29 @@ const ConsentWaiting = createContext<((waiting: boolean) => void) | null>(null);
 export function HostedOwnerConnections(props: ({ context: WorkspaceContext } | { userId: string }) & Pick<Props, "navigate">) {
   const portal = useContext(PortalScope);
   const [waiting, setWaiting] = useState(false);
+  // Removing the last card clamps the scroll position. Keep just its height
+  // while the session, profile and list are rechecked, never stale controls.
+  const slot = useRef<HTMLDivElement>(null);
+  const reserveSpace = useCallback((hold: boolean) => {
+    const box = slot.current;
+    if (box) box.style.minHeight = hold ? box.offsetHeight + "px" : "";
+  }, []);
   const context = "context" in props ? props.context : null;
   const userId = "context" in props ? props.context.userId : props.userId;
   // A focus check makes the page inert. Keep the one-use request in place
   // only while the member is choosing, never during a call or a scope change.
-  if (portal?.held && !(portal.rechecking && waiting)) return null;
-  return <ConsentWaiting.Provider value={setWaiting}>
-    <HostedSelection key={context ? JSON.stringify(context) : userId} userId={userId}
-      context={context?.state === "active" ? context : null} navigate={props.navigate} />
-  </ConsentWaiting.Provider>;
+  if (portal?.held && !portal.rechecking) return null;
+  return <div key={context ? JSON.stringify(context) : userId} ref={slot}>
+    {(!portal?.held || waiting) && <ConsentWaiting.Provider value={setWaiting}>
+      <HostedSelection userId={userId} reserveSpace={reserveSpace}
+        context={context?.state === "active" ? context : null} navigate={props.navigate} />
+    </ConsentWaiting.Provider>}
+  </div>;
 }
 
-type Screen = { userId: string; context: WorkspaceContext | null } & Pick<Props, "navigate">;
+type Screen = { userId: string; context: WorkspaceContext | null; reserveSpace?: (hold: boolean) => void } & Pick<Props, "navigate">;
 
-function HostedSelection({ userId, context, navigate }: Screen) {
+function HostedSelection({ userId, context, navigate, reserveSpace }: Screen) {
   const [profile, setProfile] = useState<OwnerProfile | "unavailable" | null>(null);
   const handoff = useRef<ReturnType<typeof takeRequest>>(null);
   const workspaceId = context?.workspaceId;
@@ -120,18 +129,28 @@ function HostedSelection({ userId, context, navigate }: Screen) {
     if (location.origin !== OWNER_WEB || !isOwnerId(userId)) return;
     if (incoming !== null) handoff.current = incoming;
     let stale = false;
+    function current() {
+      if (stale) return false;
+      if (!workspaceId || selectionIsCurrent(workspaceId)) return true;
+      reserveSpace?.(false);
+      return false;
+    }
     queueMicrotask(async () => {
-      if (stale) return;
-      if (workspaceId && !selectionIsCurrent(workspaceId)) return;
+      if (!current()) return;
       const response = await callOwner(userId, "/profile", undefined, workspaceId);
-      if (stale || (workspaceId && !selectionIsCurrent(workspaceId))) return;
-      if (response.status === 404) return;
+      if (!current()) return;
       if (response.ok && response.status === 200 && isHostedProfile(response.data)
         && (workspaceId || response.data.clients.length === 0)) setProfile(response.data);
-      else setProfile("unavailable");
+      else {
+        reserveSpace?.(false);
+        if (response.status !== 404) setProfile("unavailable");
+      }
     });
-    return () => { stale = true; };
-  }, [userId, workspaceId]);
+    return () => {
+      stale = true;
+      reserveSpace?.(true);
+    };
+  }, [userId, workspaceId, reserveSpace]);
 
   function receiveRequest() {
     const incoming = handoff.current;
@@ -141,7 +160,7 @@ function HostedSelection({ userId, context, navigate }: Screen) {
 
   if (!profile) return null;
   if (profile === "unavailable") return <p role="status">Agent connections unavailable. Refresh to try again. {restart}</p>;
-  return <Panel userId={userId} context={context} profile={profile} navigate={navigate} receiveRequest={receiveRequest} />;
+  return <Panel userId={userId} context={context} reserveSpace={reserveSpace} profile={profile} navigate={navigate} receiveRequest={receiveRequest} />;
 }
 
 type Call = (path: string, body?: Record<string, unknown>) => Promise<unknown>;
@@ -326,7 +345,7 @@ function Confirmation({ label, children, cancel, confirm }: {
   </div>;
 }
 
-function Panel({ userId, context: selected, profile, navigate, receiveRequest }: Screen & Pick<Props, "profile" | "receiveRequest">) {
+function Panel({ userId, context: selected, profile, navigate, receiveRequest, reserveSpace }: Screen & Pick<Props, "profile" | "receiveRequest">) {
   const [detached, setDetached] = useState(false);
   const context = detached ? null : selected;
   const workspaceId = context?.workspaceId;
@@ -450,6 +469,10 @@ function Panel({ userId, context: selected, profile, navigate, receiveRequest }:
     });
     return () => { generation.current++; };
   }, []);
+
+  useLayoutEffect(() => {
+    if (page !== "loading" || signedOut || !workspaceId || pending) reserveSpace?.(false);
+  }, [reserveSpace, page, signedOut, workspaceId, pending]);
 
   if (signedOut) return <p role="alert">Sign in again and reopen Connections. {restart}</p>;
   const cursor = page && page !== "loading" ? page.next_cursor : null;
