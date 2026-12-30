@@ -1,16 +1,20 @@
 // @vitest-environment jsdom
 
+import { flushSync } from "react-dom"
+import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { expect, it, vi } from "vitest"
 import { WaitlistLink } from "@/components/layout/waitlist-link"
 import { posts } from "@/lib/blog"
 import { demoFor, exampleAsset, examples } from "@/lib/demo/creator-examples"
 import { ACTION_LABELS } from "@/lib/intents"
+import { capture } from "@/lib/posthog"
 import BlogIndex, { metadata as blogMetadata } from "../page"
 import BlogPost, { generateMetadata } from "./page"
 
 const route = vi.hoisted(() => ({ path: "/" }))
 vi.mock("next/navigation", () => ({ usePathname: () => route.path }))
+vi.mock("@/lib/posthog", () => ({ capture: vi.fn() }))
 
 const guides = [
   "automate-instagram-stories",
@@ -73,6 +77,30 @@ it.each(["/blog", ...posts.map(post => `/blog/${post.slug}`)])(
 it("keeps the home waitlist as the fallback on pages without a form", () => {
   route.path = "/privacy"
   expect(renderToStaticMarkup(<WaitlistLink>Join</WaitlistLink>)).toContain('href="/#waitlist"')
+})
+
+it("counts each shortcut once and lets the browser follow the fragment", () => {
+  route.path = "/blog/turn-old-instagram-posts-into-stories"
+  const host = document.createElement("div")
+  const root = createRoot(host)
+  vi.mocked(capture).mockClear()
+  try {
+    flushSync(() => root.render(<>
+      <WaitlistLink>Header</WaitlistLink>
+      <WaitlistLink location="blog_post">Article</WaitlistLink>
+    </>))
+    for (const link of host.querySelectorAll("a")) {
+      const click = new MouseEvent("click", { bubbles: true, cancelable: true })
+      link.dispatchEvent(click)
+      expect(click.defaultPrevented).toBe(false)
+    }
+    expect(vi.mocked(capture).mock.calls).toEqual([
+      ["CTA Click", { location: "header" }],
+      ["CTA Click", { location: "blog_post" }],
+    ])
+  } finally {
+    root.unmount()
+  }
 })
 
 it("links the old-post guide from the index and carries each photo into sample review", async () => {

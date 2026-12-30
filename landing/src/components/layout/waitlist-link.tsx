@@ -11,6 +11,11 @@ const hasForm = (pathname: string) =>
   pathname === "/use-cases" || pathname.startsWith("/use-cases/") ||
   pathname === "/blog" || pathname.startsWith("/blog/")
 
+const clicks = {
+  header: { event: "CTA Click", props: { location: "header" } },
+  blog_post: { event: "CTA Click", props: { location: "blog_post" } },
+} as const
+
 export function WaitlistLink({
   className,
   children,
@@ -18,16 +23,17 @@ export function WaitlistLink({
 }: {
   className?: string
   children: ReactNode
-  location?: "header" | "blog_post"
+  location?: keyof typeof clicks
 }) {
   const local = hasForm(usePathname())
+  const track = clicks[location]
   // A native fragment jump also moves the next Tab stop to the form.
   // The router scrolls but leaves the keyboard back at the shortcut.
   const Shortcut = local ? "a" : Link
   return (
     <Shortcut
       href={local ? "#waitlist" : "/#waitlist"}
-      onClick={() => trackEvent("CTA Click", { location })}
+      onClick={() => trackEvent(track.event, track.props)}
       className={className}
     >
       {children}
