@@ -72,13 +72,14 @@ def test_proof_uses_real_gate_and_readers(f):
     assert len(f.verified) == 4
 
 
-def test_discovery_scopes_and_closed_schemas(f, capsys):
+def test_discovery_scopes_and_closed_schemas(f, capsys, monkeypatch):
     available = f.rpc("tools/list").json()["result"]
     assert run(f, capsys, "list", "--workspace", "studio")["data"] == available
     assert not f.verified
     assert set(reads.BY_NAME) == {"workspace_status", "planned_stories"}
     assert set(reads.BY_NAME).isdisjoint(vocabulary.COMMANDS)
     assert "owner" in installed.commands
+    monkeypatch.setattr("storydump_cli.main.installed_owner_profile", lambda: None)
     assert (
         installed.main(
             args=["owner", "list", "--workspace", "studio", "--json"],

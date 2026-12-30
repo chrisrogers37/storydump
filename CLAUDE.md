@@ -49,9 +49,10 @@ storydump admit <email>              # Admits a person and emails them a sign-up
 Only the member may start or approve a connection. The installed
 `storydump owner --help` works offline. Discovery with `storydump owner list`
 and the `workspace_status` and `planned_stories` reads require one explicit
-workspace alias or reference. The packaged CLI and API have no trial selected.
-Keep enrollment closed until the owner approves a separate trial. Do not
-substitute an API token or operator credentials.
+workspace alias or reference. The production API can select one member
+and workspace for the CLI and Codex. Keep that selection private. Each client
+requires separate member consent. Never start its login, approve a callback,
+substitute an API token or use operator credentials for these reads.
 
 Signing out everywhere revokes personal API tokens and delegated reads across
 workspaces. Stopping read connections alone leaves API tokens intact. Neither

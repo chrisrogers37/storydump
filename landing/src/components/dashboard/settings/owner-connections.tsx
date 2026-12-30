@@ -215,14 +215,28 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh }: 
     <p>If sign-in interrupted your request, start again from your client.</p>
     <details>
       <summary className="cursor-pointer font-medium">How to connect</summary>
-      <ul className="mt-2 space-y-2 text-muted-foreground">
+      <p className="mt-2">Connect each client separately. You can add the other later. Only start a connection on your own device.</p>
+      <ul className="mt-2 space-y-3 break-words text-muted-foreground">
         {profile.clients.map(client => <li key={client.client_id}>
           {client.audience === "cli"
-            ? <>In a terminal, run <code>storydump owner connect --alias studio</code>.</>
-            : <>In {client.label}, open the Storydump connector and choose Connect.</>}
+            ? <>With Storydump installed and your OS keychain available, run <code>storydump owner connect --alias studio</code> in a terminal. Choose a fresh alias after expiry.</>
+            : client.client_id === "storydump-codex" && profile.issuer === OWNER_ISSUER
+              ? <>
+                Add this server once to <code>~/.codex/config.toml</code> and run <code>codex mcp login storydump</code>.
+                <pre className="mt-2 whitespace-pre-wrap break-all rounded bg-muted p-3 text-xs"><code>{`[mcp_servers.storydump]
+url = "${OWNER_ISSUER}/mcp"
+scopes = ["stories:planned", "workspace:status"]
+enabled_tools = ["workspace_status", "planned_stories"]
+
+[mcp_servers.storydump.oauth]
+client_id = "storydump-codex"
+callback_url = "http://127.0.0.1/callback"
+resource = "${OWNER_ISSUER}/mcp"`}</code></pre>
+              </>
+              : <>In {client.label}, open the Storydump connector and choose Connect.</>}
         </li>)}
-        <li>Sign in, select one workspace and review access. Run a permitted read, then refresh here to verify it.</li>
       </ul>
+      <p className="mt-2">Sign in and check the workspace and read permissions before approving. Read workspace status, then refresh here to verify access. Sessions expire and you can revoke either connection at any time.</p>
     </details>
   </>;
   return (

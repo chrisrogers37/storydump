@@ -20,7 +20,7 @@ from sqlalchemy import text
 from src.config.settings import settings
 from src.exceptions.tenancy import RecentSigninRequired, TenantResolutionError
 from src.services.target import owner_reads as reads, readers, service_tokens, sessions
-from src.services.target.owner_trial import Trial
+from src.services.target.owner_access import Enrollment
 from src.services.target import unit_of_work as uow
 
 
@@ -60,14 +60,14 @@ def catalog_scopes(audience):
     return frozenset(op.scope for op in reads.CATALOG if audience in op.transports)
 
 
-class _TrialClosed(TenantResolutionError):
+class _EnrollmentClosed(TenantResolutionError):
     """Refuse issuance like an ineligible selection and delivery like expired access."""
 
 
 def require_handoff(deadline: float | None) -> None:
     """A successful commit can arrive too late to release the prepared answer."""
     if deadline is not None and time.monotonic() >= deadline:
-        raise _TrialClosed("not_a_member")
+        raise _EnrollmentClosed("not_a_member")
 
 
 class _Expired(Exception):
@@ -270,10 +270,10 @@ class PostgresAccess:
         engine,
         *,
         clients: frozenset[Client] | Mapping[Client, frozenset[str]],
-        trial: Trial | None = None,
+        enrollment: Enrollment | None = None,
     ):
         self.engine = engine
-        self.trial = trial
+        self.enrollment = enrollment
         # The storage-only fixture passes a set. The installed adapters also
         # enforce each registration's current ceiling at resolution and delivery.
         self.clients = MappingProxyType(
@@ -308,14 +308,14 @@ class PostgresAccess:
             yield tx
 
     async def check_window(self, tx, row, *, issuing, expires=None) -> float | None:
-        if self.trial is None and expires is None:
+        if self.enrollment is None and expires is None:
             return None
         # Start before the query so neither a slow clock sample nor a slow
         # COMMIT can extend the remaining budget measured by PostgreSQL.
         started = time.monotonic()
         now = await tx.scalar(text("SELECT clock_timestamp()"))
-        if self.trial is not None:
-            if not self.trial.permits(
+        if self.enrollment is not None:
+            if not self.enrollment.permits(
                 row["user_id"],
                 row["workspace_id"],
                 row["client_id"],
@@ -323,16 +323,21 @@ class PostgresAccess:
                 now=now,
                 issuing=issuing,
             ):
-                raise _TrialClosed("not_a_member")
-            cutoff = self.trial.issue_until if issuing else self.trial.read_until
-            expires = min(expires, cutoff) if expires is not None else cutoff
+                raise _EnrollmentClosed("not_a_member")
+            cutoff = (
+                self.enrollment.issue_until if issuing else self.enrollment.read_until
+            )
+            if cutoff is not None:
+                expires = min(expires, cutoff) if expires is not None else cutoff
+        if expires is None:
+            return None
         deadline = started + (expires - now).total_seconds()
         require_handoff(deadline)
         return deadline
 
     async def eligible_clients(self, actor, workspace_id):
         # Management stays available without a workspace or open enrollment.
-        if self.trial is None or workspace_id is None:
+        if self.enrollment is None or workspace_id is None:
             return set()
         async with self._tenant(actor, workspace_id) as tx:
             await _lock_session(tx, actor)
@@ -342,7 +347,7 @@ class PostgresAccess:
             return {
                 c.client_id
                 for c in self.clients
-                if self.trial.permits(
+                if self.enrollment.permits(
                     actor.user_id,
                     workspace_id,
                     c.client_id,
@@ -370,9 +375,9 @@ class PostgresAccess:
         epoch = await _lock_person(tx, actor, create=True)
         await _member(tx, actor, workspace_id)
         end = await _check_time(tx, actor)
-        if self.trial is not None:
+        if self.enrollment is not None:
             now = await tx.scalar(text("SELECT clock_timestamp()"))
-            if not self.trial.permits(
+            if not self.enrollment.permits(
                 actor.user_id,
                 workspace_id,
                 client.client_id,
@@ -381,7 +386,8 @@ class PostgresAccess:
                 issuing=True,
             ):
                 raise TenantResolutionError("not_a_member")
-            end = min(end, self.trial.issue_until)
+            if self.enrollment.issue_until is not None:
+                end = min(end, self.enrollment.issue_until)
         return await readers.row(
             tx,
             "INSERT INTO public.owner_read_connections"
@@ -461,9 +467,10 @@ class PostgresAccess:
         if reserved.rowcount != 1:
             return None
         end = await _check_time(tx, actor)
-        if self.trial is not None:
+        if self.enrollment is not None:
             await self.check_window(tx, row, issuing=True)
-            end = min(end, self.trial.read_until)
+            if self.enrollment.read_until is not None:
+                end = min(end, self.enrollment.read_until)
         return await readers.row(
             tx,
             "UPDATE public.owner_read_connections SET generation=generation+1,"
@@ -603,21 +610,23 @@ class PostgresAccess:
             await _check_time(tx, actor)
             now = (
                 await tx.scalar(text("SELECT clock_timestamp()"))
-                if self.trial
+                if self.enrollment
                 else None
             )
             for row in page:
                 created = row.pop("created_at")
-                if self.trial and row["state"] not in ("expired", "revoked"):
+                if self.enrollment and row["state"] not in ("expired", "revoked"):
                     self._project_window(row, actor.user_id, workspace_id, created, now)
             return page
 
     def _project_window(self, row, user_id, workspace_id, created, now):
         """Blocked grants remain revocable. Keep their historical verification."""
-        trial = self.trial
+        enrollment = self.enrollment
         pending = row["state"] == "pending"
         client = Client(row["client_id"], row["audience"], row["resource"])
-        if not self._allowed(client, frozenset(row["scopes"])) or not trial.permits(
+        if not self._allowed(
+            client, frozenset(row["scopes"])
+        ) or not enrollment.permits(
             user_id,
             workspace_id,
             client.client_id,
@@ -627,12 +636,14 @@ class PostgresAccess:
         ):
             row["state"] = "blocked"
             return
+        if enrollment.issue_until is None:
+            return
         # After enrollment closes, access may continue only until the current
         # bearer expires. A pending selection needs issuance to complete.
-        deadline = trial.issue_until if pending else trial.read_until
+        deadline = enrollment.issue_until if pending else enrollment.read_until
         if row["access_until"] is not None:
             row["access_until"] = min(row["access_until"], deadline)
-            if now >= trial.issue_until:
+            if now >= enrollment.issue_until:
                 deadline = row["access_until"]
         row["expires_at"] = min(row["expires_at"], deadline)
         if row["expires_at"] <= now:
@@ -691,7 +702,7 @@ class PostgresAccess:
         # Flush or commit errors propagate and the adapter withholds the result.
         try:
             return await self._record(grant, operation, outcome)
-        except (_Expired, _TrialClosed):
+        except (_Expired, _EnrollmentClosed):
             return False
 
     async def _record(self, grant, operation, outcome):

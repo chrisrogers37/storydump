@@ -84,6 +84,21 @@ it("drops even a valid handoff before checking availability and hides an unconfi
   });
 });
 
+it("explains separate setup only for the eligible clients", async () => {
+  fetcher.mockResolvedValueOnce(Response.json({ issuer, clients: [clients[0], clients[2]] }));
+  await show();
+  const help = host.querySelector("details")!;
+  expect(help.textContent).toContain("storydump owner connect --alias studio");
+  expect(help.textContent).toContain("codex mcp login storydump");
+  expect(help.textContent).not.toContain("Claude");
+  const config = help.querySelector("pre")!.textContent;
+  expect(config).toContain('client_id = "storydump-codex"');
+  expect(config).toContain('resource = "https://api.storydump.app/mcp"');
+  expect(config).toContain('callback_url = "http://127.0.0.1/callback"');
+  expect(config).toContain('enabled_tools = ["workspace_status", "planned_stories"]');
+  expect(paths()).toEqual(["/profile", list]);
+});
+
 it.each(clients)("requires explicit consent for $label with a client-specific callback and resource", async client => {
   const request = setup(client);
   history.replaceState(null, "", settings + "#" + new URLSearchParams(request));

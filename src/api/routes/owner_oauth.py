@@ -33,7 +33,7 @@ from src.api.principal import (
 )
 from src.api.routes import owner_reads
 from src.exceptions.tenancy import CrossSiteRefused, TenantResolutionError, TokenRefused
-from src.services.target import owner_connections, owner_trial, sessions
+from src.services.target import owner_connections, sessions
 from src.services.target.owner_oauth import (
     Issuer,
     IssuerProfile,
@@ -179,14 +179,19 @@ async def _payload(request: Request, *keys: str) -> dict:
     return values
 
 
-async def _debit(request: Request, bucket: str, trial):
+async def _debit(request: Request, bucket: str, enrollment):
     # Commit separately, even for a malformed request or a refused exchange.
     async with require_engine(request).begin() as conn:
         await preauth_guard(
             conn, request, key_prefix=bucket, detail="Too many authorization attempts"
         )
-        now = await conn.scalar(text("SELECT clock_timestamp()")) if trial else None
-    if trial and not trial.opens <= now < trial.issue_until:
+        now = (
+            await conn.scalar(text("SELECT clock_timestamp()")) if enrollment else None
+        )
+    if enrollment and (
+        now < enrollment.opens
+        or (enrollment.issue_until is not None and now >= enrollment.issue_until)
+    ):
         raise OAuthError("temporarily_unavailable", status=503)
 
 
@@ -203,13 +208,13 @@ def _authorization(issuer: Issuer) -> APIRouter:
 
     @router.get(AUTHORIZE)
     async def authorize(request: Request):
-        await _debit(request, "owner_authorize:", profile.trial)
+        await _debit(request, "owner_authorize:", profile.enrollment)
         await _body(request)
         return RedirectResponse(issuer.authorize(_query(request)), status_code=302)
 
     @router.post(TOKEN)
     async def issue(request: Request):
-        await _debit(request, "owner_token:", profile.trial)
+        await _debit(request, "owner_token:", profile.enrollment)
         headers = request.headers
         if "cookie" in headers or "authorization" in headers:
             raise OAuthError("invalid_request")
@@ -294,7 +299,7 @@ def _management(issuer: Issuer) -> APIRouter:
         dependencies=[Depends(provenance)],
     )
 
-    if issuer.profile.trial is not None:
+    if issuer.profile.enrollment is not None:
 
         @router.get("/profile")
         async def profile(request: Request, actor=Depends(_actor)):
@@ -309,33 +314,37 @@ def _management(issuer: Issuer) -> APIRouter:
             return {
                 "issuer": issuer.profile.origin,
                 "clients": [
-                    asdict(c) for c in owner_trial.CLIENTS if c.client_id in allowed
+                    asdict(c)
+                    for c in issuer.profile.enrollment.clients
+                    if c.client_id in allowed
                 ],
             }
 
-    @router.post("/review")
-    async def review(request: Request, actor=Depends(_actor)):
-        values = await _payload(request, "workspace_id", "request")
-        return _issued(
-            request,
-            await issuer.review(actor, values["workspace_id"], values["request"]),
-        )
+    if issuer.profile.enrollment is None or issuer.profile.enrollment.seats:
 
-    @router.post("/decision")
-    async def decide(request: Request, actor=Depends(_actor)):
-        values = await _payload(
-            request, "workspace_id", "connection_ref", "decision", "state"
-        )
-        return _issued(
-            request,
-            await issuer.decide(
-                actor,
-                values["workspace_id"],
-                values["connection_ref"],
-                values["decision"],
-                values["state"],
-            ),
-        )
+        @router.post("/review")
+        async def review(request: Request, actor=Depends(_actor)):
+            values = await _payload(request, "workspace_id", "request")
+            return _issued(
+                request,
+                await issuer.review(actor, values["workspace_id"], values["request"]),
+            )
+
+        @router.post("/decision")
+        async def decide(request: Request, actor=Depends(_actor)):
+            values = await _payload(
+                request, "workspace_id", "connection_ref", "decision", "state"
+            )
+            return _issued(
+                request,
+                await issuer.decide(
+                    actor,
+                    values["workspace_id"],
+                    values["connection_ref"],
+                    values["decision"],
+                    values["state"],
+                ),
+            )
 
     @router.get("")
     async def connections(request: Request, actor=Depends(_actor)):
@@ -429,7 +438,7 @@ def install(app: FastAPI, profile: IssuerProfile) -> None:
     # IssuerProfile validates every synthetic origin and registered callback.
     if (
         type(profile) is not IssuerProfile
-        or profile.trial is not None
+        or profile.enrollment is not None
         or app.state.is_production
     ):
         raise ValueError("Owner authorization requires a synthetic profile")
@@ -437,31 +446,30 @@ def install(app: FastAPI, profile: IssuerProfile) -> None:
 
 
 def install_release(app: FastAPI, env: Mapping[str, str]) -> None:
-    trial = owner_release.selection(env)
-    if trial is None:
-        return
-    if not app.state.is_production or app.state.engine is None:
+    if not app.state.is_production:
         raise ValueError("Hosted reads require production runtime qualification")
-    _install(app, IssuerProfile.hosted(trial))
+    # Lifespan refuses an unqualified production engine.
+    if app.state.engine is not None:
+        _install(app, IssuerProfile.hosted(owner_release.selection(env)))
 
 
 def _install(app: FastAPI, profile: IssuerProfile):
     access = owner_connections.PostgresAccess(
-        app.state.engine, clients=profile.read_clients, trial=profile.trial
+        app.state.engine, clients=profile.read_clients, enrollment=profile.enrollment
     )
     issuer = Issuer(access, profile)
     app.add_middleware(
-        _OwnerBoundary, origin=profile.origin, hosted=profile.trial is not None
+        _OwnerBoundary, origin=profile.origin, hosted=profile.enrollment is not None
     )
     app.include_router(_management(issuer))
-    if profile.trial is not None and not profile.trial.seats:
+    if profile.enrollment is not None and not profile.enrollment.seats:
         return
     app.include_router(_authorization(issuer))
     resources = owner_reads.adapter(
         access,
         origin=profile.origin,
         scopes=profile.initial_scopes,
-        hosted_mcp=profile.trial is not None,
+        hosted_mcp=profile.enrollment is not None,
     )
     for route in resources.routes:
         app.add_route(

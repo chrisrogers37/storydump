@@ -355,7 +355,7 @@ serve the test harness and `make` only.
    A different destination blocks the connection relay before forwarding a
    session. Settings, Welcome and Workspaces can show an unavailable notice
    even when enrollment is off. Correct the server setting and redeploy the
-   web app before a trial. Keep the issuer check in place. Set the same
+   web app before enabling connections. Keep the issuer check in place. Set the same
    dedicated `AUTH_RELAY_SECRET` on the API and Vercel server. Remove the
    old `OAUTH_REDIRECT_BASE_URL`, `SESSION_COOKIE_DOMAIN` and
    `SESSION_COOKIE_SECURE` settings when retiring the old deployment.

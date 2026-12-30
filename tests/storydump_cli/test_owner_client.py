@@ -400,33 +400,27 @@ def installed(client, monkeypatch, tmp_path):
     return client
 
 
-def test_ordinary_release_has_no_binding_or_activation_path(
-    installed, monkeypatch, capsys
-):
-    monkeypatch.setenv("STORYDUMP_OWNER_ENABLED", "1")
-    monkeypatch.setenv("STORYDUMP_OWNER_URL", DEFAULT_API_URL)
+def test_ordinary_release_offline_help_and_fixed_host(installed, monkeypatch, capsys):
+    monkeypatch.setenv("STORYDUMP_OWNER_URL", ORIGIN)
     monkeypatch.setattr(Store, "get_keyring", lambda *_: pytest.fail("keyring"))
-    assert build_runtime().owner_profile is None
+    assert build_runtime().owner_profile.origin == DEFAULT_API_URL
     assert main(["owner", "--help"]) == 0
     help_text = capsys.readouterr().out
-    assert "disabled by default" in help_text and "--workspace" in help_text
-    for output in (installed.connect(capsys, code=3), installed.read(capsys, code=3)):
-        assert "disabled" in output["error"]["detail"]
+    assert "connect --alias" in help_text and "--workspace" in help_text
     installed.wire.assert_not_called()
     installed.browser.assert_not_called()
     installed.listener.bind.assert_not_called()
 
 
 @pytest.fixture
-def hosted(installed, monkeypatch):
-    installed.profile = HostedOwnerProfile()
-    monkeypatch.setattr(owner_client, "_RELEASE", installed.profile)
+def hosted(installed):
+    installed.profile = build_runtime().owner_profile
     return installed
 
 
 def test_hosted_binding_and_direct_http(hosted, monkeypatch, capsys, caplog, tmp_path):
     profile = build_runtime().owner_profile
-    assert profile is hosted.profile
+    assert profile == hosted.profile
     assert profile.binding == {
         "client_id": "storydump-workspace-cli",
         "resource": "https://api.storydump.app/owner",

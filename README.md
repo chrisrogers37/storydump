@@ -220,9 +220,10 @@ database.
 
 ### Read one workspace with a connection
 
-`storydump owner --help` works offline. **Live enrollment is disabled.**
-The ordinary installation has no connection profile. The following examples
-show the syntax exercised by the [isolated issuer tests](documentation/operations/owner-read-issuer.md).
+`storydump owner --help` works offline. Eligible members can connect the
+installed CLI and [Codex](documentation/operations/owner-read-canary.md#client-setup)
+independently. Check Settings › Connections in the intended workspace.
+Once you have authorized the CLI with the alias `studio`, run these reads.
 
 ```sh
 storydump owner list --workspace studio --json
@@ -232,7 +233,7 @@ storydump owner planned_stories --workspace studio --limit 1 --offset 0 --json
 
 Only a member can start `storydump owner connect --alias studio` and review
 a single workspace in Settings › Connections. Each client has its own
-read-only permission. An API token cannot stand in for this permission.
+read-only permission. After expiry, reconnect with a fresh alias. An API token cannot stand in for this permission.
 Discovery lists the permitted operations. Only a successful product read
 updates the last verified read time.
 

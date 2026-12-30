@@ -1,4 +1,4 @@
-"""The ordinary deployment ignores ambient input. A private release can only narrow access."""
+"""Production selection is private, persistent and bound to the serving API."""
 
 from contextlib import closing
 from dataclasses import replace
@@ -12,29 +12,30 @@ from src.api import owner_release
 from src.api.app import create_app
 from src.api.routes.owner_oauth import CONNECTIONS, DISCOVERY
 from src.config.release import COMMIT_VAR
-from src.services.target import owner_reads, owner_trial, vocabulary
-from tests.owner_reads.fixture import NOW, trial_record
+from src.services.target import owner_reads, vocabulary
+from tests.owner_reads.fixture import NOW, enrollment_record
 
 
 @pytest.fixture
-def selected(monkeypatch):
+def selected():
     member, workspace = str(uuid4()), str(uuid4())
-    env, record = trial_record(member, workspace, int(NOW.timestamp()))
-    monkeypatch.setattr(owner_trial, "RELEASE", record)
+    env, record = enrollment_record(member, workspace, int(NOW.timestamp()))
+    env["OWNER_READ_SELECTION"] = record
     return env, member, workspace
 
 
 @pytest.mark.parametrize("client", ["storydump-workspace-cli", "storydump-codex"])
-def test_exact_pair_and_exclusive_database_cutoffs(selected, client):
+def test_exact_pair_and_persistent_generation(selected, client):
     env, member, workspace = selected
-    trial = owner_release.selection(env)
-    assert trial.opens == NOW
-    assert trial.issue_until == NOW + timedelta(minutes=20)
-    assert trial.read_until == NOW + timedelta(minutes=30)
-    assert owner_trial.RELEASE.split(":")[-1] not in repr(trial.seats)
+    enrollment = owner_release.selection(env)
+    assert enrollment.opens == NOW
+    assert enrollment.issue_until is enrollment.read_until is None
+    assert env["OWNER_READ_SELECTION"].split(":")[-1] not in repr(enrollment.seats)
 
     def allowed(at, issuing=True, user=member, ws=workspace, app=client, created=NOW):
-        return trial.permits(user, ws, app, created_at=created, now=at, issuing=issuing)
+        return enrollment.permits(
+            user, ws, app, created_at=created, now=at, issuing=issuing
+        )
 
     assert allowed(NOW)
     assert not allowed(NOW, created=NOW - timedelta(seconds=1))
@@ -43,64 +44,62 @@ def test_exact_pair_and_exclusive_database_cutoffs(selected, client):
     assert not allowed(NOW, ws=str(uuid4()))
     assert not allowed(NOW, ws=workspace.replace("-", ""))
     assert not allowed(NOW, app="storydump-claude")
-    assert not allowed(trial.issue_until)
-    assert allowed(trial.issue_until, issuing=False)
-    assert not allowed(trial.read_until, issuing=False)
+    later = NOW + timedelta(days=365)
+    assert allowed(later) and allowed(later, issuing=False)
+    env[COMMIT_VAR] = "b" * 40
+    assert owner_release.selection(env) == enrollment
 
 
-@pytest.mark.parametrize(
-    "key", [COMMIT_VAR, "RAILWAY_ENVIRONMENT_ID", "RAILWAY_SERVICE_ID"]
-)
+@pytest.mark.parametrize("key", ["RAILWAY_ENVIRONMENT_ID", "RAILWAY_SERVICE_ID"])
 def test_no_fallback_for_missing_or_different_deployment(selected, monkeypatch, key):
     env, _, _ = selected
     messages = []
     monkeypatch.setattr(owner_release.logger, "warning", messages.append)
     monkeypatch.setenv(key, env.pop(key))
     assert not owner_release.selection(env).seats
-    env[key] = "b" * 40 if key == COMMIT_VAR else str(uuid4())
+    env[key] = str(uuid4())
     assert not owner_release.selection(env).seats
     assert (
         messages
-        == ["Workspace trial unavailable. Only connection management is active."] * 2
+        == ["Workspace selection unavailable. Only connection management is active."]
+        * 2
     )
 
 
 @pytest.mark.parametrize(
     "index, value",
     [
-        (0, "sd2"),
-        (1, "g" * 40),
+        (0, "sd1"),
+        (1, "g" * 36),
         (2, "-" * 36),
-        (3, "0" * 36),
-        (4, "0000000000"),
-        (4, "1" * 11),
-        (5, "G" * 64),
-        (5, "0" * 63),
-        (5, "0" * 4096),
+        (1, "0" * 36),
+        (3, "0000000000"),
+        (3, "1" * 11),
+        (4, "G" * 64),
+        (4, "0" * 63),
+        (4, "0" * 4096),
     ],
 )
-def test_invalid_private_record_preserves_management(
-    selected, monkeypatch, index, value
-):
+def test_invalid_private_record_preserves_management(selected, index, value):
     env, _, _ = selected
-    parts = owner_trial.RELEASE.split(":")
+    parts = env["OWNER_READ_SELECTION"].split(":")
     parts[index] = value
-    monkeypatch.setattr(owner_trial, "RELEASE", ":".join(parts))
+    env["OWNER_READ_SELECTION"] = ":".join(parts)
     assert not owner_release.selection(env).seats
 
 
-def test_digest_cannot_move_to_another_window(selected, monkeypatch):
+def test_digest_cannot_move_to_another_generation(selected):
     env, member, workspace = selected
-    parts = owner_trial.RELEASE.split(":")
-    parts[4] = str(int(parts[4]) + 1)
-    monkeypatch.setattr(owner_trial, "RELEASE", ":".join(parts))
-    trial = owner_release.selection(env)
-    assert not trial.permits(
+    parts = env["OWNER_READ_SELECTION"].split(":")
+    parts[3] = str(int(parts[3]) + 1)
+    env["OWNER_READ_SELECTION"] = ":".join(parts)
+    enrollment = owner_release.selection(env)
+    assert not enrollment.permits(
         member,
         workspace,
         "storydump-codex",
-        created_at=trial.opens,
-        now=trial.opens,
+        created_at=enrollment.opens,
+        now=enrollment.opens,
         issuing=True,
     )
 
@@ -113,11 +112,27 @@ def test_catalog_drift_keeps_only_management(selected, monkeypatch):
     assert not owner_release.selection(env).seats
 
 
-def test_only_explicit_private_launch_installs_routes(monkeypatch):
+def test_same_name_nested_output_drift_blocks_enrollment(selected, monkeypatch):
+    class WiderStory(owner_reads.Story):
+        extra_info: str
+
+    class WiderPage(owner_reads.Planned):
+        stories: list[WiderStory]
+
+    catalog = tuple(
+        replace(op, output=WiderPage) if op.name == "planned_stories" else op
+        for op in owner_reads.CATALOG
+    )
+    monkeypatch.setattr(owner_reads, "CATALOG", catalog)
+    monkeypatch.setattr(owner_reads, "BY_NAME", {op.name: op for op in catalog})
+    assert not owner_release.selection(selected[0]).seats
+
+
+def test_only_selected_production_api_installs_reads(monkeypatch):
     class NoDatabase:
         connect = None
 
-    env, record = trial_record(uuid4(), uuid4(), int(NOW.timestamp()))
+    env, record = enrollment_record(uuid4(), uuid4(), int(NOW.timestamp()))
     env.update(RAILWAY_ENVIRONMENT_NAME="production", OWNER_TRIAL=record)
     monkeypatch.setenv("OWNER_TRIAL", record)
 
@@ -137,10 +152,13 @@ def test_only_explicit_private_launch_installs_routes(monkeypatch):
                     401 if management else 404
                 )
 
-    assert owner_trial.RELEASE is None
-    check(reads=False, management=False)
-    monkeypatch.setattr(owner_trial, "RELEASE", record)
+    monkeypatch.setenv("OWNER_READ_SELECTION", record)
+    check(reads=False, management=True)
+    env["OWNER_READ_SELECTION"] = record
     check(reads=True, management=True)
+    env["RAILWAY_ENVIRONMENT_NAME"] = "development"
+    check(reads=False, management=False)
+    env["RAILWAY_ENVIRONMENT_NAME"] = "production"
     for selection in ("management", "invalid", b""):
-        monkeypatch.setattr(owner_trial, "RELEASE", selection)
+        env["OWNER_READ_SELECTION"] = selection
         check(reads=False, management=True)

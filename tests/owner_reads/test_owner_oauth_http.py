@@ -21,7 +21,7 @@ from src.config.settings import settings
 from src.exceptions.tenancy import TenantResolutionError
 from src.services.target import (
     owner_connections,
-    owner_trial,
+    owner_access,
     vocabulary,
     rate_counters,
     service_tokens,
@@ -121,7 +121,14 @@ def test_uninstalled_by_default_and_rejects_unsafe_composition(profile):
     try:
         for path in (DISCOVERY, RESOURCES + "/owner", "/oauth/authorize", BASE):
             assert client.get(path).status_code == 404
-        for path in ("/oauth/token", BASE + "/review", "/owner", "/mcp"):
+        assert client.get(BASE + "/profile").status_code == 404
+        for path in (
+            "/oauth/token",
+            BASE + "/review",
+            BASE + "/decision",
+            "/owner",
+            "/mcp",
+        ):
             assert client.post(path).status_code == 404
     finally:
         client.close()
@@ -406,8 +413,7 @@ def test_management_rejects_ambiguity_before_service(client, session, monkeypatc
     assert calls == [(actor, ws, data["request"])]
 
 
-def test_production_default_omits_even_management(monkeypatch):
-    assert owner_trial.RELEASE is None
+def test_production_default_preserves_only_management(monkeypatch):
     env = {"RAILWAY_ENVIRONMENT_NAME": "production", "OWNER_ENROLLMENT": "1"}
     monkeypatch.setenv("OWNER_ENROLLMENT", "1")
     app = create_app(engine=Attempts(), env=env)
@@ -417,10 +423,16 @@ def test_production_default_omits_even_management(monkeypatch):
             DISCOVERY,
             RESOURCES + "/mcp",
             "/oauth/authorize",
-            BASE + "/profile",
         ):
             assert client.get(path).status_code == 404
-        for path in ("/oauth/token", BASE + "/review", "/owner", "/mcp"):
+        assert client.get(BASE + "/profile").status_code == 401
+        for path in (
+            "/oauth/token",
+            BASE + "/review",
+            BASE + "/decision",
+            "/owner",
+            "/mcp",
+        ):
             assert client.post(path).status_code == 404
     finally:
         client.close()
@@ -429,11 +441,11 @@ def test_production_default_omits_even_management(monkeypatch):
 def test_hosted_clients_have_fixed_destinations_and_shared_challenge(monkeypatch):
     now = datetime.now(timezone.utc)
     person, workspace = str(uuid4()), str(uuid4())
-    seats = frozenset((person, workspace, c.client_id) for c in owner_trial.CLIENTS)
-    trial = owner_trial.Trial(
+    seats = frozenset((person, workspace, c.client_id) for c in owner_access.CLIENTS)
+    enrollment = owner_access.Enrollment(
         seats, now, now + timedelta(minutes=5), now + timedelta(minutes=10)
     )
-    assert person not in repr(trial)
+    assert person not in repr(enrollment)
     for override in (
         {"seats": frozenset({(person, workspace, "unknown")})},
         {"opens": now.replace(tzinfo=None)},
@@ -441,8 +453,8 @@ def test_hosted_clients_have_fixed_destinations_and_shared_challenge(monkeypatch
         {"read_until": now},
     ):
         with pytest.raises(ValueError):
-            replace(trial, **override)
-    profile = IssuerProfile.hosted(trial)
+            replace(enrollment, **override)
+    profile = IssuerProfile.hosted(enrollment)
     cli, claude, codex = profile.clients
     for callback in (
         "http://localhost:5555/callback",
@@ -452,8 +464,8 @@ def test_hosted_clients_have_fixed_destinations_and_shared_challenge(monkeypatch
         assert not any(c.accepts(callback) for c in profile.clients)
     for c in (cli, codex):
         assert c.accepts("http://127.0.0.1:5555/callback")
-        assert not c.accepts(owner_trial.CLAUDE_CALLBACK)
-    assert claude.accepts(owner_trial.CLAUDE_CALLBACK)
+        assert not c.accepts(owner_access.CLAUDE_CALLBACK)
+    assert claude.accepts(owner_access.CLAUDE_CALLBACK)
     assert not claude.accepts("http://127.0.0.1:5555/callback")
     for override in (
         {"origin": API},
@@ -473,7 +485,7 @@ def test_hosted_clients_have_fixed_destinations_and_shared_challenge(monkeypatch
     )
     assert not disjoint.initial_scopes("mcp")
     assert set(disjoint.scopes("mcp")) == SCOPES
-    monkeypatch.setattr(owner_release, "selection", lambda _: trial)
+    monkeypatch.setattr(owner_release, "selection", lambda _: enrollment)
     app = create_app(engine=Attempts(), env={"RAILWAY_ENVIRONMENT_NAME": "production"})
     client = TestClient(app, base_url=vocabulary.API_URL)
     try:
@@ -524,13 +536,13 @@ async def test_hosted_boundary_after_trusted_proxy_before_cors(monkeypatch):
         proxy_headers = context.params["proxy_headers"]
 
     now = datetime.now(timezone.utc)
-    trial = owner_trial.Trial(
+    enrollment = owner_access.Enrollment(
         frozenset({(str(uuid4()), str(uuid4()), "storydump-codex")}),
         now,
         now + timedelta(minutes=1),
         now + timedelta(minutes=2),
     )
-    monkeypatch.setattr(owner_release, "selection", lambda _: trial)
+    monkeypatch.setattr(owner_release, "selection", lambda _: enrollment)
     monkeypatch.setattr(settings, "TRUSTED_PROXY_HOSTS", "100.64.0.0/10")
     app = create_app(engine=Attempts(), env={"RAILWAY_ENVIRONMENT_NAME": "production"})
     http_origin = vocabulary.API_URL.replace("https:", "http:")

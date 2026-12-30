@@ -1,8 +1,4 @@
-"""A release may select a closed, finite set of workspace read connections.
-
-The public build ships without a selection. A future approved deployment must
-provide its own private input. There is no request, flag or environment fallback.
-"""
+"""One persistent read selection, shared by authorization and delivery."""
 
 from __future__ import annotations
 
@@ -28,10 +24,17 @@ class PublicClient:
     redirect_uri: str
 
 
-CLIENTS = (
+HOSTED_CLIENTS = (
     PublicClient("CLI", vocabulary.OWNER_CLI_CLIENT_ID, "cli", LOOPBACK),
-    PublicClient("Claude", "storydump-claude", "mcp", CLAUDE_CALLBACK),
     PublicClient("Codex", "storydump-codex", "mcp", LOOPBACK),
+)
+
+
+# Additional registration used only by explicitly injected test profiles.
+CLIENTS = (
+    HOSTED_CLIENTS[0],
+    PublicClient("Claude", "storydump-claude", "mcp", CLAUDE_CALLBACK),
+    HOSTED_CLIENTS[1],
 )
 
 
@@ -45,17 +48,17 @@ def _canonical_v4(raw: str) -> bool:
 
 @dataclass(frozen=True)
 class BoundPair:
-    """One opaque pair in an explicitly packaged private API."""
+    """One opaque pair in a single production API service."""
 
     context: str = field(repr=False)
     digest: str = field(repr=False)
 
     def __post_init__(self):
         if not re.fullmatch(
-            r"sd1:[0-9a-f]{40}:[0-9a-f-]{36}:[0-9a-f-]{36}:[1-9][0-9]{9}", self.context
+            r"sd2:[0-9a-f-]{36}:[0-9a-f-]{36}:[1-9][0-9]{9}", self.context
         ):
             raise ValueError
-        for raw in self.context.split(":")[2:4]:
+        for raw in self.context.split(":")[1:3]:
             if not _canonical_v4(raw):
                 raise ValueError
         if not re.fullmatch("[0-9a-f]{64}", self.digest):
@@ -63,7 +66,7 @@ class BoundPair:
 
     def __contains__(self, seat: tuple[str, str, str]) -> bool:
         user, workspace, client = seat
-        if client not in (vocabulary.OWNER_CLI_CLIENT_ID, "storydump-codex"):
+        if client not in {c.client_id for c in HOSTED_CLIENTS}:
             return False
         if not _canonical_v4(user) or not _canonical_v4(workspace):
             return False
@@ -72,29 +75,39 @@ class BoundPair:
 
 
 @dataclass(frozen=True)
-class Trial:
-    """Each seat names a person, workspace and public client together.
+class Enrollment:
+    """A generation excludes all earlier consents. Empty seats keep withdrawal.
 
-    An empty set leaves only management. Shortening issuance does not end
-    an existing unexpired access credential. A new window excludes grants
-    created before it. Never reuse a window after an emergency shutdown.
+    Only synthetic profiles may impose additional issuance and read limits.
+    Production expiration comes from the session and credential records.
     """
 
     seats: frozenset[tuple[str, str, str]] | BoundPair = field(repr=False)
     opens: datetime
-    issue_until: datetime
-    read_until: datetime
+    issue_until: datetime | None = None
+    read_until: datetime | None = None
+
+    @property
+    def clients(self):
+        return HOSTED_CLIENTS if isinstance(self.seats, BoundPair) else CLIENTS
 
     def __post_init__(self):
         if (
             not isinstance(self.seats, (frozenset, BoundPair))
+            or not isinstance(self.opens, datetime)
+            or self.opens.utcoffset() is None
+            or (self.issue_until is None) != (self.read_until is None)
+        ):
+            raise ValueError("Invalid workspace selection")
+        if self.issue_until is not None and (
+            isinstance(self.seats, BoundPair)
             or any(
                 not isinstance(t, datetime) or t.utcoffset() is None
-                for t in (self.opens, self.issue_until, self.read_until)
+                for t in (self.issue_until, self.read_until)
             )
             or not self.opens <= self.issue_until <= self.read_until
         ):
-            raise ValueError("Invalid workspace trial")
+            raise ValueError("Invalid enrollment limits")
         if isinstance(self.seats, BoundPair):
             return
         for person, workspace, client in self.seats:
@@ -103,16 +116,12 @@ class Trial:
                 or str(UUID(workspace)) != workspace
                 or client not in {c.client_id for c in CLIENTS}
             ):
-                raise ValueError("Invalid workspace trial seat")
+                raise ValueError("Invalid workspace selection seat")
 
     def permits(self, person, workspace, client_id, *, created_at, now, issuing):
+        cutoff = self.issue_until if issuing else self.read_until
         return (
             (str(person), str(workspace), client_id) in self.seats
             and self.opens <= created_at <= now
-            and now < (self.issue_until if issuing else self.read_until)
+            and (cutoff is None or now < cutoff)
         )
-
-
-# An approved private launcher sets this in memory before importing the app.
-# The ordinary build has no selection and never reads participant data.
-RELEASE: str | None = None
