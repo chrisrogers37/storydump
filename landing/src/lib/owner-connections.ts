@@ -14,7 +14,9 @@ export type OwnerRequest = {
   code_challenge: string;
 };
 
-type Selection = {
+// The original two-read contract has no marker on the wire.
+type ReadContract = { contract?: "sd3" };
+type Selection = ReadContract & {
   connection_ref: string;
   workspace_ref: string;
   client_id: string;
@@ -39,26 +41,35 @@ type Client = {
   client_id: string;
   redirect_uri: string;
 };
-export type OwnerProfile = { issuer: string; clients: readonly Client[] };
+export type OwnerProfile = ReadContract & { issuer: string; clients: readonly Client[] };
 
 export const OWNER_WEB = "https://storydump.app";
 export const OWNER_ISSUER = "https://api.storydump.app";
 const LOOPBACK = "http://127.0.0.1/callback";
 const CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback";
 // These pins constrain the server's public projection. They never select a participant.
-const registrations: readonly Client[] = [
+const planningClients: readonly Client[] = [
   { label: "CLI", client_id: "storydump-workspace-cli", audience: "cli", redirect_uri: LOOPBACK },
-  { label: "Claude", client_id: "storydump-claude", audience: "mcp", redirect_uri: CLAUDE_CALLBACK },
   { label: "Codex", client_id: "storydump-codex", audience: "mcp", redirect_uri: LOOPBACK },
 ];
+const registrations: readonly Client[] = [
+  ...planningClients,
+  { label: "Claude", client_id: "storydump-claude", audience: "mcp", redirect_uri: CLAUDE_CALLBACK },
+];
+
+function clientPins(contract: ReadContract["contract"]) {
+  return contract === "sd3" ? planningClients : registrations;
+}
 
 /** An empty projection preserves withdrawal during an enrollment pause. */
 export function isHostedProfile(value: unknown): value is OwnerProfile {
-  if (!exactFields(value, "issuer", "clients") || value.issuer !== OWNER_ISSUER) return false;
+  if (!contractFields(value, "issuer", "clients") || value.issuer !== OWNER_ISSUER) return false;
   const { clients } = value;
-  return Array.isArray(clients) && clients.length <= registrations.length
+  const pins = clientPins(value.contract);
+  return Array.isArray(clients) && clients.length <= pins.length
+    && (value.contract !== "sd3" || clients.length > 0)
     && clients.every(c => exactFields(c, "label", "client_id", "audience", "redirect_uri")
-      && registrations.some(pin => c.client_id === pin.client_id && c.label === pin.label
+      && pins.some(pin => c.client_id === pin.client_id && c.label === pin.label
         && c.audience === pin.audience && c.redirect_uri === pin.redirect_uri))
     && new Set(clients.map(c => c.client_id)).size === clients.length;
 }
@@ -66,6 +77,11 @@ export function isHostedProfile(value: unknown): value is OwnerProfile {
 export function exactFields(value: unknown, ...keys: string[]): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
     && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+function contractFields(value: unknown, ...keys: string[]): value is Record<string, unknown> & ReadContract {
+  return (exactFields(value, ...keys) && !("contract" in value))
+    || (exactFields(value, ...keys, "contract") && value.contract === "sd3");
 }
 
 export function isOwnerId(value: unknown): value is string {
@@ -110,14 +126,14 @@ export function isSyntheticIssuer(value: unknown): value is string {
     && URL.canParse(value) && new URL(value).origin === value;
 }
 
-function audience(resource: unknown, clientId: string): Selection["audience"] | null {
+function audience(resource: unknown, clientId: string, contract?: ReadContract["contract"]): Selection["audience"] | null {
   if (typeof resource !== "string") return null;
   const issuer = resource.slice(0, resource.lastIndexOf("/"));
   if (issuer === OWNER_ISSUER) {
-    const client = registrations.find(c => c.client_id === clientId);
+    const client = clientPins(contract).find(c => c.client_id === clientId);
     return client && resource === issuer + (client.audience === "cli" ? "/owner" : "/mcp") ? client.audience : null;
   }
-  if (!isSyntheticIssuer(issuer)) return null;
+  if (contract || !isSyntheticIssuer(issuer)) return null;
   return resource.endsWith("/owner") ? "cli" : resource.endsWith("/mcp") ? "mcp" : null;
 }
 
@@ -174,15 +190,15 @@ export function isOwnerRequest(value: unknown): value is OwnerRequest {
 }
 
 const selectionFields = ["connection_ref", "workspace_ref", "client_id", "audience", "resource", "scopes"];
-function selection(value: Record<string, unknown>): value is Record<string, unknown> & Selection {
+function selection(value: Record<string, unknown> & ReadContract): value is Record<string, unknown> & Selection {
   return isOwnerId(value.connection_ref)
     && typeof value.workspace_ref === "string" && /^ws_[0-9a-f]{32}$/.test(value.workspace_ref)
     && isOwnerClientId(value.client_id) && scopes(value.scopes)
-    && value.audience !== null && value.audience === audience(value.resource, value.client_id);
+    && value.audience !== null && value.audience === audience(value.resource, value.client_id, value.contract);
 }
 
 export function isOwnerReview(value: unknown, request: OwnerRequest): value is OwnerReview {
-  return exactFields(value, ...selectionFields, "redirect_uri", "pending_until")
+  return contractFields(value, ...selectionFields, "redirect_uri", "pending_until")
     && selection(value) && timestamp(value.pending_until)
     && value.client_id === request.client_id && value.resource === request.resource
     && value.redirect_uri === request.redirect_uri
@@ -215,7 +231,7 @@ export function isOwnerCallback(
 }
 
 function connection(value: unknown): value is OwnerConnection {
-  if (!exactFields(value, ...selectionFields, "state", "first_read_at", "last_read_at", "expires_at", "access_until")
+  if (!contractFields(value, ...selectionFields, "state", "first_read_at", "last_read_at", "expires_at", "access_until")
     || !selection(value) || !timestamp(value.expires_at)) return false;
   const { first_read_at: first, last_read_at: last, access_until: until } = value;
   if (until !== null && !timestamp(until)) return false;

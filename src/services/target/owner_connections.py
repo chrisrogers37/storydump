@@ -42,6 +42,18 @@ def handle_hash(handle: str) -> str:
     return sessions.token_hash("owner-read.v1\0" + handle)
 
 
+def _decode_registration(row):
+    """Expose the public OAuth ID and the contract actually selected at review.
+
+    The immutable client_id column and the exchange lookup bind a registration.
+    A colon cannot occur in a public client ID. Unprefixed registrations keep
+    their original identity and wire shape, including during rolling deploys.
+    """
+    if row and row["client_id"].startswith("sd3:"):
+        row["contract"], row["client_id"] = row["client_id"].split(":", 1)
+    return row
+
+
 def _selection(row):
     return Selection(
         str(row["id"]),
@@ -274,11 +286,10 @@ class PostgresAccess:
     ):
         self.engine = engine
         self.enrollment = enrollment
-        # The hosted issuer always supplies enrollment, even when closed.
-        # Only the existing injected profile can exercise the next catalog.
-        self.operations = MappingProxyType(
-            reads.BY_NAME if enrollment is not None else reads.PLANNING_BY_NAME
-        )
+        # The injected fixture and a sealed sd3 selection share one catalog.
+        version = "sd3" if enrollment is None else enrollment.contract
+        _, operations = reads.catalog_for_contract(version)
+        self.operations = MappingProxyType(operations)
         # The storage-only fixture passes a set. The installed adapters also
         # enforce each registration's current ceiling at resolution and delivery.
         self.clients = MappingProxyType(
@@ -289,6 +300,12 @@ class PostgresAccess:
                 for c in clients
             }
         )
+
+    def registration_id(self, client_id: str) -> str:
+        # The issuer, never the caller, chooses the stored registration.
+        if self.enrollment is not None and self.enrollment.contract == "sd3":
+            return f"sd3:{client_id}"
+        return client_id
 
     def _allowed(self, client, scopes):
         return bool(scopes) and scopes <= self.clients.get(client, frozenset())
@@ -321,6 +338,8 @@ class PostgresAccess:
         started = time.monotonic()
         now = await tx.scalar(text("SELECT clock_timestamp()"))
         if enrollment is not None:
+            if row.get("contract", "sd2") != enrollment.contract:
+                raise _EnrollmentClosed("not_a_member")
             if not enrollment.permits(
                 row["user_id"],
                 row["workspace_id"],
@@ -392,7 +411,7 @@ class PostgresAccess:
                 raise TenantResolutionError("not_a_member")
             if self.enrollment.issue_until is not None:
                 end = min(end, self.enrollment.issue_until)
-        return await readers.row(
+        row = await readers.row(
             tx,
             "INSERT INTO public.owner_read_connections"
             " (user_id,workspace_id,session_id,epoch,client_id,audience,resource,scopes,pending_until)"
@@ -401,12 +420,13 @@ class PostgresAccess:
             ws=workspace_id,
             sid=actor.id,
             epoch=epoch,
-            client=client.client_id,
+            client=self.registration_id(client.client_id),
             audience=client.audience,
             resource=client.resource,
             scopes=sorted(scopes),
             end_at=end,
         )
+        return _decode_registration(row)
 
     async def _locked(self, tx, actor, ws, ref, *, floor="member"):
         epoch = await _lock_person(tx, actor)
@@ -426,6 +446,7 @@ class PostgresAccess:
         )
         await _check_time(tx, actor)
         if row:
+            _decode_registration(row)
             await self.check_window(tx, row, issuing=False)
             selected = _selection(row)
             if self._allowed(selected.client, selected.scopes):
@@ -475,7 +496,7 @@ class PostgresAccess:
             await self.check_window(tx, row, issuing=True)
             if self.enrollment.read_until is not None:
                 end = min(end, self.enrollment.read_until)
-        return await readers.row(
+        bound = await readers.row(
             tx,
             "UPDATE public.owner_read_connections SET generation=generation+1,"
             " scopes=:scopes,access_hash=:digest,"
@@ -489,6 +510,7 @@ class PostgresAccess:
             id=row["id"],
             end_at=end,
         )
+        return _decode_registration(bound)
 
     async def revoke(
         self, actor: sessions.Session, workspace_id: str, ref: str
@@ -618,6 +640,7 @@ class PostgresAccess:
                 else None
             )
             for row in page:
+                _decode_registration(row)
                 created = row.pop("created_at")
                 if self.enrollment and row["state"] not in ("expired", "revoked"):
                     self._project_window(row, actor.user_id, workspace_id, created, now)
@@ -629,13 +652,17 @@ class PostgresAccess:
         pending = row["state"] == "pending"
         client = Client(row["client_id"], row["audience"], row["resource"])
         scopes = frozenset(row["scopes"])
-        if not self._allowed(client, scopes) or not enrollment.permits(
-            user_id,
-            workspace_id,
-            client.client_id,
-            created_at=created,
-            now=now,
-            issuing=pending,
+        if (
+            row.get("contract", "sd2") != enrollment.contract
+            or not self._allowed(client, scopes)
+            or not enrollment.permits(
+                user_id,
+                workspace_id,
+                client.client_id,
+                created_at=created,
+                now=now,
+                issuing=pending,
+            )
         ):
             row["state"] = "blocked"
             return

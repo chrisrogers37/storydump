@@ -80,9 +80,16 @@ it("keeps disabled distinct from management and rejects untrusted or identifying
   expect((await get()).status).toBe(404);
   reply(disabled);
   expect(await (await get()).json()).toEqual(disabled);
+  const planning = { ...profile, contract: "sd3" };
+  reply(planning);
+  expect(await (await get()).json()).toEqual(planning);
   reply(profile);
   expect((await get({ "X-Owner-Actor": actor })).status).toBe(502);
   for (const malformed of [
+    { ...disabled, contract: "sd3" }, { ...profile, contract: "sd2" }, { ...profile, contract: "sd4" },
+    { ...planning, extra: "field" }, { ...planning, clients: [
+      { ...client, client_id: "storydump-claude", label: "Claude", redirect_uri: "https://claude.ai/api/mcp/auth_callback" },
+    ] },
     { ...profile, user: actor }, { ...profile, issuer: "https://issuer.invalid" },
     { issuer, clients: [client, client] },
     ...[{ client_id: "storydump-workspace-cli" }, { audience: "cli" }, { label: "Claude" },
@@ -112,6 +119,21 @@ const setup = {
   response_type: "code", scope: "workspace:status", code_challenge_method: "S256", code_challenge: "A".repeat(43),
 };
 
+it("preserves each connection’s consent version on a mixed page and refuses unknown versions", async () => {
+  const row = {
+    client_id: setup.client_id, audience: "mcp", resource: setup.resource,
+    connection_ref: crypto.randomUUID(), workspace_ref: "ws_" + "a".repeat(32), scopes: [setup.scope],
+    state: "blocked", expires_at: "2026-01-01T00:00:00Z", first_read_at: null, last_read_at: null, access_until: null,
+  };
+  const current = { ...row, connection_ref: crypto.randomUUID(), contract: "sd3", state: "pending" };
+  const url = web + path + "?workspace_id=" + workspace;
+  const page = { connections: [row, current], next_cursor: null };
+  reply(page);
+  expect(await (await list(new NextRequest(url, { headers }))).json()).toEqual(page);
+  reply({ ...page, connections: [{ ...current, contract: "sd4" }] });
+  expect((await list(new NextRequest(url, { headers }))).status).toBe(502);
+});
+
 function post(action: string, body: object, origin = web) {
   return POST(new NextRequest(web + path + "/" + action, {
     method: "POST", body: JSON.stringify(body), headers: { ...headers, origin, "Content-Type": "application/json" },
@@ -131,6 +153,11 @@ it("binds the hosted review to the session selection and accepts a registered MC
   expect(upstream).not.toHaveBeenCalled();
   reply(review);
   expect(await (await post("review", body)).json()).toEqual(review);
+  const planning = { ...review, contract: "sd3" };
+  reply(planning);
+  expect(await (await post("review", body)).json()).toEqual(planning);
+  reply({ ...review, contract: "sd4" });
+  expect((await post("review", body)).status).toBe(502);
   const decision = { workspace_id: workspace, connection_ref: review.connection_ref, decision: "deny", state: setup.state };
   const callback = (iss: string) => ({
     redirect_uri: setup.redirect_uri + "?" + new URLSearchParams({ iss, state: setup.state, error: "access_denied" }),

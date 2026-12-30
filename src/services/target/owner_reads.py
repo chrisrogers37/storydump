@@ -274,7 +274,7 @@ CATALOG = (
 BY_NAME = {op.name: op for op in CATALOG}
 
 # Extend the existing descriptors without amending any current consent.
-# A hosted release must explicitly select and pin the next catalog.
+# The sealed sd3 release pins these four operations together.
 PLANNING_CATALOG = (
     *CATALOG,
     Operation(
@@ -299,6 +299,16 @@ PLANNING_CATALOG = (
     ),
 )
 PLANNING_BY_NAME = {op.name: op for op in PLANNING_CATALOG}
+
+
+def catalog_for_contract(version: str):
+    """Validate and serve the same operations for each sealed contract."""
+    if version == "sd2":
+        return CATALOG, BY_NAME
+    if version == "sd3":
+        return PLANNING_CATALOG, PLANNING_BY_NAME
+    raise ValueError("Unknown read contract")
+
 
 # The CLI envelope's exit codes are also the tool's structured error codes.
 _FAILURES = {

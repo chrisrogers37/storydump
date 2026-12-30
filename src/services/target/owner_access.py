@@ -56,7 +56,7 @@ class BoundPair:
 
     def __post_init__(self):
         if not re.fullmatch(
-            r"sd2:[0-9a-f-]{36}:[0-9a-f-]{36}:[1-9][0-9]{9}", self.context
+            r"sd[23]:[0-9a-f-]{36}:[0-9a-f-]{36}:[1-9][0-9]{9}", self.context
         ):
             raise ValueError
         for raw in self.context.split(":")[1:3]:
@@ -87,6 +87,12 @@ class Enrollment:
     opens: datetime
     issue_until: datetime | None = None
     read_until: datetime | None = None
+
+    @property
+    def contract(self) -> str:
+        if isinstance(self.seats, BoundPair):
+            return self.seats.context.split(":", 1)[0]
+        return "sd2"
 
     @property
     def clients(self) -> tuple[PublicClient, ...]:

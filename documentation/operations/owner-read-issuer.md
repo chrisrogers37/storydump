@@ -1,6 +1,6 @@
 # Workspace read authorization
 
-The CLI and MCP share one authorization service and two product reads. The installed CLI uses a fixed public client. Production mounts authenticated management and rejects injected test profiles. A [sealed API selection](owner-read-canary.md#private-release-selection) enables authorization and read routes for the selected pair. There is no dynamic client registration or outbound callback request.
+The CLI and MCP share one authorization service and one selected read catalog. The installed CLI uses a fixed public client. Production mounts authenticated management and rejects injected test profiles. A [sealed API selection](owner-read-canary.md#private-release-selection) enables authorization and read routes for the selected pair. There is no dynamic client registration or outbound callback request.
 
 ## Session withdrawal
 
@@ -11,6 +11,10 @@ Deploy the API guard first. Verify all serving revisions before relying on the s
 ## Release selection
 
 `owner_access.Enrollment` binds one private pair to one API service and environment. The database clock and the immutable connection creation time enforce the generation. No end date applies to eligibility. The original session, connection and individual credentials retain their deadlines. Membership, consent, the client and the catalog are rechecked independently. See [disable or replace](owner-read-canary.md#disable-or-replace) before any rollback.
+
+The original sd2 catalog exposes workspace status and planned Stories. The sd3 catalog adds UTC day counts and pending review times under the same planned Story scope. New sd3 approvals use a distinct immutable registration key in the existing client ID column. The public OAuth IDs, resource paths, callbacks and scopes stay the same. Pending review, code exchange, refresh, access and final delivery must match the selected contract even when generation dates overlap. Cross-version connections remain visible for withdrawal.
+
+An eligible sd3 profile, its review and each sd3 connection carry `contract` set to `sd3`. The original sd2 wire format stays unchanged. Settings rejects unknown versions and a changed contract during review. The server selects the registration. A client cannot request a different version.
 
 The session-only `GET /api/v1/me/owner-connections/profile` returns the pinned issuer and eligible public clients for the selected `workspace_id`. Omitting the workspace or closing enrollment returns no enrollment choices. Personal stop and receipt lookup remain available with just the session, including on Welcome after losing the last workspace. A browser that blocks session storage can still submit a confirmed stop and check its receipt. The current document retains the lookup by issuer and person across dashboard replacement and client-side navigation to account recovery. Keep that tab open until confirmation. A reload or full document navigation can lose the lookup when storage is blocked. Blocked connections retain their historical verification and a revoke control. The issuer independently checks seat, session, membership and scope. A successful read depends on a final check and audit in the delivery transaction.
 

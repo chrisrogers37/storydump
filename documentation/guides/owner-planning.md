@@ -19,15 +19,27 @@ it unchanged. Expand **What can I read?** on an active connection for details.
 | --- | --- | --- | --- |
 | Is the workspace paused or in dry run? | `workspace_status` | `workspace:status` | Hosted and local |
 | When are the next planned Stories and which await approval? | `planned_stories` | `stories:planned` | Hosted and local |
-| How many are scheduled or waiting on each UTC day? | `planning_calendar` | `stories:planned` | Local planning catalog |
-| Which planned slots need a decision? | `planned_reviews` | `stories:planned` | Local planning catalog |
+| How many are scheduled or waiting on each UTC day? | `planning_calendar` | `stories:planned` | Fresh sd3 approval or local demo |
+| Which planned slots need a decision? | `planned_reviews` | `stories:planned` | Fresh sd3 approval or local demo |
 
-**The persistent hosted connection still offers the original two reads.**
-For example, ask Codex “From planned_stories, which UTC times are awaiting
+**Existing sd2 connections keep their two reads.** Installing the client,
+refreshing credentials or editing a tool allowlist cannot upgrade consent.
+An eligible member can approve the four-read catalog once Settings offers it,
+separately for each client. Check the tool names before approving.
+
+With the original catalog, ask Codex “From planned_stories, which UTC times are awaiting
 approval? Tell me if this is a partial list.” In the CLI, start here.
 
 ```sh
 storydump owner planned_stories --workspace studio --limit 5 --offset 0 --json
+```
+
+When discovery includes the planning reads, try these commands or ask
+Codex how many planned Stories need review on each UTC day.
+
+```sh
+storydump owner planning_calendar --workspace studio --limit 5 --offset 0 --json
+storydump owner planned_reviews --workspace studio --limit 5 --offset 0 --json
 ```
 
 The calendar and review list cover only planned Stories still scheduled or
@@ -99,10 +111,11 @@ and API retain their existing permissions. The owner catalog in
 
 ## Release and future changes
 
-The hosted selection pins the complete original catalog. The existing
-injected profile exercises the next catalog. A new tool name requires a
-reviewed contract version, new selection and fresh per-client consent before
-hosted use. Keep the two-tool allowlist until then. Follow the
+The API recognizes two independently pinned contracts. The sd2 selection
+keeps the original catalog. The sd3 selection adds the same two planning
+reads as the local demo. Both use the same scopes. An operator must arrange
+a supervised replacement before the member approves the new catalog.
+Keep the two-tool allowlist until then. Follow the
 [withdrawal and replacement procedure](../operations/owner-read-canary.md#disable-or-replace).
 Never replace the current fingerprint in place or restore a retired selection.
 
