@@ -413,6 +413,8 @@ class TestTheAcceptDoor:
                 (world["ws"], user, world["ws_owner"]),
             ),
         )
+        assert _by_link(world, user, old) is None
+        assert _listed(world, user) == []
         with pytest.raises(psycopg2.errors.NoDataFound):
             _accept(world, old, user)
 
@@ -429,6 +431,9 @@ class TestTheAcceptDoor:
             ),
             invite(old, "re-invite"),
         )
+        [fresh] = _listed(world, user)
+        assert fresh["role"] == "admin"
+        assert _by_link(world, user, "re-invite")["role"] == "admin"
         assert _accept(world, old, user, token="re-invite") == "admin"
 
     def test_an_acceptance_in_flight_cannot_undo_a_removal(self, world):
@@ -1430,6 +1435,19 @@ class TestTheInviteeSeesTheirInvitations:
         monkeypatch.setattr(invitations, "INVITEE_LIST_LIMIT", 1)
         assert _ids(_listed(world, user)) == [newer]
 
+        # Filter before the limit. Neither a removal elsewhere nor another
+        # person's removal in this workspace hides the older invitation.
+        someone_else = _existing_user(world, "list-elsewhere@example.com")
+        _as_owner(
+            world,
+            (
+                "INSERT INTO workspace_member_removals (workspace_id, user_id)"
+                " VALUES (%s, %s), (%s, %s)",
+                (other["ws"], user, world["ws"], someone_else),
+            ),
+        )
+        assert _ids(_listed(world, user)) == [older]
+
     def test_a_row_names_the_workspace_role_expiry_and_inviter_and_no_link(self, world):
         inviter = _admin_named(world, " Dana ")
         email = "list-shape@example.com"
@@ -1501,6 +1519,32 @@ class TestALinkNamesItsInvitationToItsAddressee:
         email = f"link-{uuid.uuid4().hex}@example.com"
         _, token = _invitation(world, email, **seeded)
         assert _by_link(world, _existing_user(world, email), token) is None
+
+    def test_a_removal_at_the_same_instant_rules_out_the_invitation(self, world):
+        email = "link-removal-tie@example.com"
+        user = _existing_user(world, email)
+        invitation_id, token = _invitation(world, email)
+        _as_owner(
+            world,
+            (
+                "INSERT INTO workspace_member_removals"
+                " (workspace_id, user_id, removed_by_user_id, removed_at)"
+                " SELECT workspace_id, %s, %s, created_at"
+                " FROM workspace_invitations WHERE id = %s",
+                (user, world["ws_owner"], invitation_id),
+            ),
+        )
+        before = _stored(world, invitation_id)
+        assert _by_link(world, user, token) is None
+        assert _listed(world, user) == []
+        with pytest.raises(psycopg2.errors.NoDataFound):
+            _accept(world, email, user, token=token)
+        sender = RecordingSender()
+        with pytest.raises(invitations.InvitationRefused) as refused:
+            asyncio.run(_reissue(world, user, invitation_id, sender))
+        assert refused.value.reason == "not_acceptable"
+        assert sender.sent == []
+        assert _stored(world, invitation_id) == before
 
     def test_a_member_and_an_unverified_address_read_none(self, world):
         email = "link-member@example.com"
