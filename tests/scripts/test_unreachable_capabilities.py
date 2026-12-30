@@ -9,7 +9,7 @@ toward failure modes rather than toward the happy path, and the exit-code split
 **Positive controls, not just negative ones.** A checker that has stopped
 finding anything is indistinguishable from a clean repository unless something
 pins a known instance. Two do: a command planted by withdrawing an allowlisted
-door, and `fn_auth_plane_sweep` (#1167) by name — so a parse that quietly stops
+door, and a synthetic SQL function with only a grant — so a parse that quietly stops
 working fails here instead of reporting all clear.
 """
 
@@ -195,11 +195,22 @@ class TestPositiveControls:
             "the Media Library's Link… sends set_item_link; the probe must not list it"
         )
 
-    def test_it_finds_fn_auth_plane_sweep(self):
-        names = {f.name for f in uc.probe_sql_functions().findings}
-        assert "fn_auth_plane_sweep" in names, (
-            "#1167: fn_auth_plane_sweep goes undetected — same two readings."
+    def test_it_finds_an_unused_function_but_not_the_worker_sweep(
+        self, monkeypatch, tmp_path
+    ):
+        fixture = tmp_path / "unused.sql"
+        fixture.write_text(
+            "CREATE FUNCTION fn_fixture_unused() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;\n"
+            "GRANT EXECUTE ON FUNCTION fn_fixture_unused() TO svc_worker;\n"
         )
+        files = [*uc.schema_sql_files(), fixture]
+        monkeypatch.setattr(uc, "schema_sql_files", lambda: files)
+        assert "fn_auth_plane_sweep" in uc.sql_functions()
+        result = uc.probe_sql_functions()
+        names = {f.name for f in result.findings}
+        assert "fn_fixture_unused" in names
+        assert "fn_auth_plane_sweep" not in names
+        assert not any("fn_auth_plane_sweep" in name for name in result.undecided)
 
     def test_a_command_with_no_executor_is_not_a_finding(self):
         # Unbuilt is a different finding with a different fix, already pinned by

@@ -35,7 +35,7 @@ from storydump_cli.commands.owner import owner_command
 from storydump_cli.config import API_URL_ENV, DEFAULT_API_URL
 from storydump_cli.output import Failure, emit
 from storydump_cli.owner_catalog import SCOPES, TOOLS
-from storydump_cli.storage import KeychainBackend
+from storydump_cli.storage import resolve_os_keychain
 
 _REF = re.compile(TOOLS[0]["inputSchema"]["properties"]["workspace"]["pattern"])
 _ALIAS = re.compile(r"(?!ws_)[a-z][a-z0-9_-]{0,31}")
@@ -406,7 +406,7 @@ class _Connections:
             fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX)
-                store = KeychainBackend("", self.profile.keyring)._resolve()
+                store = resolve_os_keychain(self.profile.keyring)
                 raw = store.get_password(self.service, "aliases")
                 aliases = (
                     {} if raw is None else json.loads(raw, object_pairs_hook=_unique)
@@ -511,9 +511,16 @@ class _Connections:
                 store.get_password(self.service, ref), object_pairs_hook=_unique
             )
             _check_pair(self.profile, pair)
-            if pair["workspace_ref"] != ref or type(issued) is not int:
+            # A damaged issue time cannot establish either access freshness
+            # or that a single-use refresh should be spent.
+            now = self.runtime.now_fn().timestamp()
+            if (
+                pair["workspace_ref"] != ref
+                or type(issued) is not int
+                or not 0 < issued <= now
+            ):
                 raise _denied()
-            if self.runtime.now_fn().timestamp() >= issued + pair["expires_in"] - 5:
+            if now >= issued + pair["expires_in"] - 5:
                 # Burn the local copy BEFORE sending. A lost answer or failed
                 # replacement must never replay a single-use refresh token.
                 self._save(store, ref, None)

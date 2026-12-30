@@ -1,4 +1,4 @@
-"""`scheduler.ClockElection` without a database: the statement it sends.
+"""Scheduler election and retention without a database.
 
 The election's truth is PostgreSQL's (re-entrancy, sessions), and
 `tests/scripts/test_scheduler_clock_gate.py` proves it there. This pins the
@@ -8,9 +8,17 @@ shape that keeps the hold count at one, so a change back to a bare
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
-from src.services.target.scheduler import CLOCK_ELECTION_KEY, ClockElection
+import pytest
+
+from src.services.target.scheduler import (
+    CLOCK_ELECTION_KEY,
+    ClockElection,
+    execute_retention_sweep,
+)
 
 
 class _Conn:
@@ -57,3 +65,60 @@ async def test_release_unlocks_once_and_only_when_held():
     await election.release()  # idempotent
     unlocks = [sql for sql, _ in conn.sent if "pg_advisory_unlock" in sql]
     assert len(unlocks) == 1
+
+
+async def test_slow_counters_leave_time_for_auth_cleanup(monkeypatch):
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    calls = []
+
+    async def execute(statement, params):
+        nonlocal now
+        if "fn_retention_batch" in str(statement):
+            calls.append("counters")
+            # Advance past the first half without sleeping in real time.
+            now += 2.6
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            pytest.fail("the counter transaction exceeded its share")
+        assert "fn_auth_plane_sweep" in str(statement)
+        calls.append("auth")
+        return SimpleNamespace(scalar_one=lambda: 0)
+
+    @asynccontextmanager
+    async def session():
+        try:
+            yield SimpleNamespace(execute=execute)
+        except asyncio.CancelledError:
+            calls.append("rollback")
+            raise
+
+    assert (
+        await execute_retention_sweep(
+            session, keep_seconds=604800, batch=1, budget_seconds=5
+        )
+        == 0
+    )
+    assert calls == ["counters", "rollback", "auth"]
+
+
+async def test_retention_propagates_an_independent_timeout():
+    def session():
+        raise TimeoutError("session unavailable")
+
+    with pytest.raises(TimeoutError, match="session unavailable"):
+        await execute_retention_sweep(
+            session, keep_seconds=604800, batch=1, budget_seconds=5
+        )
+
+
+@pytest.mark.parametrize("batch", [None, 0, -1, True])
+async def test_retention_refuses_an_invalid_limit_before_opening_a_session(batch):
+    def session():
+        pytest.fail("invalid batch reached the database")
+
+    with pytest.raises(ValueError, match="positive batch"):
+        await execute_retention_sweep(
+            session, keep_seconds=604800, batch=batch, budget_seconds=5
+        )
