@@ -142,10 +142,10 @@ cd landing && npm run build && npx playwright test
 
 ## CD Pipeline (Railway Auto-Deploy)
 
-Railway deploys both services from `main` (`ci.yml:4`). For each service,
-`railway.toml` decides what a deploy does:
+Railway deploys both services from `main` (`ci.yml:4`). Each service
+uses its own [saved settings](cloud-deployment.md#required-dashboard-start-commands).
 
-1. **Build** — `pip install -r requirements.txt && pip install -e .`
+1. **Build with Nixpacks** — `pip install -r requirements.txt && pip install -e .`
 2. **Pre-deploy** — `python -m scripts.migration_runner apply`: pending
    migrations are applied first, under the runner's advisory lock, so the two
    services' pre-deploys serialize and the second finds nothing pending. A
@@ -165,7 +165,7 @@ about 15 minutes after a merge. Merge on green.
 | Service | Start Command | Purpose |
 |---------|--------------|---------|
 | `worker` | `python -m src.main` | The target worker (`src.worker`): the clock, the job lanes — planning slots, sending Telegram cards, publishing to Instagram, syncing Drive, refreshing credentials — and its own `/health` listener |
-| `storydump` | `uvicorn src.api.app:app --host 0.0.0.0 --port ${PORT:-8000}` | The API: `/api/v1`, sign-in and the OAuth callbacks under `/auth`, the Telegram webhook, Meta's callbacks, the health surfaces |
+| `storydump` | `uvicorn src.api.app:app --no-proxy-headers --host 0.0.0.0 --port ${PORT:-8000}` | The API: `/api/v1`, sign-in and the OAuth callbacks under `/auth`, the Telegram webhook, Meta's callbacks, the health surfaces |
 
 Set each service's dashboard Start Command explicitly as described in the
 [required start-command settings](cloud-deployment.md#required-dashboard-start-commands).

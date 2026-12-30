@@ -68,12 +68,12 @@ DEFAULT_WORKER_OVERDUE_S = 900
 
 
 #: What `classify` and `commits` read, and so all `/health/scheduling`
-#: publishes (a test holds the route to these): the cursor axis's counts and
-#: its lag, and the worker block's counts and ages, which `classify` reads.
+#: publishes (a test compares the route with these): the cursor axis's counts and
+#: its lag, and the worker block's count and ages, which `classify` reads.
 _COUNTS = ("stalled", "accounts_active")
 _LAG = "max_lag_seconds"
 _WORKER = "worker"
-_WORKER_COUNTS = ("succeeded_ever", "overdue_ready")
+_WORKER_COUNTS = ("overdue_ready",)
 _WORKER_AGES = ("last_success_age_seconds", "max_overdue_seconds")
 #: The API's commit and the worker's, which `commits` reads for the scheduling
 #: monitor's version split. `classify` ignores both, because a reading from
@@ -191,8 +191,8 @@ def classify(
     # `.get` WITHOUT the sentinel, deliberately: on this axis a missing key is
     # treated as null and accepted, and tightening that here would change the
     # shipped cursor contract. The worker axis below is stricter — the endpoint
-    # always emits all four of its keys — so the asymmetry is a decision rather
-    # than drift.
+    # always emits every key it reads — so the asymmetry is a decision rather than
+    # drift.
     lag = data.get(_LAG)
     if not _is_count_or_null(lag):
         return Verdict(UNREACHABLE, "max_lag_seconds was neither null nor an integer")

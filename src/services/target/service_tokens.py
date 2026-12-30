@@ -339,14 +339,13 @@ async def revoke_minted_by(executor, *, workspace_id: str, user_id: str) -> int:
 
 
 async def revoke_all_for_user(executor, *, user_id: str) -> int:
-    """Revoke every live token that acts as *user_id*: signing out of all
-    devices (`sessions.revoke_all_for_user`) ends them with the sessions. A
-    workspace's service identities name no person and stay. Returns how many
-    were revoked."""
+    """Revoke live personal tokens only. The sign-out route runs this after
+    locking the person's epoch, so it sees mints committed while it waited."""
     result = await executor.execute(
         text(
-            "UPDATE service_tokens SET revoked_at = now()"
+            "UPDATE service_tokens SET revoked_at = clock_timestamp()"
             " WHERE user_id = :u AND revoked_at IS NULL"
+            " AND (expires_at IS NULL OR expires_at > statement_timestamp())"
         ),
         {"u": user_id},
     )

@@ -60,11 +60,9 @@ from typing import Any, Optional
 
 from sqlalchemy import text
 
+from src.config.defaults import STATE_TTL_SECONDS
 from src.exceptions.base import StorydumpError
 from src.services.target import source_state, vocabulary
-
-#: State token TTL, 15 minutes, every purpose.
-STATE_TTL_SECONDS = 900
 
 #: `ck_oauth_state_purpose`'s closed set.
 PURPOSES = ("connect", "reconnect", "signin", "link", "bind")
@@ -392,28 +390,6 @@ def _why_not_live(peeked: Optional[dict]) -> str:
     if peeked["is_expired"]:
         return "state expired"
     return "state not live"
-
-
-async def reap_expired_states(conn, *, limit: int = 500) -> int:
-    """`reap_expired`'s `oauth_states` class (the staging rule).
-
-    A consumed Google sign-in may continue with a mailbox challenge after
-    the token exchange. Retain it through expiry, including that interval
-    before the challenge is reserved. Pinned exchanges need the same lifetime
-    for the post-exchange check.
-    """
-    result = await conn.execute(
-        text(
-            "DELETE FROM oauth_states WHERE state IN ("
-            "  SELECT state FROM oauth_states"
-            "  WHERE expires_at <= now() OR (consumed_at IS NOT NULL"
-            "    AND (provider, purpose) <> ('google', 'signin')"
-            "    AND reconnect_target IS NULL)"
-            "  ORDER BY created_at LIMIT :lim)"
-        ),
-        {"lim": limit},
-    )
-    return result.rowcount
 
 
 # ---------------------------------------------------------------------------

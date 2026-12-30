@@ -118,8 +118,8 @@ TARGET_DATABASE_URL=postgresql://app:pass@ep-xxx.neon.tech/storydump?sslmode=req
 
 ### Create Two Services
 
-Two services from the same repo. `railway.toml` gives both the build command,
-the pre-deploy migration step, the `/health` check and the restart policy.
+Before the first build, save the [deployment settings](cloud-deployment.md#required-dashboard-start-commands)
+on each service. The start command differs between the API and worker.
 
 **Service 1: `worker`**
 - [ ] Required dashboard setting: open **Settings > Deploy > Start Command**
@@ -129,7 +129,7 @@ the pre-deploy migration step, the `/health` check and the restart policy.
   database it is pointed at
 
 **Service 2: `storydump` (the API)**
-- Start command: `uvicorn src.api.app:app --host 0.0.0.0 --port ${PORT:-8000}`
+- Start command: `uvicorn src.api.app:app --no-proxy-headers --host 0.0.0.0 --port ${PORT:-8000}`
 
 ### Generate Domain
 
@@ -149,7 +149,7 @@ bot: one bot holds one webhook. The core:
 ```bash
 # BOTH services
 # The database: the OWNER login the migration runner applies the schema with
-# (railway.toml's preDeployCommand), and the runtime login the services run as
+# (Railway's preDeployCommand), and the runtime login the services run as
 DATABASE_URL=postgresql://owner:pass@ep-xxx.neon.tech/storydump?sslmode=require
 TARGET_DATABASE_URL=postgresql://app:pass@ep-xxx.neon.tech/storydump?sslmode=require
 # The bot
@@ -449,9 +449,9 @@ pg_restore -d "$TEST_DATABASE_URL" ~/backups/storydump_YYYYMMDD.dump
 
 ### Railway Dashboard
 
-Railway provides built-in log streaming and service monitoring. `railway.toml`
-sets the restart policy (`ON_FAILURE`, 10 retries): a process that exits
-non-zero — the worker does, when a supervised task dies — is restarted.
+Railway provides built-in log streaming and service monitoring. Both services
+use `ON_FAILURE` with 10 retries. A supervised task failure makes the worker
+exit with a nonzero status so Railway can restart it.
 
 ### From a laptop
 

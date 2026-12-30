@@ -416,7 +416,7 @@ TOKEN_EXPIRY_DAYS_MIN = 1
 TOKEN_EXPIRY_DAYS_DEFAULT = 90
 TOKEN_EXPIRY_DAYS_MAX = 365
 #: How recent the sign-in behind a new token that can write must be
-#: (`sessions.hold_for_mint`), in minutes: the web names it in its refusal.
+#: (`sessions.recent_signin`), in minutes: the web names it in its refusal.
 RECENT_SIGNIN_MINUTES = 10
 
 #: The range of a workspace's TTL settings (`workspaces.SETTINGS_RANGES`): at
@@ -756,6 +756,8 @@ NOT_POSTED = "not_posted"
 # the name of the Railway project the `deploys` seam refuses to read past, and
 # the variable that holds that project's id.
 API_URL = "https://api.storydump.app"
+#: Public client ID for workspace reads. Registration grants no access.
+OWNER_CLI_CLIENT_ID = "storydump-workspace-cli"
 RAILWAY_PROJECT_NAME = "storydump"
 #: The CLI's variable for the id of that project: a linked project whose id is
 #: not this variable's value is refused (`storydump_cli.railway`).

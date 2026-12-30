@@ -20,10 +20,11 @@ export function FAQ() {
             Questions
           </h2>
           <p className="mt-5 max-w-xs text-sm leading-relaxed text-ink-muted">
-            Read more about{" "}
-            <TextLink href="/blog/automate-instagram-stories">scheduling Stories</TextLink>
+            Learn how to{" "}
+            <TextLink href="/blog/turn-old-instagram-posts-into-stories">turn old Instagram posts into Stories</TextLink>,{" "}
+            <TextLink href="/blog/automate-instagram-stories">schedule reviews</TextLink>
             {" "}and{" "}
-            <TextLink href="/blog/telegram-instagram-approval-workflow">reviewing photos in Telegram</TextLink>
+            <TextLink href="/blog/telegram-instagram-approval-workflow">review photos in Telegram</TextLink>
             .
           </p>
         </div>

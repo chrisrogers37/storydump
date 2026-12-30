@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -11,6 +12,7 @@ from uuid import uuid4
 from starlette.testclient import TestClient
 
 from src.api.routes.owner_reads import VERSION, adapter
+from src.config.release import COMMIT_VAR
 from src.exceptions.tenancy import TenantResolutionError
 from src.services.target import owner_reads as reads
 
@@ -19,6 +21,18 @@ PROFILES = {"studio": "ws_demo_a", "gallery": "ws_demo_b"}
 PATHS = {"mcp": "/mcp", "cli": "/owner"}
 NOW = datetime(2026, 12, 26, tzinfo=UTC)
 PRIVATE = "fixture-private-field"
+
+
+def enrollment_record(member, workspace, opens, *, environment=None, service=None):
+    revision = "a" * 40
+    environment, service = environment or str(uuid4()), service or str(uuid4())
+    context = f"sd2:{environment}:{service}:{opens}"
+    digest = hashlib.sha256(f"{context}:{member}:{workspace}".encode("ascii"))
+    return {
+        COMMIT_VAR: revision,
+        "RAILWAY_ENVIRONMENT_ID": environment,
+        "RAILWAY_SERVICE_ID": service,
+    }, f"{context}:{digest.hexdigest()}"
 
 
 class Rows(list):
@@ -51,6 +65,11 @@ class Executor:
             return Rows([store.workspaces[ws]]) if ws in store.workspaces else Rows()
         if " FROM post_intents i" in sql:
             store.trace.append(("planned", ws))
+            assert (
+                sql.split(" FROM post_intents i")[0].strip()
+                == "SELECT i.state, i.schedule_slot_at"
+            )
+            assert 1 <= params["lim"] <= reads.HORIZON + 1
             assert params["origin"] == "planned"
             assert params["states"] == ["scheduled", "awaiting_approval"]
             assert "ORDER BY i.schedule_slot_at ASC, i.id ASC LIMIT :lim" in sql
@@ -70,6 +89,7 @@ class Connection:
 
 class Fixture:
     def __init__(self):
+        self.operations = reads.PLANNING_BY_NAME
         self.trace = []
         self.history = []
         self.verified = set()
@@ -223,15 +243,19 @@ class Fixture:
     async def finish(self, grant, operation, outcome):
         if outcome == "ok":
             async with self.tenant(grant) as session:
-                op = reads.BY_NAME.get(operation)
+                op = self.operations.get(operation)
                 await reads.active_workspace(
                     session, grant, op.floor if op else "member"
                 )
         if not self.live(grant):
             return False
         self.history.append((grant.ref, grant.generation, operation, outcome))
-        if outcome == "ok" and operation in reads.BY_NAME:
-            self.verified.add((grant.ref, grant.generation))
+        if outcome == "ok" and operation in self.operations:
+
+            async def verified():
+                self.verified.add((grant.ref, grant.generation))
+
+            return reads.Handoff(None, verified)
         return True
 
     def post(self, ref, body, *, member="actor"):

@@ -658,7 +658,16 @@ class TestTheDeadTokenSymptomGate_TheOAuthHalf:
         )
 
 
-class TestReapExpiredCoversTheOauthStatesClass:
+class TestAuthPlaneStateRetention:
+    @staticmethod
+    def sweep(db, *, limit=500):
+        return _exec(
+            db,
+            "SELECT fn_auth_plane_sweep(interval '30 minutes', interval '30 days', NULL, %s)",
+            (limit,),
+            fetch=True,
+        )[0][0]
+
     def test_sweeps_preserve_an_in_flight_reconnect_until_expiry(self, oauth_db):
         state = _call(
             oauth_db,
@@ -671,11 +680,12 @@ class TestReapExpiredCoversTheOauthStatesClass:
             ),
         )
         _call(oauth_db, lambda c: oauth_states.consume_state(c, state=state))
-        _call(oauth_db, oauth_states.reap_expired_states)
         _exec(
             oauth_db,
-            "SELECT fn_auth_plane_sweep(interval '0', interval '1 day', interval '1 day', 500)",
+            "UPDATE oauth_states SET consumed_at = now() - interval '1 hour' WHERE state = %s",
+            (state,),
         )
+        self.sweep(oauth_db)
         query = "SELECT 1 FROM oauth_states WHERE state = %s"
         assert _exec(oauth_db, query, (state,), fetch=True)
         _exec(
@@ -683,7 +693,7 @@ class TestReapExpiredCoversTheOauthStatesClass:
             "UPDATE oauth_states SET expires_at = now() WHERE state = %s",
             (state,),
         )
-        _call(oauth_db, oauth_states.reap_expired_states)
+        self.sweep(oauth_db)
         assert not _exec(oauth_db, query, (state,), fetch=True)
 
     def test_it_reaps_expired_and_consumed_but_LEAVES_live_states(self, oauth_db):
@@ -723,12 +733,20 @@ class TestReapExpiredCoversTheOauthStatesClass:
             (stale,),
         )
 
-        reaped = _call(oauth_db, lambda c: oauth_states.reap_expired_states(c))
-        assert reaped == 2
-        remaining = [
+        assert self.sweep(oauth_db) == 1
+        remaining = {
             r[0] for r in _exec(oauth_db, "SELECT state FROM oauth_states", fetch=True)
+        }
+        assert remaining == {live, consumed}
+        _exec(
+            oauth_db,
+            "UPDATE oauth_states SET consumed_at = now() - interval '31 minutes' WHERE state = %s",
+            (consumed,),
+        )
+        assert self.sweep(oauth_db) == 1
+        assert _exec(oauth_db, "SELECT state FROM oauth_states", fetch=True) == [
+            (live,)
         ]
-        assert remaining == [live], "a LIVE state must survive the reap"
 
     def test_the_reap_is_bounded(self, oauth_db):
         """An unbounded delete on a table the ingress path writes to is a
@@ -745,9 +763,10 @@ class TestReapExpiredCoversTheOauthStatesClass:
                 ),
             )
             _call(oauth_db, lambda c: oauth_states.consume_state(c, state=s))
-        assert (
-            _call(oauth_db, lambda c: oauth_states.reap_expired_states(c, limit=2)) == 2
+        _exec(
+            oauth_db, "UPDATE oauth_states SET consumed_at = now() - interval '1 hour'"
         )
+        assert self.sweep(oauth_db, limit=2) == 2
         assert (
             _exec(oauth_db, "SELECT count(*) FROM oauth_states", fetch=True)[0][0] == 2
         )

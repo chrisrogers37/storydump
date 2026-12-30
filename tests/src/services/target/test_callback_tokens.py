@@ -24,8 +24,8 @@ INTENT = str(uuid.uuid4())
 
 
 class TestRoundTrip:
-    @pytest.mark.parametrize("action", ["notposted", "giveup"])
-    def test_stopped_card_preserves_the_exact_episode(self, action):
+    @pytest.mark.parametrize("action", prompts.REVIEW_ACTIONS)
+    def test_a_review_button_keeps_the_exact_time_its_review_began(self, action):
         stamp = datetime(2026, 11, 22, 23, 18, 19, 123457, tzinfo=UTC)
         data = callback_tokens.token(action, INTENT, episode=stamp)
         assert len(data.encode()) <= 64

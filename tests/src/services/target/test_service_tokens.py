@@ -295,6 +295,16 @@ class TestResolve:
 
 class TestListAndRevoke:
     @pytest.mark.asyncio
+    async def test_everywhere_signout_only_counts_live_personal_tokens(self):
+        ex = _Executor(_Rows([], rowcount=4))
+        assert await service_tokens.revoke_all_for_user(ex, user_id=USER) == 4
+        ((sql, params),) = ex.calls
+        assert params == {"u": USER}
+        assert "WHERE user_id = :u AND revoked_at IS NULL" in sql
+        assert "expires_at IS NULL OR expires_at > statement_timestamp()" in sql
+        assert "created_by_user_id" not in sql
+
+    @pytest.mark.asyncio
     async def test_list_for_user_filters_on_the_person(self):
         ex = _Executor([{"id": TOKEN, "name": "a"}])
         rows = await service_tokens.list_for_user(ex, user_id=USER)

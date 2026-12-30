@@ -9,7 +9,7 @@ A guide for local development with cloud deployment (Railway + Neon).
   target worker) and the `storydump` service (the API) — with Neon PostgreSQL;
   the web front end (`landing/`) on Vercel
 - **Deployment**: Push to `main` triggers Railway auto-deploy; each deploy
-  applies pending migrations first (`railway.toml`'s `preDeployCommand`)
+  applies pending migrations first (each service's `preDeployCommand`)
 
 A local environment is for development and tests. `python -m src.main`
 (`make run`, `make dev`) starts the real worker — it sends Telegram cards and

@@ -2487,9 +2487,8 @@ class TestSigninMailbox:
         assert await in_user_plane(world["ingress"], email_sender.debit_budget) is None
         assert global_count() == before + 2
 
-    @pytest.mark.parametrize("sweeper", ["python", "door"])
     async def test_signin_survives_cleanup_during_exchange_and_while_awaiting_its_code(
-        self, world, sweeper
+        self, world
     ):
         nonce = sessions.new_token()
 
@@ -2508,18 +2507,11 @@ class TestSigninMailbox:
 
         state = await in_user_plane(world["ingress"], start)
 
-        async def reap():
-            if sweeper == "door":
-                execute(
-                    world["worker"],
-                    "SELECT fn_auth_plane_sweep(interval '0', interval '1 day', interval '1 day', 500)",
-                )
-            else:
-                async with (
-                    ingress_engine(world["owner"]) as engine,
-                    engine.begin() as c,
-                ):
-                    await oauth_states.reap_expired_states(c)
+        def reap():
+            execute(
+                world["worker"],
+                "SELECT fn_auth_plane_sweep(interval '0', interval '1 day', NULL, 500)",
+            )
 
         def exists():
             return (
@@ -2531,17 +2523,17 @@ class TestSigninMailbox:
                 == 1
             )
 
-        await reap()
+        reap()
         assert exists()
         who = google_oidc.GoogleIdentity(
-            "cleanup-" + sweeper, f"cleanup-{sweeper}@example.test", None, False
+            "cleanup-door", "cleanup-door@example.test", None, False
         )
         challenge = await in_user_plane(
             world["ingress"],
             lambda c: signin_mailbox.prepare(c, state=state, who=who, claim=None),
         )
         assert challenge is not None
-        await reap()
+        reap()
         assert exists()
         assert await in_user_plane(
             world["ingress"],
@@ -2560,5 +2552,5 @@ class TestSigninMailbox:
             "UPDATE oauth_states SET expires_at=now()-interval '1 second' WHERE state=%s",
             (state,),
         )
-        await reap()
+        reap()
         assert not exists()

@@ -14,6 +14,8 @@ EXPECTED_OFF = {
     "provider_operations",
     "channel_outbox",
     "daily_post_counts",
+    "command_dedup",
+    "service_tokens",
 }
 
 
@@ -32,7 +34,9 @@ def test_retention_policy_matches_the_database_allowlist():
     active_rows = re.findall(r"^\| `([^`]+)` \| periodic retention on \|", policy, re.M)
     off_rows = re.findall(r"^\| `([^`]+)` \| periodic retention off \|", policy, re.M)
 
-    assert active_rows == sorted(accepted)
+    assert accepted == {"rate_counters"}
+    assert sorted(active_rows) == sorted(accepted | {"oauth_states", "session_tokens"})
+    assert "fn_auth_plane_sweep" in policy
     assert set(off_rows) == EXPECTED_OFF
     assert len(off_rows) == len(EXPECTED_OFF)
     assert "scheduler.execute_retention_sweep" in policy

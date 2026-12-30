@@ -502,7 +502,10 @@ ENV_READ_OUTSIDE_SETTINGS = {
     # the `railway` login.
     "RESEND_API_KEY",
     "EMAIL_FROM",
+    "OWNER_READ_SELECTION",
     "RAILWAY_ENVIRONMENT_NAME",
+    "RAILWAY_ENVIRONMENT_ID",
+    "RAILWAY_SERVICE_ID",
     "RAILWAY_GIT_COMMIT_SHA",
     # the API's opt-in docs, for a development server
     "API_DOCS",

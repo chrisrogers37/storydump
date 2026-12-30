@@ -8,8 +8,8 @@ This one is neither a route nor a view — it is an `asyncio.start_server`
 listener the worker process binds for Railway's probe, and nothing else
 imports it (#1325).
 
-`railway.toml` sets ``healthcheckPath = "/health"`` for both services; this
-listener answers it for the worker (#1216; `src/main.py` dispatches here).
+Both services use ``/health`` for Railway readiness. This listener answers
+it for the worker (#1216; `src/main.py` dispatches here).
 
 The rule this module applies to the target root: start the listener BEFORE
 the slow steps, because Railway is timing the socket, not the program.
@@ -21,10 +21,11 @@ death into `WorkerTaskDied`, and `main()` turns that into `SystemExit(1)`. A
 dead task therefore takes the process with it, and the socket stops answering —
 a stronger signal than a 503, and one this endpoint could not improve on.
 
-So the one failure this endpoint can see that the supervisor cannot is a worker
+After production role verification, the failure this endpoint can see that
+the supervisor cannot is a worker
 that is ALIVE but STUCK: a task blocked forever inside its loop has not exited,
 so `supervise` never fires, and the counters simply stop moving. That is the
-condition a restart actually repairs, and it is the only one that 503s here.
+condition a restart actually repairs.
 (When the event loop itself stops turning, this listener stops with it: that
 case is `loop_watchdog`'s.)
 
@@ -35,11 +36,9 @@ would raise them on a worker that is going to recover, and 503-ing would spend
 `restartPolicyMaxRetries` restarting through an outage no restart can fix. They
 are diagnostic here, not a gate.
 
-**No startup grace constant.** This endpoint's staleness clock starts at the
-first observation of a
-STARTED clock, so a booting worker is healthy by construction — there is no
-window to paper over. The listener also binds before the first database
-connection, so it answers during startup regardless of how slow that is.
+The listener binds before checkout. In production it answers 503 until the
+database login and policies have been verified. Clock staleness still starts
+at the first observation of a started clock, with no grace constant.
 """
 
 from __future__ import annotations
@@ -130,7 +129,11 @@ class HealthState:
     def response(self) -> bytes:
         stalled = self._clock_stalled_for()
         payload: dict = {"observables": self.observables()}
-        if stalled is None:
+        if self._app.is_production and not getattr(self._app, "role_ready", False):
+            payload["status"] = "unhealthy"
+            payload["reason"] = "database role not verified"
+            status_line = "HTTP/1.1 503 Service Unavailable"
+        elif stalled is None:
             payload["status"] = "healthy"
             status_line = "HTTP/1.1 200 OK"
         else:

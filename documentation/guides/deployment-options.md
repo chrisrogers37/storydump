@@ -17,17 +17,16 @@ uses `svc_worker`. `make reset-db` drops and rebuilds a local database.
 Railway automatically deploys when changes are pushed to `main`:
 
 1. Push to `main` (or merge a PR)
-2. Railway detects the change via GitHub integration
+2. Railway waits for the GitHub checks to pass
 3. Railway builds both services (`worker` + `storydump`, the API) with
-   `railway.toml`'s `buildCommand`
+   the build command saved on each service
 4. Each service's pre-deploy step applies pending migrations
-   (`railway.toml`: `python -m scripts.migration_runner apply`); a failing
+   with `python -m scripts.migration_runner apply`. A failing
    migration aborts the deploy with the old version still serving
 5. The new version starts and must answer `GET /health` within 30 s
 
-`railway.toml` (build, pre-deploy, health check, restart and draining policy)
-and the `Procfile` (the two process commands) are the whole deployment
-configuration; the runtime-login section in `cloud-deployment.md` walks through them.
+Save the [deployment settings](cloud-deployment.md#required-dashboard-start-commands)
+on both services. The two start commands must match the `Procfile`.
 
 ### Pros
 - **Automated** -- deploy on every push to main

@@ -54,6 +54,7 @@ vi.mock("react", async (importOriginal) => ({
 }));
 
 import SettingsPage from "./page";
+import { OwnerStopScope } from "@/components/dashboard/settings/owner-connections";
 import { WorkspacePageScope } from "@/components/dashboard/workspace-context-boundary";
 import { MixDrafts } from "@/components/dashboard/settings/mix-drafts";
 import { SettingsEditorReads } from "@/components/dashboard/settings/editor-read-state";
@@ -132,7 +133,11 @@ async function page({
     return { ok: true, data };
   });
 
-  const page = await SettingsPage({ searchParams: Promise.resolve({}) });
+  const account = await SettingsPage({ searchParams: Promise.resolve({}) });
+  expect(account.type).toBe(OwnerStopScope);
+  expect(account.key).toBe(actor);
+  expect(account.props.userId).toBe(actor);
+  const page = account.props.children;
   expect(page.type).toBe(WorkspacePageScope);
   expect(page.props.scope.workspaceId).toBe(workspace);
   const root = page.props.children;

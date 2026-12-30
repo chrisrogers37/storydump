@@ -66,13 +66,13 @@ changing job names.
 
 ### Continuous Deployment (Railway Auto-Deploy)
 
-Railway deploys when changes are pushed to `main`:
-1. Push to `main` triggers Railway's build of both services (`worker` and
-   `storydump`, the API): `railway.toml`'s `buildCommand`
+Railway waits for CI on `main` before deploying.
+
+1. Railway builds `worker` and `storydump` with the command saved on each service.
 2. Each service's pre-deploy step runs `python -m scripts.migration_runner apply`
    — pending migrations first; a failing migration aborts the deploy with the
    old version still serving
-3. The new version must answer `GET /health` within 30 s (`railway.toml`)
+3. The new version must answer `GET /health` within 30 s
 
 No GitHub Actions deploy workflow is needed — Railway's GitHub integration
 handles CD.

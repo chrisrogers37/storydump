@@ -7,18 +7,22 @@ import logging
 import secrets
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
+from src.api import owner_release
 from src.api.app import create_app
 from src.api.principal import COOKIE, PREAUTH_SCOPE
 from src.config.settings import settings
 from src.exceptions.tenancy import TenantResolutionError
 from src.services.target import (
     owner_connections,
+    owner_access,
+    vocabulary,
     rate_counters,
     service_tokens,
     sessions,
@@ -117,7 +121,14 @@ def test_uninstalled_by_default_and_rejects_unsafe_composition(profile):
     try:
         for path in (DISCOVERY, RESOURCES + "/owner", "/oauth/authorize", BASE):
             assert client.get(path).status_code == 404
-        for path in ("/oauth/token", BASE + "/review", "/owner", "/mcp"):
+        assert client.get(BASE + "/profile").status_code == 404
+        for path in (
+            "/oauth/token",
+            BASE + "/review",
+            BASE + "/decision",
+            "/owner",
+            "/mcp",
+        ):
             assert client.post(path).status_code == 404
     finally:
         client.close()
@@ -297,7 +308,8 @@ def test_token_form_rejects_ambiguous_inputs_and_hides_failures(
     logger.addHandler(caplog.handler)
     try:
         response = client.post("/oauth/token", content=raw, headers=FORM)
-        private(response, 503)
+        private(response, 500)
+        assert response.json() == {"error": "server_error"}
         assert calls == ["refresh_token"]
         assert marker not in caplog.text + response.text
         assert "Owner authorization unavailable" in caplog.text
@@ -399,3 +411,172 @@ def test_management_rejects_ambiguity_before_service(client, session, monkeypatc
     assert not calls
     private(client.post(BASE + "/review", content=encoded, headers=headers), 200)
     assert calls == [(actor, ws, data["request"])]
+
+
+def test_production_default_preserves_only_management(monkeypatch):
+    env = {"RAILWAY_ENVIRONMENT_NAME": "production", "OWNER_ENROLLMENT": "1"}
+    monkeypatch.setenv("OWNER_ENROLLMENT", "1")
+    app = create_app(engine=Attempts(), env=env)
+    client = TestClient(app, base_url=vocabulary.API_URL)
+    try:
+        for path in (
+            DISCOVERY,
+            RESOURCES + "/mcp",
+            "/oauth/authorize",
+        ):
+            assert client.get(path).status_code == 404
+        assert client.get(BASE + "/profile").status_code == 401
+        for path in (
+            "/oauth/token",
+            BASE + "/review",
+            BASE + "/decision",
+            "/owner",
+            "/mcp",
+        ):
+            assert client.post(path).status_code == 404
+    finally:
+        client.close()
+
+
+def test_hosted_clients_have_fixed_destinations_and_shared_challenge(monkeypatch):
+    now = datetime.now(timezone.utc)
+    person, workspace = str(uuid4()), str(uuid4())
+    seats = frozenset((person, workspace, c.client_id) for c in owner_access.CLIENTS)
+    enrollment = owner_access.Enrollment(
+        seats, now, now + timedelta(minutes=5), now + timedelta(minutes=10)
+    )
+    assert person not in repr(enrollment)
+    for override in (
+        {"seats": frozenset({(person, workspace, "unknown")})},
+        {"opens": now.replace(tzinfo=None)},
+        {"issue_until": now - timedelta(seconds=1)},
+        {"read_until": now},
+    ):
+        with pytest.raises(ValueError):
+            replace(enrollment, **override)
+    profile = IssuerProfile.hosted(enrollment)
+    cli, claude, codex = profile.clients
+    for callback in (
+        "http://localhost:5555/callback",
+        "http://127.0.0.1:80/callback",
+        "http://127.0.0.1:5555/callback/",
+    ):
+        assert not any(c.accepts(callback) for c in profile.clients)
+    for c in (cli, codex):
+        assert c.accepts("http://127.0.0.1:5555/callback")
+        assert not c.accepts(owner_access.CLAUDE_CALLBACK)
+    assert claude.accepts(owner_access.CLAUDE_CALLBACK)
+    assert not claude.accepts("http://127.0.0.1:5555/callback")
+    for override in (
+        {"origin": API},
+        {"web_origin": WEB},
+        {"clients": (cli, claude, replace(codex, redirect_uri=REDIRECT))},
+        {"clients": (cli, claude, replace(codex, scopes=frozenset({"write"})))},
+    ):
+        with pytest.raises(ValueError):
+            replace(profile, **override)
+    disjoint = replace(
+        profile,
+        clients=(
+            cli,
+            replace(claude, scopes=frozenset({"workspace:status"})),
+            replace(codex, scopes=frozenset({"stories:planned"})),
+        ),
+    )
+    assert not disjoint.initial_scopes("mcp")
+    assert set(disjoint.scopes("mcp")) == SCOPES
+    monkeypatch.setattr(owner_release, "selection", lambda _: enrollment)
+    app = create_app(engine=Attempts(), env={"RAILWAY_ENVIRONMENT_NAME": "production"})
+    client = TestClient(app, base_url=vocabulary.API_URL)
+    try:
+        for path in (
+            DISCOVERY,
+            RESOURCES + "/mcp",
+            BASE + "/profile",
+            "/mcp",
+            "/oauth/token",
+        ):
+            private(client.get(path, headers={"Host": "unexpected.invalid"}), 404)
+            private(
+                client.get(vocabulary.API_URL.replace("https:", "http:") + path), 404
+            )
+        private(client.get(DISCOVERY), 200)
+        for endpoint in ("/owner", "/mcp"):
+            reply = client.get(RESOURCES + endpoint)
+            private(reply, 200)
+            assert reply.json()["resource"] == vocabulary.API_URL + endpoint
+            challenge = client.post(endpoint)
+            assert challenge.status_code == 401
+            assert RESOURCES + endpoint in challenge.headers["www-authenticate"]
+            if endpoint == "/mcp":
+                assert (
+                    'scope="stories:planned workspace:status"'
+                    in challenge.headers["www-authenticate"]
+                )
+    finally:
+        client.close()
+
+
+@pytest.mark.asyncio
+async def test_hosted_boundary_after_trusted_proxy_before_cors(monkeypatch):
+    import shlex
+    from pathlib import Path
+
+    import httpx
+    import uvicorn
+    from uvicorn.main import main as uvicorn_cli
+
+    # Load the API command's real proxy default, without opening a socket.
+    procfile = (Path(__file__).resolve().parents[2] / "Procfile").read_text()
+    command = next(line for line in procfile.splitlines() if line.startswith("web: "))
+    executable, *flags = shlex.split(command[5:].replace("${PORT:-8000}", "8000"))
+    assert executable == "uvicorn"
+    with uvicorn_cli.make_context(executable, flags) as context:
+        assert context.params["app"] == "src.api.app:app"
+        proxy_headers = context.params["proxy_headers"]
+
+    now = datetime.now(timezone.utc)
+    enrollment = owner_access.Enrollment(
+        frozenset({(str(uuid4()), str(uuid4()), "storydump-codex")}),
+        now,
+        now + timedelta(minutes=1),
+        now + timedelta(minutes=2),
+    )
+    monkeypatch.setattr(owner_release, "selection", lambda _: enrollment)
+    monkeypatch.setattr(settings, "TRUSTED_PROXY_HOSTS", "100.64.0.0/10")
+    app = create_app(engine=Attempts(), env={"RAILWAY_ENVIRONMENT_NAME": "production"})
+    http_origin = vocabulary.API_URL.replace("https:", "http:")
+    forwarded = {"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.0.2.23"}
+    config = uvicorn.Config(
+        app,
+        proxy_headers=proxy_headers,
+        log_config=None,
+        lifespan="off",
+        forwarded_allow_ips="127.0.0.1",
+        ws="none",
+    )
+    config.load()
+    for peer, allowed in (
+        ("100.64.1.1", True),
+        ("192.0.2.24", False),
+        ("127.0.0.1", False),
+    ):
+        wire = httpx.ASGITransport(app=config.loaded_app, client=(peer, 8900))
+        async with httpx.AsyncClient(transport=wire, base_url=http_origin) as client:
+            private(await client.get(DISCOVERY), 404)
+            response = await client.get(DISCOVERY, headers=forwarded)
+            private(response, 200 if allowed else 404)
+            if allowed:
+                assert response.json()["issuer"] == vocabulary.API_URL
+            for path in ("/owner", "/mcp"):
+                result = await client.post(path, headers=forwarded)
+                assert result.status_code == (401 if allowed else 404)
+                rejected = await client.options(
+                    path,
+                    headers={
+                        **forwarded,
+                        "Origin": "https://untrusted.invalid",
+                        "Access-Control-Request-Method": "POST",
+                    },
+                )
+                assert rejected.status_code == (403 if allowed else 404)

@@ -9,8 +9,7 @@ produces those values.**
 
 That is a fixture that cannot produce the condition it certifies. A hand-built
 dict can carry *any* age, which is exactly why it cannot tell you whether
-`min(EXTRACT(EPOCH FROM now() - updated_at)) FILTER (WHERE state = 'succeeded')`
-computes one.
+the query computes one.
 
 ## What is genuinely at stake, not just "the SQL runs"
 
@@ -28,10 +27,11 @@ import uuid
 
 import psycopg2
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from storydump_cli.health_classify.scheduling import DEFAULT_WORKER_STALE_S
-from tests.scripts.conftest import async_url, seed_workspace_chain
+from tests.scripts.conftest import as_user, async_url, seed_workspace_chain
 from src.services.target import scheduling_health
 
 
@@ -115,7 +115,6 @@ class TestTheAgeIsComputedFromRealTimestamps:
 
         out = await _freshness(world_db)
 
-        assert out["succeeded_ever"] == 1
         age = out["last_success_age_seconds"]
         assert age is not None
         # 14h == 50400s, bounded rather than exact so clock drift cannot flake it.
@@ -150,7 +149,7 @@ class TestTheAgeIsComputedFromRealTimestamps:
 
     @pytest.mark.asyncio
     async def test_only_succeeded_rows_count_toward_freshness(self, conn, world_db):
-        """The FILTER, exercised. A recent row in another state must not be
+        """The state condition, exercised. A recent row in another state must not be
         read as proof of life — a worker that claims jobs and never finishes
         them is precisely the outage this axis exists to catch.
 
@@ -176,7 +175,6 @@ class TestTheAgeIsComputedFromRealTimestamps:
 
         out = await _freshness(world_db)
 
-        assert out["succeeded_ever"] == 1
         assert out["last_success_age_seconds"] > DEFAULT_WORKER_STALE_S, out
 
 
@@ -224,7 +222,6 @@ class TestTheBacklogIsComputedFromRealTimestamps:
         out = await _freshness(world_db)
 
         assert out == {
-            "succeeded_ever": 0,
             "last_success_age_seconds": None,
             "overdue_ready": 0,
             "max_overdue_seconds": None,
@@ -324,13 +321,13 @@ class TestWhichSuccessProvesFreshness:
     async def test_the_freshest_success_is_reported_not_the_oldest(
         self, conn, world_db
     ):
-        """`min(age)`, not `max(age)`.
+        """The newest success, not the oldest.
 
-        Every earlier test seeds ONE succeeded row, and with one row min and max
-        are the same number — so swapping them survives every test above.
-        The defect it hides is not subtle: `max` reports the OLDEST success as
-        "time since last success", so a worker with any history at all reads
-        permanently stale and pages continuously.
+        Every earlier test seeds ONE succeeded row, and one row is the newest
+        and the oldest at once — so a reversed order survives every test above.
+        The defect it hides is not subtle: the OLDEST success, reported as
+        "time since last success", makes a worker with any history at all read
+        permanently stale and page continuously.
         """
         _seed_system_job(
             conn,
@@ -351,9 +348,8 @@ class TestWhichSuccessProvesFreshness:
 
         out = await _freshness(world_db)
 
-        assert out["succeeded_ever"] == 2
         age = out["last_success_age_seconds"]
-        # ~2 min (the fresher). `max` would answer ~30h and trip the threshold.
+        # ~2 min (the fresher). The oldest would answer ~30h and trip the threshold.
         assert 90 < age < 200, age
         assert age < DEFAULT_WORKER_STALE_S, (
             "the oldest success was reported as the latest"
@@ -396,7 +392,62 @@ class TestWhichSuccessProvesFreshness:
 
         out = await _freshness(world_db)
 
-        assert out["succeeded_ever"] == 1, "a tenant job was counted"
         assert out["last_success_age_seconds"] > DEFAULT_WORKER_STALE_S, (
             "a tenant job's success was read as proof the system lane is alive"
         )
+
+
+class TestTheReadDoesNotGrowWithTheHistory:
+    @pytest.mark.asyncio
+    async def test_a_long_history_costs_a_few_rows_and_changes_no_answer(
+        self, conn, world_db
+    ):
+        """Finished system jobs stay in the table, several thousand more each
+        day, and every health poll runs this read under a three-second cap. A
+        read of all of them ends in a 503 one day, and the monitor then watches
+        nothing. So it takes the newest success and the due backlog, and the
+        rows it touches do not follow the rows there are."""
+        with conn.cursor() as cur:
+            cur.execute("SET app.actor_kind = 'migration'")
+            cur.execute(
+                "INSERT INTO jobs (kind, workspace_id, lane, serialization_key,"
+                " run_at, max_attempts, payload, state, created_at, updated_at)"
+                " SELECT 'reap_expired', NULL, 'bulk', 'reap_expired', at, 3,"
+                " '{\"v\": 1}'::jsonb, 'succeeded', at, at"
+                " FROM (SELECT now() - make_interval(mins => g) AS at"
+                "         FROM generate_series(2, 5001) g) beats"
+            )
+        conn.commit()
+        for run_at in ("- interval '2 hours'", "- interval '30 minutes'"):
+            _seed_system_job(
+                conn,
+                kind="alert_stranded_sources",
+                state="ready",
+                run_at=run_at,
+                created_at="- interval '8 hours'",
+                updated_at="- interval '8 hours'",
+            )
+        with conn.cursor() as cur:
+            cur.execute("ANALYZE jobs")
+        conn.commit()
+
+        engine = create_async_engine(async_url(as_user(world_db, "svc_ingress")))
+        try:
+            async with engine.connect() as c:
+                out = await scheduling_health.worker_freshness(c)
+                rows_read = (
+                    await c.execute(
+                        text(
+                            "SELECT seq_tup_read + idx_tup_fetch"
+                            "  FROM pg_stat_xact_user_tables"
+                            " WHERE relname = 'jobs'"
+                        )
+                    )
+                ).scalar_one()
+        finally:
+            await engine.dispose()
+
+        assert 90 < out["last_success_age_seconds"] < 200, out
+        assert out["overdue_ready"] == 2
+        assert 7000 < out["max_overdue_seconds"] < 7400, out
+        assert rows_read < 50, f"the read touched {rows_read} job rows"

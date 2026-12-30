@@ -1,0 +1,13 @@
+/* The longest title fills its column on a phone, on one line: 27px of 375. */
+.title {
+  margin-top: 0.25rem;
+  font-size: min((100cqw - 2rem) * 0.0787, 2.5rem);
+  line-height: 1.2;
+}
+@container (min-width: 56rem) {
+  .title {
+    margin-top: 0.5rem;
+    font-size: min(4.4cqw, 3.25rem);
+    line-height: 1.05;
+  }
+}

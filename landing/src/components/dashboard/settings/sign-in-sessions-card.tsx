@@ -6,7 +6,7 @@ import { buttonVariants } from "@/components/ui/button";
  *
  * Every live session of this person, this browser's included, and every API
  * token that acts as them is revoked at the API
- * (`sessions.revoke_all_for_user`), so the button lands on `/login` like the
+ * (`owner_connections.sign_out_counts`), so the button lands on `/login` like the
  * header's sign-out. It is the same
  * `SignOutButton` — a button that POSTs, never a link
  * (`signout-never-a-link-contract.test.ts`) — with `everywhere` set.
@@ -26,8 +26,9 @@ export function SignInSessions() {
           in Settings › Connections.
         </p>
         <p className="text-sm text-muted-foreground">
-          If you made API tokens, they stop working. A script or agent that uses
-          one needs a new token. Workspace service identities keep working.
+          This also revokes your personal API tokens and stops your read
+          connections across all workspaces. Scripts and agents using your
+          tokens will need new ones. Workspace service identities keep working.
         </p>
         <SignOutButton everywhere className={buttonVariants({ variant: "outline" })}>
           Sign out of all devices

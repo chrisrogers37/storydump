@@ -1,4 +1,4 @@
-"""Unregistered PostgreSQL access for owner reads.
+"""PostgreSQL access for owner reads.
 
 Management takes an already authenticated web Session, never a caller's user ID.
 An issuer supplies only a digest. Only the isolated test composition
@@ -8,6 +8,7 @@ currently issues handles. No live client is registered here.
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -17,8 +18,9 @@ from uuid import UUID
 from sqlalchemy import text
 
 from src.config.settings import settings
-from src.exceptions.tenancy import TenantResolutionError
-from src.services.target import owner_reads as reads, readers, sessions
+from src.exceptions.tenancy import RecentSigninRequired, TenantResolutionError
+from src.services.target import owner_reads as reads, readers, service_tokens, sessions
+from src.services.target.owner_access import Enrollment
 from src.services.target import unit_of_work as uow
 
 
@@ -56,6 +58,16 @@ def _selection(row):
 
 def catalog_scopes(audience):
     return frozenset(op.scope for op in reads.CATALOG if audience in op.transports)
+
+
+class _EnrollmentClosed(TenantResolutionError):
+    """Refuse issuance like an ineligible selection and delivery like expired access."""
+
+
+def require_handoff(deadline: float | None) -> None:
+    """A successful commit can arrive too late to release the prepared answer."""
+    if deadline is not None and time.monotonic() >= deadline:
+        raise _EnrollmentClosed("not_a_member")
 
 
 class _Expired(Exception):
@@ -107,6 +119,10 @@ async def _ensure_person(tx, user_id):
 
 async def _lock_person(tx, actor, *, create=False):
     await _lock_session(tx, actor)
+    return await _lock_epoch(tx, actor, create=create)
+
+
+async def _lock_epoch(tx, actor, *, create):
     if create:
         await _ensure_person(tx, actor.user_id)
     return await tx.scalar(
@@ -153,24 +169,59 @@ async def _advance_epoch(tx, user_id, operation_id=""):
         raise TenantResolutionError("invalid_session")
 
 
-async def sign_out_everywhere(tx, *, token_hash: str) -> int:
-    """For the sign-out route's existing transaction after storage is installed.
+async def lock_personal_mint(tx, actor: sessions.Session, *, role: str) -> None:
+    """Hold the session and the shared epoch lock through the token INSERT.
+
+    The epoch orders mint against everywhere sign-out, including a new
+    session outside its UPDATE snapshot. Delegated stop never expires an
+    API token. Neither the session nor its age comes from the mint body.
+    """
+    await _guard(tx)
+    await tx.execute(text("SET LOCAL lock_timeout='2s'"))
+    await tx.execute(
+        text("SELECT set_config('app.actor_user_id',:u,true)"),
+        {"u": actor.user_id},
+    )
+    created = await sessions.hold_for_mint(
+        tx, session_id=actor.id, user_id=actor.user_id
+    )
+    if await _lock_epoch(tx, actor, create=True) is None:
+        raise TenantResolutionError("invalid_session")
+    await _check_time(tx, actor)
+    if role == "operator" and not sessions.recent_signin(
+        created, await tx.scalar(text("SELECT clock_timestamp()"))
+    ):
+        raise RecentSigninRequired(
+            "recent_signin_required", "sign in again to mint an operator token"
+        )
+
+
+@dataclass(frozen=True)
+class SignOutCounts:
+    revoked: int = 0
+    revoked_tokens: int = 0
+
+
+async def sign_out_counts(tx, *, token_hash: str) -> SignOutCounts:
+    """Retire sessions, delegated reads and personal API tokens together.
 
     Session revocation is the authority. Only a successful revocation may
     retire selections made by sessions outside the UPDATE's snapshot.
     """
+    await tx.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
     await _guard(tx)
     await tx.execute(text("SET LOCAL lock_timeout='2s'"))
-    count = await sessions.revoke_all_for_user(tx, token_hash=token_hash)
-    if count:
-        user = (
-            await tx.execute(
-                text("SELECT user_id FROM session_tokens WHERE token_hash=:digest"),
-                {"digest": token_hash},
-            )
-        ).scalar_one()
-        await _advance_epoch(tx, str(user))
-    return count
+    count, user = await sessions.retire_sessions(tx, token_hash=token_hash)
+    if user is None:
+        return SignOutCounts()
+    await _advance_epoch(tx, user)
+    removed = await service_tokens.revoke_all_for_user(tx, user_id=user)
+    return SignOutCounts(count, removed)
+
+
+async def sign_out_everywhere(tx, *, token_hash: str) -> int:
+    """Retain the session count interface for callers outside the web route."""
+    return (await sign_out_counts(tx, token_hash=token_hash)).revoked
 
 
 async def _check_time(tx, actor):
@@ -215,9 +266,19 @@ async def _revoke_locked(tx, ref):
 
 class PostgresAccess:
     def __init__(
-        self, engine, *, clients: frozenset[Client] | Mapping[Client, frozenset[str]]
+        self,
+        engine,
+        *,
+        clients: frozenset[Client] | Mapping[Client, frozenset[str]],
+        enrollment: Enrollment | None = None,
     ):
         self.engine = engine
+        self.enrollment = enrollment
+        # The hosted issuer always supplies enrollment, even when closed.
+        # Only the existing injected profile can exercise the next catalog.
+        self.operations = MappingProxyType(
+            reads.BY_NAME if enrollment is not None else reads.PLANNING_BY_NAME
+        )
         # The storage-only fixture passes a set. The installed adapters also
         # enforce each registration's current ceiling at resolution and delivery.
         self.clients = MappingProxyType(
@@ -251,6 +312,55 @@ class PostgresAccess:
             await tx.execute(text("SET TRANSACTION READ ONLY"))
             yield tx
 
+    async def check_window(self, tx, row, *, issuing, expires=None) -> float | None:
+        enrollment = self.enrollment
+        if enrollment is None and expires is None:
+            return None
+        # Start before the query so neither a slow clock sample nor a slow
+        # COMMIT can extend the remaining budget measured by PostgreSQL.
+        started = time.monotonic()
+        now = await tx.scalar(text("SELECT clock_timestamp()"))
+        if enrollment is not None:
+            if not enrollment.permits(
+                row["user_id"],
+                row["workspace_id"],
+                row["client_id"],
+                created_at=row["created_at"],
+                now=now,
+                issuing=issuing,
+            ):
+                raise _EnrollmentClosed("not_a_member")
+            cutoff = enrollment.cutoff(issuing=issuing)
+            if cutoff is not None:
+                expires = min(expires, cutoff) if expires is not None else cutoff
+        if expires is None:
+            return None
+        deadline = started + (expires - now).total_seconds()
+        require_handoff(deadline)
+        return deadline
+
+    async def eligible_clients(self, actor, workspace_id):
+        # Management stays available without a workspace or open enrollment.
+        if self.enrollment is None or workspace_id is None:
+            return set()
+        async with self._tenant(actor, workspace_id) as tx:
+            await _lock_session(tx, actor)
+            await _member(tx, actor, workspace_id)
+            await _check_time(tx, actor)
+            now = await tx.scalar(text("SELECT clock_timestamp()"))
+            return {
+                c.client_id
+                for c in self.clients
+                if self.enrollment.permits(
+                    actor.user_id,
+                    workspace_id,
+                    c.client_id,
+                    created_at=now,
+                    now=now,
+                    issuing=True,
+                )
+            }
+
     async def begin_setup(
         self,
         actor: sessions.Session,
@@ -269,6 +379,19 @@ class PostgresAccess:
         epoch = await _lock_person(tx, actor, create=True)
         await _member(tx, actor, workspace_id)
         end = await _check_time(tx, actor)
+        if self.enrollment is not None:
+            now = await tx.scalar(text("SELECT clock_timestamp()"))
+            if not self.enrollment.permits(
+                actor.user_id,
+                workspace_id,
+                client.client_id,
+                created_at=now,
+                now=now,
+                issuing=True,
+            ):
+                raise TenantResolutionError("not_a_member")
+            if self.enrollment.issue_until is not None:
+                end = min(end, self.enrollment.issue_until)
         return await readers.row(
             tx,
             "INSERT INTO public.owner_read_connections"
@@ -303,6 +426,7 @@ class PostgresAccess:
         )
         await _check_time(tx, actor)
         if row:
+            await self.check_window(tx, row, issuing=False)
             selected = _selection(row)
             if self._allowed(selected.client, selected.scopes):
                 return row
@@ -347,6 +471,10 @@ class PostgresAccess:
         if reserved.rowcount != 1:
             return None
         end = await _check_time(tx, actor)
+        if self.enrollment is not None:
+            await self.check_window(tx, row, issuing=True)
+            if self.enrollment.read_until is not None:
+                end = min(end, self.enrollment.read_until)
         return await readers.row(
             tx,
             "UPDATE public.owner_read_connections SET generation=generation+1,"
@@ -453,7 +581,7 @@ class PostgresAccess:
             page = await readers.rows(
                 tx,
                 """
-                SELECT c.id::text AS connection_ref, c.workspace_ref,c.client_id,
+                SELECT c.id::text AS connection_ref, c.workspace_ref,c.client_id,c.created_at,
                        c.audience,c.resource,c.scopes,c.first_read_at,c.last_read_at,
                        least(lifetime.deadline,c.revoked_at,s.revoked_at,r.retired_at) AS expires_at,
                        c.access_until,
@@ -484,7 +612,45 @@ class PostgresAccess:
                 cursor=cursor,
             )
             await _check_time(tx, actor)
+            now = (
+                await tx.scalar(text("SELECT clock_timestamp()"))
+                if self.enrollment
+                else None
+            )
+            for row in page:
+                created = row.pop("created_at")
+                if self.enrollment and row["state"] not in ("expired", "revoked"):
+                    self._project_window(row, actor.user_id, workspace_id, created, now)
             return page
+
+    def _project_window(self, row, user_id, workspace_id, created, now):
+        """Blocked grants remain revocable. Keep their historical verification."""
+        enrollment = self.enrollment
+        pending = row["state"] == "pending"
+        client = Client(row["client_id"], row["audience"], row["resource"])
+        scopes = frozenset(row["scopes"])
+        if not self._allowed(client, scopes) or not enrollment.permits(
+            user_id,
+            workspace_id,
+            client.client_id,
+            created_at=created,
+            now=now,
+            issuing=pending,
+        ):
+            row["state"] = "blocked"
+            return
+        deadline = enrollment.cutoff(issuing=pending)
+        if deadline is None:
+            return
+        # After enrollment closes, access may continue only until the current
+        # bearer expires. A pending selection needs issuance to complete.
+        if row["access_until"] is not None:
+            row["access_until"] = min(row["access_until"], deadline)
+            if now >= enrollment.issue_until:
+                deadline = row["access_until"]
+        row["expires_at"] = min(row["expires_at"], deadline)
+        if row["expires_at"] <= now:
+            row["state"] = "expired"
 
     async def resolve(self, bearer, audience, resource) -> Selection | None:
         digest = handle_hash(bearer)
@@ -511,10 +677,16 @@ class PostgresAccess:
                     and row["resource"] == resource
                     and await self._unexpired(tx, row["id"])
                 ):
-                    return _selection(row)
+                    selected = _selection(row)
+                    handoff = await self.check_window(
+                        tx, row, issuing=False, expires=row["access_until"]
+                    )
+                else:
+                    return None
+            require_handoff(handoff)
+            return selected
         except TenantResolutionError:
             return None
-        return None
 
     @staticmethod
     async def _unexpired(tx, ref):
@@ -526,16 +698,18 @@ class PostgresAccess:
             {"id": ref},
         )
 
-    async def finish(self, grant: Selection, operation: str, outcome: str) -> bool:
-        # Commit is the delivery decision. An exception on flush or commit
-        # propagates to the adapter, which withholds the prepared response.
+    async def finish(
+        self, grant: Selection, operation: str, outcome: str
+    ) -> bool | reads.Handoff:
+        # Delivery requires both successful commit and time left on handoff.
+        # Flush or commit errors propagate and the adapter withholds the result.
         try:
             return await self._record(grant, operation, outcome)
-        except _Expired:
+        except (_Expired, _EnrollmentClosed):
             return False
 
     async def _record(self, grant, operation, outcome):
-        spec = reads.BY_NAME.get(operation)
+        spec = self.operations.get(operation)
         if not spec and operation not in {"tools/list", "owner"}:
             return False
         if outcome != "ok":
@@ -563,18 +737,11 @@ class PostgresAccess:
                     or grant.client.audience not in spec.transports
                 ):
                     return False
-                await tx.execute(
-                    text(
-                        "UPDATE public.owner_read_connections SET first_read_at=coalesce(first_read_at,clock_timestamp()),"
-                        " last_read_at=clock_timestamp() WHERE id=:id"
-                    ),
-                    {"id": grant.ref},
-                )
-            await tx.execute(
+            audit_id = await tx.scalar(
                 text(
                     "INSERT INTO public.owner_read_calls"
                     " (connection_id,user_id,workspace_id,generation,operation,version,outcome)"
-                    " VALUES (:id,:u,:ws,:gen,:op,:v,:result)"
+                    " VALUES (:id,:u,:ws,:gen,:op,:v,:result) RETURNING id"
                 ),
                 {
                     "id": grant.ref,
@@ -582,11 +749,39 @@ class PostgresAccess:
                     "ws": grant.workspace_id,
                     "gen": grant.generation,
                     "op": operation,
-                    "v": reads.VERSION,
+                    "v": spec.version if spec else reads.VERSION,
                     "result": outcome,
                 },
             )
-            await _check_time(tx, actor)
+            session_end = await _check_time(tx, actor)
             if not await self._unexpired(tx, grant.ref):
                 raise _Expired
-        return True
+            handoff = await self.check_window(
+                tx,
+                row,
+                issuing=False,
+                expires=min(session_end, row["access_until"], row["expires_at"]),
+            )
+        require_handoff(handoff)
+        if outcome != "ok" or not spec:
+            return reads.Handoff(handoff)
+
+        async def verified():
+            # Only the original audit can supply the timestamp. Concurrent
+            # responses can finish in either order. This records a historical
+            # event without restoring an expired or withdrawn authorization.
+            async with self._tenant(actor, grant.workspace_id) as tx:
+                await tx.execute(
+                    text(
+                        "UPDATE public.owner_read_connections c"
+                        " SET first_read_at=least(c.first_read_at,a.occurred_at),"
+                        " last_read_at=greatest(c.last_read_at,a.occurred_at)"
+                        " FROM public.owner_read_calls a"
+                        " WHERE a.id=:audit AND a.outcome='ok' AND c.id=:id"
+                        " AND c.id=a.connection_id AND c.user_id=a.user_id"
+                        " AND c.workspace_id=a.workspace_id AND c.generation=a.generation"
+                    ),
+                    {"audit": audit_id, "id": grant.ref},
+                )
+
+        return reads.Handoff(handoff, verified)

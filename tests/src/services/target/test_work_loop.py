@@ -214,7 +214,6 @@ class TestRegistryCoversTheSchema:
             # which the transit TTL sweep already backstops, so a
             # missing transit store must not park the whole workflow.
             "offboard_workspace",
-            # The `rate_counters` retention class only.
             "retention_sweep",
             # built, and live only with its switch and an origin as
             # well as the email seam, which `FULL_CONFIG` supplies.

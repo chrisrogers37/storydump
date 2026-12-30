@@ -4,13 +4,14 @@ import { act, type ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { createRoot, hydrateRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { demoFor, exampleAsset, examples, type CreatorExample } from "@/lib/demo/creator-examples";
 import { DemoQueue } from "./demo-queue";
 import { DemoShell } from "./demo-shell";
 import { FeedReviewExample } from "./feed-review-example";
 
-const route = vi.hoisted(() => ({ pending: "" }));
+const route = vi.hoisted(() => ({ pending: "", pathname: "/demo/queue" }));
 vi.mock("next/navigation", () => ({
-  usePathname: () => "/demo/queue",
+  usePathname: () => route.pathname,
   useSearchParams: () => new URLSearchParams(route.pending || window.location.search),
 }));
 vi.mock("@/lib/posthog", () => ({ capture: vi.fn() }));
@@ -19,6 +20,8 @@ import { capture } from "@/lib/posthog";
 let host: HTMLDivElement;
 let root: Root;
 const request = vi.fn();
+/** A photo that isn't the homepage's. */
+const other = examples[1];
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -32,6 +35,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   route.pending = "";
+  route.pathname = "/demo/queue";
   window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
   expect(request).not.toHaveBeenCalled();
@@ -61,6 +65,9 @@ async function press(label: string, within?: ParentNode) {
 const invitation = () => host.querySelector('section[role="status"]');
 const example = () => host.querySelector('section[aria-labelledby="sample-review"]')!;
 const frames = () => [...example().querySelectorAll("img")].map((img) => img.src);
+const walls = () => [host.querySelector("header")!, example()].map((el) => (el as HTMLElement).style.getPropertyValue("--wall"));
+/** The colour a phone browser gives its own bar. */
+const bar = () => document.head.querySelector('meta[name="theme-color"]')?.getAttribute("content");
 
 it("retains keyboard focus on Exit as the sample takes over the static header", async () => {
   await act(async () => root.unmount());
@@ -74,29 +81,69 @@ it("retains keyboard focus on Exit as the sample takes over the static header", 
   expect(host.querySelectorAll("header button:enabled")).toHaveLength(2);
 });
 
-it.each(["art", "photography", "strings", "fashion"])("keeps the selected %s image while reviewing", async (id) => {
-  window.history.replaceState(null, "", `/demo?example=${id}`);
+it.each(examples.slice(1))("keeps the selected $id image while reviewing", async (photo) => {
+  window.history.replaceState(null, "", `/demo?example=${photo.id}`);
   await render(<FeedReviewExample overview />);
   window.history.replaceState(null, "", "/demo/queue");
   await render(<DemoQueue />);
   await press("Use this photo");
-  const url = new URL(`/examples/${id}.webp`, location.origin).href;
+  const url = new URL(exampleAsset(photo), location.origin).href;
   expect(frames()).toEqual([url, url]);
 });
 
+it("stands the header and the example on the photo's wall, and leaves the Calendar white", async () => {
+  window.history.replaceState(null, "", `/demo/queue?example=${other.id}`);
+  await render(<DemoQueue />);
+  expect([...walls(), bar()]).toEqual([other.wall, other.wall, other.wall]);
+  expect(example().querySelector("h1")?.textContent).toBe("Queue");
+
+  route.pathname = "/demo/calendar";
+  await render(<p>The Calendar</p>);
+  expect(host.querySelector(".surface-wall")).toBeNull();
+  expect(bar()).toBeUndefined();
+});
+
+it("puts the one yes in the pill beside the quiet no", async () => {
+  await render(<DemoQueue />);
+  expect([...example().querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Skip for now", "Use this photo"]);
+  await press("Skip for now");
+  expect([...example().querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Review again"]);
+});
+
+it("brings the next photo with Review again, everywhere at once, and the opening one with Reset", async () => {
+  const shown = () => [
+    new URL(frames()[0]).pathname, ...walls(), bar(),
+    host.querySelector('nav a[aria-current="page"]')?.getAttribute("href"),
+  ];
+  const all = (photo: CreatorExample) => [exampleAsset(photo), photo.wall, photo.wall, photo.wall, demoFor(photo, "/demo/queue")];
+  // After the last photo comes the first.
+  const last = examples[examples.length - 1];
+  window.history.replaceState(null, "", `/demo/queue?example=${last.id}`);
+  await render(<DemoQueue />);
+  for (const photo of [last, examples[0]]) {
+    await press("Skip for now");
+    expect(shown()).toEqual(all(photo));
+    await press("Review again");
+    expect(document.activeElement?.textContent).toBe("Use this photo for a Story?");
+  }
+  expect(shown()).toEqual(all(examples[1]));
+  await press("Reset sample");
+  expect(shown()).toEqual(all(last));
+});
+
 it("uses the destination query before a client transition updates the address bar", async () => {
-  route.pending = "?example=art";
+  route.pending = `?example=${other.id}`;
   await render(<FeedReviewExample overview />);
-  expect(new URL(frames()[0]).pathname).toBe("/examples/art.webp");
+  expect(new URL(frames()[0]).pathname).toBe(exampleAsset(other));
 });
 
 it("opens the chosen example in a fresh Queue tab without carrying decisions", async () => {
-  window.history.replaceState(null, "", "/demo?example=art");
+  window.history.replaceState(null, "", `/demo?example=${other.id}`);
   await render(<FeedReviewExample overview />);
   const href = example().querySelector("a")!.getAttribute("href")!;
   const nav = [...host.querySelectorAll("aside nav a")];
   expect(nav.map(a => a.getAttribute("href"))).toEqual([
-    "/demo?example=art", href, "/demo/calendar?example=art",
+    `/demo?example=${other.id}`, href, `/demo/calendar?example=${other.id}`,
   ]);
   await render(<DemoQueue />);
   expect(host.textContent).not.toContain("Preview unavailable");
@@ -104,7 +151,7 @@ it("opens the chosen example in a fresh Queue tab without carrying decisions", a
   await act(async () => root.render(null));
   window.history.replaceState(null, "", href);
   await render(<DemoQueue />);
-  expect(new URL(frames()[0]).pathname).toBe("/examples/art.webp");
+  expect(new URL(frames()[0]).pathname).toBe(exampleAsset(other));
   expect(host.querySelector('nav a[aria-current="page"]')?.textContent).toBe("Queue");
   expect(buttons("Use this photo")).toHaveLength(1);
 });
@@ -112,7 +159,7 @@ it("opens the chosen example in a fresh Queue tab without carrying decisions", a
 it("uses a local default for any unknown example", async () => {
   window.history.replaceState(null, "", "/demo?example=../other");
   await render(<FeedReviewExample overview />);
-  expect(new URL(frames()[0]).pathname).toBe("/examples/dj.webp");
+  expect(new URL(frames()[0]).pathname).toBe(exampleAsset(examples[0]));
 });
 
 it("explains when scheduled suggestions need Drive without requiring Telegram", async () => {

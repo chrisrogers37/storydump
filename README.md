@@ -43,7 +43,7 @@ to use Storydump.
 
 There is one tier, `src/services/target/`.
 
-Where it runs: the worker and the API are two Railway services from this repository (`Procfile`, `railway.toml`), the database is Neon PostgreSQL, and the web front end in `landing/` deploys to Vercel — `documentation/guides/cloud-deployment.md`. Python 3.12 or newer (`setup.py`; CI runs 3.12).
+Where it runs: the worker and the API are two Railway services from this repository with start commands matching `Procfile`, the database is Neon PostgreSQL, and the web front end in `landing/` deploys to Vercel — `documentation/guides/cloud-deployment.md`. Python 3.12 or newer (`setup.py`; CI runs 3.12).
 
 Operators: see the [retention policy](documentation/operations/retention-policy.md) for the periodic cleanup boundary and data classes that accumulate.
 
@@ -220,9 +220,9 @@ database.
 
 ### Read one workspace with a connection
 
-`storydump owner --help` works offline. **Live enrollment is disabled.**
-The ordinary installation has no connection profile. The following examples
-show the syntax exercised by the [isolated issuer tests](documentation/operations/owner-read-issuer.md).
+`storydump owner --help` works offline. If you’re eligible for the workspace,
+run `storydump owner connect --alias studio` and approve read-only access in
+Settings › Connections. Then run these reads.
 
 ```sh
 storydump owner list --workspace studio --json
@@ -230,11 +230,14 @@ storydump owner workspace_status --workspace studio --json
 storydump owner planned_stories --workspace studio --limit 1 --offset 0 --json
 ```
 
-Only a member can start `storydump owner connect --alias studio` and review
-a single workspace in Settings › Connections. Each client has its own
-read-only permission. An API token cannot stand in for this permission.
-Discovery lists the permitted operations. Only a successful product read
-updates the last verified read time.
+Only the member can start or approve a connection. Codex requires its own
+approval. After the CLI connection expires, reconnect with a fresh alias. An
+API token cannot stand in for this permission. Discovery lists the permitted
+operations. Only a successful product read updates the last verified read time.
+See [CLI and Codex setup](documentation/operations/owner-read-canary.md#client-setup)
+and [planning examples and limits](documentation/guides/owner-planning.md).
+The hosted connection keeps its two reads. The local demo also shows UTC
+day counts and planned Stories waiting for approval.
 
 Revoke one connection to end its access. **Stop all my connections** covers
 your active and pending connections across all workspaces and leaves teammates
@@ -319,7 +322,7 @@ storydump/
 ├── tests/                 # src/, scripts/ (the DB gates), storydump_cli/
 ├── documentation/         # Guides
 ├── Procfile               # worker: python -m src.main · web: uvicorn src.api.app:app
-├── railway.toml           # preDeployCommand: the migration runner's `apply`
+├── nixpacks.toml          # FFmpeg package source for both Railway services
 └── Makefile               # install, create-db, init-db, run, test, …
 ```
 

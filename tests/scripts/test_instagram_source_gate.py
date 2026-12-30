@@ -2025,7 +2025,12 @@ async def test_ten_slide_composition_keeps_each_identity_lock_and_deletion_tombs
         # The synthetic owner's explicit give-up resolves the parked story;
         # deletion deliberately waits for this decision on review cards.
         resolved = await g.command(
-            "resolve_review", intent_id=second["id"], resolution="cancel"
+            "resolve_review",
+            intent_id=second["id"],
+            resolution="cancel",
+            episode=g.rows(
+                "SELECT entered_state_at FROM post_intents WHERE id=%s", second["id"]
+            )[0]["entered_state_at"].isoformat(),
         )
         assert resolved.status_code == 200, resolved.text
         await g.deliver()

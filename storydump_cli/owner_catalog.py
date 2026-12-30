@@ -61,6 +61,78 @@ TOOLS = json.loads(
       "title": "Window",
       "type": "object"
     }
+  },
+  {
+    "name": "planning_calendar",
+    "description": "Count scheduled and awaiting-approval Stories by UTC day, earliest first. Only days with plans appear. Counts cover the first 199 planned Stories. If truncated, the last day may be partial.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "workspace": {
+          "description": "Selected workspace reference",
+          "pattern": "^ws_[a-zA-Z0-9_-]{1,60}$",
+          "title": "Workspace",
+          "type": "string"
+        },
+        "limit": {
+          "default": 5,
+          "description": "Maximum occupied UTC days to return",
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Previous next_offset, or zero",
+          "exclusiveMaximum": 199,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "title": "DayWindow",
+      "type": "object"
+    }
+  },
+  {
+    "name": "planned_reviews",
+    "description": "List UTC slots awaiting approval among the first 199 planned Stories, earliest first. Page by review. Excludes automatic cadence. If truncated, the total is unknown.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "workspace": {
+          "description": "Selected workspace reference",
+          "pattern": "^ws_[a-zA-Z0-9_-]{1,60}$",
+          "title": "Workspace",
+          "type": "string"
+        },
+        "limit": {
+          "default": 5,
+          "description": "Maximum stories to return",
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Previous next_offset, or zero",
+          "exclusiveMaximum": 199,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "title": "Window",
+      "type": "object"
+    }
   }
 ]
 """

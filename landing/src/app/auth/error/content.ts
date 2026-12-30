@@ -40,7 +40,7 @@ export type SigninReason = SharedReason | "identity_collision" | "mailbox_unavai
 
 /** Drive only: `google_drive_oauth.REDIRECT_REASON` maps
  *  `no_refresh_token` and `scope_not_granted` onto it. */
-export type DriveReason = SharedReason | "grant_incomplete" | "unavailable";
+export type DriveReason = SharedReason | "grant_incomplete" | "workspace_closing" | "unavailable";
 
 /** Instagram-specific permission, destination and history outcomes. */
 export type InstagramReason =
@@ -192,6 +192,11 @@ export const DRIVE: Record<DriveReason | "generic", Content> = {
     body: "Google accepted the request but the last step did not complete. Nothing was connected. This one is on us — try again in a moment.",
     ...driveStatus,
   },
+  workspace_closing: {
+    heading: "This workspace is inactive.",
+    body: "Storydump didn’t save this Google Drive connection. If deletion was a mistake, the workspace owner can restore it during the grace period.",
+    ...driveStatus,
+  },
   grant_incomplete: {
     // Says WHY, because the remedy depends on it: this is the one Drive
     // failure a person can fix by doing something DIFFERENT rather than by
@@ -267,7 +272,7 @@ export const INSTAGRAM: Record<InstagramReason | "generic", Content> = {
   },
   workspace_closing: {
     heading: "This workspace is being deleted.",
-    body: "Nothing new can be connected to a workspace that is closing, so the Instagram account you authorised was not added. Nothing was connected — restore the workspace first if that was a mistake.",
+    body: "Storydump didn’t add this Instagram account. If deletion was a mistake, the workspace owner can restore it during the grace period.",
     ...instagramStatus,
   },
   history_setup_failed: {

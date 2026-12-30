@@ -970,10 +970,37 @@ def _owner_planned(console: Console, data: Any) -> None:
         console.print(row["at"], row["state"])
     if not data["stories"]:
         console.print("No stories on this page.")
+    _owner_continuation(console, data)
+
+
+def _owner_calendar(console: Console, data: Any) -> None:
+    for day in data["days"]:
+        label = " (partial day)" if not day["complete"] else ""
+        console.print(
+            f"{day['date']} UTC{label}   {day['scheduled']} scheduled   "
+            f"{day['awaiting_approval']} awaiting approval"
+        )
+    if not data["days"]:
+        console.print("No planned days on this page.")
+    _owner_continuation(console, data)
+
+
+def _owner_reviews(console: Console, data: Any) -> None:
+    console.print(data["explanation"])
+    if data["total"] is not None:
+        console.print(f"Planned Stories awaiting approval: {data['total']}")
+    for slot in data["slots"]:
+        console.print(slot)
+    if not data["slots"] and data["total"] != 0:
+        console.print("No review times on this page.")
+    _owner_continuation(console, data)
+
+
+def _owner_continuation(console: Console, data: Any) -> None:
     if data["next_offset"] is not None:
         console.print(f"Next page with --offset {data['next_offset']}")
     if data["truncated"]:
-        console.print("The result limit was reached.")
+        console.print("More planned Stories exist beyond the read limit.")
 
 
 RENDERERS: Mapping[str, Callable[[Console, Any], None]] = {
@@ -981,6 +1008,8 @@ RENDERERS: Mapping[str, Callable[[Console, Any], None]] = {
     "tools/list": _owner_tools,
     "workspace_status": _owner_status,
     "planned_stories": _owner_planned,
+    "planning_calendar": _owner_calendar,
+    "planned_reviews": _owner_reviews,
     "approve": _render_write,
     "skip": _render_write,
     "reject": _render_write,

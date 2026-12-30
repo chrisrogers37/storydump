@@ -101,9 +101,10 @@ describe("the sample's Calendar opens its days", () => {
   });
 
   it("carries the selected photo in both day links and Close without copying other parameters", () => {
-    search.value = "month=2026-10&day=2026-10-10&example=art&ignore=1";
-    const html = renderToString(<DemoSession photo={examples[1]}><DemoCalendar /></DemoSession>);
-    const month = "?month=2026-10&amp;example=art";
+    const photo = examples[1];
+    search.value = `month=2026-10&day=2026-10-10&example=${photo.id}&ignore=1`;
+    const html = renderToString(<DemoSession photo={photo}><DemoCalendar /></DemoSession>);
+    const month = `?month=2026-10&amp;example=${photo.id}`;
     expect(html.split(`href="${month}&amp;day=2026-10-10"`)).toHaveLength(3);
     expect(html).toContain(`href="${month}"`);
     expect(html).not.toContain("ignore=1");

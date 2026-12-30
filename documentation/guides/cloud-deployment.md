@@ -64,7 +64,7 @@ Providers:
 
 | Variable | Login | Used by |
 |---|---|---|
-| `DATABASE_URL` | the database **owner** — it applies DDL | the migration runner only: `railway.toml`'s `preDeployCommand`, or you at a terminal |
+| `DATABASE_URL` | the database **owner** — it applies DDL | the migration runner only: each Railway service's `preDeployCommand`, or you at a terminal |
 | `TARGET_DATABASE_URL` | the **runtime** login | the API and the worker, at run time |
 
 The API connects as `svc_ingress` and the worker as `svc_worker`, each with a
@@ -72,6 +72,53 @@ separate runtime connection string. Row-level security binds tenant work to
 `app.tenant_id`; SECURITY DEFINER functions expose bounded system operations.
 The owner login applies schema changes. The API's operating details report
 `db_role`, and `src.worker.run` logs the worker's database role at boot.
+
+In production each attempt gets 20 seconds to check out a connection and
+verify its role. The API waits before accepting traffic or starting webhook
+tasks. The worker's early health socket answers 503 and no work starts.
+Temporary connection failures and timeouts retry in the same process after
+1, 2, 4, 8, 16 and then 30 seconds between attempts. A shutdown signal
+interrupts the wait and closes startup resources. A deployment health
+deadline can still reject the replacement. Outside production the sample
+remains diagnostic.
+
+An authentication rejection, a wrong login, incomplete or unsafe evidence,
+or a probe that cannot be stopped safely ends startup with exit code 2.
+The startup message gives a fixed reason and, for missing protections, the
+affected schema names. Never paste connection strings or driver output into
+a report. Keep the last healthy release serving. Restore the correct
+restricted configuration before retrying. Never use the migration login.
+
+#### Owner preflight
+
+Rehearse both logins against a disposable copy of the current schema.
+Only the owner can check production. From the exact candidate revision,
+print the catalog query locally without opening a connection.
+
+```bash
+python -c 'from src.services.target.unit_of_work import _ROLE_EVIDENCE_SQL as query; print(query + ";")'
+```
+
+In a private, read-only session for each direct runtime login, the owner
+runs that SELECT once. Require one row with both `user` and `login` equal
+to `svc_ingress` for the API or `svc_worker` for the worker. Require
+`enabled` and `protected` true, `unprotected` empty and `bypassrls`,
+`rolsuper`, `rolbypassrls`, `owns_tables` and `privileged` false. Report
+only pass or fail per service. The current API's `db_role` alone cannot
+confirm these checks or the worker. Verify both deployed revisions and
+their readiness separately.
+
+#### Retiring a protected table
+
+One release before a drop or rename, leave the name in `_RLS_RELATIONS`
+and add it to `_RETIRING_RLS_RELATIONS` in
+`src/services/target/unit_of_work.py`. The previous application must
+tolerate absence while still checking every protection if the table exists.
+First remove runtime dependencies on the old name and test that release on
+both schema versions. For a replacement, introduce and protect the new
+table before moving readers. After both services have upgraded and earlier
+versions are outside the rollback window, retire the old table and remove
+its name from both lists with the schema change. No table is retiring now.
 
 **The direct host, never the pooled one.** Neon gives each endpoint two
 hosts: the direct one (`ep-<id>.<region>.aws.neon.tech`) and a pooled one
@@ -148,43 +195,93 @@ process the service runs. See [Railway's start-command configuration](https://do
 | Service | Start command | What it is |
 |---|---|---|
 | `worker` | `python -m src.main` | the target worker (`src.worker`) |
-| `storydump` | `uvicorn src.api.app:app --host 0.0.0.0 --port ${PORT:-8000}` | the API |
+| `storydump` | `uvicorn src.api.app:app --no-proxy-headers --host 0.0.0.0 --port ${PORT:-8000}` | the API |
 
 The names matter: `storydump deploys` reads exactly these two
 (`storydump_cli.railway.SERVICES`), and the runbooks address them with
 `--service worker` and `--service storydump`. The `Procfile` lists both start
 commands.
 
-`railway.toml` is shared by both services and carries the rest:
+Save the following eight settings on **each** production service before
+deploying. Keep both services on `main` with **Wait for CI** enabled.
+Leave the Config File path unset. Railway can still detect a root
+`railway.toml` or `railway.json` until the [January 1, 2027 cutoff](https://docs.railway.com/config-as-code).
+A blank path or a clean `railway config migrate status` alone cannot prove
+a deployment used the saved settings.
 
 | Key | Value | Effect |
 |---|---|---|
+| `builder` | `NIXPACKS` | uses the pinned FFmpeg package source in `nixpacks.toml` |
 | `buildCommand` | `pip install -r requirements.txt && pip install -e .` | no `[cli]` extra: `keyring` does not ship to a service (`setup.py`) |
 | `preDeployCommand` | `python -m scripts.migration_runner apply` | applies ordinary pending migrations and reports manual cutover steps as owed; the runner's advisory lock serializes the two services (the second waits at most five minutes, trying the lock with no transaction open, and names the holder, then fails the deploy), and a failing migration aborts the deploy with the old version still serving |
 | `healthcheckPath` | `/health` | both services answer it (below) |
-| `restartPolicyType` | `ON_FAILURE`, 10 retries | |
+| `healthcheckTimeout` | `30` | seconds to become ready |
+| `restartPolicyType` | `ON_FAILURE` | restart after a nonzero exit |
+| `restartPolicyMaxRetries` | `10` | limit on restart attempts |
 | `drainingSeconds` | `60` | the old deployment gets 60 s after SIGTERM |
 
 ### Setup Steps
 
 1. **Connect the GitHub repo** in the Railway dashboard
 2. **Create the two services** from the same repo, named `worker` and
-   `storydump`, and set each required dashboard Start Command from the table above
+   `storydump`, and save the start commands and shared settings above
 3. **Generate a domain** for the `storydump` service — the web relay and the provider
    webhooks need it. Production's is `https://api.storydump.app`
 4. **Configure the variables** (Section 3). `DATABASE_URL` must be on both
    services before the first deploy: the pre-deploy step reads it
 
+### Verify a release
+
+Check the saved settings on both services before changing the release
+configuration. Save the settings before removing any root configuration
+file. For an existing project, check for a custom Config File path and
+unrelated staged changes first. Stop if either service differs. A partially
+configured pair puts the next release at risk even without another config PR.
+Railway's environment summary can omit default restart values. Confirm the
+eight fields, `startCommand` and `railwayConfigFile` on each production
+`serviceInstance` using Railway's API when the summary is incomplete.
+
+After CI succeeds and the old instances have drained, use a trusted checkout
+of the expected release. Set `STORYDUMP_RAILWAY_PROJECT_ID` from the known
+production project. Confirm the local HEAD matches the merged commit on
+GitHub. Run this from the repository root with the Railway CLI linked to
+that project. This check was verified with Railway CLI 5.77.0. Older
+versions can omit `deploymentStopped` on active deployments. If the check
+cannot verify the response, use a CLI that includes it on both the active
+and latest deployment records.
+
+```bash
+set -o pipefail
+railway status --json | python -m scripts.check_railway_deploy "$(git rev-parse HEAD)"
+```
+
+The checker reads the status in memory. It compares each latest deployment
+with the active one, the two start commands with the `Procfile`, and the
+effective manifests with the eight settings above. A pending or overlapping
+release is inconclusive. Wait for it to settle and recheck. Do not save or
+share raw status JSON. This checks an observed release. Changes saved for
+the next build require a separate review in Railway. If a deployment's
+reported builder changes after a settings edit without a new deployment ID,
+check that build's log for the builder and FFmpeg. Keep the release check
+open until a fresh build and its manifest agree.
+
+If a setting is missing or wrong, hold further releases, keep the healthy
+version serving and restore the last verified service settings. Check the
+migration outcome before any separately authorized redeploy. Reverting
+a commit cannot undo applied migrations or restore file support after the
+cutoff. Confirm both services again on the recovery revision.
+
 ### Health Checks
 
 - **Worker**: a small listener answers `/health` on `$PORT`
   (`worker_health.serve_health`), bound before the first database
-  connection so a slow start is not marked failed. The worker is fail-fast — a
+  connection. In production it returns 503 until the database login and
+  policies are verified. The worker is fail-fast — a
   supervised task that dies takes the process down with exit 1
   (`src.worker.supervise`) and Railway restarts it; an event loop that stops
   turning does the same with exit 3, from a watchdog thread
-  (`src/services/target/loop_watchdog.py`); `/health` answers 503 only
-  for a clock that is alive and no longer advancing. It stops on SIGTERM and
+  (`src/services/target/loop_watchdog.py`). After startup, `/health` also returns
+  503 for a clock that is alive and no longer advancing. It stops on SIGTERM and
   SIGINT (`src.worker._run`).
 - **API**: `GET /health` (`src/api/routes/health.py`) says ok, the version and
   the commit, and nothing else; whether a target engine is configured, the
@@ -230,7 +327,7 @@ reads. Variables are per service on Railway.
 | `OPS_USER_IDS` | Set after the first sign-in (Quick Start step 11); the user ids (comma-separated, the `user` line of `storydump whoami`) that may read the API's operating details at `GET /api/v1/ops/health` — usage counts, the database login, the pool, the webhook, the queue — and `GET /api/v1/ops/posture`, and so run `storydump health` and `storydump posture`. Unset, nobody can, and `storydump health` cannot exit 0: the webhook reads `not_checked`. Public `/health` says only ok, the version and the commit. Each person it names who has linked Telegram, while their account is active, also gets a direct message from the bot for every waitlist signup the API accepts (a repeat address too): "New waitlist signup!", the address and the time. It is sent after the answer, one at a time (at most 20 waiting; past that a ping is dropped and logged), and retried on a 429; best effort, so one still waiting when the API's process stops is lost. A refusal (`bot was blocked by the user`, say) is logged on a line starting `waitlist ping:`, and so is a signup when none of those people has linked Telegram. Since the message carries the address, adding someone here also shares the waitlist with them. The message also carries ✅ Admit, so a person named here can admit an address from it, and that emails the address a link to sign up. The same people can list the waitlist and admit any address, on it or not, from the CLI: `storydump waitlist` and `storydump admit <email>` (`GET /api/v1/ops/waitlist`, `POST /api/v1/admissions`), and on the site's owner page, `/ops/waitlist`, which the dashboard header links as Owner for them alone, and the ping as Open waitlist ↗ when `WEB_APP_URL` is https. To anyone else, `/ops` is the site's 404 | a user id (a UUID) |
 | `ENROLLMENT_OWNER_USER_ID`, `ENROLLMENT_PAUSE_USER_IDS` | Optional API settings. The owner must be one existing operator. That owner can pause, open a finite managed wave, resume an eligible wave, and issue its new admissions. Other designated operators can pause only. With no valid owner designation, the policy console is read-only. | Leave empty until an owner decision |
 | `WAITLIST_SITE_SECRET` | Required for production waitlist intake. Configure the matching value on Vercel before deploying the API. A missing API value closes intake with HTTP 503. Accepted signups always share an aggregate limit. | `openssl rand -hex 32` |
-| `TRUSTED_PROXY_HOSTS` | Optional; the proxies whose `X-Forwarded-For` the API believes (private ranges and `100.64.0.0/10`, the range Railway's edge connects from, by default). **Never `*`** — it lets a caller choose its own IP and defeats every IP-keyed control. Leave it unset on Railway: a value without `100.64.0.0/10` makes every visitor one address to the rate limits. Never set uvicorn's `FORWARDED_ALLOW_IPS` either: its own proxy layer runs first and, at `*`, takes the caller's leftmost entry | `10.0.0.0/8,…` |
+| `TRUSTED_PROXY_HOSTS` | Optional; the proxies whose `X-Forwarded-For` the API believes (private ranges and `100.64.0.0/10`, the range Railway's edge connects from, by default). **Never `*`** — it lets a caller choose its own IP and defeats every IP-keyed control. Leave it unset on Railway: a value without `100.64.0.0/10` makes every visitor one address to the rate limits. Leave `FORWARDED_ALLOW_IPS` unset. Verify the API dashboard Start Command includes `--no-proxy-headers`. Only the application's trusted peers may supply forwarding information | `10.0.0.0/8,…` |
 | `EDGE_HOP_HOSTS` | Optional, default `152.233.47.0/24`: the hop Railway appends after the visitor in `X-Forwarded-For`. When the header ends in one, the API removes that one entry and reads the visitor before it; never more than one, never the only entry, and never a trusted peer. A hop outside the list is kept, so its visitors share that hop's limits. **Never `*`** | `152.233.47.0/24` |
 | `TARGET_TELEGRAM_WEBHOOK_URL` | Optional; the URL the API registers with Telegram. **The default is production's** `https://api.storydump.app/webhooks/telegram` (`src/services/target/vocabulary.py`), so a staging or preview API that registers a webhook — by hand with `storydump webhook register`, or by autoregistering — must set its own, and needs its own bot: one bot holds one webhook | `https://staging.example.com/webhooks/telegram` |
 | `TARGET_TELEGRAM_WEBHOOK_AUTOREGISTER` | Optional; `0` stops the API registering the webhook at startup even where `RAILWAY_ENVIRONMENT_NAME` is `production` | `0` |
@@ -275,7 +372,7 @@ escalate.
 | `TARGET_ACTIVATION_NUDGE_ENABLED` | Optional, default off: the activation nudge, one email, once, to a person who stopped part-way through setup. It also needs `RESEND_API_KEY` and `EMAIL_FROM` and the web origin | `true` |
 | `TARGET_ACTIVATION_NUDGE_LIMIT` | Optional, default 3: the nudge's emails per daily run. Each person is marked nudged as their email is queued, so a provider mistake uses up that run. Arm the nudge at the default once email is on and a send has been confirmed, then raise it | `20` |
 | `TARGET_WORKER_INTERACTIVE_CONCURRENCY`, `TARGET_WORKER_BULK_CONCURRENCY`, `TARGET_WORKER_MEDIA_CONCURRENCY` | Optional, defaults 2, 2 and 1: claim-and-run tasks per lane; the worker refuses a sum the pool cannot fit (`src/worker.py`) | `2`, `2`, `1` |
-| `META_GRAPH_VERSION` | Optional; overrides the Graph API version the publish adapter and the Instagram past-posts adapter call (`instagram_graph.graph_version`) | `v21.0` |
+| `META_GRAPH_VERSION` | Optional; overrides the Graph API version the publish adapter and the Instagram past-posts adapter call (`instagram_graph.graph_version`). It counts per service: the worker posts and reads past posts, the API loads their previews. Each one logs its version when it starts, and whether this variable set it | `v21.0` |
 | `OPS_USER_IDS` | The worker's ops notice: each person it names who has linked Telegram, while their account is active, gets a direct message from the bot when storydump gives something up, at most once a day per cause: a sign-up email after its last try, a story that the media storage or Instagram did not take, or that got nothing usable from Instagram or Google Drive in time (not a reused post still waiting for its file, nor a lost publish answer), and a job that ended on an error nobody expected. The message says how many there were since the last one and what can be done about it. What a workspace mends itself (lost access, a folder no longer shared, a file no story can use) is not in it. Set it to the API's value. Unset, the worker logs `ops notice: off` at startup, and what it gives up on lines with `given up` only | a user id (a UUID) |
 | `RESEND_API_KEY`, `EMAIL_FROM` | The worker's `send_email` jobs, which serve the activation nudge and admissions from the waitlist. An admission's link lasts seven days from successful delivery to the mail provider. Existing links use their recorded send time. An owner can use **Send again** for an unused admission. Set them on the worker, the same values the API has, once the claim link works at sign-in; the nudge keeps its own switch, `TARGET_ACTIVATION_NUDGE_ENABLED`. Invitations need them on the API | |
 | `WORKER_LOG_LEVEL` | Optional; the API's is `LOG_LEVEL` | `INFO` |
@@ -302,7 +399,13 @@ serve the test harness and `make` only.
    webhooks on the API origin. Configure web ingress logging and log exports
    to omit OAuth callback query strings and credential-bearing request headers.
 2. Set `WEB_APP_URL` on the API and worker to that web origin. Set
-   `TARGET_API_URL` on the web server to the API origin. Set the same
+   `TARGET_API_URL` on the web server to the API origin. For hosted connections,
+   verify Vercel production resolves to `https://api.storydump.app` with at
+   most one trailing slash. If unset, verify the `BACKEND_URL` fallback.
+   A different destination blocks the connection relay before forwarding a
+   session. Settings, Welcome and Workspaces can show an unavailable notice
+   even when enrollment is off. Correct the server setting and redeploy the
+   web app before enabling connections. Keep the issuer check in place. Set the same
    dedicated `AUTH_RELAY_SECRET` on the API and Vercel server. Remove the
    old `OAUTH_REDIRECT_BASE_URL`, `SESSION_COOKIE_DOMAIN` and
    `SESSION_COOKIE_SECURE` settings when retiring the old deployment.

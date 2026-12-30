@@ -3,6 +3,7 @@
 import json
 from copy import deepcopy
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -64,7 +65,7 @@ def test_proof_uses_real_gate_and_readers(f):
     ]
     for ws in f.workspaces:
         events = [event for event, tenant in f.trace if tenant == ws]
-        assert events.count("planned") == 2
+        assert events.count("planned") == 6
         for i, event in enumerate(events):
             if event == "planned":
                 assert events[i - 2 : i] == ["membership", "workspace"]
@@ -72,13 +73,20 @@ def test_proof_uses_real_gate_and_readers(f):
     assert len(f.verified) == 4
 
 
-def test_discovery_scopes_and_closed_schemas(f, capsys):
+def test_discovery_scopes_and_closed_schemas(f, capsys, monkeypatch):
     available = f.rpc("tools/list").json()["result"]
     assert run(f, capsys, "list", "--workspace", "studio")["data"] == available
     assert not f.verified
     assert set(reads.BY_NAME) == {"workspace_status", "planned_stories"}
-    assert set(reads.BY_NAME).isdisjoint(vocabulary.COMMANDS)
+    assert set(f.operations) == {
+        "workspace_status",
+        "planned_stories",
+        "planning_calendar",
+        "planned_reviews",
+    }
+    assert set(f.operations).isdisjoint(vocabulary.COMMANDS)
     assert "owner" in installed.commands
+    monkeypatch.setattr("storydump_cli.main.installed_owner_profile", lambda: None)
     assert (
         installed.main(
             args=["owner", "list", "--workspace", "studio", "--json"],
@@ -164,7 +172,7 @@ def test_each_member_can_read(f, role):
 def test_wrong_role_at_existing_gate(f, monkeypatch):
     # Prove the operation floor is honored even when the reader itself has none.
     op = reads.BY_NAME["planned_stories"]
-    monkeypatch.setitem(reads.BY_NAME, op.name, replace(op, floor="admin"))
+    monkeypatch.setitem(f.operations, op.name, replace(op, floor="admin"))
     assert document(call(f))["error"]["reason"] == "not_found"
     assert f.trace == [("membership", "tenant-0")]
 
@@ -215,6 +223,143 @@ def test_pagination_parity_horizon_and_help(f, capsys):
     assert run(
         f, capsys, "planned_stories", "--workspace", "studio", "--limit", "11", code=64
     ) == document(call(f, limit=11))
+
+
+def planning_page(f, capsys, name, *, code=0, **window):
+    args = [item for key, value in window.items() for item in ("--" + key, str(value))]
+    answer = run(f, capsys, name, "--workspace", "studio", *args, code=code)
+    assert answer == document(call(f, name, **window))
+    return answer
+
+
+def test_planning_pages_group_utc_days_before_paging_and_keep_tied_slots(f, capsys):
+    early, waiting = f.stories["tenant-0"]
+    # A local date can differ from its UTC day. Tied instants are separate reviews.
+    late = dict(
+        waiting,
+        schedule_slot_at=datetime(
+            2026, 12, 27, 19, tzinfo=timezone(timedelta(hours=-5))
+        ),
+    )
+    f.stories["tenant-0"] = [early, waiting, late, late]
+
+    def page(name, offset):
+        return planning_page(f, capsys, name, limit=1, offset=offset)["data"]
+
+    assert page("planning_calendar", 0) == {
+        "days": [
+            {
+                "date": "2026-12-27",
+                "scheduled": 1,
+                "awaiting_approval": 1,
+                "complete": True,
+            }
+        ],
+        "next_offset": 1,
+        "truncated": False,
+    }
+    assert page("planning_calendar", 1) == {
+        "days": [
+            {
+                "date": "2026-12-28",
+                "scheduled": 0,
+                "awaiting_approval": 2,
+                "complete": True,
+            }
+        ],
+        "next_offset": None,
+        "truncated": False,
+    }
+    for offset, slot in enumerate(
+        ["2026-12-27T13:00:00Z", "2026-12-28T00:00:00Z", "2026-12-28T00:00:00Z"]
+    ):
+        data = page("planned_reviews", offset)
+        assert data["slots"] == [slot] and data["total"] == 3
+        assert data["next_offset"] == (offset + 1 if offset < 2 else None)
+    beyond = page("planned_reviews", 3)
+    assert beyond["slots"] == [] and beyond["total"] == 3
+    assert PRIVATE not in str(f.history)
+
+
+def test_planning_limit_never_turns_hidden_reviews_into_zero(f, capsys):
+    early, waiting = f.stories["tenant-0"]
+    following = dict(
+        early, schedule_slot_at=early["schedule_slot_at"] + timedelta(days=1)
+    )
+    f.stories["tenant-0"] = [early] + [following] * (reads.HORIZON - 1)
+    known = planning_page(f, capsys, "planned_reviews")["data"]
+    assert known["total"] == 0 and known["slots"] == [] and not known["truncated"]
+    assert planning_page(f, capsys, "planning_calendar")["data"]["days"][-1]["complete"]
+    f.stories["tenant-0"].append(
+        dict(waiting, schedule_slot_at=following["schedule_slot_at"])
+    )
+    unknown = planning_page(f, capsys, "planned_reviews")["data"]
+    assert unknown == {
+        "slots": [],
+        "total": None,
+        "next_offset": None,
+        "truncated": True,
+        "explanation": "More planned Stories exist. The review total is unknown.",
+    }
+    days = planning_page(f, capsys, "planning_calendar")["data"]
+    assert days["truncated"] and days["next_offset"] is None
+    assert [day["complete"] for day in days["days"]] == [True, False]
+    assert days["days"][-1]["scheduled"] == reads.HORIZON - 1
+    assert days["days"][-1]["awaiting_approval"] == 0
+
+
+@pytest.mark.parametrize("name", ["planning_calendar", "planned_reviews"])
+def test_planning_bounds_private_fields_and_reader_failure(f, capsys, name):
+    for args in (
+        {"limit": 0},
+        {"limit": 11},
+        {"offset": -1},
+        {"offset": reads.HORIZON},
+    ):
+        assert planning_page(f, capsys, name, code=64, **args) == reads.failure(
+            "invalid_args", name
+        )
+    for args in ({"offset": True}, {"account": PRIVATE}, {"limit": "1"}):
+        assert document(call(f, name, **args)) == reads.failure("invalid_args", name)
+    assert document(call(f, name, workspace=PROFILES["gallery"])) == reads.failure(
+        "not_found", name
+    )
+    assert not f.trace
+    f.stories["tenant-0"][-1]["schedule_slot_at"] = None
+    assert planning_page(f, capsys, name, code=4) == reads.failure(
+        "api_unreachable", name
+    )
+    assert not f.verified and PRIVATE not in str(f.history)
+
+
+def test_planning_scope_discovery_matches_call_and_generated_grammar(f, capsys):
+    from storydump_cli.owner_catalog import TOOLS
+
+    for ref in ("cli-0", "mcp-0"):
+        conn = f.connections[ref]
+        conn.grant = replace(conn.grant, scopes=frozenset({"stories:planned"}))
+        f.rotate(ref)
+    available = run(f, capsys, "list", "--workspace", "studio")["data"]
+    assert available == f.rpc("tools/list").json()["result"]
+    assert [t["name"] for t in available["tools"]] == [
+        "planned_stories",
+        "planning_calendar",
+        "planned_reviews",
+    ]
+    for tool in available["tools"]:
+        name = tool["name"]
+        schema = deepcopy(tool["inputSchema"])
+        assert schema["properties"]["workspace"].pop("const") == PROFILES["studio"]
+        assert next(t for t in TOOLS if t["name"] == name) == {
+            "name": name,
+            "description": tool["description"],
+            "inputSchema": schema,
+        }
+        assert tool["_meta"]["storydump.app/contract"]["scope"] == "stories:planned"
+        assert planning_page(f, capsys, name)["error"] is None
+    assert document(call(f, "workspace_status")) == reads.failure(
+        "not_authorized", "workspace_status"
+    )
 
 
 @pytest.mark.parametrize(
@@ -468,7 +613,10 @@ async def test_personal_stop_preserves_teammate_and_publishing(f, member, other)
 
 @pytest.mark.parametrize("audience", ["cli", "mcp"])
 @pytest.mark.parametrize("stopped", ["actor", "peer"])
-def test_personal_stop_during_final_check(f, monkeypatch, audience, stopped):
+@pytest.mark.parametrize(
+    "name", ["planned_stories", "planning_calendar", "planned_reviews"]
+)
+def test_personal_stop_during_final_check(f, monkeypatch, audience, stopped, name):
     original = reads.active_workspace
     checks = 0
 
@@ -483,7 +631,7 @@ def test_personal_stop_during_final_check(f, monkeypatch, audience, stopped):
 
     monkeypatch.setattr(reads, "active_workspace", stop_at_handoff)
     request = {
-        "name": "planned_stories",
+        "name": name,
         "arguments": {"workspace": PROFILES["studio"]},
     }
     response = (
@@ -493,10 +641,12 @@ def test_personal_stop_during_final_check(f, monkeypatch, audience, stopped):
     )
     assert checks == 2 and ("planned", "tenant-0") in f.trace
     if stopped == "actor":
-        assert response.status_code == 401 and "scheduled" not in response.text
+        assert response.status_code == 401 and response.json() == reads.failure(
+            "not_authorized"
+        )
         assert not f.verified and not f.history
     else:
-        assert response.status_code == 200 and "scheduled" in response.text
+        assert response.status_code == 200 and name in response.text
         assert len(f.verified) == len(f.history) == 1
 
 
@@ -674,14 +824,17 @@ def test_recheck_membership_before_handoff(f, monkeypatch):
     assert not f.verified and not f.history
 
 
-def test_real_cli_failure_reasons_match_mcp(f, capsys):
+@pytest.mark.parametrize(
+    "name", ["planned_stories", "planning_calendar", "planned_reviews"]
+)
+def test_real_cli_failure_reasons_match_mcp(f, capsys, name):
     for label in ("cli-0", "mcp-0"):
         conn = f.connections[label]
         conn.grant = replace(conn.grant, scopes=frozenset({"workspace:status"}))
         f.rotate(label)
-    assert run(
-        f, capsys, "planned_stories", "--workspace", "studio", code=3
-    ) == document(call(f))
+    assert run(f, capsys, name, "--workspace", "studio", code=3) == document(
+        call(f, name)
+    )
     del f.workspaces["tenant-0"]["dry_run_mode"]
     assert run(
         f, capsys, "workspace_status", "--workspace", "studio", code=4

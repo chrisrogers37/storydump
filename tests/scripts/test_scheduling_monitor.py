@@ -56,7 +56,6 @@ def step(reading, prior, now, decide=monitor.decide):
 #: The age is a healthy one against the 60 s recurring beat — well inside
 #: `DEFAULT_WORKER_STALE_S`, which is what "provably alive" has to mean here.
 ALIVE_WORKER = {
-    "succeeded_ever": 78,
     "last_success_age_seconds": 45,
     "overdue_ready": 0,
     "max_overdue_seconds": None,
@@ -143,7 +142,6 @@ def run_main(
 #: A worker that has never finished a system job: no baseline and no backlog.
 NO_BASELINE_WORKER = {
     **ALIVE_WORKER,
-    "succeeded_ever": 0,
     "last_success_age_seconds": None,
 }
 

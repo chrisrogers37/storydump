@@ -70,9 +70,27 @@ describe("signOutOutcome", () => {
 
 describe("SignOutButton", () => {
   it("lands on /login after a sign-out that worked", async () => {
-    await click(true, async () => landed("https://storydump.app/login"));
+    await click(false, async () => landed("https://storydump.app/login"));
     expect(router.push).toHaveBeenCalledWith("/login");
     expect(state.set.mock.calls).toEqual([["pending"]]);
+  });
+
+  it("carries both counts through the button's navigation", async () => {
+    await click(true, async () => Response.json({ revoked: 2, revoked_tokens: 3 }));
+    expect(router.push).toHaveBeenCalledWith("/login?signout=complete");
+    const { takeSignOutReceipt } = await import("@/lib/signout-receipt");
+    expect(takeSignOutReceipt()).toEqual({ revoked: 2, revoked_tokens: 3 });
+    expect(takeSignOutReceipt()).toBeNull();
+  });
+
+  it("does not trust counts from a redirect", async () => {
+    await click(true, async () => landed("https://storydump.app/login?signout=complete.2.3"));
+    expect(router.push).toHaveBeenCalledWith("/login?signout=incomplete");
+  });
+
+  it("cannot confirm token revocation from an older relay", async () => {
+    await click(true, async () => landed("https://storydump.app/login"));
+    expect(router.push).toHaveBeenCalledWith("/login?signout=incomplete");
   });
 
   it("lands on the incomplete notice when other devices stayed signed in", async () => {

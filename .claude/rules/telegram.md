@@ -63,7 +63,8 @@ Telegram redeliver it forever.
 
 The tap (`_tap`, `:595`): parse the token (`callback_tokens.parse`,
 `v1:<action>:<intent-uuid>`; actions `post`, `posted`, `skip`, `reject`, the
-review card's `itposted`, `notposted`, `again`, `giveup`, and Configure's `cfg`,
+review card's `itposted`, `notposted`, `again`, `giveup` (each carries the time
+its review began, so an older review's button is refused), and Configure's `cfg`,
 `back`, `aa1`, `aa0`, served by `_menu` below) → resolve the chat
 (`tenant_resolution.resolve_chat`, the `fn_resolve_binding` door) → resolve the
 tapper (`user_identities`; none is `unlinked`) → `apply_gucs` with the tenant,
