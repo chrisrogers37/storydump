@@ -14,8 +14,10 @@ from src.services.target import egress
 from src.services.target.egress import EgressRefused
 from src.services.target.ig_credentials import IgCredentialDead
 from src.services.target.instagram_graph import (
+    DEFAULT_GRAPH_VERSION,
     OAUTH_ERROR_CODE,
     InstagramGraphAdapter,
+    version_line,
 )
 from src.services.target.meta_adapter import (
     MetaCapDeferral,
@@ -53,6 +55,18 @@ def _adapter(handler, *, token=TOKEN, resolver=None, seen_reads=None):
 
 def _form(request) -> dict:
     return {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+
+
+@pytest.mark.parametrize(
+    "env,said",
+    [
+        ({}, f"{DEFAULT_GRAPH_VERSION} (the default)"),
+        ({"META_GRAPH_VERSION": ""}, f"{DEFAULT_GRAPH_VERSION} (the default)"),
+        ({"META_GRAPH_VERSION": "v23.0"}, "v23.0 (META_GRAPH_VERSION)"),
+    ],
+)
+def test_the_start_line_names_the_version_and_what_set_it(env, said):
+    assert version_line(env) == f"Instagram Graph API version {said}"
 
 
 class TestWhatItSends:

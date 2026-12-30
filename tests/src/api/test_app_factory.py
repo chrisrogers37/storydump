@@ -106,6 +106,19 @@ class TestEngineConfiguration:
         assert details(TestClient(app))["target_database"] is True
 
 
+def test_the_api_logs_its_graph_version_when_it_starts(caplog):
+    from src.utils.logger import logger
+
+    # The app's logger does not propagate to the root, where caplog listens.
+    logger.addHandler(caplog.handler)
+    try:
+        create_app(env={"META_GRAPH_VERSION": "v23.0"})
+    finally:
+        logger.removeHandler(caplog.handler)
+    line = "Instagram Graph API version v23.0 (META_GRAPH_VERSION)"
+    assert caplog.messages.count(line) == 1
+
+
 class TestAnUnreadableTargetUrlFailsStartup:
     """A URL that carries a raw `@` besides the one before the host, part of
     whose password SQLAlchemy reads as the rest of the URL, or one SQLAlchemy
