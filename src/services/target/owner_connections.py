@@ -308,14 +308,15 @@ class PostgresAccess:
             yield tx
 
     async def check_window(self, tx, row, *, issuing, expires=None) -> float | None:
-        if self.enrollment is None and expires is None:
+        enrollment = self.enrollment
+        if enrollment is None and expires is None:
             return None
         # Start before the query so neither a slow clock sample nor a slow
         # COMMIT can extend the remaining budget measured by PostgreSQL.
         started = time.monotonic()
         now = await tx.scalar(text("SELECT clock_timestamp()"))
-        if self.enrollment is not None:
-            if not self.enrollment.permits(
+        if enrollment is not None:
+            if not enrollment.permits(
                 row["user_id"],
                 row["workspace_id"],
                 row["client_id"],
@@ -324,9 +325,7 @@ class PostgresAccess:
                 issuing=issuing,
             ):
                 raise _EnrollmentClosed("not_a_member")
-            cutoff = (
-                self.enrollment.issue_until if issuing else self.enrollment.read_until
-            )
+            cutoff = enrollment.cutoff(issuing=issuing)
             if cutoff is not None:
                 expires = min(expires, cutoff) if expires is not None else cutoff
         if expires is None:
@@ -624,9 +623,8 @@ class PostgresAccess:
         enrollment = self.enrollment
         pending = row["state"] == "pending"
         client = Client(row["client_id"], row["audience"], row["resource"])
-        if not self._allowed(
-            client, frozenset(row["scopes"])
-        ) or not enrollment.permits(
+        scopes = frozenset(row["scopes"])
+        if not self._allowed(client, scopes) or not enrollment.permits(
             user_id,
             workspace_id,
             client.client_id,
@@ -636,11 +634,11 @@ class PostgresAccess:
         ):
             row["state"] = "blocked"
             return
-        if enrollment.issue_until is None:
+        deadline = enrollment.cutoff(issuing=pending)
+        if deadline is None:
             return
         # After enrollment closes, access may continue only until the current
         # bearer expires. A pending selection needs issuance to complete.
-        deadline = enrollment.issue_until if pending else enrollment.read_until
         if row["access_until"] is not None:
             row["access_until"] = min(row["access_until"], deadline)
             if now >= enrollment.issue_until:

@@ -131,6 +131,11 @@ class IssuerProfile:
                 raise ValueError("Invalid synthetic client")
 
     @property
+    def enrollment_enabled(self) -> bool:
+        """Mount consent and read routes for selected or synthetic profiles."""
+        return self.enrollment is None or bool(self.enrollment.seats)
+
+    @property
     def read_clients(self):
         return {c.client(self.origin): c.scopes for c in self.clients}
 

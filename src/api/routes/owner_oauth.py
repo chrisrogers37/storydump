@@ -1,7 +1,8 @@
 """Explicitly installed OAuth and connection management for the two delegated readers.
 
 One installer owns the issuer, the resource adapters and their pinned metadata.
-There is no environment-based composition or dynamic client registration.
+Production eligibility comes from the API's sealed selection. Client registrations
+are fixed.
 """
 
 from __future__ import annotations
@@ -269,6 +270,9 @@ async def _actor(principal: Principal = Depends(require_session)) -> sessions.Se
 
 
 def _management(issuer: Issuer) -> APIRouter:
+    issuer_profile = issuer.profile
+    enrollment = issuer_profile.enrollment
+
     async def provenance(request: Request):
         # A server-side relay forwards only the session bearer. For direct
         # cookies pin the origin before the existing require_session check.
@@ -283,7 +287,7 @@ def _management(issuer: Issuer) -> APIRouter:
                 raise OAuthError("invalid_request", status=403)
         elif "cookie" in headers:
             if (
-                origins not in ([issuer.profile.origin], [issuer.profile.web_origin])
+                origins not in ([issuer_profile.origin], [issuer_profile.web_origin])
                 or len(headers.getlist("cookie")) != 1
                 or sum(
                     field.strip().partition("=")[0] == COOKIE
@@ -299,7 +303,7 @@ def _management(issuer: Issuer) -> APIRouter:
         dependencies=[Depends(provenance)],
     )
 
-    if issuer.profile.enrollment is not None:
+    if enrollment is not None:
 
         @router.get("/profile")
         async def profile(request: Request, actor=Depends(_actor)):
@@ -312,15 +316,13 @@ def _management(issuer: Issuer) -> APIRouter:
                 actor, values.get("workspace_id")
             )
             return {
-                "issuer": issuer.profile.origin,
+                "issuer": issuer_profile.origin,
                 "clients": [
-                    asdict(c)
-                    for c in issuer.profile.enrollment.clients
-                    if c.client_id in allowed
+                    asdict(c) for c in enrollment.clients if c.client_id in allowed
                 ],
             }
 
-    if issuer.profile.enrollment is None or issuer.profile.enrollment.seats:
+    if issuer_profile.enrollment_enabled:
 
         @router.post("/review")
         async def review(request: Request, actor=Depends(_actor)):
@@ -454,22 +456,21 @@ def install_release(app: FastAPI, env: Mapping[str, str]) -> None:
 
 
 def _install(app: FastAPI, profile: IssuerProfile):
+    hosted = profile.enrollment is not None
     access = owner_connections.PostgresAccess(
         app.state.engine, clients=profile.read_clients, enrollment=profile.enrollment
     )
     issuer = Issuer(access, profile)
-    app.add_middleware(
-        _OwnerBoundary, origin=profile.origin, hosted=profile.enrollment is not None
-    )
+    app.add_middleware(_OwnerBoundary, origin=profile.origin, hosted=hosted)
     app.include_router(_management(issuer))
-    if profile.enrollment is not None and not profile.enrollment.seats:
+    if not profile.enrollment_enabled:
         return
     app.include_router(_authorization(issuer))
     resources = owner_reads.adapter(
         access,
         origin=profile.origin,
         scopes=profile.initial_scopes,
-        hosted_mcp=profile.enrollment is not None,
+        hosted_mcp=hosted,
     )
     for route in resources.routes:
         app.add_route(

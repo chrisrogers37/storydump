@@ -24,18 +24,19 @@ class PublicClient:
     redirect_uri: str
 
 
-HOSTED_CLIENTS = (
-    PublicClient("CLI", vocabulary.OWNER_CLI_CLIENT_ID, "cli", LOOPBACK),
-    PublicClient("Codex", "storydump-codex", "mcp", LOOPBACK),
-)
+_CLI = PublicClient("CLI", vocabulary.OWNER_CLI_CLIENT_ID, "cli", LOOPBACK)
+_CODEX = PublicClient("Codex", "storydump-codex", "mcp", LOOPBACK)
+HOSTED_CLIENTS = (_CLI, _CODEX)
+_HOSTED_CLIENT_IDS = frozenset(c.client_id for c in HOSTED_CLIENTS)
 
 
 # Additional registration used only by explicitly injected test profiles.
 CLIENTS = (
-    HOSTED_CLIENTS[0],
+    _CLI,
     PublicClient("Claude", "storydump-claude", "mcp", CLAUDE_CALLBACK),
-    HOSTED_CLIENTS[1],
+    _CODEX,
 )
+_CLIENT_IDS = frozenset(c.client_id for c in CLIENTS)
 
 
 def _canonical_v4(raw: str) -> bool:
@@ -66,7 +67,7 @@ class BoundPair:
 
     def __contains__(self, seat: tuple[str, str, str]) -> bool:
         user, workspace, client = seat
-        if client not in {c.client_id for c in HOSTED_CLIENTS}:
+        if client not in _HOSTED_CLIENT_IDS:
             return False
         if not _canonical_v4(user) or not _canonical_v4(workspace):
             return False
@@ -88,7 +89,7 @@ class Enrollment:
     read_until: datetime | None = None
 
     @property
-    def clients(self):
+    def clients(self) -> tuple[PublicClient, ...]:
         return HOSTED_CLIENTS if isinstance(self.seats, BoundPair) else CLIENTS
 
     def __post_init__(self):
@@ -114,12 +115,15 @@ class Enrollment:
             if (
                 str(UUID(person)) != person
                 or str(UUID(workspace)) != workspace
-                or client not in {c.client_id for c in CLIENTS}
+                or client not in _CLIENT_IDS
             ):
                 raise ValueError("Invalid workspace selection seat")
 
+    def cutoff(self, *, issuing: bool) -> datetime | None:
+        return self.issue_until if issuing else self.read_until
+
     def permits(self, person, workspace, client_id, *, created_at, now, issuing):
-        cutoff = self.issue_until if issuing else self.read_until
+        cutoff = self.cutoff(issuing=issuing)
         return (
             (str(person), str(workspace), client_id) in self.seats
             and self.opens <= created_at <= now
