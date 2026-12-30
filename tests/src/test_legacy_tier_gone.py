@@ -123,9 +123,10 @@ def forbidden(name: str) -> bool:
 
 def deployed_entrypoints(root: Path = ROOT) -> tuple[str, ...]:
     """Every module a deploy or an install starts: `python -m X` in the
-    Procfile and the expected pre-deploy command, the ASGI app the Procfile hands uvicorn, the
-    console script in `setup.py` — plus `src.worker`, the root `src.main`
-    dispatches to. Derived, so a new entrypoint cannot be forgotten here."""
+    Procfile and the expected pre-deploy command, the ASGI app the Procfile
+    hands uvicorn, the console script in `setup.py` — plus `src.worker`, the
+    root `src.main` dispatches to. Derived, so a new entrypoint cannot be
+    forgotten here."""
     found = set()
     for text in ((root / "Procfile").read_text(), *DEPLOY["preDeployCommand"]):
         found.update(_PYTHON_M.findall(text))
