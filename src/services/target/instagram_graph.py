@@ -73,7 +73,7 @@ from src.services.target.oauth_states import RingUnavailable
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_GRAPH_VERSION = "v21.0"
+DEFAULT_GRAPH_VERSION = "v25.0"
 
 
 def graph_version(env: Mapping[str, str]) -> str:

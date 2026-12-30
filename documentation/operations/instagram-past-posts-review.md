@@ -94,9 +94,9 @@ Any real check requires separate explicit owner approval.
 2. **Callback identity and cleanup.** Follow the
    [callback checklist](meta-callback-endpoints.md#callback-checklist).
 3. **The Graph version.** Past posts and publishing share
-   `META_GRAPH_VERSION`, which defaults to `v21.0`. Meta's
+   `META_GRAPH_VERSION`, which defaults to `v25.0`. Meta's
    [version table](https://developers.facebook.com/docs/graph-api/changelog/versions)
-   lists January 21, 2027 as its expiry. Check the effective version and
+   lists July 29, 2028 as its expiry. Check the effective version and
    support through follow-up before each round. Stop at an unverified change.
    An upgrade needs separate publishing evidence on an owned account first.
 4. **Fields and pagination on a real account:**

@@ -215,7 +215,7 @@ async def test_each_port_builds_its_own_adapter_with_the_plans_page_size(client)
     assert sync._admission_provider is provider
     assert (selected._page_size, selected._metadata_only) == (25, False)
     assert callable(selected._admission_provider)
-    assert sync._base == selected._base == "https://graph.instagram.com/v21.0"
+    assert sync._base == selected._base == "https://graph.instagram.com/v25.0"
 
 
 async def test_the_graph_version_is_the_applications_shared_one(client):

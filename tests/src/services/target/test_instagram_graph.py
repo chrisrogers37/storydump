@@ -91,7 +91,7 @@ class TestWhatItSends:
             == "ctr-1"
         )
         assert seen["host"] == "graph.instagram.com"
-        assert seen["path"] == f"/v21.0/{REF}/media"
+        assert seen["path"] == f"/v25.0/{REF}/media"
         assert seen["auth"] == f"Bearer {TOKEN}"
         assert seen["form"] == {
             "media_type": "STORIES",
@@ -138,9 +138,9 @@ class TestWhatItSends:
         assert await a.publish(REF, "ctr-1") == "media-9"
         assert await a.usage(REF) == {"quota_usage": 3, "quota_total": 100}
         assert calls == [
-            ("GET", "/v21.0/ctr-1"),
-            ("POST", f"/v21.0/{REF}/media_publish"),
-            ("GET", f"/v21.0/{REF}/content_publishing_limit"),
+            ("GET", "/v25.0/ctr-1"),
+            ("POST", f"/v25.0/{REF}/media_publish"),
+            ("GET", f"/v25.0/{REF}/content_publishing_limit"),
         ]
 
     async def test_a_dead_container_carries_metas_own_reason(self):
