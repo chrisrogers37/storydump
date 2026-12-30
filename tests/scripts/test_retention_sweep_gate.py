@@ -1,9 +1,9 @@
-"""`retention_sweep` gate — the `rate_counters` class, and nothing else.
+"""`retention_sweep` gate — counter and authentication retention.
 
 The executor is run exactly as the worker's registry runs it: connected as
 `svc_worker`, no tenant, the `system` actor, at `WorkerConfig`'s numbers. It
 must delete every `rate_counters` row whose window started more than 7 days
-ago, keep every newer one, and leave every other table alone. An aged cap-ledger
+ago, keep every newer one and preserve replay evidence. An aged cap-ledger
 day, an aged succeeded job and an aged archive table serve as retained
 sentinels outside the rate-counter sweep.
 """
@@ -30,6 +30,7 @@ from tests.scripts.conftest import (
     build_world,
     run_as_worker,
     seed_workspace_chain,
+    txn,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
@@ -184,5 +185,115 @@ def test_each_batch_commits_on_its_own_and_a_short_batch_ends_the_run(sweep_db):
 
     calls.clear()
     asyncio.run(run(fail_second=False))
-    assert len(calls) == 1
+    assert len(calls) == 2  # One short counter batch and one short auth batch.
     assert _survivors(sweep_db) == NEW_KEYS
+
+
+def test_worker_reaps_only_spent_auth_rows_past_retention(sweep_db):
+    # Include a recently ended session with a delegated read. Its cascades
+    # must wait for the entire history window, even after revocation.
+    execute(
+        sweep_db,
+        """
+        INSERT INTO oauth_states(state,provider,purpose,cookie_nonce_hash,expires_at,consumed_at)
+        VALUES ('live','google','signin','fixture',now()+interval '10 minutes',NULL),
+               ('recent','google','signin','fixture',now()-interval '29 minutes',NULL),
+               ('old','google','signin','fixture',now()-interval '31 minutes',NULL),
+               ('in-flight','google','signin','fixture',now()+interval '1 minute',now()-interval '1 hour');
+        INSERT INTO session_tokens(user_id,token_hash,expires_at,revoked_at)
+        SELECT m.user_id,s.name,now()+s.expiry,now()+s.revocation
+          FROM (SELECT user_id FROM workspace_members LIMIT 1) m
+          CROSS JOIN (VALUES
+            ('live',interval '1 day',NULL),
+            ('recent-expiry',interval '-719 hours',NULL),
+            ('recent-revocation',interval '1 day',interval '-719 hours'),
+            ('old-expiry',interval '-721 hours',NULL),
+            ('old-revocation',interval '1 day',interval '-721 hours')
+          ) s(name,expiry,revocation);
+        INSERT INTO owner_read_people(user_id,epoch)
+        SELECT user_id,1 FROM session_tokens WHERE token_hash='recent-revocation';
+        INSERT INTO owner_read_connections(user_id,workspace_id,session_id,epoch,
+                                            client_id,audience,resource,scopes,revoked_at)
+        SELECT s.user_id,m.workspace_id,s.id,0,'fixture','cli','fixture',
+               ARRAY['workspace:status'],s.revoked_at
+          FROM session_tokens s JOIN workspace_members m ON m.user_id=s.user_id
+         WHERE s.token_hash='recent-revocation' LIMIT 1;
+        INSERT INTO owner_read_issued(digest) VALUES (repeat('a',64));
+        INSERT INTO owner_read_retirements(user_id,epoch,retired_at)
+        SELECT user_id,0,now()-interval '719 hours' FROM owner_read_people;
+        INSERT INTO command_dedup(channel,principal,external_ref,fingerprint,created_at)
+        SELECT channel,'fixture','delivery','fixture',now()-interval '900 days'
+          FROM unnest(ARRAY['web','cli','telegram']) channel;
+        """,
+    )
+
+    def records(table):
+        return fetch_all(sweep_db, f"SELECT * FROM {table} ORDER BY 1")
+
+    retained = (
+        "command_dedup",
+        "owner_read_connections",
+        "owner_read_retirements",
+        "owner_read_issued",
+    )
+    before = {table: records(table) for table in retained}
+    assert len(before["command_dedup"]) == 3
+    assert all(
+        len(before[table]) == 1 for table in retained if table != "command_dedup"
+    )
+    # Leave the counter function drained first so the second old session
+    # requires another auth transaction on its own.
+    execute(
+        sweep_db,
+        "DELETE FROM rate_counters WHERE window_start < now()-interval '7 days'",
+    )
+    config = WorkerConfig(retention_batch=1)
+    asyncio.run(
+        run_as_worker(sweep_db, "retention_sweep", config=config, payload=HOSTILE)
+    )
+    assert {row["state"] for row in records("oauth_states")} == {
+        "live",
+        "recent",
+        "in-flight",
+    }
+    assert {row["token_hash"] for row in records("session_tokens")} == {
+        "live",
+        "recent-expiry",
+        "recent-revocation",
+    }
+    assert {table: records(table) for table in retained} == before
+    assert _survivors(sweep_db) == NEW_KEYS
+
+
+def test_auth_function_bounds_each_table_and_preserves_the_exact_cutoffs(sweep_db):
+    # Hold now() fixed. Only this rolled-back fixture supplies a finite
+    # dedup interval to exercise the function's third predicate.
+    with txn(sweep_db) as conn, conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO oauth_states(state,provider,purpose,cookie_nonce_hash,expires_at)
+            SELECT 'state-' || n,'google','signin','fixture',
+                   now()-interval '30 minutes'-n*interval '1 second'
+              FROM generate_series(0,2) n;
+            INSERT INTO session_tokens(user_id,token_hash,expires_at)
+            SELECT (SELECT id FROM users LIMIT 1),'session-' || n,
+                   now()-interval '720 hours'-n*interval '1 second'
+              FROM generate_series(0,2) n;
+            INSERT INTO command_dedup(channel,principal,external_ref,fingerprint,created_at)
+            SELECT 'web','bounded','key-' || n,'fixture',
+                   now()-interval '901 days'-n*interval '1 second'
+              FROM generate_series(0,2) n;
+        """)
+        for count in (3, 3, 0):
+            cur.execute(
+                "SELECT fn_auth_plane_sweep(interval '30 minutes', interval '720 hours', interval '901 days', 1)"
+            )
+            assert cur.fetchone() == (count,)
+        for table, key, prefix in (
+            ("oauth_states", "state", "state-"),
+            ("session_tokens", "token_hash", "session-"),
+            ("command_dedup", "external_ref", "key-"),
+        ):
+            cur.execute(
+                f"SELECT {key} FROM {table} WHERE {key} LIKE %s", (prefix + "%",)
+            )
+            assert cur.fetchall() == [(prefix + "0",)]

@@ -381,14 +381,8 @@ def _sql_calls_only(sql: str) -> str:
 
     * **Privilege and metadata statements.** `GRANT EXECUTE ON FUNCTION fn_x(…)`
       names it and even carries parentheses.
-    * **Comments.** `fn_auth_plane_sweep` is mentioned in four `--` comments in
-      the migration stream — prose describing the schedule and the door
-      inventory. Counted as calls, they keep it "undecided" even with the
-      privilege statements removed.
-
-    Both downgrade a genuine finding to undecided, which is the direction that
-    makes the probe useless: `fn_auth_plane_sweep` is a CONFIRMED real one
-    (#1167), so a probe that cannot name it is not working.
+    * **Comments.** A schedule or inventory may mention an unused function
+      by name. Counting that prose as a call hides a genuine finding.
     """
     keep = []
     for line in sql.splitlines():
@@ -402,11 +396,8 @@ def _sql_calls_only(sql: str) -> str:
 def probe_sql_functions() -> ProbeResult:
     """SQL functions that no Python names, separated from those SQL calls.
 
-    `fn_auth_plane_sweep` (#1167) has zero Python callers, so nothing the
-    worker runs reaches it. A function called only by other SQL is a legitimate
-    exception and is reported as its own population rather than silently
-    subtracted — the two have different remedies and collapsing them hides the
-    second.
+    A function called only by other SQL is a legitimate exception and is
+    reported separately. Its reach cannot be settled from Python alone.
     """
     defined = sql_functions()
     py = _names_in(sorted((REPO / "src").rglob("*.py")), "python")
@@ -425,9 +416,7 @@ def probe_sql_functions() -> ProbeResult:
         # itself, and the PRIVILEGE statements beside it. `GRANT EXECUTE ON
         # FUNCTION fn_x(...)` names the function and even carries parentheses,
         # so a naive occurrence count reads a grant as a caller and downgrades a
-        # genuine finding to "undecided" — as it would `fn_auth_plane_sweep`, a
-        # CONFIRMED real one (#1167). Under-reporting a known instance is the
-        # direction that makes this probe useless.
+        # genuine finding to "undecided".
         if len(re.findall(rf"\b{name}\b", _sql_calls_only(sql))) > 1:
             res.undecided.append(
                 f"{name} ({where}): named only in SQL — may be called by another"

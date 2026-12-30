@@ -302,6 +302,19 @@ def test_loopback_callback_without_a_listener(client, capsys, monkeypatch, mode)
     assert bool(client.grants) == (mode == "ok")
 
 
+@pytest.mark.parametrize("issued", [True, -1, 0, int(NOW.timestamp()) + 1])
+def test_invalid_stored_issue_time_neither_reads_nor_rotates(client, capsys, issued):
+    client.connect(capsys)
+    entries = client.store.entries
+    key = next(k for k in entries if k[1] == PROFILES["studio"])
+    _, pair = json.loads(entries[key])
+    entries[key] = json.dumps([issued, pair])
+    before = entries.copy()
+    assert client.read(capsys, code=3)["error"]["reason"] == "not_authorized"
+    assert entries == before
+    assert client.requests == ["/oauth/token"]
+
+
 def test_concurrent_expired_reads_rotate_once(client, capsys):
     client.connect(capsys)
     client.now += timedelta(minutes=15)

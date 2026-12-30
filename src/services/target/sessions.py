@@ -28,12 +28,10 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import text
 
+from src.config.defaults import SESSION_TTL_SECONDS
 from src.config.settings import settings
 from src.exceptions.tenancy import TenantResolutionError
 from src.services.target import oauth_states, service_tokens, vocabulary
-
-#: now() + 30 days, sliding on use.
-SESSION_TTL_SECONDS = 30 * 24 * 3600
 
 #: Sliding renewal writes at most once per this interval. Renewal on every
 #: authenticated request would turn each page load into an UPDATE; the slide

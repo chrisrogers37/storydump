@@ -103,6 +103,31 @@ def test_keychain_accepts_a_chain_of_os_stores_only():
     assert chain.rows == {("storydump", HOST): SECRET}
 
 
+@pytest.mark.parametrize("operation", ["resolve", "get", "set", "delete"])
+def test_keychain_failures_never_echo_backend_details(operation, monkeypatch):
+    module, store = _fake_keyring("keyring.backends.macOS")
+    backend = KeychainBackend(HOST, keyring_module=module)
+    store.rows["storydump", HOST] = SECRET
+
+    def refuse(*args):
+        raise OSError(SECRET)
+
+    if operation == "resolve":
+        monkeypatch.setattr(module, "get_keyring", refuse)
+    else:
+        monkeypatch.setattr(store, operation + "_password", refuse)
+    with pytest.raises(StorageUnavailable) as caught:
+        if operation == "set":
+            backend.set(SECRET)
+        elif operation == "delete":
+            backend.delete()
+        else:
+            backend.get()
+    assert SECRET not in str(caught.value)
+    assert caught.value.__suppress_context__
+    assert store.rows == {("storydump", HOST): SECRET}
+
+
 def test_file_backend_writes_0600_inside_a_0700_directory(tmp_path):
     path = token_path(tmp_path / "storydump")
     FileBackend(path, HOST).set(SECRET)

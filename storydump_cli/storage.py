@@ -67,11 +67,6 @@ def token_path(config_dir: Path) -> Path:
     return config_dir / TOKEN_FILE
 
 
-class _NoError(Exception):
-    """Raised by nothing: the exception type the keychain backend catches
-    when the keyring module in hand (a test's fake) has no ``errors``."""
-
-
 def _module_of(store: Any) -> str:
     return getattr(type(store), "__module__", "") or ""
 
@@ -82,6 +77,30 @@ def _is_os_store(store: Any) -> bool:
         members = list(getattr(store, "backends", None) or [])
         return bool(members) and all(_is_os_store(member) for member in members)
     return any(module == ok or module.startswith(ok + ".") for ok in OS_STORE_MODULES)
+
+
+def resolve_os_keychain(keyring_module: Any = None) -> Any:
+    """Resolve only the OS store. Each caller owns its credential namespace."""
+    if keyring_module is None:
+        try:
+            import keyring as keyring_module
+        except ImportError:
+            raise StorageUnavailable(
+                "the keyring package is not installed (pip install 'storydump[cli]')",
+                NO_KEYCHAIN_FIX,
+            ) from None
+    # A backend can include its arguments or a stored value in its errors.
+    # Report only which operation failed, including on backend selection.
+    try:
+        store = keyring_module.get_keyring()
+        allowed = _is_os_store(store)
+    except Exception:
+        raise StorageUnavailable(
+            "cannot open the OS keychain", NO_KEYCHAIN_FIX
+        ) from None
+    if not allowed:
+        raise StorageUnavailable("no OS keychain here", NO_KEYCHAIN_FIX)
+    return store
 
 
 class KeychainBackend:
@@ -95,51 +114,32 @@ class KeychainBackend:
         self.host = host
         self._keyring = keyring_module
         self._store: Any = None
-        self._error_type: type = _NoError
 
     def _resolve(self) -> Any:
-        if self._store is not None:
-            return self._store
-        keyring = self._keyring
-        if keyring is None:
-            try:
-                import keyring  # type: ignore[no-redef]
-            except ImportError as exc:
-                raise StorageUnavailable(
-                    "the keyring package is not installed (pip install 'storydump[cli]')",
-                    NO_KEYCHAIN_FIX,
-                ) from exc
-        store = keyring.get_keyring()
-        if not _is_os_store(store):
-            chosen = f"{_module_of(store)}.{type(store).__name__}"
-            raise StorageUnavailable(
-                f"no OS keychain here (keyring chose {chosen})", NO_KEYCHAIN_FIX
-            )
-        errors = getattr(keyring, "errors", None)
-        self._error_type = getattr(errors, "KeyringError", None) or _NoError
-        self._store = store
-        return store
+        if self._store is None:
+            self._store = resolve_os_keychain(self._keyring)
+        return self._store
 
     def get(self) -> Optional[str]:
         store = self._resolve()
         try:
             value = store.get_password(KEYCHAIN_SERVICE, self.host)
-        except self._error_type as exc:
+        except Exception:
             raise StorageUnavailable(
-                f"the keychain refused to answer: {exc}",
+                "the keychain refused to answer",
                 "unlock the keychain, or " + NO_KEYCHAIN_FIX,
-            ) from exc
+            ) from None
         return value or None
 
     def set(self, secret: str) -> None:
         store = self._resolve()
         try:
             store.set_password(KEYCHAIN_SERVICE, self.host, secret)
-        except self._error_type as exc:
+        except Exception:
             raise StorageUnavailable(
-                f"the keychain refused the write: {exc}",
+                "the keychain refused the write",
                 "unlock the keychain, or " + NO_KEYCHAIN_FIX,
-            ) from exc
+            ) from None
 
     def delete(self) -> None:
         """Idempotent: nothing stored is not an error (logout twice is fine).
@@ -148,11 +148,11 @@ class KeychainBackend:
             store = self._resolve()
             try:
                 store.delete_password(KEYCHAIN_SERVICE, self.host)
-            except self._error_type as exc:
+            except Exception:
                 raise StorageUnavailable(
                     "the keychain refused to delete the token — unlock it",
                     NO_KEYCHAIN_FIX,
-                ) from exc
+                ) from None
 
 
 class FileBackend:

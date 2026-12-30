@@ -69,16 +69,17 @@ here hardcodes them.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import random
-import time
 
 from dataclasses import dataclass
 from typing import Optional, Union
 
 from sqlalchemy import text
 
+from src.config import defaults
 from src.services.target import (
     category_mix,
     content_runway,
@@ -734,39 +735,73 @@ async def execute_reap_expired(
 async def execute_retention_sweep(
     session_factory, *, keep_seconds: int, batch: int, budget_seconds: float
 ) -> int:
-    """The `retention_sweep` executor. Returns rate-counter rows deleted.
+    """Run independent batches within the hourly budget, returning rate deletions.
 
-    Runs ONE retention class, `rate_counters`, through the `04_functions.sql` door
-    `fn_retention_batch`. Each call deletes at most *batch* rows in a short
-    transaction of its own from *session_factory*, repeated until a call
-    comes back short or *budget_seconds* is spent. The door accepts only
-    `rate_counters`; the audit trail, cap ledger and archive exports remain
-    outside this sweep.
+    Counters get at most the first half so a lock wait cannot routinely
+    starve authentication cleanup. Auth can use all remaining time, including
+    time saved by a short counter batch. Both include transaction completion.
     """
-    stop_at = time.monotonic() + budget_seconds
-    total = 0
-    while True:
-        async with session_factory() as session:
-            deleted = (
-                await session.execute(
-                    text(
-                        "SELECT fn_retention_batch('rate_counters',"
-                        " make_interval(secs => :keep), :batch)"
-                    ),
-                    {"keep": keep_seconds, "batch": batch},
-                )
-            ).scalar()
-        total += deleted
-        drained = deleted < batch
-        if drained or time.monotonic() >= stop_at:
-            break
-    logger.info(
-        "retention_sweep: deleted %d rate_counters row(s) older than %ds; %s",
-        total,
-        keep_seconds,
-        "drained" if drained else "time budget spent, more may remain",
+    if type(batch) is not int or batch <= 0:
+        raise ValueError("retention requires a positive batch size")
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+
+    async def drain(name, statement, params, deadline):
+        total = 0
+        timer = asyncio.timeout_at(deadline)
+        try:
+            async with timer:
+                while deadline is None or loop.time() < deadline:
+                    async with session_factory() as session:
+                        deleted = (
+                            await session.execute(statement, params)
+                        ).scalar_one()
+                    total += deleted
+                    # Auth returns the sum across separately limited tables.
+                    # Only a sum below one batch proves all tables drained.
+                    if deleted < batch or deadline is None:
+                        return total
+        except TimeoutError:
+            if not timer.expired():
+                raise
+        logger.warning("retention_sweep: %s budget spent, more may remain", name)
+        return total
+
+    # Preserve the single counter batch for a zero repeat budget.
+    rates = await drain(
+        "rate counters",
+        text(
+            "SELECT fn_retention_batch('rate_counters',"
+            " make_interval(secs => :keep), :batch)"
+        ),
+        {"keep": keep_seconds, "batch": batch},
+        start + budget_seconds / 2 if budget_seconds > 0 else None,
     )
-    return total
+    if budget_seconds <= 0:
+        return rates
+
+    # A NULL dedup interval selects no keys. Telegram deliveries and
+    # caller-supplied command keys have no common replay deadline.
+    auth = await drain(
+        "authentication",
+        text(
+            "SELECT public.fn_auth_plane_sweep("
+            " make_interval(secs => :slack), make_interval(secs => :keep),"
+            " NULL::interval, :batch)"
+        ),
+        {
+            "slack": defaults.AUTH_STATE_SLACK_SECONDS,
+            "keep": defaults.AUTH_SESSION_KEEP_SECONDS,
+            "batch": batch,
+        },
+        start + budget_seconds,
+    )
+    logger.info(
+        "retention_sweep: confirmed deletion of %d rate_counters and %d auth rows",
+        rates,
+        auth,
+    )
+    return rates
 
 
 async def execute_reap_transit_assets(
@@ -934,8 +969,6 @@ class Clock:
         return counts
 
     async def start(self) -> None:
-        import asyncio
-
         async def _loop():
             while True:
                 await self.tick_once()
