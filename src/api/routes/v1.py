@@ -1724,6 +1724,19 @@ async def run_command(
 # --- invitations: user-scoped by token ----------------------------------
 
 
+@router.get("/invitations/{token}")
+async def invitation_for_link(
+    token: str, request: Request, principal: Principal = Depends(require_session)
+):
+    """What the join page says to the person a link's invitation is addressed
+    to: its workspace, role, expiry and inviter. `null` with 200 for every other
+    link and person. Tenant-less, like `/me/invitations`."""
+    engine = require_engine(request)
+    async with engine.connect() as conn:
+        found = await invitations.for_link(conn, token=token, user_id=principal.user_id)
+    return {"invitation": found}
+
+
 @router.post("/invitations/{token}/accept")
 async def accept_invitation(
     token: str, request: Request, principal: Principal = Depends(require_session)

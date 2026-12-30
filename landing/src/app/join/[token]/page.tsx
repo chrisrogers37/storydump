@@ -1,4 +1,6 @@
+import { invitedLine } from "@/lib/invitations";
 import { getSession, type SessionUser } from "@/lib/session";
+import { invitationForLink } from "@/lib/workspaces";
 import { AcceptInvitation } from "@/components/workspace/accept-invitation";
 import { SignOutButton } from "@/components/auth/sign-out-button";
 import { noindexMetadata } from "@/lib/seo";
@@ -31,8 +33,10 @@ function signedInAs({ displayName: name, email }: SessionUser) {
  * matching benefit — the person who was actually invited already knows where
  * they are being invited.
  *
- * So the anonymous shape says only that an invitation exists. Everything about
- * the workspace appears after sign-in, to a named user, on the accept screen.
+ * So the anonymous shape says only that an invitation exists. After sign-in the
+ * accept screen names the workspace and the inviter, to the person the
+ * invitation is addressed to (`invitationForLink`). Anybody else signed in, and
+ * anybody whose read fails, sees the same screen without the names.
  *
  * ── Validity is not checked here either ────────────────────────────────────
  *
@@ -47,7 +51,10 @@ export default async function JoinPage({
   params: Promise<{ token: string }>;
 }) {
   const { token } = await params;
-  const session = await getSession().catch(() => null);
+  const [session, invitation] = await Promise.all([
+    getSession().catch(() => null),
+    invitationForLink(token).catch(() => null),
+  ]);
 
   return (
     <Screen>
@@ -55,9 +62,14 @@ export default async function JoinPage({
         align="center"
         title="You’re invited."
         description={
-          session
-            ? "Accept to join the workspace and start posting together."
-            : "Sign in to see the invitation and accept it."
+          session ? (
+            <span className="wrap-anywhere">
+              {invitation && `${invitedLine(invitation)} `}
+              Accept to join the workspace and start posting together.
+            </span>
+          ) : (
+            "Sign in to see the invitation and accept it."
+          )
         }
       />
 

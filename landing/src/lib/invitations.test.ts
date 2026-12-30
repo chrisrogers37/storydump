@@ -222,11 +222,32 @@ describe("the invitations waiting for the signed-in person", () => {
 
   it("names who invited them and as what, or that they were invited", () => {
     const invitation = invitationsForYouFrom({ invitations: [ROW] })!.invitations[0];
-    expect(invitedLine(invitation)).toBe("Dana invited you to Acme.");
+    expect(invitedLine(invitation)).toBe("Dana invited you to Acme as a member.");
     expect(invitedLine({ ...invitation, role: "admin" })).toBe("Dana invited you to Acme as an admin.");
     expect(invitedLine({ ...invitation, inviterName: null, workspaceName: " " })).toBe(
-      "You're invited to a workspace.",
+      "You're invited to a workspace as a member.",
     );
+  });
+
+  it("shows a name somebody chose as one line of plain text, cut when it is long", () => {
+    const shown = (name: string) =>
+      invitationsForYouFrom({ invitations: [{ ...ROW, workspace_name: name, inviter_name: name }] })!.invitations[0];
+    for (const [typed, name] of [
+      ["  Acme\n\tStudio ", "Acme Studio"],
+      ["Ac\u202Eme\u0000\u200B", "Acme"],
+      ["a".repeat(60), "a".repeat(60)],
+      ["a".repeat(61), `${"a".repeat(60)}…`],
+      ["🦝".repeat(61), `${"🦝".repeat(60)}…`],
+      // Joiners are part of real names: a combined emoji, and Persian.
+      ["👩\u200D💻 Studio", "👩\u200D💻 Studio"],
+      ["نیم\u200Cفاصله", "نیم\u200Cفاصله"],
+    ]) {
+      expect(shown(typed), JSON.stringify(typed)).toMatchObject({ workspaceName: name, inviterName: name });
+    }
+    // Nothing left to show reads as no name at all.
+    for (const nothing of ["\u200B\n", "\u200D\u200C"]) {
+      expect(invitedLine(shown(nothing))).toBe("You're invited to a workspace as a member.");
+    }
   });
 
   it("says where the link is without claiming an email was sent, with the UTC date", () => {

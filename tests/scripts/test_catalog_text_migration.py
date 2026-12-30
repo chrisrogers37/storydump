@@ -40,6 +40,7 @@ _REVIEW_VERSION = 15
 _ERASURE_VERSION = 16
 _OWNER_READ_VERSION = 17
 _OWNER_OAUTH_VERSION = 18
+_INVITATION_LINK_VERSION = 19
 
 
 def _definitions(sql):
@@ -514,7 +515,10 @@ def test_owner_issuer_upgrade_preserves_017_and_rolls_back_as_a_unit(
     _through_002(base_world)
     apply_pending(base_world, MIGRATIONS_DIR, max_version=_OWNER_READ_VERSION)
     report = adopt(
-        base_world, MIGRATIONS_DIR, MIGRATIONS_DIR / "adoption_manifest.json"
+        base_world,
+        MIGRATIONS_DIR,
+        MIGRATIONS_DIR / "adoption_manifest.json",
+        max_version=_OWNER_OAUTH_VERSION,
     )
     assert [m.version for m in report.pending] == [_OWNER_OAUTH_VERSION]
     with txn(base_world) as conn, conn.cursor() as cur:
@@ -564,9 +568,13 @@ def test_owner_issuer_upgrade_preserves_017_and_rolls_back_as_a_unit(
         base_world, "SELECT max(version) FROM runner.schema_migrations"
     ) == (_OWNER_READ_VERSION,)
 
-    applied = apply_pending(base_world, MIGRATIONS_DIR)
+    applied = apply_pending(
+        base_world, MIGRATIONS_DIR, max_version=_OWNER_OAUTH_VERSION
+    )
     assert [m.version for m in applied.applied] == [_OWNER_OAUTH_VERSION]
-    assert apply_pending(base_world, MIGRATIONS_DIR).applied == []
+    assert not apply_pending(
+        base_world, MIGRATIONS_DIR, max_version=_OWNER_OAUTH_VERSION
+    ).applied
     assert fetch_one(
         base_world,
         "SELECT (SELECT count(*) FROM owner_read_issued WHERE digest=repeat('a',64)),"
@@ -763,6 +771,7 @@ def test_the_rename_carries_stored_jobs_to_the_new_kinds(base_world):
         _ERASURE_VERSION,
         _OWNER_READ_VERSION,
         _OWNER_OAUTH_VERSION,
+        _INVITATION_LINK_VERSION,
     ]
 
     assert fetch_all(
@@ -802,6 +811,7 @@ def test_base_with_catalog_refresh_equals_current_code(
         _ERASURE_VERSION,
         _OWNER_READ_VERSION,
         _OWNER_OAUTH_VERSION,
+        _INVITATION_LINK_VERSION,
     ]
     lifecycle = _scratch(admin_conn, owner=owner_actor)
     database = next(lifecycle)

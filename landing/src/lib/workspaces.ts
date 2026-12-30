@@ -1,4 +1,4 @@
-import { invitationsForYouFrom, type MyInvitations } from "./invitations";
+import { invitationForLinkFrom, invitationsForYouFrom, type Invited, type MyInvitations } from "./invitations";
 import { getSessionToken } from "./session";
 import { targetFetch, type TargetResult } from "./target-api";
 
@@ -20,6 +20,21 @@ export async function listMyInvitations(): Promise<MyInvitations | null> {
   if (!token) return null;
   const result = await targetFetch<unknown>("/me/invitations", token);
   return result.ok ? invitationsForYouFrom(result.data) : null;
+}
+
+/**
+ * What the invitation behind a join link says of itself, when it is addressed
+ * to this user and they could still accept it (`GET /api/v1/invitations/{token}`).
+ * Null for any other link or user, and for a read that fails or takes over
+ * three seconds: Accept needs none of it.
+ */
+export async function invitationForLink(link: string): Promise<Invited | null> {
+  const token = await getSessionToken();
+  if (!token || link.length > 256) return null;
+  const result = await targetFetch<unknown>(`/invitations/${encodeURIComponent(link)}`, token, {
+    signal: AbortSignal.timeout(3000),
+  });
+  return result.ok ? invitationForLinkFrom(result.data) : null;
 }
 
 /**

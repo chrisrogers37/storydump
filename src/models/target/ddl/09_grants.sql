@@ -407,6 +407,10 @@ REVOKE ALL ON FUNCTION fn_invitations_for(uuid, text, integer) FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION fn_invitations_for(uuid, text, integer) TO svc_ingress;
 
+REVOKE ALL ON FUNCTION fn_invitation_for_link(text, uuid, text) FROM PUBLIC;
+
+GRANT EXECUTE ON FUNCTION fn_invitation_for_link(text, uuid, text) TO svc_ingress;
+
 REVOKE ALL ON FUNCTION fn_invitation_reissue(uuid, text, text) FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION fn_invitation_reissue(uuid, text, text) TO svc_ingress;

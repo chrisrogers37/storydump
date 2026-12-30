@@ -1380,6 +1380,38 @@ class TestTheInviteesOwnInvitations:
         assert "reissue" not in seen
 
 
+class TestTheInvitationALinkOpens:
+    """`GET /invitations/{token}`: what the join page says to the person the
+    link's invitation is addressed to. Every other link and person get one
+    answer, `null` with 200."""
+
+    PATH = "/api/v1/invitations/the-link"
+
+    @pytest.fixture
+    def seen(self, monkeypatch):
+        seen = {"answer": None}
+
+        async def for_link(conn, *, token, user_id):
+            seen["asked"] = (token, user_id)
+            return seen["answer"]
+
+        monkeypatch.setattr(invitations, "for_link", for_link)
+        return seen
+
+    def test_it_needs_a_session(self, client, seen):
+        assert client.get(self.PATH).status_code == 401
+        assert "asked" not in seen
+
+    @pytest.mark.parametrize(
+        "answer", [None, {"workspace_name": "Acme", "role": "admin"}]
+    )
+    def test_the_services_answer_is_the_response(self, client, signed_in, seen, answer):
+        seen["answer"] = answer
+        resp = client.get(self.PATH)
+        assert (resp.status_code, resp.json()) == (200, {"invitation": answer})
+        assert seen["asked"] == ("the-link", PRINCIPAL.user_id)
+
+
 SRC = "33333333-3333-4333-8333-333333333333"
 
 

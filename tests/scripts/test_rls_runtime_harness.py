@@ -717,6 +717,11 @@ DOORS = {
         "SELECT * FROM fn_invitations_for("
         "'00000000-4000-4000-8000-000000000099'::uuid, 'nobody@example.com', 20)",
     ),
+    "fn_invitation_for_link": (
+        "svc_ingress",
+        "SELECT * FROM fn_invitation_for_link('x',"
+        " '00000000-4000-4000-8000-000000000099'::uuid, 'nobody@example.com')",
+    ),
     "fn_invitation_reissue": (
         "svc_ingress",
         "SELECT * FROM fn_invitation_reissue("
