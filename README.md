@@ -220,9 +220,9 @@ database.
 
 ### Read one workspace with a connection
 
-`storydump owner --help` works offline. **Live enrollment is disabled.**
-The ordinary installation has no connection profile. The following examples
-show the syntax exercised by the [isolated issuer tests](documentation/operations/owner-read-issuer.md).
+`storydump owner --help` works offline. If you’re eligible for the workspace,
+run `storydump owner connect --alias studio` and approve read-only access in
+Settings › Connections. Then run these reads.
 
 ```sh
 storydump owner list --workspace studio --json
@@ -230,11 +230,11 @@ storydump owner workspace_status --workspace studio --json
 storydump owner planned_stories --workspace studio --limit 1 --offset 0 --json
 ```
 
-Only a member can start `storydump owner connect --alias studio` and review
-a single workspace in Settings › Connections. Each client has its own
-read-only permission. An API token cannot stand in for this permission.
-Discovery lists the permitted operations. Only a successful product read
-updates the last verified read time.
+Only the member can start or approve a connection. Codex requires its own
+approval. After the CLI connection expires, reconnect with a fresh alias. An
+API token cannot stand in for this permission. Discovery lists the permitted
+operations. Only a successful product read updates the last verified read time.
+[CLI and Codex setup](documentation/operations/owner-read-canary.md#client-setup)
 
 Revoke one connection to end its access. **Stop all my connections** covers
 your active and pending connections across all workspaces and leaves teammates

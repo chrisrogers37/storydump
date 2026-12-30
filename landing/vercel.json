@@ -13,6 +13,7 @@
       "codex/owner-issuer-556c": false,
       "codex/owner-read-storage-556c": false,
       "codex/owner-read-release-556c": false,
+      "codex/persistent-556c": false,
       "codex/storydump-owner-reads-pr": false
     }
   }

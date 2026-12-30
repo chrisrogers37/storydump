@@ -1,74 +1,55 @@
-# Workspace read trial
-
-**Hosted enrollment remains closed.** The local rehearsal exercises both
-the fixture issuer and the hosted constructors with synthetic clients. The
-ordinary release has no issuer or product routes for these clients. Its CLI
-has no selected client. No environment variable turns this on.
+# Workspace read connections
 
 ## Eligibility
 
-Before a hosted trial, the owner must approve a specific environment, revision,
-workspace, participants, client versions, scopes, UTC window, cost limit, data
-handling, rollback owner and permitted revocations. Prefer a dedicated synthetic
-workspace and an isolated member with no unrelated connections.
-
-Require evidence for every item below. A missing prerequisite blocks the trial.
-
-- Separately approve and verify the private deployment selection, client
-  registration and deployment. Check the issuer, resource, audience, redirect and protocol for
-  each version against its approved profile. Keep unsupported hosts disabled.
-- Verify schema parity, the restricted runtime role (#94), sign-out behavior
-  (#90), origin binding and secret redaction including access logs (#258).
-  Confirm secure credential storage and rehearse rollback. Resolve all High and
-  Critical findings.
-- Approve [retention and cleanup](owner-read-issuer.md#retention-and-rollout-gates).
-  Measure permanent digest and index growth under expected issuance and rotation.
-  Confirm alerts and a hard issuance cutoff that keeps withdrawal available.
-- Check that enrollment can close at the deadline, reads can be contained
-  independently and the operator can still reach connection management.
+An eligible current member can connect the installed CLI and Codex separately
+to one workspace, at any time. Each requires its own explicit approval in
+Settings › Connections. Read access covers pause and dry-run flags and bounded
+planned Story times and states. Neither client can view media or captions,
+schedule, approve or publish. Other people and workspaces remain ineligible.
+Revocation and personal stop remain available when enrollment is off.
 
 ## Private release selection
 
-The ordinary API starts with `owner_trial.RELEASE` unset. An approved
-private API launch must supply its immutable selection **before importing
-the app**. Only the operator controlling that deployment can do this.
-Use the same reviewed source, startup checks, proxy policy and single
-process as the ordinary API. Do not change the worker, write a file on the
-server, edit a checkout, or store a participant list in configuration.
-Environment variables alone cannot select a trial in the ordinary app.
+Before activation, verify the approved deployment, production role, trusted
+edge and [API command](../guides/cloud-deployment.md#required-dashboard-start-commands).
+Verify the Settings relay and redaction, secure storage, [capacity and
+retention](owner-read-issuer.md#retention-and-rollout-gates) and withdrawal.
+Obtain owner authorization for the exact pair. Never record identifiers,
+selection material, authorization links, credentials or results in a repository,
+shell history, analytics, logs or public evidence.
 
-1. Prepare the selection privately on the operator's machine. Verify the
-   member and workspace IDs are canonical random UUIDv4s. Form the ASCII context
-   `sd1:<git-sha>:<environment>:<service>:<opens>` with the 40-character
-   lowercase Git revision, Railway environment and API service UUIDv4s
-   and a ten-digit UTC Unix second. Append a colon and the lowercase
-   SHA-256 hex digest of `<context>:<member>:<workspace>` without a newline.
-   Only this opaque record goes to the private launch. It can confirm a
-   guessed pair, so protect it as private data. Never print it or include
-   it in source, command lines, images, tickets or build logs.
-2. Use only the approved API service and revision. Verify the actual
-   deployment metadata and client profiles before opening. A missing
-   private input must select `management`. That value, malformed records,
-   deployment mismatch and incompatible operation catalogs retain
-   withdrawal without OAuth or product routes. A well-formed but incorrect
-   digest matches no intended pair. Check eligibility in Settings.
-3. The first version permits only the installed CLI and Codex. The
-   database clock closes issuance and refresh at 20 minutes and all reads
-   by 30 minutes. The digest is checked against the authenticated member
-   and selected workspace. Consent, current membership, client audience,
-   scope and final delivery checks still apply.
-4. Build the private CLI from a clean export of the approved source with
-   only `_RELEASE` in `storydump_cli/owner_client.py` set to
-   `HostedOwnerProfile()`. Compare unpacked wheels against the ordinary
-   build using identical dependencies. Only this file and its row in
-   `RECORD` may differ. Keep both hashes and restrict distribution.
-5. For early closure, switch to management only and drain every old
-   instance. Changing the input cannot stop a running process. Confirm
-   denial and withdrawal before reverting to ordinary startup. Remove the
-   private launch and input and retire the client build. Never roll back
-   to an active selection. Record the cutoff privately. Even after early
-   closure, start the next window strictly after all prior read deadlines.
-   A single process cannot enforce non-overlap across deployments.
+1. Use the ordinary production API command. Leave `OWNER_READ_SELECTION` absent
+   for management only. Never set it on the worker, frontend, previews or
+   shared environments. No custom launcher, storage volume or migration is needed.
+2. On a trusted device, construct the ASCII context by joining `sd2`, the
+   Railway environment and API service IDs and a ten-digit generation with
+   colons. Use lowercase canonical UUIDv4s throughout. The generation is the
+   earliest permitted consent creation time in UTC Unix seconds. Append the
+   member and workspace IDs in that order with colon separators, then take
+   SHA-256 over the resulting bytes with no newline. Set the **sealed** API
+   variable to the context, a colon and the lowercase hex digest. Never send
+   the two raw subject IDs. Check the staged change affects only this service.
+3. After deploy, verify revision, health and drain. Check discovery and the
+   signed-in Connections panel in the chosen workspace. Metadata alone cannot
+   prove the member matches. Missing or invalid configuration, deployment
+   mismatch or contract drift leaves management only. A well-formed unmatched
+   digest offers no clients to the member. Never broaden eligibility to debug.
+4. Preserve the selection across compatible releases. The contract fingerprint
+   covers the sorted-key JSON of the v1 catalog tools for `ws_selected`.
+   Review any drift. A wider contract requires a new version, new selection
+   and new consent. A client's session and credential deadlines still apply.
+
+### Disable or replace
+
+Remove the variable, deploy and drain **all** older API instances. Verify
+discovery and both resources are unavailable and authenticated management
+still works. A running instance retains its original selection. Obtain
+confirmed withdrawal of previous connections before reactivation. A removed
+setting alone does not revoke stored approvals. Never restore an enabled
+snapshot or reuse a retired selection. Only after verified drain and withdrawal
+use a fresh generation strictly later than drain. A restored old configuration
+cannot detect its own retirement. Keep access closed on uncertainty.
 
 ## Local rehearsal
 
@@ -107,24 +88,41 @@ consent, restricted discovery, expiry, rotation, membership loss, sign-out,
 concurrent stop and withheld delivery on audit failure. Verify the private
 cluster shut down and was removed. Record local results separately.
 
-## Candidate client profiles
+## Client setup
 
-These are compatibility targets. The first private release excludes
-Claude. Its hosted profile remains available to synthetic tests. Native
-acceptance and hosted registration require separate evidence. A different origin,
-callback, client ID or protocol requires fresh approval. Discovery uses the
-API origin `https://api.storydump.app`. Settings uses `https://storydump.app`.
+Start each connection yourself on a trusted device. Check the callback,
+resource and requested scopes in Settings before approving. The API origin is
+`https://api.storydump.app`. The dashboard origin is `https://storydump.app`.
+Claude remains a synthetic compatibility case.
 
 | Client | Public ID | Resource path | Callback |
 | --- | --- | --- | --- |
 | Installed CLI | `storydump-workspace-cli` | `/owner` | `http://127.0.0.1:<port>/callback` |
-| Claude | `storydump-claude` | `/mcp` | `https://claude.ai/api/mcp/auth_callback` |
 | Codex | `storydump-codex` | `/mcp` | `http://127.0.0.1:<port>/callback` |
 
 For the CLI, install the approved build with the CLI dependencies. Verify
 `storydump owner --help` offline. The member starts
 `storydump owner connect --alias <alias>` in a local terminal with a browser and
 supported OS keychain. An ordinary CLI API token cannot fill this role.
+
+Use a new CLI alias after expiry or an uncertain exchange. Never retry a
+lost rotation. Check Settings and revoke any unused connection first.
+
+For Codex, check secure OS credential storage. Add the following server once
+in `~/.codex/config.toml`. Preserve existing settings. The member runs
+`codex mcp login storydump` and opens a new Codex session after consent.
+
+```toml
+[mcp_servers.storydump]
+url = "https://api.storydump.app/mcp"
+scopes = ["stories:planned", "workspace:status"]
+enabled_tools = ["workspace_status", "planned_stories"]
+
+[mcp_servers.storydump.oauth]
+client_id = "storydump-codex"
+callback_url = "http://127.0.0.1/callback"
+resource = "https://api.storydump.app/mcp"
+```
 
 For each approved MCP client, use the API origin plus `/mcp` and the client's
 preassigned ID. Verify the installed version supports a pre-registered public
@@ -140,7 +138,7 @@ authorization and the negotiated protocol before claiming support.
 Confirm login, refresh, tool calls and withdrawal through successful native
 checks. An authorization request or a refused local exchange is partial evidence.
 
-## Owner trial
+## Member verification
 
 After verifying eligibility, run the following independently with each approved
 client. Record unsupported versions as blocked. Never relax server checks for a host.
@@ -164,10 +162,13 @@ client. Record unsupported versions as blocked. Never relax server checks for a 
    `structuredContent` and decoded JSON text must agree on `v=1`, operation
    `kind`, `data` and `error=null`. Workspace references differ per connection.
    Keep raw results private and discard them after comparison.
+6. After access expiry, verify another read through each client and refreshed
+   history without new consent. Report each client separately. When the
+   original session or connection expires, fresh consent is required.
 
 ## Stop and recover
 
-- Within the approved window, revoke one trial connection in Settings. Confirm
+- With separate permission, revoke one connection in Settings. Confirm
   its next read is denied and another authorized connection can still read.
 - **Stop all my connections** covers that person's pending and active CLI and
   MCP connections across every workspace. Use it only with a dedicated identity
@@ -178,9 +179,8 @@ client. Record unsupported versions as blocked. Never relax server checks for a 
   formerly active client. An unavailable or missing receipt leaves the stop
   unconfirmed. Refresh current connections and obtain a new decision before
   another stop. Later consents can survive the original stop.
-- Close enrollment by the deadline. Withdraw remaining trial access as agreed
-  and confirm denial. An empty page or client uninstall proves nothing about
-  server access.
+- An empty page or client uninstall cannot confirm server withdrawal. Use
+  synthetic grants for destructive checks unless expressly authorized.
 
 Stop immediately on unexpected data, a missing audit, a wrong audience, an
 unapproved tool or unavailable withdrawal. The authorized operator closes
@@ -197,12 +197,12 @@ untested. Omit identifiers, payloads, callback URLs, credentials and logs.
 
 | Observation | Result |
 | --- | --- |
-| Environment, revision, client and version, UTC window | |
+| Environment, revision, client and version, selection version | |
 | Eligibility, supported protocol and scope names | |
 | Discovery count and unverified state | |
 | Known flags, states, slots, empty result and page boundaries | |
 | Client-visible envelope equality and verified-read change | |
 | Denial after individual withdrawal and unaffected peer | |
 | Personal stop receipt, recovery and denial per client | |
-| Enrollment closed, final withdrawal and containment | |
+| Later read after credential renewal without another approval | |
 | Digest of sanitized evidence | |

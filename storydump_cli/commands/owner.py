@@ -44,9 +44,9 @@ def owner_command(
     def owner():
         """Read one explicitly selected workspace. No API tokens or writes.
 
-        Connections are disabled by default. In a supported release, choose
-        one workspace in Settings and approve read-only access. Use that
-        connection's alias or workspace reference with --workspace.
+        Start with owner connect --alias studio and approve one eligible
+        workspace in Settings. Use its alias or reference with --workspace.
+        After expiry, reconnect with a new alias. Requires an OS keychain.
 
         \b
         Example

@@ -1,4 +1,4 @@
-"""One delegated workspace per alias. The ordinary release has no binding.
+"""One delegated workspace per alias.
 
 The reviewed hosted profile fixes both endpoints and the public client.
 Isolated profiles still require a synthetic origin, transport and keyring.
@@ -338,12 +338,8 @@ class HostedOwnerProfile(_OwnerClient):
         return httpx.AsyncHTTPTransport(verify=True, trust_env=False, retries=0)
 
 
-# Only a separately reviewed release can select HostedOwnerProfile().
-_RELEASE: HostedOwnerProfile | None = None
-
-
-def installed_owner_profile() -> HostedOwnerProfile | None:
-    return _RELEASE
+def installed_owner_profile() -> HostedOwnerProfile:
+    return HostedOwnerProfile()
 
 
 def _check_pair(profile, pair):

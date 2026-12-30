@@ -1,66 +1,56 @@
-"""Match a private selection against this API deployment before installing routes."""
+"""Select the persistent read policy for this production API deployment."""
 
+import hashlib
+import json
 from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime
 
-from src.config.release import COMMIT_VAR
-from src.services.target import owner_connections, owner_reads, owner_trial
+from src.services.target import owner_access, owner_connections, owner_reads
 from src.utils.logger import logger
 
-_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
-_MANAGEMENT = owner_trial.Trial(frozenset(), _EPOCH, _EPOCH, _EPOCH)
-_EXPECTED_SCOPES_BY_NAME = {
-    "workspace_status": "workspace:status",
-    "planned_stories": "stories:planned",
-}
+_MANAGEMENT = owner_access.Enrollment(frozenset(), datetime(1970, 1, 1, tzinfo=UTC))
+# sd2 pins the entire v1 tool contract, including nested projections, bounds,
+# scopes and role floors. Changing it requires a new selection and consent.
+_SD2_CONTRACT = "750a29c1b71a7b3fe8077e74a0af948fb51e661d55abd39b829b9f3a4a0c337d"
 
 
 def _matches_catalog() -> bool:
     catalog = owner_reads.CATALOG
-    expected_scopes = frozenset(_EXPECTED_SCOPES_BY_NAME.values())
+    tools = [op.tool("ws_selected") for op in catalog]
+    contract = json.dumps(tools, sort_keys=True).encode()
     return (
-        len(catalog) == len(_EXPECTED_SCOPES_BY_NAME)
-        and {op.name: op.scope for op in catalog} == _EXPECTED_SCOPES_BY_NAME
-        and owner_reads.BY_NAME.keys() == _EXPECTED_SCOPES_BY_NAME.keys()
+        hashlib.sha256(contract).hexdigest() == _SD2_CONTRACT
+        and len(owner_reads.BY_NAME) == len(catalog)
+        and all(owner_reads.BY_NAME.get(op.name) is op for op in catalog)
         and all(
-            owner_connections.catalog_scopes(audience) == expected_scopes
+            owner_connections.catalog_scopes(audience)
+            == {"workspace:status", "stories:planned"}
             for audience in ("cli", "mcp")
-        )
-        and all(
-            owner_reads.BY_NAME[op.name] is op
-            and op.transports == ("cli", "mcp")
-            and op.floor == "member"
-            and op.version == 1
-            for op in catalog
         )
     )
 
 
-def selection(env: Mapping[str, str]) -> owner_trial.Trial | None:
-    record = owner_trial.RELEASE
+def selection(env: Mapping[str, str]) -> owner_access.Enrollment:
+    record = env.get("OWNER_READ_SELECTION")
     if record is None:
-        return None
-    if record == "management":
         return _MANAGEMENT
     try:
-        if not isinstance(record, str) or len(record) != 194:
+        if not isinstance(record, str) or len(record) != 153:
             raise ValueError
         context, digest = record.rsplit(":", 1)
-        binding = owner_trial.BoundPair(context, digest)
-        _, commit, environment, service, seconds = context.split(":")
+        binding = owner_access.BoundPair(context, digest)
+        _, environment, service, seconds = context.split(":")
         if (
-            commit != env.get(COMMIT_VAR)
-            or environment != env.get("RAILWAY_ENVIRONMENT_ID")
+            environment != env.get("RAILWAY_ENVIRONMENT_ID")
             or service != env.get("RAILWAY_SERVICE_ID")
             or not _matches_catalog()
         ):
             raise ValueError
-        start = datetime.fromtimestamp(int(seconds), timezone.utc)
-        return owner_trial.Trial(
-            binding, start, start + timedelta(minutes=20), start + timedelta(minutes=30)
+        return owner_access.Enrollment(
+            binding, datetime.fromtimestamp(int(seconds), UTC)
         )
-    except (TypeError, ValueError, OverflowError, OSError):
+    except (TypeError, ValueError, OverflowError, OSError, KeyError):
         logger.warning(
-            "Workspace trial unavailable. Only connection management is active."
+            "Workspace selection unavailable. Only connection management is active."
         )
         return _MANAGEMENT

@@ -17,9 +17,9 @@ from sqlalchemy import text
 
 from src.exceptions.tenancy import TenantResolutionError
 from src.services.target import owner_connections as connections
-from src.services.target import owner_trial, readers, sessions, vocabulary
+from src.services.target import owner_access, readers, sessions, vocabulary
 
-_LOOPBACK = owner_trial.LOOPBACK
+_LOOPBACK = owner_access.LOOPBACK
 _ORIGIN = r"https://(?:[a-z0-9-]+\.)+invalid"
 _AUTHORIZE = {
     "response_type",
@@ -62,10 +62,10 @@ class IssuerProfile:
     origin: str
     web_origin: str
     clients: tuple[Registration, ...]
-    trial: owner_trial.Trial | None = None
+    enrollment: owner_access.Enrollment | None = None
 
     @classmethod
-    def hosted(cls, trial):
+    def hosted(cls, enrollment):
         clients = tuple(
             Registration(
                 c.client_id,
@@ -73,28 +73,28 @@ class IssuerProfile:
                 c.redirect_uri,
                 connections.catalog_scopes(c.audience),
             )
-            for c in owner_trial.CLIENTS
+            for c in enrollment.clients
         )
-        return cls(vocabulary.API_URL, owner_trial.WEB_ORIGIN, clients, trial)
+        return cls(vocabulary.API_URL, owner_access.WEB_ORIGIN, clients, enrollment)
 
     def __post_init__(self):
-        if self.trial is not None:
+        if self.enrollment is not None:
             if (
-                type(self.trial) is not owner_trial.Trial
+                type(self.enrollment) is not owner_access.Enrollment
                 or self.origin != vocabulary.API_URL
-                or self.web_origin != owner_trial.WEB_ORIGIN
+                or self.web_origin != owner_access.WEB_ORIGIN
                 or not isinstance(self.clients, tuple)
                 or tuple(
                     (c.client_id, c.audience, c.redirect_uri) for c in self.clients
                 )
                 != tuple(
                     (c.client_id, c.audience, c.redirect_uri)
-                    for c in owner_trial.CLIENTS
+                    for c in self.enrollment.clients
                 )
                 or any(
                     not isinstance(c.scopes, frozenset)
                     # A retired audience must not block session withdrawal.
-                    or (not c.scopes and bool(self.trial.seats))
+                    or (not c.scopes and bool(self.enrollment.seats))
                     or not c.scopes <= connections.catalog_scopes(c.audience)
                     for c in self.clients
                 )
@@ -129,6 +129,11 @@ class IssuerProfile:
                 )
             ):
                 raise ValueError("Invalid synthetic client")
+
+    @property
+    def enrollment_enabled(self) -> bool:
+        """Mount consent and read routes for selected or synthetic profiles."""
+        return self.enrollment is None or bool(self.enrollment.seats)
 
     @property
     def read_clients(self):
@@ -203,7 +208,10 @@ class TimedReply(dict):
 
 class Issuer:
     def __init__(self, access: connections.PostgresAccess, profile: IssuerProfile):
-        if access.clients != profile.read_clients or access.trial is not profile.trial:
+        if (
+            access.clients != profile.read_clients
+            or access.enrollment is not profile.enrollment
+        ):
             raise ValueError("Issuer and resource client registries must agree")
         self.access, self.profile = access, profile
 

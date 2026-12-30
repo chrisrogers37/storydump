@@ -42,7 +42,7 @@ from src.exceptions.tenancy import RecentSigninRequired, TenantResolutionError
 from src.services.target import owner_connections as connections
 from src.services.target.owner_connections import Client, PostgresAccess, handle_hash
 from src.services.target import (
-    owner_trial,
+    owner_access,
     service_tokens,
     sessions,
     unit_of_work as uow,
@@ -1195,7 +1195,7 @@ def authorization(client):
         "scope": " ".join(sorted(SCOPES)),
         "code_challenge_method": "S256",
         "code_challenge": proof,
-        "redirect_uri": owner_trial.CLAUDE_CALLBACK
+        "redirect_uri": owner_access.CLAUDE_CALLBACK
         if client.client_id == "storydump-claude"
         else CALLBACK
         if client == MCP
@@ -1251,7 +1251,7 @@ PRODUCTION = {"RAILWAY_ENVIRONMENT_NAME": "production"}
 
 def release(p, client_id):
     now = datetime.now(timezone.utc)
-    return owner_trial.Trial(
+    return owner_access.Enrollment(
         frozenset(
             (p.actor.user_id, ws, client)
             for ws in (p.studio, p.gallery)
@@ -1263,12 +1263,12 @@ def release(p, client_id):
     )
 
 
-def private_trial(monkeypatch, person, workspace):
-    from tests.owner_reads.fixture import trial_record
+def private_enrollment(person, workspace):
+    from tests.owner_reads.fixture import enrollment_record
 
-    opens = int(datetime.now(timezone.utc).timestamp()) - 60
-    env, record = trial_record(person, workspace, opens)
-    monkeypatch.setattr(owner_trial, "RELEASE", record)
+    opens = int(datetime.now(timezone.utc).timestamp()) - 86400
+    env, record = enrollment_record(person, workspace, opens)
+    env["OWNER_READ_SELECTION"] = record
     return PRODUCTION | env
 
 
@@ -1291,14 +1291,14 @@ async def web(access, request, monkeypatch):
     if client_id:
         if client_id == "private":
             ws = getattr(p, request.getfixturevalue("alias"))
-            env = private_trial(monkeypatch, p.actor.user_id, ws)
-            trial = owner_release.selection(env)
+            env = private_enrollment(p.actor.user_id, ws)
+            enrollment = owner_release.selection(env)
             client_id = "storydump-codex"
         else:
-            trial = release(p, client_id)
-            monkeypatch.setattr(owner_release, "selection", lambda _: trial)
+            enrollment = release(p, client_id)
+            monkeypatch.setattr(owner_release, "selection", lambda _: enrollment)
             env = PRODUCTION
-        profile = IssuerProfile.hosted(trial)
+        profile = IssuerProfile.hosted(enrollment)
         app = create_app(engine=store.engine, env=env)
         cli, mcp = (
             next(c for c in profile.read_clients if c.client_id == name)
@@ -1894,7 +1894,7 @@ def installed_clients(web, tmp_path, monkeypatch, alias):
 
     store = MemoryStore()
     keyring = SimpleNamespace(get_keyring=lambda: store)
-    if web.profile.trial:
+    if web.profile.enrollment:
         import sys
         from storydump_cli import owner_client
 
@@ -2070,10 +2070,113 @@ async def test_installed_cli_and_mcp_through_composed_app(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("retirement", ["management", "removed_scopes"])
-async def test_trial_retirement_preserves_withdrawal(access, monkeypatch, retirement):
+@pytest.mark.parametrize("first", ["cli", "mcp"])
+async def test_persistent_clients_across_redeploy_and_new_generation(
+    access, cluster, first
+):
+    """Age synthetic consents, expire bearers and boot the ordinary API again."""
+    from src.config.release import COMMIT_VAR
+    from tests.owner_reads.fixture import enrollment_record
+
     store, p = access
-    env = private_trial(monkeypatch, p.actor.user_id, p.studio)
+    actor, ws = p.actor, p.studio
+    env = private_enrollment(actor.user_id, ws)
+
+    def boot():
+        profile = IssuerProfile.hosted(owner_release.selection(env))
+        transport = httpx.ASGITransport(app=create_app(engine=store.engine, env=env))
+        return Issuer(
+            PostgresAccess(
+                store.engine,
+                clients=profile.read_clients,
+                enrollment=profile.enrollment,
+            ),
+            profile,
+        ), httpx.AsyncClient(transport=transport, base_url=profile.origin)
+
+    issuer, http = boot()
+    clients = sorted(issuer.profile.read_clients, key=lambda c: c.audience != first)
+    pairs = {}
+    async with http:
+        for client in clients:
+            _, form = await approved_code(issuer, actor, ws, client)
+            pair = await issuer.exchange(form)
+            pairs[client] = pair
+            # The first connection is usable before the other even exists.
+            assert (
+                await api_read(SimpleNamespace(http=http), client, pair)
+            ).status_code == 200
+
+    with cluster.admin.begin() as db:
+        db.execute(
+            text(
+                "UPDATE owner_read_connections SET created_at=clock_timestamp()-interval '1 hour',"
+                " access_until=clock_timestamp() WHERE user_id=:user"
+            ),
+            {"user": actor.user_id},
+        )
+    env[COMMIT_VAR] = "b" * 40
+    issuer, http = boot()
+    async with http:
+        for client, old in pairs.items():
+            assert (
+                await api_read(SimpleNamespace(http=http), client, old)
+            ).status_code == 401
+            renewed = await http.post("/oauth/token", data=refresh_form(client, old))
+            assert renewed.status_code == 200
+            pairs[client] = renewed.json()
+            assert (
+                await api_read(SimpleNamespace(http=http), client, pairs[client])
+            ).status_code == 200
+
+    client = clients[0]
+    _, code = await approved_code(issuer, actor, ws, client)
+    request, _ = authorization(client)
+    pending = await issuer.review(actor, ws, request)
+    with cluster.admin.begin() as db:
+        db.execute(
+            text(
+                "UPDATE owner_read_connections SET created_at=clock_timestamp()-interval '1 hour'"
+                " WHERE user_id=:user"
+            ),
+            {"user": actor.user_id},
+        )
+    # Same service, new consent generation. None of the previous states can cross it.
+    _, env["OWNER_READ_SELECTION"] = enrollment_record(
+        actor.user_id,
+        ws,
+        int(datetime.now(timezone.utc).timestamp()) - 60,
+        environment=env["RAILWAY_ENVIRONMENT_ID"],
+        service=env["RAILWAY_SERVICE_ID"],
+    )
+    issuer, http = boot()
+    async with http:
+        with pytest.raises(TenantResolutionError):
+            await issuer.decide(
+                actor, ws, pending["connection_ref"], "allow", request["state"]
+            )
+        assert (await http.post("/oauth/token", data=code)).status_code == 400
+        for client, pair in pairs.items():
+            assert (
+                await api_read(SimpleNamespace(http=http), client, pair)
+            ).status_code == 401
+            assert (
+                await http.post("/oauth/token", data=refresh_form(client, pair))
+            ).status_code == 400
+        _, form = await approved_code(issuer, actor, ws, client)
+        fresh = await issuer.exchange(form)
+        assert (
+            await api_read(SimpleNamespace(http=http), client, fresh)
+        ).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retirement", ["management", "removed_scopes"])
+async def test_enrollment_retirement_preserves_withdrawal(
+    access, monkeypatch, retirement
+):
+    store, p = access
+    env = private_enrollment(p.actor.user_id, p.studio)
     query = {"workspace_id": p.studio}
     actor, peer = await member_session_headers(store.engine, p)
 
@@ -2085,8 +2188,13 @@ async def test_trial_retirement_preserves_withdrawal(access, monkeypatch, retire
 
     profile = IssuerProfile.hosted(owner_release.selection(env))
     clients = {c.client_id: c for c in profile.read_clients}
+    assert set(clients) == {"storydump-workspace-cli", "storydump-codex"}
     codex = clients["storydump-codex"]
     async with boot() as http:
+        unregistered, _ = authorization(replace(codex, client_id="storydump-claude"))
+        assert (
+            await http.get("/oauth/authorize", params=unregistered)
+        ).status_code == 400
         selected = await http.get(MANAGE + "/profile", headers=actor, params=query)
         choices = selected.json()["clients"]
         assert [c["client_id"] for c in choices] == [
@@ -2094,7 +2202,6 @@ async def test_trial_retirement_preserves_withdrawal(access, monkeypatch, retire
             "storydump-codex",
         ]
         for session, ws, client_id in (
-            (actor, p.studio, "storydump-claude"),
             (actor, p.gallery, "storydump-codex"),
             (peer, p.studio, "storydump-codex"),
         ):
@@ -2119,7 +2226,7 @@ async def test_trial_retirement_preserves_withdrawal(access, monkeypatch, retire
         form = exchange_form(params, verifier, decision.json())
         pair = (await http.post("/oauth/token", data=form)).json()
         if retirement == "management":
-            monkeypatch.setattr(owner_trial, "RELEASE", "management")
+            del env["OWNER_READ_SELECTION"]
         else:
             catalog = connections.catalog_scopes
             monkeypatch.setattr(
@@ -2173,10 +2280,10 @@ async def test_trial_retirement_preserves_withdrawal(access, monkeypatch, retire
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("web", ["storydump-codex"], indirect=True)
-async def test_trial_eligibility_and_withdrawal(web, monkeypatch):
-    """Same origin and resource across releases, with synthetic trial inputs only."""
+async def test_enrollment_eligibility_and_withdrawal(web, monkeypatch):
+    """Same origin and resource across releases, with synthetic enrollment inputs only."""
     profile, p, http = web.profile, web.p, web.http
-    trial, engine = profile.trial, web.store.engine
+    enrollment, engine = profile.enrollment, web.store.engine
     endpoint = MANAGE + "/profile"
     query = {"workspace_id": p.studio}
     response = await http.get(endpoint, params=query, headers=web.actor)
@@ -2209,7 +2316,9 @@ async def test_trial_eligibility_and_withdrawal(web, monkeypatch):
             assert denied.status_code == 404
 
     def access_for(selection):
-        return PostgresAccess(engine, clients=profile.read_clients, trial=selection)
+        return PostgresAccess(
+            engine, clients=profile.read_clients, enrollment=selection
+        )
 
     def deploy(selection):
         monkeypatch.setattr(owner_release, "selection", lambda _: selection)
@@ -2218,7 +2327,7 @@ async def test_trial_eligibility_and_withdrawal(web, monkeypatch):
             transport=httpx.ASGITransport(app=app), base_url=profile.origin
         )
 
-    access = access_for(trial)
+    access = access_for(enrollment)
     issuer = Issuer(access, profile)
     ref, code = await approved_code(issuer, p.actor, p.studio, web.mcp)
     pair = await issuer.exchange(code)
@@ -2233,7 +2342,7 @@ async def test_trial_eligibility_and_withdrawal(web, monkeypatch):
         assert "created_at" not in row
         return row
 
-    paused = replace(trial, issue_until=trial.opens)
+    paused = replace(enrollment, issue_until=enrollment.opens)
     async with deploy(paused) as client:
         active = await current(client)
         assert (
@@ -2251,12 +2360,15 @@ async def test_trial_eligibility_and_withdrawal(web, monkeypatch):
             await api_read(SimpleNamespace(http=client), web.mcp, pair)
         ).status_code == 200
     for closed in (
-        replace(paused, read_until=trial.opens),
-        replace(trial, seats=frozenset(s for s in trial.seats if s[1] != p.studio)),
+        replace(paused, read_until=enrollment.opens),
         replace(
-            trial, seats=frozenset(s for s in trial.seats if s[2] != web.mcp.client_id)
+            enrollment, seats=frozenset(s for s in enrollment.seats if s[1] != p.studio)
         ),
-        replace(trial, opens=datetime.now(timezone.utc)),
+        replace(
+            enrollment,
+            seats=frozenset(s for s in enrollment.seats if s[2] != web.mcp.client_id),
+        ),
+        replace(enrollment, opens=datetime.now(timezone.utc)),
     ):
         assert not await access_for(closed).finish(grant, "workspace_status", "ok")
         async with deploy(closed) as client:
@@ -2264,7 +2376,7 @@ async def test_trial_eligibility_and_withdrawal(web, monkeypatch):
             assert (
                 await api_read(SimpleNamespace(http=client), web.mcp, pair)
             ).status_code == 401
-    async with deploy(replace(trial, seats=frozenset())) as client:
+    async with deploy(replace(enrollment, seats=frozenset())) as client:
         assert (await current(client))["state"] == "blocked"
         assert (
             await client.get("/.well-known/oauth-authorization-server")
@@ -2287,18 +2399,18 @@ async def test_hosted_discovery_and_independent_connections(
     access, cluster, monkeypatch, retire
 ):
     store, p = access
-    seed_trial = release(p, retire)
-    trial = replace(
-        seed_trial,
+    seed_enrollment = release(p, retire)
+    enrollment = replace(
+        seed_enrollment,
         seats=frozenset(
             (user, ws, c.client_id)
             for user in (p.actor.user_id, p.peer.user_id)
             for ws in (p.studio, p.gallery)
-            for c in owner_trial.CLIENTS
+            for c in owner_access.CLIENTS
         ),
     )
-    profile = IssuerProfile.hosted(trial)
-    monkeypatch.setattr(owner_release, "selection", lambda _: trial)
+    profile = IssuerProfile.hosted(enrollment)
+    monkeypatch.setattr(owner_release, "selection", lambda _: enrollment)
     app = create_app(engine=store.engine, env=PRODUCTION)
     async with store.engine.begin() as tx:
         session = await sessions.issue(tx, user_id=p.actor.user_id)
@@ -2346,7 +2458,7 @@ async def test_hosted_discovery_and_independent_connections(
             nav = await http.get(discovery["authorization_endpoint"], params=params)
             assert nav.status_code == 302
             assert nav.headers["location"].startswith(
-                owner_trial.WEB_ORIGIN + "/dashboard/settings?tab=connections#"
+                owner_access.WEB_ORIGIN + "/dashboard/settings?tab=connections#"
             )
             review = await http.post(
                 MANAGE + "/review",
@@ -2410,7 +2522,9 @@ async def test_hosted_discovery_and_independent_connections(
             assert refreshed.status_code == 200
             assert (await api_read(web, client, old)).status_code == 401
             receipts[name] = (selected["connection_ref"], refreshed.json())
-        api = PostgresAccess(store.engine, clients=profile.read_clients, trial=trial)
+        api = PostgresAccess(
+            store.engine, clients=profile.read_clients, enrollment=enrollment
+        )
         issuer = Issuer(api, profile)
         cli = clients[vocabulary.OWNER_CLI_CLIENT_ID]
         for who in (p.actor, p.peer):
@@ -2458,7 +2572,7 @@ async def test_hosted_discovery_and_independent_connections(
 async def test_stalled_server_send_crosses_cutoff(web, monkeypatch, channel):
     profile, p = web.profile, web.p
     store = PostgresAccess(
-        web.store.engine, clients=profile.read_clients, trial=profile.trial
+        web.store.engine, clients=profile.read_clients, enrollment=profile.enrollment
     )
     issuer = Issuer(store, profile)
     client = web.mcp if channel == "mcp" else web.cli
@@ -2471,9 +2585,9 @@ async def test_stalled_server_send_crosses_cutoff(web, monkeypatch, channel):
         owner_release,
         "selection",
         lambda _: replace(
-            profile.trial,
+            profile.enrollment,
             issue_until=cutoff,
-            read_until=profile.trial.read_until if channel == "token" else cutoff,
+            read_until=profile.enrollment.read_until if channel == "token" else cutoff,
         ),
     )
     app = create_app(engine=store.engine, env=PRODUCTION)
@@ -2509,11 +2623,13 @@ async def test_stalled_server_send_crosses_cutoff(web, monkeypatch, channel):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["issuance", "delivery"])
-async def test_trial_closes_during_lock_wait(access, cluster, mode):
+async def test_enrollment_closes_during_lock_wait(access, cluster, mode):
     store, p = access
-    trial = release(p, "storydump-codex")
-    profile = IssuerProfile.hosted(trial)
-    configured = PostgresAccess(store.engine, clients=profile.read_clients, trial=trial)
+    enrollment = release(p, "storydump-codex")
+    profile = IssuerProfile.hosted(enrollment)
+    configured = PostgresAccess(
+        store.engine, clients=profile.read_clients, enrollment=enrollment
+    )
     issuer = Issuer(configured, profile)
     client = next(c for c in profile.read_clients if c.client_id == "storydump-codex")
     ref, form = await approved_code(issuer, p.actor, p.gallery, client)
@@ -2529,14 +2645,16 @@ async def test_trial_closes_during_lock_wait(access, cluster, mode):
             {"id": ref},
         )
         cut = replace(
-            trial,
+            enrollment,
             issue_until=deadline,
-            read_until=deadline if mode == "delivery" else trial.read_until,
+            read_until=deadline if mode == "delivery" else enrollment.read_until,
         )
-        limited = PostgresAccess(store.engine, clients=profile.read_clients, trial=cut)
+        limited = PostgresAccess(
+            store.engine, clients=profile.read_clients, enrollment=cut
+        )
         if mode == "issuance":
             task = asyncio.create_task(
-                Issuer(limited, replace(profile, trial=cut)).exchange(form)
+                Issuer(limited, replace(profile, enrollment=cut)).exchange(form)
             )
         else:
             task = asyncio.create_task(limited.finish(grant, "workspace_status", "ok"))
@@ -2561,11 +2679,13 @@ async def test_trial_closes_during_lock_wait(access, cluster, mode):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("issuance", [True, False])
-async def test_trial_withholds_after_slow_commit(access, monkeypatch, issuance):
+async def test_enrollment_withholds_after_slow_commit(access, monkeypatch, issuance):
     store, p = access
-    trial = release(p, "storydump-codex")
-    profile = IssuerProfile.hosted(trial)
-    prepared = PostgresAccess(store.engine, clients=profile.read_clients, trial=trial)
+    enrollment = release(p, "storydump-codex")
+    profile = IssuerProfile.hosted(enrollment)
+    prepared = PostgresAccess(
+        store.engine, clients=profile.read_clients, enrollment=enrollment
+    )
     client = next(c for c in profile.read_clients if c.client_id == "storydump-codex")
     _, form = await approved_code(Issuer(prepared, profile), p.actor, p.gallery, client)
     if not issuance:
@@ -2575,9 +2695,13 @@ async def test_trial_withholds_after_slow_commit(access, monkeypatch, issuance):
     # The transaction succeeded, but proof of commit reached the process late.
     cutoff = datetime.now(timezone.utc) + timedelta(milliseconds=350)
     selected = replace(
-        trial, issue_until=cutoff, read_until=trial.read_until if issuance else cutoff
+        enrollment,
+        issue_until=cutoff,
+        read_until=enrollment.read_until if issuance else cutoff,
     )
-    access = PostgresAccess(store.engine, clients=profile.read_clients, trial=selected)
+    access = PostgresAccess(
+        store.engine, clients=profile.read_clients, enrollment=selected
+    )
     original = access._tenant
     committed = False
 
@@ -2592,7 +2716,7 @@ async def test_trial_withholds_after_slow_commit(access, monkeypatch, issuance):
     monkeypatch.setattr(access, "_tenant", delayed)
     if issuance:
         with pytest.raises(OAuthError, match="server_error") as late:
-            await Issuer(access, replace(profile, trial=selected)).exchange(form)
+            await Issuer(access, replace(profile, enrollment=selected)).exchange(form)
         assert late.value.status == 500
     else:
         assert not await access.finish(grant, "workspace_status", "ok")
