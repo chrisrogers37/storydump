@@ -43,7 +43,7 @@ to use Storydump.
 
 There is one tier, `src/services/target/`.
 
-Where it runs: the worker and the API are two Railway services from this repository (`Procfile`, `railway.toml`), the database is Neon PostgreSQL, and the web front end in `landing/` deploys to Vercel — `documentation/guides/cloud-deployment.md`. Python 3.12 or newer (`setup.py`; CI runs 3.12).
+Where it runs: the worker and the API are two Railway services from this repository with start commands matching `Procfile`, the database is Neon PostgreSQL, and the web front end in `landing/` deploys to Vercel — `documentation/guides/cloud-deployment.md`. Python 3.12 or newer (`setup.py`; CI runs 3.12).
 
 Operators: see the [retention policy](documentation/operations/retention-policy.md) for the periodic cleanup boundary and data classes that accumulate.
 
@@ -319,7 +319,7 @@ storydump/
 ├── tests/                 # src/, scripts/ (the DB gates), storydump_cli/
 ├── documentation/         # Guides
 ├── Procfile               # worker: python -m src.main · web: uvicorn src.api.app:app
-├── railway.toml           # preDeployCommand: the migration runner's `apply`
+├── nixpacks.toml          # FFmpeg package source for both Railway services
 └── Makefile               # install, create-db, init-db, run, test, …
 ```
 

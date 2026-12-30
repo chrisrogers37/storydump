@@ -64,7 +64,7 @@ Providers:
 
 | Variable | Login | Used by |
 |---|---|---|
-| `DATABASE_URL` | the database **owner** — it applies DDL | the migration runner only: `railway.toml`'s `preDeployCommand`, or you at a terminal |
+| `DATABASE_URL` | the database **owner** — it applies DDL | the migration runner only: each Railway service's `preDeployCommand`, or you at a terminal |
 | `TARGET_DATABASE_URL` | the **runtime** login | the API and the worker, at run time |
 
 The API connects as `svc_ingress` and the worker as `svc_worker`, each with a
@@ -202,36 +202,83 @@ The names matter: `storydump deploys` reads exactly these two
 `--service worker` and `--service storydump`. The `Procfile` lists both start
 commands.
 
-`railway.toml` is shared by both services and carries the rest:
+Save the following eight settings on **each** production service before
+deploying. Keep both services on `main` with **Wait for CI** enabled.
+Leave the Config File path unset. Railway can still detect a root
+`railway.toml` or `railway.json` until the [January 1, 2027 cutoff](https://docs.railway.com/config-as-code).
+A blank path or a clean `railway config migrate status` alone cannot prove
+a deployment used the saved settings.
 
 | Key | Value | Effect |
 |---|---|---|
+| `builder` | `NIXPACKS` | uses the pinned FFmpeg package source in `nixpacks.toml` |
 | `buildCommand` | `pip install -r requirements.txt && pip install -e .` | no `[cli]` extra: `keyring` does not ship to a service (`setup.py`) |
 | `preDeployCommand` | `python -m scripts.migration_runner apply` | applies ordinary pending migrations and reports manual cutover steps as owed; the runner's advisory lock serializes the two services (the second waits at most five minutes, trying the lock with no transaction open, and names the holder, then fails the deploy), and a failing migration aborts the deploy with the old version still serving |
 | `healthcheckPath` | `/health` | both services answer it (below) |
-| `restartPolicyType` | `ON_FAILURE`, 10 retries | |
+| `healthcheckTimeout` | `30` | seconds to become ready |
+| `restartPolicyType` | `ON_FAILURE` | restart after a nonzero exit |
+| `restartPolicyMaxRetries` | `10` | limit on restart attempts |
 | `drainingSeconds` | `60` | the old deployment gets 60 s after SIGTERM |
 
 ### Setup Steps
 
 1. **Connect the GitHub repo** in the Railway dashboard
 2. **Create the two services** from the same repo, named `worker` and
-   `storydump`, and set each required dashboard Start Command from the table above
+   `storydump`, and save the start commands and shared settings above
 3. **Generate a domain** for the `storydump` service — the web relay and the provider
    webhooks need it. Production's is `https://api.storydump.app`
 4. **Configure the variables** (Section 3). `DATABASE_URL` must be on both
    services before the first deploy: the pre-deploy step reads it
 
+### Verify a release
+
+Check the saved settings on both services before changing the release
+configuration. Save the settings before removing any root configuration
+file. For an existing project, check for a custom Config File path and
+unrelated staged changes first. Stop if either service differs. A partially
+configured pair puts the next release at risk even without another config PR.
+Railway's environment summary can omit default restart values. Confirm the
+eight fields, `startCommand` and `railwayConfigFile` on each production
+`serviceInstance` using Railway's API when the summary is incomplete.
+
+After CI succeeds and the old instances have drained, use a trusted checkout
+of the expected release. Set `STORYDUMP_RAILWAY_PROJECT_ID` from the known
+production project. Confirm the local HEAD matches the merged commit on
+GitHub. Run this from the repository root with the Railway CLI linked to
+that project.
+
+```bash
+set -o pipefail
+railway status --json | python -m scripts.check_railway_deploy "$(git rev-parse HEAD)"
+```
+
+The checker reads the status in memory. It compares each latest deployment
+with the active one, the two start commands with the `Procfile`, and the
+effective manifests with the eight settings above. A pending or overlapping
+release is inconclusive. Wait for it to settle and recheck. Do not save or
+share raw status JSON. This checks an observed release. Changes saved for
+the next build require a separate review in Railway. If a deployment's
+reported builder changes after a settings edit without a new deployment ID,
+check that build's log for the builder and FFmpeg. Keep the release check
+open until a fresh build and its manifest agree.
+
+If a setting is missing or wrong, hold further releases, keep the healthy
+version serving and restore the last verified service settings. Check the
+migration outcome before any separately authorized redeploy. Reverting
+a commit cannot undo applied migrations or restore file support after the
+cutoff. Confirm both services again on the recovery revision.
+
 ### Health Checks
 
 - **Worker**: a small listener answers `/health` on `$PORT`
   (`worker_health.serve_health`), bound before the first database
-  connection so a slow start is not marked failed. The worker is fail-fast — a
+  connection. In production it returns 503 until the database login and
+  policies are verified. The worker is fail-fast — a
   supervised task that dies takes the process down with exit 1
   (`src.worker.supervise`) and Railway restarts it; an event loop that stops
   turning does the same with exit 3, from a watchdog thread
-  (`src/services/target/loop_watchdog.py`); `/health` answers 503 only
-  for a clock that is alive and no longer advancing. It stops on SIGTERM and
+  (`src/services/target/loop_watchdog.py`). After startup, `/health` also returns
+  503 for a clock that is alive and no longer advancing. It stops on SIGTERM and
   SIGINT (`src.worker._run`).
 - **API**: `GET /health` (`src/api/routes/health.py`) says ok, the version and
   the commit, and nothing else; whether a target engine is configured, the

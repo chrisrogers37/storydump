@@ -8,8 +8,8 @@ This one is neither a route nor a view — it is an `asyncio.start_server`
 listener the worker process binds for Railway's probe, and nothing else
 imports it (#1325).
 
-`railway.toml` sets ``healthcheckPath = "/health"`` for both services; this
-listener answers it for the worker (#1216; `src/main.py` dispatches here).
+Both services use ``/health`` for Railway readiness. This listener answers
+it for the worker (#1216; `src/main.py` dispatches here).
 
 The rule this module applies to the target root: start the listener BEFORE
 the slow steps, because Railway is timing the socket, not the program.

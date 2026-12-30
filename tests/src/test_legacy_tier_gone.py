@@ -6,7 +6,7 @@ A predicate keeps it out: no module under ``src``, ``scripts``,
 walked, so an import inside a function counts, a relative import is resolved
 against its package, and a module name passed to
 ``importlib.import_module`` or ``__import__`` as a literal counts too; the
-deployed entrypoints (read from the Procfile, ``railway.toml`` and the console
+deployed entrypoints (read from the Procfile, the pre-deploy check and the console
 script) pull no such module into their closure in a fresh interpreter; and the
 Telegram ratchet's baseline reads the target tier only. The same predicate, run
 over ``tests/``, keeps every test file off a legacy module.
@@ -33,6 +33,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from scripts.check_railway_deploy import DEPLOY
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -121,12 +123,11 @@ def forbidden(name: str) -> bool:
 
 def deployed_entrypoints(root: Path = ROOT) -> tuple[str, ...]:
     """Every module a deploy or an install starts: `python -m X` in the
-    Procfile and `railway.toml`, the ASGI app the Procfile hands uvicorn, the
+    Procfile and the expected pre-deploy command, the ASGI app the Procfile hands uvicorn, the
     console script in `setup.py` — plus `src.worker`, the root `src.main`
     dispatches to. Derived, so a new entrypoint cannot be forgotten here."""
     found = set()
-    for name in ("Procfile", "railway.toml"):
-        text = (root / name).read_text()
+    for text in ((root / "Procfile").read_text(), *DEPLOY["preDeployCommand"]):
         found.update(_PYTHON_M.findall(text))
         found.update(_UVICORN.findall(text))
     found.update(_CONSOLE.findall((root / "setup.py").read_text()))

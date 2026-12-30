@@ -1,31 +1,6 @@
-"""The migration runner is ARMED — asserted, not remembered (#1195).
+"""Exercise the release check without contacting Railway or the database."""
 
-An apply on deploy is exactly what the runner exists for. The failure
-it prevents is a merged migration that is never applied, with nothing
-noticing (#1195).
-
-What the guard pins:
-
-1. **Exactly one arming point, and it is `railway.toml`'s `preDeployCommand`.**
-   Two arming points would run the runner twice per deploy from two different
-   environments; one arming point anywhere other than the file the runbook
-   names is the one nobody reads.
-2. **No other deploy configuration invokes the runner** — the Procfile in
-   particular, where a `release:` process would be a second, un-runbooked route.
-3. **The predicate can fail** — a guard that has only ever passed is a guard
-   nobody has proven reads anything.
-4. **The runner's import closure.** It runs before the app boots, so from
-   `src` it loads `src/config/db_url.py` alone (standard library only), and
-   no framework, async driver or settings module at all.
-
-No database, no fixtures, no corpus, deliberately: this must stay
-readable when the migration suites cannot run at all.
-
-If the runner is ever disarmed on purpose, flip these assertions in the
-same change and say why in the runbook, so a reviewer sees both halves at
-once.
-"""
-
+import io
 import json
 import os
 import subprocess
@@ -34,73 +9,166 @@ from pathlib import Path
 
 import pytest
 
+from scripts import check_railway_deploy as release
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
-
-#: Every file in the repo that can cause a command to run on deploy.
-DEPLOY_CONFIGS = ("railway.toml", "Procfile")
-
-#: What an invocation of the runner looks like in any of them.
-RUNNER_MODULE = "migration_runner"
-
-#: The one line that arms the runner, as the runbook prints it.
-ARMING_POINT = 'preDeployCommand = "python -m scripts.migration_runner apply"'
+COMMIT = "a" * 40
 
 
-def automatic_runner_invocations(text):
-    """Uncommented lines invoking the migration runner.
+def test_one_migration_command_per_service():
+    assert release.DEPLOY["preDeployCommand"] == [
+        "python -m scripts.migration_runner apply"
+    ]
+    for name in ("railway.json", "railway.toml"):
+        assert not (REPO_ROOT / name).exists(), f"Railway can auto-detect {name}"
+    for name in ("Procfile", "nixpacks.toml"):
+        for line in (REPO_ROOT / name).read_text().splitlines():
+            if not line.lstrip().startswith("#"):
+                assert "migration_runner" not in line, name
 
-    Deliberately substring-matched on the module name rather than on a
-    particular key: `preDeployCommand`, a `release:` process, a start command
-    wrapper and a Nixpacks phase all arm it the same way, and the module name
-    is the one thing every form has to contain.
-    """
+
+def _service(name, command):
+    deployment = {
+        "id": f"{name}-active",
+        "status": "SUCCESS",
+        "deploymentStopped": False,
+        "meta": {
+            "repo": "chrisrogers37/storydump",
+            "branch": "main",
+            "commitHash": COMMIT,
+            "serviceManifest": {
+                "build": {
+                    "builder": "NIXPACKS",
+                    "buildCommand": "pip install -r requirements.txt && pip install -e .",
+                },
+                "deploy": {
+                    "startCommand": command,
+                    "preDeployCommand": ["python -m scripts.migration_runner apply"],
+                    "healthcheckPath": "/health",
+                    "healthcheckTimeout": 30,
+                    "restartPolicyType": "ON_FAILURE",
+                    "restartPolicyMaxRetries": 10,
+                    "drainingSeconds": 60,
+                },
+            },
+        },
+    }
+    return {
+        "serviceName": name,
+        "activeDeployments": [deployment],
+        "latestDeployment": dict(deployment),
+    }
+
+
+@pytest.fixture
+def services():
     return [
-        line.strip()
-        for line in text.splitlines()
-        if RUNNER_MODULE in line and not line.lstrip().startswith("#")
+        _service(
+            "storydump",
+            "uvicorn src.api.app:app --no-proxy-headers --host 0.0.0.0 --port ${PORT:-8000}",
+        ),
+        _service("worker", "python -m src.main"),
     ]
 
 
-def _deploy_configs():
-    return [(name, REPO_ROOT / name) for name in DEPLOY_CONFIGS]
+def _check(monkeypatch, services, project="expected"):
+    env = {
+        "name": "production",
+        "serviceInstances": {"edges": [{"node": s} for s in services]},
+    }
+    data = {
+        "id": project,
+        "name": "storydump",
+        "environments": {"edges": [{"node": env}]},
+    }
+    monkeypatch.setenv("STORYDUMP_RAILWAY_PROJECT_ID", "expected")
+    monkeypatch.setattr(sys, "argv", ["check", COMMIT])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(data)))
+    release.main()
 
 
-def test_railway_arms_the_runner_exactly_once():
-    railway = (REPO_ROOT / "railway.toml").read_text()
-
-    assert automatic_runner_invocations(railway) == [ARMING_POINT], (
-        "railway.toml must arm the migration runner exactly once, as the"
-        f" runbook prints it ({ARMING_POINT!r}). Disarming or moving it is a"
-        " deliberate change: flip this test with it and say why in its description."
-    )
+def test_current_release(monkeypatch, services):
+    _check(monkeypatch, services)
 
 
 @pytest.mark.parametrize(
-    "name,path", [c for c in _deploy_configs() if c[0] != "railway.toml"]
+    "section,key",
+    [
+        ("build", "builder"),
+        ("build", "buildCommand"),
+        ("deploy", "preDeployCommand"),
+        ("deploy", "healthcheckPath"),
+        ("deploy", "healthcheckTimeout"),
+        ("deploy", "restartPolicyType"),
+        ("deploy", "restartPolicyMaxRetries"),
+        ("deploy", "drainingSeconds"),
+        ("deploy", "startCommand"),
+    ],
 )
-def test_no_other_deploy_config_invokes_the_runner(name, path):
-    if not path.exists():
-        pytest.skip(f"{name} is not in this repo")
-
-    armed = automatic_runner_invocations(path.read_text())
-
-    assert armed == [], (
-        f"{name} invokes the migration runner on deploy: {armed}. The one"
-        " arming point is railway.toml's preDeployCommand; a second would run"
-        " the runner twice per deploy from a different environment."
-    )
+def test_settings_drift_never_echoes_values(monkeypatch, services, section, key):
+    manifest = services[1]["activeDeployments"][0]["meta"]["serviceManifest"]
+    manifest[section][key] = "private-value"
+    with pytest.raises(SystemExit, match=key) as exc:
+        _check(monkeypatch, services)
+    assert "private-value" not in str(exc.value)
 
 
-def test_the_check_can_fail():
-    """The predicate against armed configs it never sees in the tree — a guard
-    that has only ever passed is a guard nobody has proven reads anything."""
-    predeploy = 'preDeployCommand = "python -m scripts.migration_runner apply"'
-    release = "release: python -m scripts.migration_runner apply"
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("configFile", "/railway.toml"),
+        ("fileServiceManifest", {"build": {}}),
+        ("branch", "other"),
+        ("commitHash", "b" * 40),
+        ("repo", "another/repo"),
+    ],
+)
+def test_legacy_or_wrong_source(monkeypatch, services, key, value):
+    services[0]["activeDeployments"][0]["meta"][key] = value
+    with pytest.raises(SystemExit, match="storydump"):
+        _check(monkeypatch, services)
 
-    assert automatic_runner_invocations(f"[deploy]\n{predeploy}\n") == [predeploy]
-    assert automatic_runner_invocations(f"web: uvicorn app\n{release}\n") == [release]
-    assert automatic_runner_invocations(f"[deploy]\n  # {predeploy}\n") == []
-    assert automatic_runner_invocations('[deploy]\nhealthcheckPath = "/health"\n') == []
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("id", "same-commit-another-deployment"),
+        ("deploymentStopped", True),
+        ("status", "FAILED"),
+    ],
+)
+def test_replacement_must_be_serving(monkeypatch, services, key, value):
+    services[0]["latestDeployment"][key] = value
+    with pytest.raises(SystemExit, match="not settled"):
+        _check(monkeypatch, services)
+
+
+def test_requires_expected_project_and_unambiguous_pair(monkeypatch, services):
+    with pytest.raises(SystemExit, match="linked project"):
+        _check(monkeypatch, services, "unknown")
+    for invalid in (
+        services[:1],
+        [*services, services[1]],
+        [{"serviceName": "storydump"}],
+    ):
+        with pytest.raises(SystemExit, match="Cannot verify"):
+            _check(monkeypatch, invalid)
+
+
+def test_wait_for_the_old_deployment_to_drain(monkeypatch, services):
+    active = services[1]["activeDeployments"]
+    active.append({**active[0], "id": "older"})
+    with pytest.raises(SystemExit, match="worker — deployment not settled"):
+        _check(monkeypatch, services)
+
+
+def test_invalid_status_does_not_print_input(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["check", COMMIT])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("private-value"))
+    with pytest.raises(SystemExit, match="Cannot verify") as exc:
+        release.main()
+    assert "private-value" not in str(exc.value)
+    assert capsys.readouterr() == ("", "")
 
 
 def test_per_service_dashboard_start_commands_are_required():
