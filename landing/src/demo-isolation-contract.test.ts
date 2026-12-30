@@ -39,6 +39,10 @@ const OWNED_DIRS = [
   path.join("lib", "demo"),
 ];
 const SHARED_FILES = [
+  // The guided example stands on the homepage's first screen, wall and pair.
+  path.join("components", "pair", "pair-screen.tsx"),
+  path.join("components", "pair", "story-pair.tsx"),
+  path.join("design", "wall.ts"),
   // The sample's header draws the dashboard's drawer.
   path.join("components", "dashboard", "nav-drawer.tsx"),
   path.join("components", "dashboard", "queue", "queue-view.tsx"),

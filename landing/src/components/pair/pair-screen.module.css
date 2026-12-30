@@ -1,0 +1,52 @@
+.screen {
+  container-type: inline-size;
+}
+/* The skip link and a keyboard's stops stay clear of the sticky header. */
+main:has(> .screen) {
+  scroll-margin-top: 4rem;
+}
+.screen :is(input, button, a) {
+  scroll-margin-block: 5rem 1rem;
+}
+.grid {
+  display: grid;
+  max-width: 34rem;
+  margin-inline: auto;
+  padding: 0 1rem 2rem;
+}
+.title {
+  padding-bottom: 0.625rem;
+}
+/* As wide as its column, but never higher than the window. */
+.pair {
+  width: min(100%, max(18rem, (100svh - 7rem) * 0.82));
+  margin-inline: auto;
+}
+.action {
+  margin-top: 0.75rem;
+}
+.words {
+  margin-top: 0.875rem;
+}
+@container (min-width: 56rem) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 1fr auto 1fr;
+    max-width: 72rem;
+    padding-block: 2.5rem;
+    column-gap: 4rem;
+  }
+  .title {
+    align-self: end;
+    padding-bottom: 1.75rem;
+  }
+  .pair {
+    grid-area: 1 / 2 / -1;
+    align-self: center;
+    width: min(31rem, 43cqw, max(18rem, (100svh - 9rem) * 0.82));
+  }
+  .words {
+    margin-top: 1.25rem;
+    font-size: 1.125rem;
+  }
+}

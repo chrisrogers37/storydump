@@ -27,7 +27,6 @@ export function DemoQueue() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-bold tracking-tight">Queue</h1>
       <FeedReviewExample />
 
       <div>

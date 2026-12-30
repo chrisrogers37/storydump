@@ -30,7 +30,6 @@ export function DemoOverview() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-bold tracking-tight">Overview</h1>
       <FeedReviewExample overview />
 
       <h2 className="text-lg font-semibold">Sample activity · Last 30 days</h2>

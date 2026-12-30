@@ -3,9 +3,10 @@ import { MaybeTrackedLink } from "@/components/analytics/maybe-tracked-link"
 import type { Tracked } from "@/lib/analytics"
 import { cn } from "@/lib/utils"
 
-/** The marketing pages' inline link: ink, underlined, orange on hover. */
+/** The marketing pages' inline link: ink, underlined, orange on hover; white
+ *  on a wall, where orange would be hard to read. */
 export const linkClass =
-  "font-medium text-ink underline decoration-ink/30 underline-offset-4 hover:text-tap-ink hover:decoration-tap-ink"
+  "font-medium text-ink underline decoration-ink/30 underline-offset-4 hover:text-tap-ink hover:decoration-tap-ink on-wall:text-white on-wall:decoration-white/60 on-wall:hover:text-white on-wall:hover:decoration-white"
 
 export function TextLink({
   href,
