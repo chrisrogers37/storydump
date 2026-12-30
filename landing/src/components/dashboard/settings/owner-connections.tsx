@@ -90,15 +90,22 @@ function StopLookup({ userId, operation }: { userId: string; operation: string }
   </div>;
 }
 
+const ConsentWaiting = createContext<((waiting: boolean) => void) | null>(null);
+
 /** Fetch only on the visible Connections tab, or on the account recovery screen.
  * The selection is a browser preference. The session API decides eligibility. */
 export function HostedOwnerConnections(props: ({ context: WorkspaceContext } | { userId: string }) & Pick<Props, "navigate">) {
-  const held = useContext(PortalScope)?.held;
+  const portal = useContext(PortalScope);
+  const [waiting, setWaiting] = useState(false);
   const context = "context" in props ? props.context : null;
   const userId = "context" in props ? props.context.userId : props.userId;
-  if (held) return null;
-  return <HostedSelection key={context ? JSON.stringify(context) : userId} userId={userId}
-    context={context?.state === "active" ? context : null} navigate={props.navigate} />;
+  // A focus check makes the page inert. Keep the one-use request in place
+  // only while the member is choosing, never during a call or a scope change.
+  if (portal?.held && !(portal.rechecking && waiting)) return null;
+  return <ConsentWaiting.Provider value={setWaiting}>
+    <HostedSelection key={context ? JSON.stringify(context) : userId} userId={userId}
+      context={context?.state === "active" ? context : null} navigate={props.navigate} />
+  </ConsentWaiting.Provider>;
 }
 
 type Screen = { userId: string; context: WorkspaceContext | null } & Pick<Props, "navigate">;
@@ -166,6 +173,13 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh }: 
   const [message, setMessage] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   const mounted = useRef(false);
+  const setWaiting = useContext(ConsentWaiting);
+  const held = useContext(PortalScope)?.held;
+  useLayoutEffect(() => {
+    if (!setWaiting || !request || busy || message) return;
+    setWaiting(true);
+    return () => setWaiting(false);
+  }, [setWaiting, request, busy, message]);
   const receive = useEffectEvent(() => {
     const incoming = (receiveRequest ?? takeRequest)();
     if (incoming === null) return;
@@ -193,7 +207,7 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh }: 
   }, [request, review, message]);
 
   function current() {
-    return mounted.current && atReview() && !location.hash && selectionIsCurrent(context.workspaceId);
+    return mounted.current && !held && atReview() && !location.hash && selectionIsCurrent(context.workspaceId);
   }
 
   async function choose(request: OwnerRequest) {
