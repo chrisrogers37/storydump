@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -56,7 +57,7 @@ def _service(name, command):
     return {
         "serviceName": name,
         "activeDeployments": [deployment],
-        "latestDeployment": dict(deployment),
+        "latestDeployment": deepcopy(deployment),
     }
 
 
@@ -71,7 +72,7 @@ def services():
     ]
 
 
-def _check(monkeypatch, services, project="expected"):
+def _status_json(services, project="expected"):
     env = {
         "name": "production",
         "serviceInstances": {"edges": [{"node": s} for s in services]},
@@ -81,9 +82,17 @@ def _check(monkeypatch, services, project="expected"):
         "name": "storydump",
         "environments": {"edges": [{"node": env}]},
     }
+    return json.dumps(data)
+
+
+def _check(monkeypatch, services, project="expected"):
+    _check_raw(monkeypatch, _status_json(services, project))
+
+
+def _check_raw(monkeypatch, raw):
     monkeypatch.setenv("STORYDUMP_RAILWAY_PROJECT_ID", "expected")
     monkeypatch.setattr(sys, "argv", ["check", COMMIT])
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(data)))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
     release.main()
 
 
@@ -145,13 +154,34 @@ def test_replacement_must_be_serving(monkeypatch, services, key, value):
 
 
 def test_file_mapping_only_in_latest_is_still_legacy(monkeypatch, services):
-    latest = services[1]["latestDeployment"]
-    latest["meta"] = {
-        **latest["meta"],
-        "propertyFileMapping": {"deploy.healthcheckPath": "$.deploy.healthcheckPath"},
+    services[1]["latestDeployment"]["meta"]["propertyFileMapping"] = {
+        "deploy.healthcheckPath": "$.deploy.healthcheckPath"
     }
     with pytest.raises(SystemExit, match="worker — legacy configuration"):
         _check(monkeypatch, services)
+
+
+def test_latest_manifest_disagrees_with_active(monkeypatch, services):
+    latest = services[0]["latestDeployment"]["meta"]["serviceManifest"]
+    latest["build"]["builder"] = "RAILPACK"
+    with pytest.raises(SystemExit, match="storydump — builder"):
+        _check(monkeypatch, services)
+
+
+def test_latest_revision_disagrees_with_active(monkeypatch, services):
+    services[1]["latestDeployment"]["meta"]["commitHash"] = "b" * 40
+    with pytest.raises(SystemExit, match="worker — unexpected revision"):
+        _check(monkeypatch, services)
+
+
+def test_duplicate_json_keys_cannot_hide_drift(monkeypatch, services, capsys):
+    raw = _status_json(services).replace(
+        '"builder": "NIXPACKS"', '"builder": "private-value", "builder": "NIXPACKS"', 1
+    )
+    with pytest.raises(SystemExit, match="Cannot verify") as exc:
+        _check_raw(monkeypatch, raw)
+    assert "private-value" not in str(exc.value)
+    assert capsys.readouterr() == ("", "")
 
 
 def test_requires_expected_project_and_unambiguous_pair(monkeypatch, services):
@@ -174,10 +204,8 @@ def test_wait_for_the_old_deployment_to_drain(monkeypatch, services):
 
 
 def test_invalid_status_does_not_print_input(monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["check", COMMIT])
-    monkeypatch.setattr(sys, "stdin", io.StringIO("private-value"))
     with pytest.raises(SystemExit, match="Cannot verify") as exc:
-        release.main()
+        _check_raw(monkeypatch, "private-value")
     assert "private-value" not in str(exc.value)
     assert capsys.readouterr() == ("", "")
 

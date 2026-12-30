@@ -245,7 +245,10 @@ After CI succeeds and the old instances have drained, use a trusted checkout
 of the expected release. Set `STORYDUMP_RAILWAY_PROJECT_ID` from the known
 production project. Confirm the local HEAD matches the merged commit on
 GitHub. Run this from the repository root with the Railway CLI linked to
-that project.
+that project. This check was verified with Railway CLI 5.77.0. Older
+versions can omit `deploymentStopped` on active deployments. If the check
+cannot verify the response, use a CLI that includes it on both the active
+and latest deployment records.
 
 ```bash
 set -o pipefail

@@ -27,6 +27,13 @@ DEPLOY = {
 PROCESSES = {"storydump": "web", "worker": "worker"}
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+    return fields
+
+
 def _one(connection, key, name):
     (match,) = (e["node"] for e in connection["edges"] if e["node"][key] == name)
     return match
@@ -41,7 +48,8 @@ def _service_errors(service, commit, start):
         return ["deployment not settled"]
     active = deployments[0]
     if (
-        not active["id"]
+        not isinstance(active["id"], str)
+        or not active["id"]
         or active["id"] != latest["id"]
         or any(
             d["status"] != "SUCCESS" or d["deploymentStopped"] is not False
@@ -49,27 +57,29 @@ def _service_errors(service, commit, start):
         )
     ):
         return ["deployment not settled"]
-    meta = active["meta"]
-    if (
+    records = (active["meta"], latest["meta"])
+    if any(
         meta["repo"] != "chrisrogers37/storydump"
         or meta["branch"] != "main"
         or meta["commitHash"] != commit
+        for meta in records
     ):
         return ["unexpected revision"]
     errors = []
     if any(
-        deployment["meta"].get(key)
-        for deployment in (active, latest)
+        meta.get(key)
+        for meta in records
         for key in ("configFile", "fileServiceManifest", "propertyFileMapping")
     ):
         errors.append("legacy configuration")
-    manifest = meta["serviceManifest"]
     for section, expected in (
         ("build", BUILD),
         ("deploy", {**DEPLOY, "startCommand": start}),
     ):
         for key, value in expected.items():
-            if manifest[section].get(key) != value:
+            if any(
+                meta["serviceManifest"][section].get(key) != value for meta in records
+            ):
                 errors.append(key)
     return errors
 
@@ -99,9 +109,8 @@ def main():
     if len(sys.argv) != 2 or not re.fullmatch("[0-9a-f]{40}", sys.argv[1]):
         sys.exit("Supply the full expected main commit SHA.")
     try:
-        errors = check(
-            json.load(sys.stdin), os.getenv(RAILWAY_PROJECT_ID_VAR), sys.argv[1]
-        )
+        status = json.load(sys.stdin, object_pairs_hook=_unique_fields)
+        errors = check(status, os.getenv(RAILWAY_PROJECT_ID_VAR), sys.argv[1])
     except (AttributeError, KeyError, OSError, TypeError, ValueError, RecursionError):
         sys.exit(
             "Cannot verify both services. Check the Railway status JSON and Procfile."
