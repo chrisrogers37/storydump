@@ -317,6 +317,11 @@ def _management(issuer: Issuer) -> APIRouter:
             )
             return {
                 "issuer": issuer_profile.origin,
+                **(
+                    {"contract": enrollment.contract}
+                    if allowed and enrollment.contract == "sd3"
+                    else {}
+                ),
                 "clients": [
                     asdict(c) for c in enrollment.clients if c.client_id in allowed
                 ],

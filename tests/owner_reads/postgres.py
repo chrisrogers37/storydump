@@ -142,10 +142,12 @@ def cluster():
                 ddl.build(conn)
             people = seed(admin)
             seed_planned(admin, people.studio)
+            busy = seed(admin)
+            seed_planned(admin, busy.studio, scheduled=199)
             with admin.connect() as conn:
                 baseline = product_rows(conn)
-                assert len(baseline["post_intents"]) == 2
-            yield SimpleNamespace(root=root, admin=admin, people=people)
+                assert len(baseline["post_intents"]) == 2 + 200
+            yield SimpleNamespace(root=root, admin=admin, people=people, busy=busy)
             with admin.connect() as conn:
                 assert product_rows(conn) == baseline
                 for table in (
@@ -221,7 +223,7 @@ def seed(admin):
         return People(*people, *workspaces)
 
 
-def seed_planned(admin, workspace):
+def seed_planned(admin, workspace, *, scheduled=1):
     """Only synthetic metadata. Insert later slot first to exercise reader order."""
     with admin.begin() as conn:
         conn.execute(text("SET LOCAL app.actor_kind = 'migration'"))
@@ -240,17 +242,21 @@ def seed_planned(admin, workspace):
             ),
             params,
         )
-        for state, slot in (
-            ("awaiting_approval", "2026-12-27T13:00:00Z"),
-            ("scheduled", "2026-12-27T12:00:00Z"),
-        ):
+        noon = datetime(2026, 12, 27, 12, tzinfo=timezone.utc)
+        for index in range(scheduled + 1):
+            state = "scheduled" if index else "awaiting_approval"
+            slot = (
+                noon - timedelta(minutes=index - 1)
+                if index
+                else noon + timedelta(hours=1)
+            )
             item = conn.scalar(
                 text(
                     "INSERT INTO media_items (workspace_id,source_id,content_hash,"
                     " file_name,media_kind,provider_file_ref)"
                     " VALUES (:ws,:source,:ref,'fixture.jpg','image',:ref) RETURNING id"
                 ),
-                {**params, "ref": "fixture-" + state},
+                {**params, "ref": f"fixture-{index}"},
             )
             conn.execute(
                 text(
@@ -451,6 +457,8 @@ async def store(cluster):
 
 @pytest.fixture
 def access(store, cluster, request):
+    if getattr(request, "param", None) == "busy":
+        return store, cluster.busy
     if getattr(request, "param", None) == "known_rows":
         # The other member can see the same plans without sharing the adapter
         # test's prior connections or retiring those grants during stop.
@@ -1318,11 +1326,11 @@ def release(p, client_id):
     )
 
 
-def private_enrollment(person, workspace):
+def private_enrollment(person, workspace, contract="sd2"):
     from tests.owner_reads.fixture import enrollment_record
 
     opens = int(datetime.now(timezone.utc).timestamp()) - 86400
-    env, record = enrollment_record(person, workspace, opens)
+    env, record = enrollment_record(person, workspace, opens, contract=contract)
     env["OWNER_READ_SELECTION"] = record
     return PRODUCTION | env
 
@@ -1344,9 +1352,9 @@ async def web(access, request, monkeypatch):
     store, p = access
     client_id = getattr(request, "param", None)
     if client_id:
-        if client_id == "private":
+        if client_id in ("sd2", "sd3"):
             ws = getattr(p, request.getfixturevalue("alias"))
-            env = private_enrollment(p.actor.user_id, ws)
+            env = private_enrollment(p.actor.user_id, ws, client_id)
             enrollment = owner_release.selection(env)
             client_id = "storydump-codex"
         else:
@@ -2036,16 +2044,7 @@ async def test_cli_withholds_late_exchange_without_retry(
     assert "unconfirmed" in result["error"]["detail"]
 
 
-@pytest.mark.asyncio
-@_workspace_examples
-@pytest.mark.parametrize("access", ["known_rows"], indirect=True)
-@pytest.mark.parametrize(
-    "web", [None, "storydump-codex", "storydump-claude", "private"], indirect=True
-)
-async def test_installed_cli_and_mcp_through_composed_app(
-    web, tmp_path, monkeypatch, alias, paused, stories
-):
-    ws = getattr(web.p, alias)
+async def approved_clients(web, tmp_path, monkeypatch, alias):
     invoke, consent, receipts = installed_clients(web, tmp_path, monkeypatch, alias)
     cli_pair = await invoke("connect", "--alias", alias)
     params, verifier = authorization(web.mcp)
@@ -2056,17 +2055,86 @@ async def test_installed_cli_and_mcp_through_composed_app(
     assert response.status_code == 200
     pair = response.json()
     assert cli_pair["data"]["workspace_ref"] != pair["workspace_ref"]
+    return invoke, receipts, cli_pair["data"]["workspace_ref"], pair
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access", ["busy"], indirect=True)
+@pytest.mark.parametrize("web", ["sd3"], indirect=True)
+@pytest.mark.parametrize("alias", ["studio"])
+async def test_sd3_truncated_plans_are_incomplete_on_both_clients(
+    web, tmp_path, monkeypatch, alias
+):
+    # The only pending review is slot 200. Neither client may claim zero.
+    invoke, _, _, pair = await approved_clients(web, tmp_path, monkeypatch, alias)
+    for name in ("planned_reviews", "planning_calendar"):
+        printed = await invoke(name, "--workspace", alias)
+        result = (await api_read(web, web.mcp, pair, name)).json()["result"]
+        assert (
+            printed
+            == result["structuredContent"]
+            == json.loads(result["content"][0]["text"])
+        )
+        data = printed["data"]
+        assert data["truncated"] and data["next_offset"] is None
+        if name == "planned_reviews":
+            assert data["slots"] == [] and data["total"] is None
+        else:
+            assert data["days"] == [
+                {
+                    "date": "2026-12-27",
+                    "scheduled": 199,
+                    "awaiting_approval": 0,
+                    "complete": False,
+                }
+            ]
+
+
+@pytest.mark.asyncio
+@_workspace_examples
+@pytest.mark.parametrize("access", ["known_rows"], indirect=True)
+@pytest.mark.parametrize(
+    "web", [None, "storydump-codex", "storydump-claude", "sd2", "sd3"], indirect=True
+)
+async def test_installed_cli_and_mcp_through_composed_app(
+    web, tmp_path, monkeypatch, alias, paused, stories
+):
+    ws = getattr(web.p, alias)
+    invoke, receipts, cli_ref, pair = await approved_clients(
+        web, tmp_path, monkeypatch, alias
+    )
     selected = ("--workspace", alias)
     listing = await invoke("list", *selected)
     tools = (await api_read(web, web.mcp, pair, "tools/list")).json()["result"]["tools"]
-    planning = planning_examples(alias) if web.profile.enrollment is None else ()
-    for catalog in (tools, listing["data"]["tools"]):
+    enrollment = web.profile.enrollment
+    planning = (
+        planning_examples(alias)
+        if enrollment is None or enrollment.contract == "sd3"
+        else ()
+    )
+    if enrollment is not None:
+        profile = await web.http.get(
+            MANAGE + "/profile", params={"workspace_id": ws}, headers=web.actor
+        )
+        assert profile.status_code == 200
+        assert profile.json().get("contract", "sd2") == enrollment.contract
+        assert {r.get("contract", "sd2") for r in receipts.values()} == {
+            enrollment.contract
+        }
+        assert len({r["connection_ref"] for r in receipts.values()}) == 2
+    for catalog, ref in (
+        (tools, pair["workspace_ref"]),
+        (listing["data"]["tools"], cli_ref),
+    ):
+        for tool in catalog:
+            assert tool["inputSchema"]["properties"]["workspace"].pop("const") == ref
         assert [op["name"] for op in catalog] == [
             "workspace_status",
             "planned_stories",
             *(name for name, _, _ in planning),
         ]
-    if web.profile.enrollment is not None:
+    assert listing["data"]["tools"] == tools
+    if not planning:
         # An existing hosted grant cannot call a newer tool by guessing its name.
         for name in ("planning_calendar", "planned_reviews"):
             refused = await invoke(name, *selected, expected=64)
@@ -2083,6 +2151,8 @@ async def test_installed_cli_and_mcp_through_composed_app(
         refs = {selection["connection_ref"] for selection in receipts.values()}
         rows = [r for r in reply.json()["connections"] if r["connection_ref"] in refs]
         assert len(rows) == 2
+        if enrollment is not None:
+            assert {r.get("contract", "sd2") for r in rows} == {enrollment.contract}
         return rows
 
     assert all(
@@ -2145,8 +2215,9 @@ async def test_installed_cli_and_mcp_through_composed_app(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("first", ["cli", "mcp"])
+@pytest.mark.parametrize("replacement", ["new_generation", "sd3"])
 async def test_persistent_clients_across_redeploy_and_new_generation(
-    access, cluster, first
+    access, cluster, first, replacement
 ):
     """Age synthetic consents, expire bearers and boot the ordinary API again."""
     from src.config.release import COMMIT_VAR
@@ -2215,21 +2286,32 @@ async def test_persistent_clients_across_redeploy_and_new_generation(
             ),
             {"user": actor.user_id},
         )
-    # Same service, new consent generation. None of the previous states can cross it.
+    # A different contract must reject old grants even if an operator
+    # accidentally supplies the same generation instead of a later cutoff.
+    upgrade = replacement == "sd3"
     _, env["OWNER_READ_SELECTION"] = enrollment_record(
         actor.user_id,
         ws,
-        int(datetime.now(timezone.utc).timestamp()) - 60,
+        int(env["OWNER_READ_SELECTION"].split(":")[3])
+        if upgrade
+        else int(datetime.now(timezone.utc).timestamp()) - 60,
+        contract="sd3" if upgrade else "sd2",
         environment=env["RAILWAY_ENVIRONMENT_ID"],
         service=env["RAILWAY_SERVICE_ID"],
     )
     issuer, http = boot()
     async with http:
+        old_rows = await issuer.access.list_connections(actor, ws)
+        assert {r["state"] for r in old_rows["connections"]} == {"blocked"}
         with pytest.raises(TenantResolutionError):
             await issuer.decide(
                 actor, ws, pending["connection_ref"], "allow", request["state"]
             )
         assert (await http.post("/oauth/token", data=code)).status_code == 400
+        assert await issuer.access.revoke(actor, ws, pending["connection_ref"])
+        assert (await issuer.access.describe(actor, ws, pending["connection_ref"]))[
+            "state"
+        ] == "revoked"
         for client, pair in pairs.items():
             assert (
                 await api_read(SimpleNamespace(http=http), client, pair)
@@ -2237,11 +2319,26 @@ async def test_persistent_clients_across_redeploy_and_new_generation(
             assert (
                 await http.post("/oauth/token", data=refresh_form(client, pair))
             ).status_code == 400
-        _, form = await approved_code(issuer, actor, ws, client)
-        fresh = await issuer.exchange(form)
-        assert (
-            await api_read(SimpleNamespace(http=http), client, fresh)
-        ).status_code == 200
+        for client in clients:
+            _, form = await approved_code(issuer, actor, ws, client)
+            fresh = await issuer.exchange(form)
+            renewed = await issuer.refresh(refresh_form(client, fresh))
+            name = "planned_reviews" if upgrade else "workspace_status"
+            web = SimpleNamespace(http=http)
+            assert (await api_read(web, client, renewed, name)).status_code == 200
+            if upgrade:
+                narrowed = await issuer.refresh(
+                    refresh_form(client, renewed) | {"scope": "workspace:status"}
+                )
+                listing = (await api_read(web, client, narrowed, "tools/list")).json()
+                tools = listing["result" if client.audience == "mcp" else "data"][
+                    "tools"
+                ]
+                assert [tool["name"] for tool in tools] == ["workspace_status"]
+                for operation in ("planning_calendar", "planned_reviews"):
+                    assert (
+                        await api_read(web, client, narrowed, operation)
+                    ).status_code == 403
 
 
 @pytest.mark.asyncio

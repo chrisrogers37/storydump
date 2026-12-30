@@ -269,6 +269,7 @@ class Issuer:
         return TimedReply(
             {
                 "connection_ref": str(row["id"]),
+                **({"contract": row["contract"]} if "contract" in row else {}),
                 "redirect_uri": request["redirect_uri"],
                 **{
                     k: row[k]
@@ -387,7 +388,7 @@ class Issuer:
                 "SELECT * FROM public.fn_owner_read_exchange_route(:kind,:digest,:client,:resource)",
                 kind=kind,
                 digest=digest,
-                client=client.client_id,
+                client=self.access.registration_id(client.client_id),
                 resource=params["resource"],
             )
         if not route:

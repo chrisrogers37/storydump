@@ -23,10 +23,12 @@ NOW = datetime(2026, 12, 26, tzinfo=UTC)
 PRIVATE = "fixture-private-field"
 
 
-def enrollment_record(member, workspace, opens, *, environment=None, service=None):
+def enrollment_record(
+    member, workspace, opens, *, environment=None, service=None, contract="sd2"
+):
     revision = "a" * 40
     environment, service = environment or str(uuid4()), service or str(uuid4())
-    context = f"sd2:{environment}:{service}:{opens}"
+    context = f"{contract}:{environment}:{service}:{opens}"
     digest = hashlib.sha256(f"{context}:{member}:{workspace}".encode("ascii"))
     return {
         COMMIT_VAR: revision,
