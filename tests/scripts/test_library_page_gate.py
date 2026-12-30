@@ -166,7 +166,7 @@ async def test_filters_reach_both_photos_and_preserve_legacy_read(
             }
             assert "900000000101" not in str(spring)
             assert (
-                sum("WITH page_keys AS MATERIALIZED" in stmt for stmt in statements)
+                sum("WITH page_rows AS MATERIALIZED" in stmt for stmt in statements)
                 == 1
             )
             assert sum("AS source_found" in stmt for stmt in statements) == 1

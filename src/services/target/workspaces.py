@@ -1255,8 +1255,8 @@ async def library_page(
         params["before"], params["item"] = boundary
 
     usable, answers, answered, used = "", "", "", ""
-    # The keys the page shows, without the one that only says there is more.
-    kept = "SELECT * FROM page_keys ORDER BY created_at DESC, id LIMIT :limit"
+    # The rows the page shows, without the one that only says there is more.
+    kept = "SELECT * FROM page_rows ORDER BY created_at DESC, id LIMIT :limit"
     if usable_on is not None:
         # The account is the last thing that can refuse the page. Past it, binds takes
         # the read's only locks, and the page is the one statement left under them.
@@ -1277,23 +1277,21 @@ async def library_page(
         )
         answers = "".join(f" u.{field}," for field in library_eligibility.ANSWER_FIELDS)
         answers += f" {library_eligibility.USE_COLUMNS},"
-        answered = " JOIN usable u ON u.media_item_id = k.id"
+        answered = " JOIN usable u ON u.media_item_id = m.id"
         used = library_eligibility.use_join(f"ARRAY(SELECT c.id FROM ({kept}) c)")
 
-    # Take one extra key to tell whether a continuation exists. Hydrate only
-    # the kept keys, within this same statement's snapshot.
+    # Take one extra row to tell whether a continuation exists. Cut first, then
+    # join the pictures to the kept rows, as `list_media` does: `media_items` is
+    # read once, so no plan can go through it again to look the kept rows up.
     rows = await readers.rows(
         executor,
-        f"WITH {usable}page_keys AS MATERIALIZED ("
-        " SELECT m.workspace_id, m.id, m.created_at FROM media_items m"
+        f"WITH {usable}page_rows AS MATERIALIZED (SELECT m.* FROM media_items m"
         f"{joins} WHERE {' AND '.join(filters)}"
         " ORDER BY m.created_at DESC, m.id LIMIT :probe)"
         f" SELECT {_LIBRARY_COLUMNS},{answers}"
-        " EXISTS (SELECT 1 FROM page_keys OFFSET :limit) AS has_next"
-        f" FROM ({kept}) k"
-        f"{answered}"
-        " JOIN media_items m ON m.workspace_id = k.workspace_id AND m.id = k.id"
-        f"{used}{picture_joins('m.')} ORDER BY k.created_at DESC, k.id",
+        " EXISTS (SELECT 1 FROM page_rows OFFSET :limit) AS has_next"
+        f" FROM ({kept}) m{answered}"
+        f"{used}{picture_joins('m.')} ORDER BY m.created_at DESC, m.id",
         **params,
     )
     next_cursor = None

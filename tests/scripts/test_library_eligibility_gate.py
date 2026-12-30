@@ -549,7 +549,7 @@ async def test_the_filtered_page_refuses_before_it_locks_and_reads_once_after(
     assert (await page(usable_on=account))["items"]
     last_lock = locking(asked)[-1]
     # The context the locks fix, and the page.
-    assert len(asked[last_lock + 1 :]) == 2 and "page_keys" in asked[-1]
+    assert len(asked[last_lock + 1 :]) == 2 and "page_rows" in asked[-1]
 
     assert await page(usable_on=uuid4()) is None
     assert locking(asked) == []
