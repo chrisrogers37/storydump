@@ -118,6 +118,7 @@ def test_settings_drift_never_echoes_values(monkeypatch, services, section, key)
     [
         ("configFile", "/railway.toml"),
         ("fileServiceManifest", {"build": {}}),
+        ("propertyFileMapping", {"build.builder": "$.build.builder"}),
         ("branch", "other"),
         ("commitHash", "b" * 40),
         ("repo", "another/repo"),
@@ -140,6 +141,16 @@ def test_legacy_or_wrong_source(monkeypatch, services, key, value):
 def test_replacement_must_be_serving(monkeypatch, services, key, value):
     services[0]["latestDeployment"][key] = value
     with pytest.raises(SystemExit, match="not settled"):
+        _check(monkeypatch, services)
+
+
+def test_file_mapping_only_in_latest_is_still_legacy(monkeypatch, services):
+    latest = services[1]["latestDeployment"]
+    latest["meta"] = {
+        **latest["meta"],
+        "propertyFileMapping": {"deploy.healthcheckPath": "$.deploy.healthcheckPath"},
+    }
+    with pytest.raises(SystemExit, match="worker — legacy configuration"):
         _check(monkeypatch, services)
 
 

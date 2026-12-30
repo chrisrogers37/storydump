@@ -57,7 +57,11 @@ def _service_errors(service, commit, start):
     ):
         return ["unexpected revision"]
     errors = []
-    if meta.get("configFile") or meta.get("fileServiceManifest"):
+    if any(
+        deployment["meta"].get(key)
+        for deployment in (active, latest)
+        for key in ("configFile", "fileServiceManifest", "propertyFileMapping")
+    ):
         errors.append("legacy configuration")
     manifest = meta["serviceManifest"]
     for section, expected in (
