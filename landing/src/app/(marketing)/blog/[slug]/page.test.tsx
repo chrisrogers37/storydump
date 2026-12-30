@@ -1,9 +1,16 @@
 // @vitest-environment jsdom
 
 import { renderToStaticMarkup } from "react-dom/server"
-import { expect, it } from "vitest"
+import { expect, it, vi } from "vitest"
+import { WaitlistLink } from "@/components/layout/waitlist-link"
+import { posts } from "@/lib/blog"
+import { demoFor, exampleAsset, examples } from "@/lib/demo/creator-examples"
 import { ACTION_LABELS } from "@/lib/intents"
+import BlogIndex, { metadata as blogMetadata } from "../page"
 import BlogPost, { generateMetadata } from "./page"
+
+const route = vi.hoisted(() => ({ path: "/" }))
+vi.mock("next/navigation", () => ({ usePathname: () => route.path }))
 
 const guides = [
   "automate-instagram-stories",
@@ -12,6 +19,7 @@ const guides = [
 ]
 
 async function article(slug: string) {
+  route.path = `/blog/${slug}`
   const params = Promise.resolve({ slug })
   const page = document.createElement("div")
   page.innerHTML = renderToStaticMarkup(await BlogPost({ params }))
@@ -27,7 +35,6 @@ it.each(guides)("%s separates the sample, invitation and live publishing", async
   expect(metadata.openGraph?.images).toMatchObject([{ url: expect.stringContaining(subtitle) }])
   expect(page.querySelector('a[href="/demo"]')?.textContent).toMatch(/sample workspace/i)
   expect(copy).toMatch(/no account needed.+nothing posts/i)
-  expect(page.querySelector('footer a[href="/#waitlist"]')?.textContent).toBe("Join the waitlist")
   expect(copy).toMatch(/invitation.+small batches/i)
   expect(copy).toContain("supported professional Instagram account")
   expect(copy).toContain(ACTION_LABELS.mark_posted)
@@ -36,6 +43,54 @@ it.each(guides)("%s separates the sample, invitation and live publishing", async
   expect(copy).not.toMatch(
     /nothing posts until|before anything posts|one.tap approval|one tap (puts|settles)|brings it to your team on time|to get a spot/i,
   )
+})
+
+it.each(["/blog", ...posts.map(post => `/blog/${post.slug}`)])(
+  "%s lets readers join in place without leaving for signup",
+  async (path) => {
+    route.path = path
+    const content = path === "/blog" ? <BlogIndex /> : await BlogPost({
+      params: Promise.resolve({ slug: path.slice("/blog/".length) }),
+    })
+    const page = document.createElement("div")
+    page.innerHTML = renderToStaticMarkup(<><WaitlistLink>Join</WaitlistLink>{content}</>)
+    expect(page.querySelector("a")?.getAttribute("href")).toBe("#waitlist")
+    if (path !== "/blog") {
+      expect(page.querySelector('article header a[href="#waitlist"]')?.textContent).toBe("Join the waitlist")
+    }
+    expect(page.querySelectorAll("#waitlist")).toHaveLength(1)
+    expect(page.querySelectorAll("form")).toHaveLength(1)
+    const cta = page.querySelector("#waitlist")!
+    expect(cta.querySelector('label[for="waitlist-email-footer"]')?.textContent).toBe("Email address")
+    expect(cta.querySelector('input[type="email"]')?.getAttribute("autocomplete")).toBe("email")
+    expect(cta.querySelector('button[type="submit"]')?.textContent).toBe("Join the waitlist")
+    expect(cta.textContent).toMatch(/invitation.+small batches/i)
+    expect(cta.textContent).toContain("Free during beta · No credit card required")
+    expect(page.querySelector('a[href="/#waitlist"], a[href^="/auth/"]')).toBeNull()
+  },
+)
+
+it("keeps the home waitlist as the fallback on pages without a form", () => {
+  route.path = "/privacy"
+  expect(renderToStaticMarkup(<WaitlistLink>Join</WaitlistLink>)).toContain('href="/#waitlist"')
+})
+
+it("links the old-post guide from the index and carries each photo into sample review", async () => {
+  const slug = "turn-old-instagram-posts-into-stories"
+  expect(blogMetadata.title).toMatch(/Instagram Stor/)
+  expect(renderToStaticMarkup(<BlogIndex />)).toContain(`href="/blog/${slug}"`)
+  const { page, copy, metadata } = await article(slug)
+  expect(metadata.alternates?.canonical).toBe(`/blog/${slug}`)
+  expect(copy).toMatch(/sample Queue.+no account needed.+nothing posts/i)
+  expect(copy).toMatch(/you or a teammate decide.+you share the Story in Instagram.+Posted myself/i)
+  const links = [...page.querySelectorAll('a[href^="/demo/queue"]')]
+  expect(new Set(links.map(link => link.getAttribute("href"))).size).toBe(3)
+  for (const link of links) {
+    const image = link.closest("li")?.querySelector("img")
+    const photo = examples.find(item => exampleAsset(item) === image?.getAttribute("src"))
+    expect(photo).toBeDefined()
+    expect(link.getAttribute("href")).toBe(demoFor(photo!, "/demo/queue"))
+  }
 })
 
 it.each(guides)("%s explains when scheduled suggestions need Drive", async (slug) => {

@@ -5,12 +5,13 @@ import { postDateLabel, posts } from "@/lib/blog"
 import { pageMetadata } from "@/lib/seo"
 import { breadcrumbList } from "@/lib/json-ld"
 import { JsonLd } from "@/components/seo/json-ld"
+import { BlogWaitlist } from "./blog-waitlist"
 
 const description =
-  "Find photos for your next Instagram Story, review them with your team and choose who posts."
+  "Turn old posts into Instagram Stories, find photos in Google Drive and review ideas with your team."
 
 export const metadata: Metadata = pageMetadata({
-  title: "Blog",
+  title: "Instagram Stories Guides for Creators",
   description,
   path: "/blog",
 })
@@ -24,7 +25,7 @@ export default function BlogIndex() {
           { name: "Blog", path: "/blog" },
         ])}
       />
-      <h1 className="page-title text-4xl text-ink md:text-5xl">Blog</h1>
+      <h1 className="page-title text-4xl text-ink md:text-5xl">Instagram Stories guides</h1>
       <p className="mt-4 text-lg text-muted-foreground">{description}</p>
 
       <div className="mt-12 space-y-10">
@@ -49,6 +50,7 @@ export default function BlogIndex() {
           </article>
         ))}
       </div>
+      <BlogWaitlist />
     </div>
   )
 }

@@ -19,7 +19,7 @@ export const faqs = [
   {
     question: "What content types are supported?",
     answer:
-      "Where available, past posts can include eligible photos and videos from your own professional Instagram feed. Age, credit and reuse settings affect what comes up. You can also use an optional Google Drive folder.",
+      "Past posts can include eligible photos and videos from your own professional Instagram feed. Age, credit and reuse settings affect what comes up. If past posts are off or unavailable, scheduled suggestions need an enabled Google Drive folder with eligible media.",
   },
   {
     question: "Can I manage multiple Instagram accounts?",

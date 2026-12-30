@@ -1,22 +1,36 @@
 "use client"
 
+import Link from "next/link"
 import { usePathname } from "next/navigation"
 import type { ReactNode } from "react"
-import { TrackedLink } from "@/components/analytics/tracked-link"
+import { trackEvent } from "@/lib/analytics"
 
-// Pages that carry their own hero form (id "waitlist"): the header's button
-// scrolls to it there, and goes to the home page's everywhere else.
-const hasForm = (pathname: string) => pathname === "/" || pathname === "/use-cases" || pathname.startsWith("/use-cases/")
+// Keep readers on the current page when it has a waitlist form.
+const hasForm = (pathname: string) =>
+  pathname === "/" ||
+  pathname === "/use-cases" || pathname.startsWith("/use-cases/") ||
+  pathname === "/blog" || pathname.startsWith("/blog/")
 
-export function WaitlistLink({ className, children }: { className?: string; children: ReactNode }) {
-  const pathname = usePathname()
+export function WaitlistLink({
+  className,
+  children,
+  location = "header",
+}: {
+  className?: string
+  children: ReactNode
+  location?: "header" | "blog_post"
+}) {
+  const local = hasForm(usePathname())
+  // A native fragment jump also moves the next Tab stop to the form.
+  // The router scrolls but leaves the keyboard back at the shortcut.
+  const Shortcut = local ? "a" : Link
   return (
-    <TrackedLink
-      href={hasForm(pathname) ? "#waitlist" : "/#waitlist"}
-      track={{ event: "CTA Click", props: { location: "header" } }}
+    <Shortcut
+      href={local ? "#waitlist" : "/#waitlist"}
+      onClick={() => trackEvent("CTA Click", { location })}
       className={className}
     >
       {children}
-    </TrackedLink>
+    </Shortcut>
   )
 }

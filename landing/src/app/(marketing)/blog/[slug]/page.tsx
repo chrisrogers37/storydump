@@ -5,15 +5,17 @@ import { ArrowLeft } from "lucide-react"
 import { posts, getPost, postDateLabel } from "@/lib/blog"
 import { noindexMetadata, pageMetadata } from "@/lib/seo"
 import { blogPosting, breadcrumbList } from "@/lib/json-ld"
-import { TrackedLink } from "@/components/analytics/tracked-link"
 import { JsonLd } from "@/components/seo/json-ld"
+import { linkClass } from "@/components/landing/text-link"
+import { WaitlistLink } from "@/components/layout/waitlist-link"
+import { BlogWaitlist } from "../blog-waitlist"
+import { TurnOldPostsIntoStories } from "./_articles/turn-old-instagram-posts-into-stories"
 import { AutomateInstagramStories } from "./_articles/automate-instagram-stories"
 import { GoogleDriveInstagramIntegration } from "./_articles/google-drive-instagram-integration"
 import { TelegramInstagramApproval } from "./_articles/telegram-instagram-approval-workflow"
-import { blogCta } from "./_articles/shared"
-import { buttonVariants } from "@/components/ui/button"
 
 const articleComponents: Record<string, React.ComponentType> = {
+  "turn-old-instagram-posts-into-stories": TurnOldPostsIntoStories,
   "automate-instagram-stories": AutomateInstagramStories,
   "google-drive-instagram-integration": GoogleDriveInstagramIntegration,
   "telegram-instagram-approval-workflow": TelegramInstagramApproval,
@@ -79,41 +81,23 @@ export default async function BlogPost({ params }: { params: Params }) {
           <span aria-hidden="true">&middot;</span>
           <span>{post.readTime}</span>
         </div>
-        <h1 className="mt-4 page-title text-4xl text-ink md:text-5xl">
+        <h1 className="mt-4 page-title text-4xl text-balance text-ink md:text-5xl">
           {post.title}
         </h1>
         <p className="mt-4 text-lg text-muted-foreground leading-relaxed">
           {post.description}
         </p>
+        <p className="mt-4 text-sm text-ink-muted">
+          Want to try Storydump?{" "}
+          <WaitlistLink className={linkClass} location="blog_post">Join the waitlist</WaitlistLink>
+        </p>
       </header>
 
       <div className="prose prose-zinc dark:prose-invert max-w-none">
         <Article />
-        <p>
-          Before you{" "}
-          <TrackedLink href="/#waitlist" track={blogCta}>join the waitlist</TrackedLink>,
-          try a manual review in the <Link href="/demo">sample workspace</Link>.
-          No account needed. Nothing posts.
-        </p>
       </div>
 
-      <footer className="mt-16 rounded-lg border bg-muted/50 p-8 text-center">
-        <h2 className="text-xl font-semibold">Want to use your own photos?</h2>
-        <p className="mt-2 text-muted-foreground">
-          You’ll need a supported professional Instagram account. Access is by
-          invitation in small batches as spots open.
-        </p>
-        <p className="mt-2 text-muted-foreground">
-          Free during beta · No credit card required
-        </p>
-        <TrackedLink
-          href="/#waitlist"
-          track={blogCta}
-          className={buttonVariants({ size: "xl", className: "mt-4" })}
-        >
-          Join the waitlist
-        </TrackedLink>
-      </footer>
+      <BlogWaitlist />
     </article>
   )
 }

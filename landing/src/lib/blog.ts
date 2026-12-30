@@ -16,12 +16,24 @@ export interface BlogPost {
 
 export const posts: BlogPost[] = [
   {
+    slug: "turn-old-instagram-posts-into-stories",
+    title: "How to Turn Old Instagram Posts Into Stories",
+    description:
+      "Three ways to give an old photo a fresh angle, from the studio to the DJ booth.",
+    date: "2026-12-30",
+    readTime: "2 min read",
+    keywords: [
+      "turn old Instagram posts into Stories",
+      "Instagram Story ideas for creators",
+    ],
+  },
+  {
     slug: "automate-instagram-stories",
     title: "What Can You Automate in Instagram Stories?",
     description:
       "Find older photos and choose when to review a Story yourself or let a rule approve it.",
     date: "2026-10-10",
-    updated: "2026-12-22",
+    updated: "2026-12-30",
     readTime: "2 min read",
     keywords: [
       "automate instagram stories",
@@ -37,7 +49,7 @@ export const posts: BlogPost[] = [
     description:
       "Choose which Drive folders to use and see how a photo gets from your Library to a Story.",
     date: "2026-10-06",
-    updated: "2026-12-22",
+    updated: "2026-12-30",
     readTime: "2 min read",
     keywords: [
       "google drive instagram integration",
@@ -52,7 +64,7 @@ export const posts: BlogPost[] = [
     description:
       "See who can act on a Telegram card, what Post now does and why a Story might already be approved.",
     date: "2026-10-04",
-    updated: "2026-12-22",
+    updated: "2026-12-30",
     readTime: "2 min read",
     keywords: [
       "telegram bot for instagram",
