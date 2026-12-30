@@ -14,7 +14,7 @@ in `src/models/target/ddl/` (`ddl/__init__.py:27`-`:35`), which `build()` create
 on an empty database in one transaction (`python -m src.models.target.ddl
 build|init`). Numbered files in `scripts/migrations/` bring an existing database
 to that code through `scripts/migration_runner.py`. Every deploy runs `apply` as
-its predeploy (`railway.toml:8`), so **merged is applied**. The ledger is
+its pre-deploy command in both Railway services, so **merged is applied**. The ledger is
 `runner.schema_migrations`; how production came to this shape is
 `documentation/operations/schema-cutover.md`.
 

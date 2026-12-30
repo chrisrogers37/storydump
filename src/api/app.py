@@ -16,7 +16,7 @@ What it mounts, and why each lives where it does:
   delivery is refused), and is dispatched through `app.state.ingress`, which
   the factory wires whenever an engine exists.
   Chat-inbound COMMANDS are not dispatched.
-- ``/health`` — Railway's probe (`railway.toml`): ok, the version and the
+- ``/health`` — Railway's probe: ok, the version and the
   commit, nothing else; the operating details (whether a target engine is
   configured, the login, the pool, the webhook) are ``/api/v1/ops/health``,
   for `OPS_USER_IDS` alone. With ``/health/scheduling``,

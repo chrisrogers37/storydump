@@ -468,7 +468,7 @@ The `Procfile` names the two deployed processes; both run the one tier.
   `TARGET_TELEGRAM_WEBHOOK_AUTOREGISTER` is switched on — never do that with
   the production token.
 - **Schema:** `python -m scripts.migration_runner apply` is the
-  `preDeployCommand` of every deploy of either service (`railway.toml`), so a
+  `preDeployCommand` saved on each Railway service, so a
   merged migration is an applied one; `status` is the read-only report. A
   gated file (`-- runner:manual`: 001, 002) is never run by a deploy. A
   database built from code adopts both, as production did
