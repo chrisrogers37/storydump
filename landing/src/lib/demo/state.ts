@@ -55,7 +55,7 @@ export function outcomeFor(
     case "skip":
       return "Skipped in this sample. The item can be offered again after a temporary hold across the workspace.";
     case "reject":
-      return "Rejected in this sample. The item is excluded from future selection across the workspace.";
+      return "Rejected in this sample. The item is excluded from future selection across the workspace until someone allows it again.";
   }
 }
 

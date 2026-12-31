@@ -210,6 +210,10 @@ class Command:
     #: newest edit did not land; a web command carries neither.
     binding_id: Optional[str] = None
     card_ref: Optional[str] = None
+    #: Whether that message still asks before a Reject. The ledger does not have
+    #: the question, so a settled story's answer writes the card's line again
+    #: even where its newest edit landed: the question may have landed later.
+    card_asks: bool = False
 
 
 class AfterCommit(Protocol):
@@ -370,6 +374,21 @@ async def execute(session, command: Command) -> CommandResult:
         return await executor(session, command)
     except InvalidWorkspaceArgs as exc:
         raise CommandRefused("invalid_args", str(exc)) from exc
+
+
+async def before_reject(session, command: Command) -> CommandResult:
+    """What *command*, a `reject`, would meet now, behind the same gate, for a
+    card that asks before it runs one. No command itself, and nothing is written
+    about a story that waits (`command_executors.before_reject`)."""
+    from src.services.target import command_executors as ex  # as `_build_registry`
+
+    await authorize(
+        session,
+        command.kind,
+        workspace_id=command.workspace_id,
+        actor_user_id=command.actor_user_id,
+    )
+    return await ex.before_reject(session, command)
 
 
 async def authorize(

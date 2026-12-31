@@ -113,9 +113,11 @@ class IngressRuntime:
     #: show_alert) -> bool`. Best effort, after the commit. None = silent.
     answer_callback: Optional[Callable[[str, str, bool], Awaitable[bool]]] = None
     #: Edit a tapped message — `(chat_id, message_id, *, text=None,
-    #: markup=None)`, the one seam. The identity link's
+    #: markup=None, card=None)`, the one seam. The identity link's
     #: confirmation prompt passes `text` (`TapResult.edit_text`: its buttons
-    #: go); a card's Configure menu passes `markup` (`TapResult.edit_markup`).
+    #: go); a card's Configure menu passes `markup` (`TapResult.edit_markup`);
+    #: the question before a Reject passes both, and how the card's message
+    #: stands (`TapResult.edit_card`).
     #: A card's outcome edit is the outbox's, paced. Best effort, after the
     #: commit. None = the message keeps its buttons; a stale prompt is refused
     #: by its spent state, and a stale menu heals on its next tap.
@@ -359,10 +361,11 @@ async def _answer_tap(
     ceiling, and an unpaced strip would be a second message per tap that
     Telegram refuses past 30 simultaneous taps). Then comes the route's one
     edit (`IngressRuntime.edit`), when the result carries one: the identity
-    link's prompt or an admitted waitlist ping (`edit_text`), or the keyboard
-    a menu tap leaves (`edit_markup`). That is a second unpaced call, but a
-    menu tap has spent the workspace's tap admission first
-    (`telegram_dispatch._menu`), so one workspace's burst of them is capped
+    link's prompt or an admitted waitlist ping (`edit_text`), the keyboard
+    a menu tap leaves (`edit_markup`), or the question before a Reject and the
+    card's own words back (both). That is a second unpaced call, but such a
+    tap has spent the workspace's tap admission first
+    (`telegram_dispatch._menu`, `_ask`), so one workspace's burst of them is capped
     (`TARGET_TAP_ADMISSION_PER_MINUTE`), and an admit edit follows only an
     operator's tap, whose button goes with it."""
     started = time.monotonic()
@@ -389,7 +392,11 @@ async def _answer_tap(
     ):
         try:
             await runtime.edit(
-                result.chat_ref, result.message_ref, text=edit_text, markup=edit_markup
+                result.chat_ref,
+                result.message_ref,
+                text=edit_text,
+                markup=edit_markup,
+                card=getattr(result, "edit_card", None),
             )
         except Exception:  # noqa: BLE001 — best effort, and the delivery is committed
             logger.warning(

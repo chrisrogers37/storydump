@@ -594,11 +594,15 @@ class TelegramTransport:
         *,
         text: Optional[str] = None,
         markup: Optional[dict] = None,
+        card: Optional[str] = None,
     ) -> None:
         """The route's one edit of a tapped message. With *text*,
         one `editMessageText` that also sets the keyboard (none unless
         *markup* says): the identity link's prompt, rewritten to its outcome,
-        or an admitted waitlist ping, its Admit button gone.
+        or an admitted waitlist ping, its Admit button gone. With *card*, how a
+        story's card stands (`media` or `text`), *text* is written as the
+        outbox writes a card's (`_line_edit`): the question before a Reject, or
+        the card's own words back.
         With *markup* alone, one `editMessageReplyMarkup`: a card's Configure
         menu, or Back to the card. Telegram's "message is not modified" is
         success."""
@@ -607,7 +611,18 @@ class TelegramTransport:
             "message_id": _message_id(message_id),
             "reply_markup": markup if markup is not None else _EMPTY_KEYBOARD,
         }
-        if text is not None:
+        if text is not None and card is not None:
+            await self._edit(
+                *_line_edit(
+                    chat_id,
+                    body["message_id"],
+                    text,
+                    body["reply_markup"],
+                    caption=card == "media",
+                    of_a_story=True,
+                )
+            )
+        elif text is not None:
             await self._edit("editMessageText", {**body, "text": text[:4096]})
         else:
             await self._edit("editMessageReplyMarkup", body)

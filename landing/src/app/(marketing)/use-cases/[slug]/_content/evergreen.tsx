@@ -36,7 +36,7 @@ export const evergreen: UseCaseContent = {
         <p>
           Your source settings and the repost window affect which items can
           return. Items you skip sit out temporarily. Rejecting an item removes
-          it from the rotation in that workspace.
+          it from the rotation in that workspace until someone allows it again.
         </p>
       </Section>
 

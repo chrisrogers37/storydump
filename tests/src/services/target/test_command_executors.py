@@ -219,6 +219,7 @@ class TestARepeatTapNamesTheMechanism:
             "state": "posted",
             "published_via": "api",
             "approval_rule": "auto",
+            "by_user_id": None,
             "by": None,
             "at": at,
         }
@@ -299,7 +300,22 @@ class TestAnAwaitingCardFlipsOnceAndSupersedesEverywhere:
         world["row"]["repeat_unit"] = "day"
         await command_executors.reject(_Session(), _cmd("reject"))
         line = world["supersedes"][-1][2]
-        assert "Rejected" in line and line.endswith(" · the series ended"), line
+        first, _, below = line.partition("\n")
+        assert "Rejected" in first and first.endswith(" · the series ended"), line
+        assert below == "It stays out until someone allows it again."
+
+    async def test_a_removed_items_reject_promises_no_way_back(self, world):
+        """`allow_item` refuses a removed item, so its card does not name it."""
+        world["row"]["item_state"] = "removed"
+        await command_executors.reject(_Session(), _cmd("reject"))
+        assert "\n" not in world["supersedes"][-1][2]
+
+    async def test_a_skipped_series_says_that_it_repeats(self, world):
+        plain = await command_executors.skip(_Session(), _cmd("skip"))
+        assert "repeats" not in plain.data
+        world["row"]["repeat_unit"] = "week"
+        again = await command_executors.skip(_Session(), _cmd("skip"))
+        assert again.data["repeats"] is True
 
     async def test_a_cancelling_card_is_refused_by_name(self, world):
         world["row"]["cancel_requested"] = True
@@ -1044,6 +1060,67 @@ class TestTheItemsAutoApproveFlag:
         assert ex.statements == []
 
 
+class TestBeforeAReject:
+    """What a Reject would find, read for the question a card asks first."""
+
+    async def test_it_stands_behind_the_commands_own_gate(self, world, monkeypatch):
+        """`commands.before_reject`, the door the Telegram adapter uses."""
+        gated = []
+
+        async def authorize(session, kind, *, workspace_id, actor_user_id):
+            gated.append((kind, workspace_id, actor_user_id))
+            raise commands.TenantResolutionError("not_a_member", "no")
+
+        monkeypatch.setattr(commands, "authorize", authorize)
+        with pytest.raises(commands.TenantResolutionError):
+            await commands.before_reject(_Session(), _cmd("reject"))
+        assert gated == [("reject", "ws", "u1")]
+
+    @pytest.mark.parametrize(
+        "row, asks",
+        [
+            ({}, {"skip_days": 45, "repeats": False}),
+            ({"skip_ttl_days": 10}, {"skip_days": 10, "repeats": False}),
+            ({"repeat_unit": "week"}, {"skip_days": 45, "repeats": True}),
+        ],
+    )
+    async def test_a_waiting_story_is_read_and_left_as_it_is(self, world, row, asks):
+        world["row"].update({"skip_ttl_days": None, **row})
+        found = await command_executors.before_reject(_Session(), _cmd("reject"))
+        assert found.outcome == "asks"
+        assert found.data == {"intent_id": "i1", **asks}
+        assert world["flips"] == [] and world["supersedes"] == []
+
+    async def test_a_decided_story_answers_as_the_command_would(self, world):
+        world["row"]["state"] = "posted"
+        found = await command_executors.before_reject(_Session(), _cmd("reject"))
+        assert found.outcome == "answered" and found.data["state"] == "posted"
+
+    @pytest.mark.parametrize("asks", [True, False])
+    async def test_a_late_tap_says_whether_its_card_still_asks(
+        self, world, monkeypatch, asks
+    ):
+        """A question that landed after the line that ended the story goes: the
+        outbox is told to write that line again (`outbox.adopt_card`)."""
+        seen = []
+
+        async def adopt_card(session, **kw):
+            seen.append((kw["ref"], kw["again"]))
+            return True
+
+        monkeypatch.setattr(command_executors.outbox, "adopt_card", adopt_card)
+        world["row"]["state"] = "posted"
+        tap = replace(_cmd("reject"), binding_id="b", card_ref="77", card_asks=asks)
+        await command_executors.before_reject(_Session(), tap)
+        assert seen == [("77", asks)]
+
+    async def test_a_cancelling_story_is_refused_by_name(self, world):
+        world["row"]["cancel_requested"] = True
+        with pytest.raises(commands.CommandRefused) as info:
+            await command_executors.before_reject(_Session(), _cmd("reject"))
+        assert info.value.reason == "cancelling"
+
+
 def _allow(media_item_id=ITEM) -> Command:
     """`allow_item`, as a tap in the Library sends it."""
     return Command(
@@ -1059,6 +1136,53 @@ class TestARejectTakenBack:
     """At the SQL seam: the item is read, its `reject` lock ended, one audit row
     says so. What only PostgreSQL can say is the gate's:
     `tests/scripts/test_allow_item_gate.py`."""
+
+    @pytest.fixture(autouse=True)
+    def cards(self, monkeypatch):
+        """The cards of the stories this Reject was: read before the audit row
+        that takes it back is written, and written on after it."""
+        seen = {"stories": ["i1"], "said": []}
+
+        async def rejected_until_now(session, *, workspace_id, media_item_id):
+            assert (workspace_id, media_item_id) == ("ws", ITEM)
+            seen["read_after"] = len(session.statements)
+            return seen["stories"]
+
+        async def rejected_line(session, *, workspace_id, intent_id):
+            seen["line_after"] = len(session.statements)
+            return f"line of {intent_id}"
+
+        async def restate(session, *, workspace_id, intent_id, outcome_text):
+            seen["said"].append((workspace_id, intent_id, outcome_text))
+            return 1
+
+        monkeypatch.setattr(
+            command_executors.intent_ledger, "rejected_until_now", rejected_until_now
+        )
+        monkeypatch.setattr(command_executors.prompts, "rejected_line", rejected_line)
+        monkeypatch.setattr(command_executors, "_restate_everywhere", restate)
+        return seen
+
+    async def test_every_card_of_the_reject_says_that_it_was_taken_back(self, cards):
+        """The card said "until someone allows it again", and somebody has, in
+        the Library as on the card."""
+        ex = _ScriptedExecutor(
+            (1, {"state": "available"}), (1, {"id": "lock"}), (1, None)
+        )
+        cards["stories"].append("i2")
+        await command_executors.allow_item(ex, _allow())
+        assert cards["said"] == [
+            ("ws", "i1", "line of i1"),
+            ("ws", "i2", "line of i2"),
+        ]
+        assert (cards["read_after"], cards["line_after"]) == (2, 3), (
+            "which stories: before the audit row; what they say: after it"
+        )
+
+    async def test_an_item_nobody_rejected_writes_on_no_card(self, cards):
+        ex = _ScriptedExecutor((1, {"state": "available"}), (0, None))
+        await command_executors.allow_item(ex, _allow())
+        assert cards["said"] == [] and "read_after" not in cards
 
     async def test_ends_the_reject_lock_alone_with_an_audit_row(self):
         ex = _ScriptedExecutor(

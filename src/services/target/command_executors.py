@@ -138,7 +138,7 @@ async def _intent_row(session, command: Command) -> dict[str, Any]:
         "       w.dry_run_mode, w.is_paused,"
         "       COALESCE(a.posts_per_day, w.posts_per_day) AS eff_ppd,"
         "       COALESCE(a.tz, w.tz) AS eff_tz, a.handle,"
-        "       m.link_url IS NOT NULL AS has_link,"
+        "       m.link_url IS NOT NULL AS has_link, m.state AS item_state,"
         # The publish precondition, read with the row rather than after it
         # a usable Instagram Login token for this account.
         "       "
@@ -194,13 +194,7 @@ async def _settlement(session, *, workspace_id: str, intent_id: str) -> dict[str
     found = await intent_ledger.settlement(
         session, workspace_id=workspace_id, intent_id=intent_id
     )
-    return {
-        "state": found["state"],
-        "published_via": found.get("published_via"),
-        "approval_rule": found.get("approval_rule"),
-        "by": await _actor_name(session, found.get("by_user_id")),
-        "at": found.get("at"),
-    }
+    return {**found, "by": await _actor_name(session, found.get("by_user_id"))}
 
 
 async def _supersede_everywhere(
@@ -254,6 +248,9 @@ async def _settle(
         # A line a rule caused names it when no person moved the story.
         rule=found.get("approval_rule"),
     )
+    if state == "rejected":
+        # Its card also says whether the item is still out.
+        line = await prompts.settled_line(session, found, tz=_tz(intent), at=at)
     if state in intent_ledger.TERMINAL_STATES:
         # A stale card heals on first touch — with its FINAL line. A card in a
         # transit state (`approved`, `publishing`, `review_required`) is not
@@ -310,6 +307,7 @@ async def _adopt_touched(
         intent_id=str(intent["id"]),
         ref=command.card_ref,
         outcome_text=line,
+        again=command.card_asks,
     )
 
 
@@ -373,16 +371,19 @@ async def _record_outcome(
     state: str,
     *,
     series: Optional[str] = None,
+    below: Optional[str] = None,
 ) -> str:
     """After a flip: the outcome line, written onto every card of the intent
     — and onto the card the tap came from, when the ledger did not know it.
-    *series* says the act ended the story's series (`prompts.outcome_line`)."""
+    *series* says the act ended the story's series, and *below* stands under
+    the line (`prompts.outcome_line`)."""
     line = prompts.outcome_line(
         state,
         by=await _actor_name(session, command.actor_user_id, label=command.actor_label),
         at=utcnow(),
         tz=_tz(intent),
         series=series,
+        below=below,
     )
     await _supersede_and_adopt(session, intent, command, line)
     return line
@@ -532,7 +533,7 @@ async def skip(session, command: Command) -> CommandResult:
     if settled is not None:
         return settled
     await _flip(session, str(intent["id"]), "skipped")
-    ttl_days = int(intent["skip_ttl_days"] or DEFAULT_SKIP_TTL_DAYS)
+    ttl_days = _skip_days(intent)
     await session.execute(
         text(
             "INSERT INTO post_locks (workspace_id, media_item_id, kind, expires_at,"
@@ -552,7 +553,35 @@ async def skip(session, command: Command) -> CommandResult:
         },
     )
     await _record_outcome(session, intent, command, "skipped")
-    return _result(intent, "skipped", lock="skip", lock_days=ttl_days)
+    # A series goes on through a Skip, whatever its days: the answer says so.
+    series = {"repeats": True} if intent.get("repeat_unit") else {}
+    return _result(intent, "skipped", lock="skip", lock_days=ttl_days, **series)
+
+
+def _skip_days(intent: Mapping[str, Any]) -> int:
+    """How long a Skip keeps an item out in this story's workspace."""
+    return int(intent["skip_ttl_days"] or DEFAULT_SKIP_TTL_DAYS)
+
+
+async def before_reject(session, command: Command) -> CommandResult:
+    """What a Reject of this story would meet, for a card that asks before it
+    runs one. It is no command, and writes nothing about a story that waits: the
+    answer is `asks`, with what the question has to say. Any other story answers
+    or is refused as `reject` answers or refuses it, a settled card's healing
+    included."""
+    intent = await _intent_row(session, command)
+    _refuse_if_cancelling(intent)
+    settled = await _settle(session, intent, command)
+    if settled is not None:
+        return settled
+    return CommandResult(
+        "asks",
+        {
+            "intent_id": str(intent["id"]),
+            "skip_days": _skip_days(intent),
+            "repeats": bool(intent.get("repeat_unit")),
+        },
+    )
 
 
 async def reject(session, command: Command) -> CommandResult:
@@ -561,7 +590,11 @@ async def reject(session, command: Command) -> CommandResult:
     settled = await _settle(session, intent, command)
     if settled is not None:
         return settled
-    await _flip(session, str(intent["id"]), "rejected")
+    # The lock first, the story after it. An `allow_item` under way for the same
+    # item has the lock's row, so this waits for it here, and the audit row that
+    # rejects this story follows the one that took the earlier Reject back. The
+    # other way round this story would read as allowed again from the start
+    # (`intent_ledger.rejected_until_now`).
     await session.execute(
         text(
             "INSERT INTO post_locks (workspace_id, media_item_id, kind, expires_at,"
@@ -579,9 +612,14 @@ async def reject(session, command: Command) -> CommandResult:
             "u": command.actor_user_id,
         },
     )
+    await _flip(session, str(intent["id"]), "rejected")
     # Reject ends a series: the successor trigger leaves `rejected` out.
     series = prompts.SERIES_ENDED if intent.get("repeat_unit") else None
-    await _record_outcome(session, intent, command, "rejected", series=series)
+    # `allow_item` refuses a removed item, so its card promises no way back.
+    below = None if intent.get("item_state") == "removed" else prompts.KEPT_OUT
+    await _record_outcome(
+        session, intent, command, "rejected", series=series, below=below
+    )
     return _result(intent, "rejected", lock="reject")
 
 
@@ -1713,10 +1751,17 @@ async def allow_item(session, command: Command) -> CommandResult:
     for that one, and a removed item is refused. The story that was rejected
     stays rejected, and a series that ended with it stays ended.
 
+    The Library and the rejected story's own card both run it. Every card of a
+    story this Reject ended says that the item stays out until someone allows it
+    again, so each is told that somebody has, and by whom, wherever they did.
+
     The lock is ended, not deleted: this login may not delete one
     (`09_grants.sql`), the reaper does. A Reject after it takes the same row.
     An item nobody rejected is answered alike and writes nothing, so the second
-    of two taps is no error."""
+    of two taps is no error. Whether the lock still stands is asked of the clock,
+    not of `now()`, the moment this transaction began: of two taps at once, the
+    one that began first can come second, and would find an end that lies ahead of
+    it and take the Reject back again."""
     media_id = _id_arg(command, "media_item_id")
     item = await readers.row(
         session,
@@ -1732,22 +1777,34 @@ async def allow_item(session, command: Command) -> CommandResult:
         text(
             "UPDATE post_locks SET expires_at = now()"
             " WHERE workspace_id = :ws AND media_item_id = :m AND kind = 'reject'"
-            "   AND (expires_at IS NULL OR expires_at > now())"
+            "   AND (expires_at IS NULL OR expires_at > clock_timestamp())"
             " RETURNING id"
         ),
         {"m": media_id, "ws": command.workspace_id},
     )
     rejected = ended.first() is not None
     if rejected:
+        stories = await intent_ledger.rejected_until_now(
+            session, workspace_id=command.workspace_id, media_item_id=media_id
+        )
         await _audit_same_state(
             session,
             command,
             entity_kind="media_item",
             entity_id_sql="CAST(:item AS uuid)",
             state=item["state"],
-            detail={"v": 1, "event": "allowed_again"},
+            detail={"v": 1, "event": intent_ledger.ALLOWED_AGAIN},
             item=media_id,
         )
+        for intent_id in stories:
+            await _restate_everywhere(
+                session,
+                workspace_id=command.workspace_id,
+                intent_id=intent_id,
+                outcome_text=await prompts.rejected_line(
+                    session, workspace_id=command.workspace_id, intent_id=intent_id
+                ),
+            )
     return CommandResult(
         "executed", {"media_item_id": media_id, "was_rejected": rejected}
     )

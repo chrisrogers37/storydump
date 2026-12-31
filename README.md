@@ -27,7 +27,7 @@ to use Storydump.
 - **Scheduling per workspace**: posts per day, a posting-hours window and a timezone (`workspaces.posts_per_day`, `posting_hours_start`/`_end`, `tz`); an account may override them. The worker's clock mints one slot per account as it falls due.
 - **Approval on Telegram and on the web**: a Story awaiting a decision appears in the web Queue and can also be delivered as a card to bound Telegram chats. Available actions depend on current publishing settings. A slot with no eligible media can notify bound chats at most once a day per account (`src/services/target/scheduler.py`).
 - **Manual or API publishing, per workspace**: with `api_publishing_enabled` off a person posts and taps *Posted myself*; with it on, *Post now* runs the publish pipeline (selected source → Cloudinary → the Instagram Graph API). Dry run and pause are workspace settings too.
-- **Locks**: a posted item is locked for that account for the repost TTL (30 days by default), a skipped one for the skip TTL (45 days by default), a rejected one until someone allows it again in the Library, and one with a Not before date until that day (`post_locks`).
+- **Locks**: a posted item is locked for that account for the repost TTL (30 days by default), a skipped one for the skip TTL (45 days by default), a rejected one until someone allows it again, in the Library or on its Telegram card, and one with a Not before date until that day (`post_locks`).
 - **Audit trail**: every state change of a story writes an `audit_events` row by trigger, naming who acted and through which channel; `storydump story <intent_id>` reads the timeline.
 - **Tenancy**: workspaces with members and roles (owner, admin, member). Tenant tables carry row-level-security policies keyed on the workspace (`07_row_security.sql`); whether the deployed login is subject to them is what `storydump posture` reports.
 - **A console**: the `storydump` CLI reads the ledger and writes through the same command port the card and the web use.
@@ -264,8 +264,10 @@ The product runs one bot. It is an adapter of the API, not a command console:
   chat with **Post now**, **Posted myself**, **Skip**, **Reject**,
   **Open Instagram** and **Configure**. **Post now** checks direct publishing
   when tapped. If it’s off, the alert explains how to turn it on and the story
-  stays open. An item with a link to add is posted by hand, so its card shows the
-  link and has no **Post now**. An accepted decision updates the card. A story parked for
+  stays open. **Reject** asks first, in the card: it says what Reject does and how
+  Skip differs, and nothing is written until somebody chooses *Yes, reject*. The
+  rejected card then offers *Allow again*. An item with a link to add is posted by
+  hand, so its card shows the link and has no **Post now**. An accepted decision updates the card. A story parked for
   review gets its own card: *It posted*, *Not there
   — post again*, *Give up* (`src/services/target/prompts.py`).
   One that was never posted says why, and offers *I posted it myself*, *Post

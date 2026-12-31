@@ -56,10 +56,12 @@ from src.services.target import (
 from src.services.target.prompt_rendering import (
     FILE_NAME_BOUND as FILE_NAME_BOUND,
     INSTAGRAM_DEEPLINK_URL as INSTAGRAM_DEEPLINK_URL,
+    KEPT_OUT as KEPT_OUT,
     LIVE_FOR_A_CARD as LIVE_FOR_A_CARD,
     MENU_ACTIONS as MENU_ACTIONS,
     MISS_REASONS as MISS_REASONS,
     OUTCOME_WORDS as OUTCOME_WORDS,
+    REJECT_ACTIONS as REJECT_ACTIONS,
     REVIEW_ACTIONS as REVIEW_ACTIONS,
     RULE_LINE_STATES as RULE_LINE_STATES,
     SERIES_ENDED as SERIES_ENDED,
@@ -69,14 +71,18 @@ from src.services.target.prompt_rendering import (
     SETTINGS_PATH as SETTINGS_PATH,
     SETTLED_CARD_STATES as SETTLED_CARD_STATES,
     account_label as account_label,
+    allowed_again as allowed_again,
     block_note as block_note,
     card_keyboard as card_keyboard,
+    days as days,
     keyboard_of as keyboard_of,
     link_line as link_line,
     menu_keyboard as menu_keyboard,
     missed_notice as missed_notice,
     outcome_line as outcome_line,
     outcome_word as outcome_word,
+    reject_keyboard as reject_keyboard,
+    reject_question as reject_question,
     render_card as render_card,
     sends_settled as sends_settled,
     settings_url as settings_url,
@@ -112,6 +118,7 @@ async def settled_line(
     # A story in review says why. A row keeps its reason past review (a
     # retry's, after "It posted"), so no other line reads it.
     in_review = state == "review_required"
+    rejected = state == "rejected"
     return outcome_line(
         state,
         by=by,
@@ -119,8 +126,41 @@ async def settled_line(
         tz=tz,
         published_via=settled.get("published_via"),
         rule=settled.get("approval_rule"),
+        series=SERIES_ENDED if rejected and settled.get("repeats") else None,
         refusal=settled.get("refusal") if in_review else None,
         not_posted_line=settled.get("not_posted_line") if in_review else None,
+        below=await _below_a_rejection(session, settled, tz=tz) if rejected else None,
+    )
+
+
+async def _below_a_rejection(session, settled: Mapping, *, tz: str) -> Optional[str]:
+    """What a rejected story's card says under its line: that the item stays
+    out, or who allowed it again. None when neither is so: a removed item's
+    Reject cannot be taken back."""
+    if settled.get("kept_out"):
+        return KEPT_OUT
+    if not settled.get("allowed_at"):
+        return None
+    from src.services.target import identity  # noqa: PLC0415 (a cycle)
+
+    return allowed_again(
+        by=await identity.display_name_for(
+            session, user_id=settled["allowed_by_user_id"]
+        ),
+        at=settled["allowed_at"],
+        tz=tz,
+        pickable=bool(settled.get("pickable")),
+    )
+
+
+async def rejected_line(session, *, workspace_id: str, intent_id: str) -> str:
+    """What a rejected story's cards say, from the ledger as it is now: when its
+    Reject was just taken back, or can't be any more."""
+    settled = await intent_ledger.settlement(
+        session, workspace_id=workspace_id, intent_id=intent_id
+    )
+    return await settled_line(
+        session, settled, tz=str(settled["tz"] or "UTC"), at=utcnow()
     )
 
 
@@ -298,14 +338,16 @@ def _settled_card(row, *, intent_id: str, line: str) -> dict:
 
 #: What a card's keyboard is made of, and what Configure acts on: the story's
 #: state, pending cancel and publish step, its item (the item's own state, its
-#: id, its Auto-approve flag and whether it has a link to add), and whether the
-#: workspace posts through the API. Every table is bound on the workspace.
+#: id, its Auto-approve flag, whether it has a link to add and whether a Reject
+#: keeps it out), and whether the workspace posts through the API. Every table is
+#: bound on the workspace.
 _CARD_FACTS = (
     "SELECT i.state, i.cancel_requested, i.publish_step, i.media_item_id, i.entered_state_at,"
     f" {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
     f" ({intent_ledger.NOT_POSTED_SQL}) IS NOT NULL AS not_posted,"
     "       m.state AS item_state, m.auto_approve, m.media_kind,"
-    "       m.link_url IS NOT NULL AS has_link, w.api_publishing_enabled"
+    "       m.link_url IS NOT NULL AS has_link, w.api_publishing_enabled,"
+    f"       {intent_ledger.KEPT_OUT_SQL} AS kept_out"
     "  FROM post_intents i"
     "  JOIN media_items m ON m.workspace_id = :ws AND m.id = i.media_item_id"
     "  JOIN workspaces w ON w.id = :ws"

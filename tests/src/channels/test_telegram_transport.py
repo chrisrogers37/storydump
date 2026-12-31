@@ -404,6 +404,43 @@ class TestTheEditSeam:
             "reply_markup": {"inline_keyboard": []},
         }
 
+    @pytest.mark.parametrize(
+        "stands_as, method, field, more",
+        [
+            ("media", "editMessageCaption", "caption", {}),
+            (
+                "text",
+                "editMessageText",
+                "text",
+                {"link_preview_options": {"is_disabled": True}},
+            ),
+        ],
+    )
+    async def test_a_cards_words_and_buttons_change_in_one_call(
+        self, stands_as, method, field, more
+    ):
+        """A photo's card has a caption, a text card has a text, which never
+        opens a preview of the item's link."""
+        captured = []
+
+        def handler(request):
+            captured.append((str(request.url), json.loads(request.content)))
+            return httpx.Response(200, json={"ok": True, "result": True})
+
+        ask = {"inline_keyboard": [[{"text": "‹ Back", "callback_data": "v1:rejno:x"}]]}
+        await _transport(handler).edit(
+            "555", "77", text="📸 @h\n\nReject?", markup=ask, card=stands_as
+        )
+        ((url, body),) = captured
+        assert url.endswith(f"/{method}")
+        assert body == {
+            "chat_id": "555",
+            "message_id": 77,
+            field: "📸 @h\n\nReject?",
+            "reply_markup": ask,
+            **more,
+        }
+
     async def test_an_edit_whose_answer_is_lost_is_attempted_again(self):
         """An edit creates no message: sent twice, it rewrites the same one,
         so it keeps the floor's retries where a send is made once."""

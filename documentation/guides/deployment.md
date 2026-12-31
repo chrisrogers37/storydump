@@ -492,6 +492,16 @@ it and the story stays open. You can post in Instagram yourself and then tap
 **Posted myself**. Once an owner or admin enables direct publishing, a new tap
 on **Post now** on the same waiting card requests publication.
 
+**Reject** decides nothing by itself. The card asks first: it says that the item
+won't come back by itself, for any account in the workspace, and after how many
+days a Skip lets it come back. Its buttons are then **🚫 Yes, reject**, **‹ Back**
+and **⏭️ Skip for 45 days** (the workspace's own setting). For a repeating story it
+says, instead of the days, that Reject ends the series and a Skip leaves out this
+one story, and the button is **⏭️ Skip this one**. Every card asks, however old it
+is. Once a story is rejected, its card offers **↩️ Allow again**, which does what the button of
+that name does in the Library, and the card then says who allowed it. The story
+stays rejected.
+
 Storydump can't add a link to a story it posts, so a person posts a story whose
 item has a link to add. Its card shows the link (or, over 200 characters, that it
 is in the Queue) and has no **Post now**. On a card sent before the item got its
@@ -513,7 +523,7 @@ A posted story locks its media for that account for the workspace's
 repost period (30 days by default; `posted_effects`,
 `src/services/target/intent_ledger.py:184`), **Skip** locks it for the skip
 period (45 days by default), **Reject** locks it until
-someone chooses **Allow again** on it in the Library, and a **Not before**
+someone chooses **Allow again** on it, in the Library or on its rejected card, and a **Not before**
 date set there keeps it out until that day
 (`src/services/target/command_executors.py:461-515`, `src/config/defaults.py:21-22`).
 
@@ -527,7 +537,8 @@ date set there keeps it out until that day
   - Verify a card arrives in the Telegram group when the first slot comes due
   - Post that story by hand, press **Posted myself**, and check the card is
     restated as posted
-  - Test **Skip** and **Reject** on the next ones
+  - Test **Skip** and **Reject** on the next ones: Reject asks before it
+    decides, and **Allow again** on the rejected card takes it back
   - Read a story's whole timeline: `storydump story <intent_id>`
 
 - [ ] **Day 1 Afternoon** (if the workspace will publish through the API):

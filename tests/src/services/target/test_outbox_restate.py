@@ -148,6 +148,53 @@ class TestRestateCards:
         assert "reply_markup" not in queued[0]["payload"]
 
 
+class TestATappedCardIsEditedAgain:
+    """`adopt_card` on a card the ledger knows: its newest edit is left alone
+    unless it failed, or the message shows words the ledger did not write."""
+
+    class _Known(_Session):
+        """The card's own row, then the state of its newest edit."""
+
+        def __init__(self, newest):
+            super().__init__(None)
+            self.answers = [[({"text": "h"}, "77", 1)], [(newest,)] if newest else []]
+
+        async def execute(self, statement, params=None):
+            self.rows = self.answers.pop(0)
+            return await super().execute(statement, params)
+
+    @pytest.mark.parametrize(
+        "newest, again, edited",
+        [
+            ("sent", False, False),
+            ("sent", True, True),
+            ("sending", False, False),
+            ("sending", True, True),
+            ("pending", True, False),
+            ("ambiguous", True, False),
+            ("failed", False, True),
+            (None, False, True),
+        ],
+    )
+    async def test_by_its_newest_edit(self, monkeypatch, newest, again, edited):
+        queued = []
+
+        async def enqueue(session, **kw):
+            queued.append((kw["kind"], kw["payload"]["outcome_text"]))
+
+        monkeypatch.setattr(outbox, "enqueue", enqueue)
+        assert edited is await outbox.adopt_card(
+            self._Known(newest),
+            workspace_id="ws",
+            binding_id="b",
+            intent_id="i",
+            ref="77",
+            outcome_text="✅ Posted",
+            again=again,
+        )
+        assert queued == ([("prompt_supersede", "✅ Posted")] if edited else [])
+
+
 class TestRestateEverywhere:
     async def test_one_statement_addresses_every_binding_by_ref(self):
         s = _Session([(3,)])
@@ -807,6 +854,8 @@ class TestACardIsRenderedAgainAtClaimTime:
             # buttons back.
             (_facts("awaiting_approval", cancel=True), ["cfg"]),
             (_facts("rejected"), None),
+            # While the Reject stands, the card carries its way back.
+            ({**_facts("rejected"), "kept_out": True}, ["allow"]),
             (_facts("posted", item_state="removed"), None),
             # A removed item's story in review: the item cannot post again, so
             # the edit leaves with Give up, and It posted above it once a

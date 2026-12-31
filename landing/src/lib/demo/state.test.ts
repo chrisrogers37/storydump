@@ -92,7 +92,7 @@ describe("a decision in the sample", () => {
     ]);
     expect(next.outcomes).toEqual({
       a: "Skipped in this sample. The item can be offered again after a temporary hold across the workspace.",
-      b: "Rejected in this sample. The item is excluded from future selection across the workspace.",
+      b: "Rejected in this sample. The item is excluded from future selection across the workspace until someone allows it again.",
     });
   });
 

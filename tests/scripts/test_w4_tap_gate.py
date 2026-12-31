@@ -447,7 +447,7 @@ class TestATapFlipsOnceAndEditsEveryCard:
 class TestARepeatOrLateTapAnswers:
     def test_a_second_tap_on_a_decided_card_answers_and_writes_nothing(self, world):
         i = _intent(world, "twice-1")
-        first = tap(world, "reject", i["id"])
+        first = tap(world, "rejyes", i["id"])
         assert first.outcome == "executed"
         audits_before = _audit(world, i["id"])
         second = tap(world, "post", i["id"])
@@ -845,7 +845,7 @@ class TestTwoTapsRacingOnOneCard:
             timeline[f"{tag}_end"] = time.monotonic()
             return r
 
-        a, b = await asyncio.gather(run("alpha", "skip"), run("beta", "reject"))
+        a, b = await asyncio.gather(run("alpha", "skip"), run("beta", "rejyes"))
         outcomes = sorted([a.outcome, b.outcome])
         assert outcomes == ["answered", "executed"], (a, b)
         assert max(timeline["alpha_start"], timeline["beta_start"]) < min(

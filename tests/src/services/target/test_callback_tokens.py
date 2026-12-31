@@ -83,15 +83,15 @@ class TestRefusals:
 
     def test_the_action_set_is_the_cards(self):
         """Every action a card can mint — the approval card's four, the review
-        card's four, and Configure's menu (#1477), and nothing a card cannot."""
-        assert set(callback_tokens.ACTIONS) == set(
-            prompt_rendering.APPROVAL_ACTIONS
-        ) | set(prompts.REVIEW_ACTIONS) | set(prompts.MENU_ACTIONS)
+        card's four, Configure's menu (#1477), and what follows a tap on
+        Reject, and nothing a card cannot."""
         sets = (
             prompt_rendering.APPROVAL_ACTIONS,
             prompts.REVIEW_ACTIONS,
             prompts.MENU_ACTIONS,
+            prompts.REJECT_ACTIONS,
         )
+        assert set(callback_tokens.ACTIONS) == set().union(*sets)
         assert sum(len(x) for x in sets) == len(set().union(*sets)), "disjoint"
 
 

@@ -22,6 +22,7 @@ from sqlalchemy import text
 from src.services.target import (  # noqa: I001 (the port first: the registry cycle)
     commands,
     category_mix,
+    intent_ledger,
     workspaces,
 )
 from src.services.target.commands import CommandRefused
@@ -139,6 +140,82 @@ class TestAllowItem:
         assert again.outcome == "executed"
         assert again.data == {"media_item_id": item, "was_rejected": False}
         assert len(_audits(world, item)) == 1
+
+    def test_of_two_at_once_the_one_that_began_first_can_come_second(self, world):
+        """Its own `now()` is older than the end the other one wrote."""
+        w = _workspace(world, "allow-at-once")
+        item = _item(world, w)
+        _reject(world, w, item)
+        command = _command(w, "allow_item", w["user"], {"media_item_id": item})
+
+        def allow(session):
+            return commands.execute(session, command)
+
+        async def began_first(session):
+            began = (await session.execute(text("SELECT now()"))).scalar_one()
+            other = await in_tenant(world["ingress"], w["ws"], w["user"], allow)
+            ended = await session.execute(
+                text("SELECT max(expires_at) FROM post_locks WHERE media_item_id = :m"),
+                {"m": item},
+            )
+            assert ended.scalar_one() > began, "the order this test is about"
+            return other, await allow(session)
+
+        other, second = _read(world, w, began_first)
+
+        assert other.data["was_rejected"] and not second.data["was_rejected"]
+        assert len(_audits(world, item)) == 1
+
+    def test_a_reject_that_meets_the_allowing_is_the_later_one(
+        self, world, monkeypatch
+    ):
+        """Another story of the item is rejected while the item is being allowed:
+        its Reject stands, so its cards are the next to be told."""
+        w = _workspace(world, "allow-and-reject")
+        item = _item(world, w)
+        _reject(world, w, item)
+        other = _cadence(world, w, item=item, hours=3, state="awaiting_approval")
+        stories, rejecting = intent_ledger.rejected_until_now, []
+
+        async def once_the_other_waits(session, **kw):
+            command = _command(w, "reject", w["user"], {"intent_id": other})
+            rejecting.append(
+                asyncio.create_task(
+                    in_tenant(
+                        world["ingress"],
+                        w["ws"],
+                        w["user"],
+                        lambda s: commands.execute(s, command),
+                    )
+                )
+            )
+            waiting = text("SELECT count(*) FROM pg_locks WHERE NOT granted")
+            for _ in range(200):
+                if (await session.execute(waiting)).scalar_one():
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                pytest.fail("the Reject never met the allowing")
+            return await stories(session, **kw)
+
+        monkeypatch.setattr(intent_ledger, "rejected_until_now", once_the_other_waits)
+
+        async def both(session):
+            command = _command(w, "allow_item", w["user"], {"media_item_id": item})
+            return await commands.execute(session, command)
+
+        async def run_both():
+            allowed = await in_tenant(world["ingress"], w["ws"], w["user"], both)
+            return allowed, await rejecting[0]
+
+        allowed, rejected = asyncio.run(run_both())
+
+        assert allowed.data["was_rejected"] and rejected.data["state"] == "rejected"
+        assert _library(world, w) == {item: REJECTED}
+        left = _read(
+            world, w, lambda s: stories(s, workspace_id=w["ws"], media_item_id=item)
+        )
+        assert left == [other]
 
     def test_the_next_reject_holds_again(self, world):
         w = _workspace(world, "allow-then-reject")

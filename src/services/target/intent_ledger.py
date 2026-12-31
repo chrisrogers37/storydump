@@ -216,6 +216,37 @@ async def transition(
         )
 
 
+#: The audit event `allow_item` leaves when it takes a Reject back.
+ALLOWED_AGAIN = "allowed_again"
+
+#: The live locks on a story's item (`post_intents i`) that keep it from the
+#: story's account: the whole workspace's, and that account's own rest. Live by
+#: the clock, as `allow_item` ends one: a card drawn in a transaction that began
+#: before that end must not offer the way back again.
+_ITEM_LOCKS = (
+    "SELECT 1 FROM post_locks l WHERE l.workspace_id = i.workspace_id"
+    " AND l.media_item_id = i.media_item_id"
+    " AND (l.ig_account_id IS NULL OR l.ig_account_id = i.ig_account_id)"
+    " AND (l.expires_at IS NULL OR l.expires_at > clock_timestamp())"
+)
+
+#: Whether a rejected story's item (`post_intents i`, `media_items m`) is out
+#: because of a Reject that can be taken back. A removed item's cannot.
+KEPT_OUT_SQL = (
+    "(i.state = 'rejected' AND m.state <> 'removed'"
+    f" AND EXISTS ({_ITEM_LOCKS} AND l.kind = 'reject'))"
+)
+
+#: The Rejects of a rejected story's item that were taken back after it was
+#: rejected: *after* names the audit row that rejected it. By id, the order the
+#: rows were written in, which the clocks of two transactions need not keep.
+_ALLOWED_SINCE = (
+    " FROM audit_events e WHERE e.workspace_id = i.workspace_id"
+    " AND e.entity_kind = 'media_item' AND e.entity_id = i.media_item_id"
+    f" AND e.detail ->> 'event' = '{ALLOWED_AGAIN}' AND e.id > {{after}}"
+)
+
+
 async def settlement(session, *, workspace_id: str, intent_id: str) -> dict:
     """What a card in any state past `awaiting_approval` says about itself:
     the state, who last moved it and when — the newest `audit_events` row for
@@ -223,7 +254,13 @@ async def settlement(session, *, workspace_id: str, intent_id: str) -> dict:
     `audit.moved`), or the row's own `entered_state_at` when no audit row
     exists (a clock or reaper move records `actor_user_id` NULL).
     ``approval_rule`` is the rule that approved it, None for a person:
-    a line names the mechanism with it (`prompts.outcome_line`)."""
+    a line names the mechanism with it (`prompts.outcome_line`).
+
+    A rejected story also says what became of its Reject: whether it ended a
+    series (``repeats``), whether it still keeps the item out (``kept_out``),
+    and, when it does not, who took it back and when (``allowed_by_user_id``,
+    ``allowed_at``) and whether the item can be picked now (``pickable``).
+    ``tz`` is the zone its account keeps, the workspace's unless it has its own."""
     row = (
         (
             await session.execute(
@@ -231,14 +268,31 @@ async def settlement(session, *, workspace_id: str, intent_id: str) -> dict:
                     "SELECT i.state, i.published_via, i.entered_state_at,"
                     "       i.approval_rule, a.actor_user_id, a.created_at,"
                     "       i.last_error -> 'error' -> 'refusal' AS refusal,"
-                    f"       {NOT_POSTED_SQL} AS not_posted_error"
+                    f"       {NOT_POSTED_SQL} AS not_posted_error,"
+                    "       i.repeat_unit IS NOT NULL AS repeats,"
+                    f"       {KEPT_OUT_SQL} AS kept_out,"
+                    "       b.actor_user_id AS allowed_by_user_id,"
+                    "       b.created_at AS allowed_at,"
+                    "       (b.id IS NOT NULL AND m.state = 'available'"
+                    f"        AND NOT EXISTS ({_ITEM_LOCKS})) AS pickable,"
+                    "       COALESCE(g.tz, w.tz) AS tz"
                     "  FROM post_intents i"
+                    "  JOIN workspaces w ON w.id = i.workspace_id"
+                    "  LEFT JOIN ig_accounts g ON g.id = i.ig_account_id"
+                    "   AND g.workspace_id = i.workspace_id"
+                    "  LEFT JOIN media_items m ON m.id = i.media_item_id"
+                    "   AND m.workspace_id = i.workspace_id"
                     "  LEFT JOIN LATERAL ("
-                    "    SELECT actor_user_id, created_at FROM audit_events e"
+                    "    SELECT e.id, actor_user_id, created_at FROM audit_events e"
                     "     WHERE e.workspace_id = i.workspace_id"
                     "       AND e.entity_kind = 'post_intent' AND e.entity_id = i.id"
                     f"       AND {audit.moved('e')}"
                     "     ORDER BY e.id DESC LIMIT 1) a ON true"
+                    "  LEFT JOIN LATERAL ("
+                    "    SELECT e.id, e.actor_user_id, e.created_at"
+                    f"    {_ALLOWED_SINCE.format(after='a.id')}"
+                    "       AND i.state = 'rejected'"
+                    "     ORDER BY e.id LIMIT 1) b ON true"
                     " WHERE i.id = :i AND i.workspace_id = :ws"
                 ),
                 {"i": str(intent_id), "ws": str(workspace_id)},
@@ -256,6 +310,12 @@ async def settlement(session, *, workspace_id: str, intent_id: str) -> dict:
             "at": None,
             "refusal": None,
             "not_posted_line": None,
+            "repeats": False,
+            "kept_out": False,
+            "allowed_by_user_id": None,
+            "allowed_at": None,
+            "pickable": False,
+            "tz": None,
         }
     refusal = row["refusal"]
     if isinstance(refusal, str):
@@ -273,7 +333,41 @@ async def settlement(session, *, workspace_id: str, intent_id: str) -> dict:
         "refusal": refusal if row["state"] == "review_required" else None,
         # The line it says instead when it was never posted.
         "not_posted_line": not_posted_line(row["not_posted_error"]),
+        "repeats": bool(row["repeats"]),
+        "kept_out": bool(row["kept_out"]),
+        "allowed_by_user_id": None
+        if row["allowed_by_user_id"] is None
+        else str(row["allowed_by_user_id"]),
+        "allowed_at": row["allowed_at"],
+        "pickable": bool(row["pickable"]),
+        "tz": row["tz"],
     }
+
+
+async def rejected_until_now(
+    session, *, workspace_id: str, media_item_id: str
+) -> list[str]:
+    """The stories of an item whose Reject nobody has taken back yet: the cards
+    `allow_item` writes on. Read before it writes its audit row, which is what
+    takes them back. An earlier rejection that was taken back keeps the line that
+    says so."""
+    rows = await session.execute(
+        text(
+            "SELECT i.id FROM post_intents i"
+            " WHERE i.workspace_id = :ws AND i.media_item_id = :m"
+            "   AND i.state = 'rejected' AND NOT EXISTS ("
+            "     SELECT 1"
+            + _ALLOWED_SINCE.format(
+                after="(SELECT max(x.id) FROM audit_events x"
+                " WHERE x.workspace_id = i.workspace_id"
+                " AND x.entity_kind = 'post_intent' AND x.entity_id = i.id"
+                f" AND {audit.moved('x')})"
+            )
+            + ") ORDER BY i.id"
+        ),
+        {"ws": str(workspace_id), "m": str(media_item_id)},
+    )
+    return [str(intent_id) for intent_id in rows.scalars()]
 
 
 async def current_state(session, intent_id: str) -> Optional[str]:

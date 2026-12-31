@@ -48,7 +48,8 @@ export const teamApprovals: UseCaseContent = {
           is available and on. When it’s off, the button explains how to turn it on.{" "}
           <strong>Posted myself</strong> records that a person posted in
           Instagram. <strong>Skip</strong> sets the item aside for later, and{" "}
-          <strong>Reject</strong> excludes it from that workspace&apos;s rotation.
+          <strong>Reject</strong> asks first, then excludes it from that
+          workspace&apos;s rotation until someone allows it again.
         </p>
       </Section>
 
