@@ -92,19 +92,23 @@ function StopLookup({ userId, operation }: { userId: string; operation: string }
   </div>;
 }
 
-const ConsentWaiting = createContext<((waiting: boolean) => void) | null>(null);
+type RetainedView = "consent" | "list" | null;
+const RetainOnFocus = createContext<((view: RetainedView) => void) | null>(null);
 
 /** Fetch only on the visible Connections tab, or on the account recovery screen.
  * The selection is a browser preference. The session API decides eligibility. */
 export function HostedOwnerConnections(props: ({ context: WorkspaceContext } | { userId: string }) & Pick<Props, "navigate">) {
   const portal = useContext(PortalScope);
-  const [waiting, setWaiting] = useState(false);
-  // Removing the last card clamps the scroll position. Keep just its height
-  // while the session, profile and list are rechecked, never stale controls.
+  const [view, retain] = useState<RetainedView>(null);
+  // Keep an idle list in place through all three checks. For an interrupted
+  // action discard the controls and reserve only the height of the last card.
   const slot = useRef<HTMLDivElement>(null);
-  const reserveSpace = useCallback((hold: boolean) => {
+  const holdPanel = useCallback((hold: boolean) => {
     const box = slot.current;
-    if (box) box.style.minHeight = hold ? box.offsetHeight + "px" : "";
+    if (box) {
+      box.toggleAttribute("inert", hold);
+      box.style.minHeight = hold ? box.offsetHeight + "px" : "";
+    }
   }, []);
   const context = "context" in props ? props.context : null;
   const userId = "context" in props ? props.context.userId : props.userId;
@@ -112,20 +116,27 @@ export function HostedOwnerConnections(props: ({ context: WorkspaceContext } | {
   // only while the member is choosing, never during a call or a scope change.
   if (portal?.held && !portal.rechecking) return null;
   return <div key={context ? JSON.stringify(context) : userId} ref={slot}>
-    {(!portal?.held || waiting) && <ConsentWaiting.Provider value={setWaiting}>
-      <HostedSelection userId={userId} reserveSpace={reserveSpace}
+    {(!portal?.held || view) && <RetainOnFocus.Provider value={retain}>
+      <HostedSelection userId={userId} holdPanel={holdPanel} rechecking={portal?.held && view === "list"}
         context={context?.state === "active" ? context : null} navigate={props.navigate} />
-    </ConsentWaiting.Provider>}
+    </RetainOnFocus.Provider>}
   </div>;
 }
 
-type Screen = { userId: string; context: WorkspaceContext | null; reserveSpace?: (hold: boolean) => void } & Pick<Props, "navigate">;
+type Screen = {
+  userId: string;
+  context: WorkspaceContext | null;
+  rechecking?: boolean;
+  holdPanel?: (hold: boolean) => void;
+} & Pick<Props, "navigate">;
 
-function HostedSelection({ userId, context, navigate, reserveSpace }: Screen) {
-  const [profile, setProfile] = useState<OwnerProfile | "unavailable" | null>(null);
+function HostedSelection({ userId, context, navigate, holdPanel, rechecking = false }: Screen) {
+  const [profile, setProfile] = useState<OwnerProfile | "unavailable" | "hidden" | null>(null);
   const handoff = useRef<ReturnType<typeof takeRequest>>(null);
   const workspaceId = context?.workspaceId;
+  const owner = context?.role === "owner";
   useLayoutEffect(() => {
+    if (rechecking) return;
     const incoming = takeRequest();
     if (location.origin !== OWNER_WEB || !isOwnerId(userId)) return;
     if (incoming !== null) handoff.current = incoming;
@@ -133,7 +144,7 @@ function HostedSelection({ userId, context, navigate, reserveSpace }: Screen) {
     function current() {
       if (stale) return false;
       if (!workspaceId || selectionIsCurrent(workspaceId)) return true;
-      reserveSpace?.(false);
+      setProfile("hidden");
       return false;
     }
     queueMicrotask(async () => {
@@ -141,17 +152,23 @@ function HostedSelection({ userId, context, navigate, reserveSpace }: Screen) {
       const response = await callOwner(userId, "/profile", undefined, workspaceId);
       if (!current()) return;
       if (response.ok && response.status === 200 && isHostedProfile(response.data)
-        && (workspaceId || response.data.clients.length === 0)) setProfile(response.data);
-      else {
-        reserveSpace?.(false);
-        if (response.status !== 404) setProfile("unavailable");
+        && (workspaceId || response.data.clients.length === 0)) {
+        const offer = response.data;
+        setProfile(offer.contract === "sd4" && !owner ? { ...offer, contract: "sd3" } : offer);
+      } else {
+        setProfile(response.status === 404 ? "hidden" : "unavailable");
       }
     });
     return () => {
       stale = true;
-      reserveSpace?.(true);
+      holdPanel?.(true);
     };
-  }, [userId, workspaceId, reserveSpace]);
+  }, [userId, workspaceId, owner, holdPanel, rechecking]);
+
+  // On a failed check, release the hold only after the old controls are gone.
+  useLayoutEffect(() => {
+    if (profile === "hidden" || profile === "unavailable") holdPanel?.(false);
+  }, [profile, holdPanel]);
 
   function receiveRequest() {
     const incoming = handoff.current;
@@ -159,11 +176,10 @@ function HostedSelection({ userId, context, navigate, reserveSpace }: Screen) {
     return incoming;
   }
 
-  if (!profile) return null;
+  if (!profile || profile === "hidden") return null;
   if (profile === "unavailable") return <p role="status">Agent connections unavailable. Refresh to try again. {restart}</p>;
-  const offer: OwnerProfile = profile.contract === "sd4" && context?.role !== "owner"
-    ? { ...profile, contract: "sd3" } : profile;
-  return <Panel userId={userId} context={context} reserveSpace={reserveSpace} profile={offer} navigate={navigate} receiveRequest={receiveRequest} />;
+  return <Panel userId={userId} context={context} holdPanel={holdPanel} rechecking={rechecking}
+    profile={profile} navigate={navigate} receiveRequest={receiveRequest} />;
 }
 
 type Call = (path: string, body?: Record<string, unknown>) => Promise<unknown>;
@@ -215,20 +231,20 @@ function ClientInstructions({ profile }: Pick<Props, "profile">) {
   </ul>;
 }
 
-function Consent({ context, profile, navigate, receiveRequest, call, refresh }: Props & { call: Call; refresh: () => void }) {
+function Consent({ context, profile, navigate, receiveRequest, call, refresh, idle }: Props & { call: Call; refresh: () => void; idle: boolean }) {
   const [request, setRequest] = useState<OwnerRequest | null>(null);
   const [review, setReview] = useState<OwnerReview | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   const mounted = useRef(false);
-  const setWaiting = useContext(ConsentWaiting);
+  const retain = useContext(RetainOnFocus);
   const held = useContext(PortalScope)?.held;
   useLayoutEffect(() => {
-    if (!setWaiting || !request || busy || message) return;
-    setWaiting(true);
-    return () => setWaiting(false);
-  }, [setWaiting, request, busy, message]);
+    if (!retain || busy || message || (!request && !idle)) return;
+    retain(request ? "consent" : "list");
+    return () => retain(null);
+  }, [retain, request, busy, message, idle]);
   const receive = useEffectEvent(() => {
     const incoming = (receiveRequest ?? takeRequest)();
     if (incoming === null) return;
@@ -243,7 +259,7 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh }: 
     mounted.current = true;
     receive();
     return () => { mounted.current = false; };
-  }, []);
+  }, [profile]);
   useLayoutEffect(() => {
     if (request || message) heading.current?.focus();
     if (!review) return;
@@ -374,11 +390,14 @@ function Confirmation({ label, children, cancel, confirm }: {
   </div>;
 }
 
-function Panel({ userId, context: selected, profile, navigate, receiveRequest, reserveSpace }: Screen & Pick<Props, "profile" | "receiveRequest">) {
+function Panel({ userId, context: selected, profile, navigate, receiveRequest, holdPanel, rechecking }: Screen & Pick<Props, "profile" | "receiveRequest">) {
   const [detached, setDetached] = useState(false);
   const context = detached ? null : selected;
   const workspaceId = context?.workspaceId;
   const [page, setPage] = useState<OwnerPage | null | "loading">("loading");
+  // On a return, deliver a new handoff with the refreshed list. Its heading
+  // cannot receive focus while the previous list is still inert.
+  const [consentProfile, setConsentProfile] = useState(profile);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [signedOut, setSignedOut] = useState(false);
@@ -388,6 +407,7 @@ function Panel({ userId, context: selected, profile, navigate, receiveRequest, r
   const [memoryOnly, setMemoryOnly] = useState(false);
   const epoch = useRef(0);
   const pageRequest = useRef(0);
+  const currentCursor = useRef<string | undefined>(undefined);
   const storageKey = stopKey(profile.issuer, userId);
   const scope = useContext(PersonalStop);
   const personalStop = scope?.userId === userId && profile.issuer === OWNER_ISSUER ? scope : null;
@@ -415,15 +435,19 @@ function Panel({ userId, context: selected, profile, navigate, receiveRequest, r
     return response.ok && response.status === 200 ? response.data : null;
   }
 
-  async function refresh(cursor?: string) {
+  async function refresh(cursor?: string, keepList = false) {
     if (!workspaceId) return;
     const ticket = ++pageRequest.current;
-    setPage("loading");
+    if (!keepList) setPage("loading");
+    currentCursor.current = cursor;
     setConfirm(null);
     const query = new URLSearchParams({ workspace_id: workspaceId });
     if (cursor) query.set("cursor", cursor);
     const data = await call("?" + query);
-    if (data !== undefined && ticket === pageRequest.current) setPage(isOwnerPage(data) ? data : null);
+    if (data !== undefined && ticket === pageRequest.current) {
+      setPage(isOwnerPage(data) ? data : null);
+      setConsentProfile(profile);
+    }
   }
 
   async function revoke(connection_ref: string) {
@@ -488,8 +512,13 @@ function Panel({ userId, context: selected, profile, navigate, receiveRequest, r
       setMemoryOnly(saved !== operation);
       void checkStop(operation);
     } else if (isOwnerOperationId(saved)) void checkStop(saved);
-    else void refresh();
+    else void refresh(currentCursor.current, true);
   });
+  // A second focus check must invalidate a slow list request, even before
+  // the next profile arrives. Only a fresh profile starts a new list read.
+  useLayoutEffect(() => {
+    if (rechecking) epoch.current++;
+  }, [rechecking]);
   useLayoutEffect(() => {
     const generation = epoch;
     const ticket = generation.current;
@@ -497,11 +526,11 @@ function Panel({ userId, context: selected, profile, navigate, receiveRequest, r
       if (ticket === generation.current) open();
     });
     return () => { generation.current++; };
-  }, []);
+  }, [profile]);
 
   useLayoutEffect(() => {
-    if (page !== "loading" || signedOut || !workspaceId || pending) reserveSpace?.(false);
-  }, [reserveSpace, page, signedOut, workspaceId, pending]);
+    if (page !== "loading" || signedOut || !workspaceId || pending) holdPanel?.(false);
+  }, [holdPanel, page, signedOut, workspaceId, pending]);
 
   if (signedOut) return <p role="alert">Sign in again and reopen Connections. {restart}</p>;
   const cursor = page && page !== "loading" ? page.next_cursor : null;
@@ -520,7 +549,8 @@ function Panel({ userId, context: selected, profile, navigate, receiveRequest, r
       </CardHeader>
       <CardContent className="space-y-4">
         {context && !checking && <>
-          {!pending && confirm !== "stop" && <Consent context={context} profile={profile} navigate={navigate}
+          {!pending && confirm !== "stop" && <Consent context={context} profile={consentProfile} navigate={navigate}
+            idle={!!page && page !== "loading" && !confirm}
             receiveRequest={receiveRequest} call={call} refresh={refresh} />}
           <section aria-label="Your connections">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">

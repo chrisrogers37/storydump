@@ -344,14 +344,17 @@ async function chooseForCodex() {
   return request.redirect_uri + "?" + new URLSearchParams({ iss: issuer, state: request.state, code: "a".repeat(43) });
 }
 
-function mockBlockedConnection(stamp: string) {
-  const existing = {
+function connectionRow(stamp: string, state = "verified") {
+  return {
     connection_ref: crypto.randomUUID(), client_id: clients[2].client_id, workspace_ref: "ws_" + "a".repeat(32),
     scopes: ["workspace:status"], resource: issuer + "/mcp", audience: "mcp",
-    state: "blocked", first_read_at: stamp, last_read_at: stamp, expires_at: stamp, access_until: stamp,
+    state, first_read_at: stamp, last_read_at: stamp, expires_at: stamp, access_until: stamp,
   };
+}
+
+function mockBlockedConnection(stamp: string) {
   fetcher.mockResolvedValueOnce(Response.json(closed))
-    .mockResolvedValueOnce(Response.json({ connections: [existing], next_cursor: null }));
+    .mockResolvedValueOnce(Response.json({ connections: [connectionRow(stamp, "blocked")], next_cursor: null }));
 }
 
 async function showMeasuredPanel() {
@@ -360,6 +363,103 @@ async function showMeasuredPanel() {
   Object.defineProperty(slot, "offsetHeight", { value: 561 });
   return slot;
 }
+
+it("keeps open instructions and permissions visible but inert through session, profile and list checks", async () => {
+  const row = connectionRow("2026-01-05T09:45:00Z");
+  fetcher.mockResolvedValueOnce(Response.json(planning))
+    .mockResolvedValueOnce(Response.json({ connections: [row], next_cursor: null }));
+  await showInWorkspace();
+  const details = [...host.querySelectorAll("details")];
+  expect(details).toHaveLength(2);
+  details.forEach(item => { item.open = true; });
+  function expectList(held: boolean) {
+    for (const item of details) {
+      expect(item.isConnected && item.open).toBe(true);
+      expect(Boolean(item.closest("[inert]"))).toBe(held);
+    }
+    expect(host.textContent).not.toContain("Checking connections");
+  }
+  const checked = await regainFocus();
+  expectList(true);
+  let profileDone!: (response: Response) => void;
+  let listDone!: (response: Response) => void;
+  fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { profileDone = resolve; }))
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { listDone = resolve; }));
+  await checked(sameUser);
+  expectList(true);
+  await act(async () => { profileDone(Response.json(planning)); });
+  expectList(true);
+  expect(paths().slice(-2)).toEqual(["/profile", list]);
+  const newer = { ...row, last_read_at: "2026-01-05T09:47:00Z" };
+  await act(async () => { listDone(Response.json({ connections: [newer], next_cursor: null })); });
+  expectList(false);
+  expect(host.textContent).toContain("09:47:00");
+  expect(paths().filter(p => p === list)).toHaveLength(2);
+  const again = await regainFocus();
+  expectList(true);
+  fetcher.mockResolvedValueOnce(Response.json(planning)).mockResolvedValueOnce(Response.json(empty));
+  await again(sameUser);
+  expect(host.textContent).toContain("No connections in this workspace.");
+  expect(details[1].isConnected).toBe(false);
+  expect(button("Refresh")!.closest("[inert]")).toBeNull();
+});
+
+it("keeps an older page selected and ignores its late reply after a second focus check", async () => {
+  const stamp = "2026-01-05T09:45:00Z";
+  const connections = Array.from({ length: 20 }, () => connectionRow(stamp));
+  const cursor = connections[19].connection_ref;
+  fetcher.mockResolvedValueOnce(Response.json(planning))
+    .mockResolvedValueOnce(Response.json({ connections, next_cursor: cursor }));
+  await showInWorkspace();
+  fetcher.mockResolvedValueOnce(Response.json({ connections: [connectionRow(stamp, "blocked")], next_cursor: null }));
+  await click("Older connections");
+  const checked = await regainFocus();
+  let finish!: (response: Response) => void;
+  fetcher.mockResolvedValueOnce(Response.json(planning))
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+  await checked(sameUser);
+  expect(paths().at(-1)).toBe(list + "&cursor=" + cursor);
+  const again = await regainFocus();
+  await act(async () => { finish(Response.json(empty)); });
+  expect(host.textContent).toContain("Blocked");
+  expect(button("Refresh")!.closest("[inert]")).not.toBeNull();
+  fetcher.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  await again(sameUser);
+  expect(button("Refresh")).toBeUndefined();
+  expect(host.textContent).not.toContain("Blocked");
+  expect(paths().at(-1)).toBe("/profile");
+});
+
+it("drops the retained list on a workspace change before another profile or list can load", async () => {
+  mockBlockedConnection("2026-01-05T09:45:00Z");
+  await showInWorkspace();
+  const held = button("Revoke")!;
+  const checked = await regainFocus();
+  expect(held.closest("[inert]")).not.toBeNull();
+  await checked({ ...sameUser, activeWorkspaceId: null, workspaces: [] });
+  expect(held.isConnected).toBe(false);
+  expect(paths().filter(path => path === "/profile" || path === list)).toEqual(["/profile", list]);
+  expect(paths()).not.toContain("/revoke");
+});
+
+it("focuses a new handoff only when the returning list is interactive", async () => {
+  await showInWorkspace();
+  history.replaceState(null, "", settings + "#" + new URLSearchParams(setup()));
+  const checked = await regainFocus();
+  let finish!: (response: Response) => void;
+  fetcher.mockResolvedValueOnce(Response.json(profile))
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+  await checked(sameUser);
+  expect(location.hash).toBe("");
+  expect(button("Refresh")!.closest("[inert]")).not.toBeNull();
+  expect(document.activeElement?.textContent).not.toBe("Choose your workspace");
+  await act(async () => { finish(Response.json(empty)); });
+  expect(button("Use this workspace")).toBeDefined();
+  expect(document.activeElement?.textContent).toBe("Choose your workspace");
+  expect(document.activeElement?.closest("[inert]")).toBeNull();
+  expect(paths()).not.toContain("/review");
+  expect(paths()).not.toContain("/decision");
+});
 
 it("reserves the list height, but discards stale controls, until fresh connections arrive", async () => {
   mockBlockedConnection("2026-01-05T09:45:00Z");
