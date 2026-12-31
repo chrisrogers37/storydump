@@ -236,9 +236,12 @@ API token cannot stand in for this permission. Discovery lists the permitted
 operations. Only a successful product read updates the last verified read time.
 See [CLI and Codex setup](documentation/operations/owner-read-canary.md#client-setup)
 and [planning examples and limits](documentation/guides/owner-planning.md).
-Existing connections keep their two reads. When Settings offers the planning
-catalog, a fresh approval for each client adds UTC day counts and planned
-Stories waiting for approval. Installing the new CLI leaves consent unchanged.
+Existing connections keep their approved reads. Planning includes the UTC
+calendar and Stories awaiting approval on eligible connections. Owners can
+add account and source readiness with a separate approval for each client.
+Use a fresh CLI alias with `storydump owner connect --alias studio-ready --access planning-and-readiness`
+or the separate Codex entry in Settings. Check the seven tool names before
+approving. Installing the CLI leaves consent unchanged.
 
 Revoke one connection to end its access. **Stop all my connections** covers
 your active and pending connections across all workspaces and leaves teammates

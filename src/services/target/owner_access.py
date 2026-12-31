@@ -87,6 +87,12 @@ class Enrollment:
     opens: datetime
     issue_until: datetime | None = None
     read_until: datetime | None = None
+    # Additional independently sealed contracts on the same eligibility generation.
+    extensions: tuple[str, ...] = ()
+
+    @property
+    def contracts(self) -> tuple[str, ...]:
+        return (self.contract, *self.extensions)
 
     @property
     def contract(self) -> str:
@@ -106,6 +112,10 @@ class Enrollment:
             or (self.issue_until is None) != (self.read_until is None)
         ):
             raise ValueError("Invalid workspace selection")
+        if self.extensions != () and not (
+            self.contract == "sd3" and self.extensions == ("sd4",)
+        ):
+            raise ValueError("Invalid additional contract")
         if self.issue_until is not None and (
             isinstance(self.seats, BoundPair)
             or any(

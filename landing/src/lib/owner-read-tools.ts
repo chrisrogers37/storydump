@@ -9,3 +9,10 @@ export const planningReads = [
   {"name": "planning_calendar", "scope": "stories:planned", "description": "Count scheduled and awaiting-approval Stories by UTC day, earliest first. Only days with plans appear. Counts cover the first 199 planned Stories. If truncated, the last day may be partial."},
   {"name": "planned_reviews", "scope": "stories:planned", "description": "List UTC slots awaiting approval among the first 199 planned Stories, earliest first. Page by review. Excludes automatic cadence. If truncated, the total is unknown."},
 ] as const;
+
+export const readinessReads = [
+  ...planningReads,
+  {"name": "account_summary", "scope": "workspace:readiness", "description": "Count connected, inactive and incomplete Instagram accounts and explain setup gaps. No handles."},
+  {"name": "source_summary", "scope": "workspace:readiness", "description": "Count source states and explain coverage gaps. A missing Instagram observation count means unknown."},
+  {"name": "workspace_readiness", "scope": "workspace:readiness", "description": "Summarize account and source setup and next steps. Excludes pause and dry-run settings. Cannot predict publishing."},
+] as const;

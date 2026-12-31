@@ -25,6 +25,7 @@ const clients = [
 ] as const;
 const profile = { issuer, clients };
 const planning = { issuer, clients: [clients[0], clients[2]], contract: "sd3" };
+const readiness = { ...planning, contract: "sd4" };
 const closed = { issuer, clients: [] };
 const settings = "/dashboard/settings?tab=connections";
 const list = "?workspace_id=" + context.workspaceId;
@@ -49,8 +50,8 @@ let host: HTMLDivElement;
 let root: Root;
 const button = (label: string) => [...host.querySelectorAll("button")].find(b => b.textContent === label);
 const click = (label: string) => act(async () => button(label)!.click());
-const show = () => act(async () => root.render(<StrictMode>
-  <HostedOwnerConnections context={context} navigate={navigate} />
+const show = (role: WorkspaceContext["role"] = "member") => act(async () => root.render(<StrictMode>
+  <HostedOwnerConnections context={{ ...context, role }} navigate={navigate} />
 </StrictMode>));
 
 beforeEach(() => {
@@ -108,7 +109,31 @@ it("explains separate setup only for the eligible clients", async () => {
   expect(paths()).toEqual(["/profile", list]);
 });
 
-it("offers all four tools in the expanded Codex configuration and only matching reads on active grants", async () => {
+it("offers separate planning and readiness instructions without starting either client", async () => {
+  fetcher.mockResolvedValueOnce(Response.json(readiness));
+  await show("owner");
+  expect(host.textContent).toContain("Existing connections keep their permissions");
+  const [standard, expanded] = host.querySelectorAll("details details");
+  expect(standard.textContent).toContain("storydump owner connect --alias studio");
+  expect(standard.textContent).not.toMatch(/--access|readiness/);
+  expect(standard.textContent).toContain("codex mcp login storydump");
+  expect(standard.textContent).toContain('scopes = ["stories:planned", "workspace:status"]');
+  expect(standard.textContent).toContain('enabled_tools = ["workspace_status", "planned_stories", "planning_calendar", "planned_reviews"]');
+  expect(expanded.textContent).toContain("storydump owner connect --alias studio-ready --access planning-and-readiness");
+  expect(expanded.textContent).toContain("storydump owner list --workspace studio-ready");
+  expect(expanded.textContent).toContain("codex mcp login storydump_ready");
+  for (const line of [
+    "[mcp_servers.storydump_ready]", 'url = "https://api.storydump.app/mcp"',
+    'scopes = ["stories:planned", "workspace:readiness", "workspace:status"]',
+    'enabled_tools = ["workspace_status", "planned_stories", "planning_calendar", "planned_reviews", "account_summary", "source_summary", "workspace_readiness"]',
+    "[mcp_servers.storydump_ready.oauth]", 'client_id = "storydump-codex"',
+    'callback_url = "http://127.0.0.1/callback"', 'resource = "https://api.storydump.app/mcp"',
+  ]) expect(expanded.querySelector("pre")?.textContent).toContain(line);
+  expect(paths()).toEqual(["/profile", list]);
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it("offers four planning tools but shows each active grant’s own reads", async () => {
   const stamp = "2026-01-05T09:45:00Z";
   const existing = {
     client_id: clients[2].client_id, workspace_ref: "ws_" + "a".repeat(32),
@@ -126,29 +151,95 @@ it("offers all four tools in the expanded Codex configuration and only matching 
     'enabled_tools = ["workspace_status", "planned_stories", "planning_calendar", "planned_reviews"]',
   );
   const reads = host.querySelectorAll('[aria-label="Your connections"] details');
-  expect(reads).toHaveLength(2);
+  expect(reads).toHaveLength(3);
   expect(reads[0].textContent).toMatch(/planned_stories.*planning_calendar.*planned_reviews/);
   expect(reads[0].textContent).not.toContain("workspace_status");
   expect(reads[1].textContent).toContain("workspace_status");
   expect(reads[1].textContent).not.toMatch(/planned|calendar/);
+  expect(reads[2].textContent).toContain("planned_stories");
+  expect(reads[2].textContent).not.toMatch(/planning_calendar|planned_reviews/);
   expect([...host.querySelectorAll("button")].filter(b => b.textContent === "Revoke")).toHaveLength(4);
   expect(paths()).toEqual(["/profile", list]);
+});
+
+it.each([readiness, closed])("preserves mixed history, narrowed scopes and individual withdrawal %#", async offer => {
+  const stamp = "2026-01-05T09:45:00Z";
+  const connections = [
+    { scopes: ["stories:planned"] },
+    { contract: "sd3", scopes: ["stories:planned"] },
+    { contract: "sd4", scopes: ["workspace:status"] },
+    { contract: "sd4", scopes: ["workspace:readiness"] },
+    { contract: "sd4", state: "blocked", scopes: ["workspace:readiness"] },
+    { contract: "sd3", state: "revoked", scopes: ["stories:planned"] },
+  ].map(row => ({
+    connection_ref: crypto.randomUUID(), client_id: clients[2].client_id, workspace_ref: "ws_" + "a".repeat(32),
+    resource: issuer + "/mcp", audience: "mcp", first_read_at: stamp, last_read_at: stamp,
+    expires_at: stamp, access_until: stamp, state: "verified", ...row,
+  }));
+  fetcher.mockResolvedValueOnce(Response.json(offer))
+    .mockResolvedValueOnce(Response.json({ connections, next_cursor: null }));
+  await show("owner");
+  const rows = host.querySelectorAll('[aria-label="Your connections"] > ul > li');
+  const tools = (index: number) => [...rows[index].querySelectorAll("details li code")].map(tag => tag.textContent);
+  expect(tools(0)).toEqual(["planned_stories"]);
+  expect(tools(1)).toEqual(["planned_stories", "planning_calendar", "planned_reviews"]);
+  expect(tools(2)).toEqual(["workspace_status"]);
+  expect(tools(3)).toEqual(["account_summary", "source_summary", "workspace_readiness"]);
+  expect(rows[4].textContent).toMatch(/Blocked.*workspace_readiness.*Access unavailable/);
+  expect(rows[5].textContent).toMatch(/Revoked.*planned_reviews/);
+  expect(rows[5].querySelector("button")).toBeNull();
+  expect(paths()).toEqual(["/profile", list]);
+  await act(async () => rows[4].querySelector("button")!.click());
+  expect(paths()).not.toContain("/revoke");
+  fetcher.mockResolvedValueOnce(Response.json({ revoked: true }));
+  await click("Confirm revoke");
+  expect(paths()).toEqual(["/profile", list, "/revoke", list]);
+  expect(body(2)).toEqual({ workspace_id: context.workspaceId, connection_ref: connections[4].connection_ref });
 });
 
 it.each([
   { selected: planning, marker: {} },
   { selected: profile, marker: { contract: "sd3" } },
   { selected: planning, marker: { contract: "sd4" } },
+  { selected: readiness, marker: {} },
+  { selected: readiness, marker: { contract: "sd4" } },
 ])("refuses a changed review contract before showing the decision controls %#", async ({ selected, marker }) => {
   const request = setup();
   history.replaceState(null, "", settings + "#" + new URLSearchParams(request));
   fetcher.mockResolvedValueOnce(Response.json(selected));
-  await show();
+  await show("owner");
   fetcher.mockResolvedValueOnce(Response.json({ ...reviewFor(request), ...marker }));
   await click("Use this workspace");
   expect(button("Allow read access")).toBeUndefined();
   expect(host.textContent).toContain("Couldn’t verify this request");
   expect(paths()).not.toContain("/decision");
+});
+
+it.each([profile, planning, closed, readiness])("does not start readiness review without owner eligibility %#", async offer => {
+  const request = { ...setup(), scope: "workspace:readiness" };
+  history.replaceState(null, "", settings + "#" + new URLSearchParams(request));
+  fetcher.mockResolvedValueOnce(Response.json(offer));
+  await show(offer === readiness ? "admin" : "owner");
+  expect(button("Use this workspace")).toBeUndefined();
+  expect(paths()).toEqual(["/profile", list]);
+});
+
+it.each([
+  { scope: "stories:planned", contract: "sd3" },
+  { scope: "workspace:readiness", contract: "sd4" },
+])("offers exactly the requested reads for $scope under a readiness offer", async ({ scope, contract }) => {
+  const request = { ...setup(), scope };
+  history.replaceState(null, "", settings + "#" + new URLSearchParams(request));
+  fetcher.mockResolvedValueOnce(Response.json(readiness));
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ ...reviewFor(request), contract }));
+  await click("Use this workspace");
+  expect(button("Allow read access")).toBeDefined();
+  expect(host.textContent).not.toMatch(/workspace_status|Pause and dry-run/);
+  expect(host.textContent?.includes("planned_reviews")).toBe(contract === "sd3");
+  expect(host.textContent?.includes("workspace_readiness")).toBe(contract === "sd4");
+  expect(paths()).toEqual(["/profile", list, "/review"]);
+  expect(navigate).not.toHaveBeenCalled();
 });
 
 it("keeps the planning tools out of a status-only approval", async () => {
@@ -166,11 +257,14 @@ it("keeps the planning tools out of a status-only approval", async () => {
 it.each([
   ...clients.map(client => ({ client, marker: {} })),
   ...planning.clients.map(client => ({ client, marker: { contract: "sd3" } })),
+  ...readiness.clients.map(client => ({ client, marker: { contract: "sd4" } })),
 ])("requires explicit consent with a client-specific callback and resource %#", async ({ client, marker }) => {
   const request = setup(client);
+  const ready = "contract" in marker && marker.contract === "sd4";
+  if (ready) request.scope += " workspace:readiness";
   history.replaceState(null, "", settings + "#" + new URLSearchParams(request));
   fetcher.mockResolvedValueOnce(Response.json({ issuer, clients: [client], ...marker }));
-  await show();
+  await show(ready ? "owner" : "member");
   expect(location.hash).toBe("");
   expect(paths()).toEqual(["/profile", list]);
   expect(host.textContent).not.toContain(request.state);
@@ -190,6 +284,16 @@ it.each([
     expect(host.textContent).toContain("Approve each client separately");
   } else {
     expect(host.textContent).not.toMatch(/planning_calendar|planned_reviews/);
+  }
+  if (ready) {
+    expect(host.textContent).toContain("workspace:readiness");
+    expect(host.textContent).toContain("aggregate counts and suggested next steps");
+    expect(host.textContent).toContain("workspace settings stay outside this permission");
+    expect(host.textContent).toContain("account_summary, source_summary, workspace_readiness");
+    expect(host.textContent).toContain("Existing connections keep their permissions");
+    expect(host.textContent).toContain("cannot change settings or publish Stories");
+  } else {
+    expect(host.textContent).not.toMatch(/account_summary|source_summary|readiness/);
   }
   expect(host.textContent?.includes("on this device")).toBe(client.redirect_uri === local);
   expect(paths()).toEqual(["/profile", list, "/review"]);
@@ -375,6 +479,10 @@ it("checks the registered client, issuer and resource independently of a callbac
     expect(isOwnerRequest({ ...setup(), ...change })).toBe(false);
   }
   expect(isOwnerRequest({ ...setup(clients[1]), redirect_uri: claude + "/" })).toBe(false);
+  expect(isOwnerRequest({ ...setup(clients[1]), scope: "workspace:readiness" })).toBe(false);
+  expect(isOwnerRequest({ ...setup(), scope: "workspace:readiness workspace:readiness" })).toBe(false);
+  expect(isOwnerRequest({ ...setup(clients[0]), resource: "https://issuer.invalid/owner", scope: "workspace:readiness" })).toBe(false);
+  expect(synthetic({ issuer: "https://issuer.invalid", clients: [clients[0]], contract: "sd4" })).toBe(false);
 });
 
 it("rejects a valid registration outside the member's projection without starting review", async () => {

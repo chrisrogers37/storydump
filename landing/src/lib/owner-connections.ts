@@ -1,6 +1,7 @@
 /** Shared wire checks for the owner issuer. The API owns registration
  * and consent. The panel must also pin the client profile before review. */
-const OWNER_SCOPES = ["workspace:status", "stories:planned"] as const;
+const READINESS = "workspace:readiness";
+const OWNER_SCOPES = ["workspace:status", "stories:planned", READINESS] as const;
 export type OwnerScope = (typeof OWNER_SCOPES)[number];
 export type OwnerDecision = "allow" | "deny";
 export type OwnerRequest = {
@@ -15,7 +16,7 @@ export type OwnerRequest = {
 };
 
 // The original two-read contract has no marker on the wire.
-type ReadContract = { contract?: "sd3" };
+type ReadContract = { contract?: "sd3" | "sd4" };
 type Selection = ReadContract & {
   connection_ref: string;
   workspace_ref: string;
@@ -58,7 +59,7 @@ const registrations: readonly Client[] = [
 ];
 
 function clientPins(contract: ReadContract["contract"]) {
-  return contract === "sd3" ? planningClients : registrations;
+  return contract ? planningClients : registrations;
 }
 
 /** An empty projection preserves withdrawal during an enrollment pause. */
@@ -67,7 +68,7 @@ export function isHostedProfile(value: unknown): value is OwnerProfile {
   const { clients } = value;
   const pins = clientPins(value.contract);
   return Array.isArray(clients) && clients.length <= pins.length
-    && (value.contract !== "sd3" || clients.length > 0)
+    && (!value.contract || clients.length > 0)
     && clients.every(c => exactFields(c, "label", "client_id", "audience", "redirect_uri")
       && pins.some(pin => c.client_id === pin.client_id && c.label === pin.label
         && c.audience === pin.audience && c.redirect_uri === pin.redirect_uri))
@@ -81,7 +82,7 @@ export function exactFields(value: unknown, ...keys: string[]): value is Record<
 
 function contractFields(value: unknown, ...keys: string[]): value is Record<string, unknown> & ReadContract {
   return (exactFields(value, ...keys) && !("contract" in value))
-    || (exactFields(value, ...keys, "contract") && value.contract === "sd3");
+    || (exactFields(value, ...keys, "contract") && (value.contract === "sd3" || value.contract === "sd4"));
 }
 
 export function isOwnerId(value: unknown): value is string {
@@ -148,7 +149,7 @@ function syntheticCallback(value: string): boolean {
 }
 
 export function synthetic(profile?: OwnerProfile): profile is OwnerProfile {
-  return !!profile && isSyntheticIssuer(profile.issuer) &&
+  return !!profile && !("contract" in profile) && isSyntheticIssuer(profile.issuer) &&
     profile.clients.length > 0 && new Set(profile.clients.map(c => c.client_id)).size === profile.clients.length &&
     profile.clients.every(c => isOwnerClientId(c.client_id) &&
       (c.label === "CLI" ? c.audience === "cli" && c.redirect_uri === LOOPBACK
@@ -160,13 +161,14 @@ function accepts(client: Client, uri: string) {
 }
 
 export function enrolled(profile: OwnerProfile, request: OwnerRequest) {
+  if (request.scope.split(" ").includes(READINESS) && profile.contract !== "sd4") return false;
   return profile.clients.some(client => client.client_id === request.client_id
     && request.resource === profile.issuer + (client.audience === "cli" ? "/owner" : "/mcp")
     && accepts(client, request.redirect_uri));
 }
 
-function destination(clientId: string, resource: string, uri: string) {
-  const kind = audience(resource, clientId);
+function destination(clientId: string, resource: string, uri: string, contract?: ReadContract["contract"]) {
+  const kind = audience(resource, clientId, contract);
   if (!kind) return false;
   if (resource.startsWith(OWNER_ISSUER + "/")) {
     return registrations.some(c => c.client_id === clientId && accepts(c, uri));
@@ -186,7 +188,8 @@ export function isOwnerRequest(value: unknown): value is OwnerRequest {
     && isOwnerClientId(value.client_id) && isOwnerState(value.state)
     && typeof value.scope === "string" && scopes(value.scope.split(" "))
     && typeof value.resource === "string" && typeof value.redirect_uri === "string"
-    && destination(value.client_id, value.resource, value.redirect_uri);
+    && destination(value.client_id, value.resource, value.redirect_uri,
+      value.scope.split(" ").includes(READINESS) ? "sd4" : undefined);
 }
 
 const selectionFields = ["connection_ref", "workspace_ref", "client_id", "audience", "resource", "scopes"];
@@ -194,12 +197,20 @@ function selection(value: Record<string, unknown> & ReadContract): value is Reco
   return isOwnerId(value.connection_ref)
     && typeof value.workspace_ref === "string" && /^ws_[0-9a-f]{32}$/.test(value.workspace_ref)
     && isOwnerClientId(value.client_id) && scopes(value.scopes)
+    && (value.contract === "sd4" || !value.scopes.includes(READINESS))
     && value.audience !== null && value.audience === audience(value.resource, value.client_id, value.contract);
 }
 
-export function isOwnerReview(value: unknown, request: OwnerRequest): value is OwnerReview {
+// Only a fresh request for readiness selects sd4. A later refresh can remove
+// readiness from a connection without changing its original registration.
+function freshScopes(value: Selection) {
+  return (value.contract === "sd4") === value.scopes.includes(READINESS);
+}
+
+export function isOwnerReview(value: unknown, request: OwnerRequest, profile?: OwnerProfile): value is OwnerReview {
   return contractFields(value, ...selectionFields, "redirect_uri", "pending_until")
-    && selection(value) && timestamp(value.pending_until)
+    && selection(value) && freshScopes(value) && timestamp(value.pending_until)
+    && (!profile || value.contract === profile.contract || (profile.contract === "sd4" && value.contract === "sd3"))
     && value.client_id === request.client_id && value.resource === request.resource
     && value.redirect_uri === request.redirect_uri
     && value.scopes.join(" ") === request.scope.split(" ").sort().join(" ");
@@ -223,7 +234,7 @@ export function isOwnerCallback(
     if (!registrations.some(c => accepts(c, uri))) return false;
   } else if (!isSyntheticIssuer(iss) || (!loopback(uri) && !syntheticCallback(uri))) return false;
   if (review && (uri !== review.redirect_uri
-    || !destination(review.client_id, review.resource, uri)
+    || !destination(review.client_id, review.resource, uri, review.contract)
     || review.resource !== iss + (review.audience === "cli" ? "/owner" : "/mcp"))) return false;
   return decision === "allow"
     ? /^[A-Za-z0-9_-]{43}$/.test(params.get("code") ?? "")
@@ -238,7 +249,7 @@ function connection(value: unknown): value is OwnerConnection {
   const unread = first === null && last === null;
   if (!unread && (!timestamp(first) || !timestamp(last) || until === null)) return false;
   switch (value.state) {
-    case "pending": return until === null;
+    case "pending": return until === null && freshScopes(value);
     case "unverified": return until !== null && unread;
     case "verified": return !unread;
     case "blocked":

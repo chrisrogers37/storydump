@@ -5,7 +5,8 @@
 An eligible current member can connect the installed CLI and Codex separately
 to one workspace, at any time. Each requires its own explicit approval in
 Settings › Connections. Read access covers pause and dry-run flags and bounded
-planned Story times and states. Neither client can view media or captions,
+planned Story times and states. A separately approved owner connection can
+also read aggregate account and source readiness. Neither client can view media or captions,
 schedule, approve or publish. Other people and workspaces remain ineligible.
 Revocation and personal stop remain available when enrollment is off.
 
@@ -40,22 +41,27 @@ shell history, analytics, logs or public evidence.
    digest offers no clients to the member. Never broaden eligibility to debug.
 4. Preserve the selection across compatible releases. The contract fingerprint
    covers the sorted-key JSON of that catalog's tools for `ws_selected`.
-   The same API build serves either version without a feature flag. Deploying it
-   leaves existing consents, grants and the selected catalog unchanged.
-   Review any drift. A wider contract requires a new version, new selection
-   and new consent. A client's session and credential deadlines still apply.
+   The sd3 seat also supports a separately pinned sd4 registration for owners
+   requesting `workspace:readiness`. Keep the existing selection and generation.
+   Never set an sd4 selection. No release expands an existing grant.
+   Serve the compatible Settings build first and verify all API instances
+   support both registrations before starting fresh approvals. An sd4 pin
+   mismatch disables only the additional registration. Verify existing
+   planning reads and management before proceeding. The original session
+   and credential deadlines still apply.
 
 ### Disable or replace
 
-After the first sd3 review, keep an sd3-aware API and dashboard for connection
-management, including when enrollment is closed. A pending, expired or revoked
-sd3 row can prevent older builds from showing the entire page of connections.
+Keep API and dashboard builds that understand every reviewed version, including
+sd4, even when enrollment is closed. A pending, expired or revoked row can
+prevent older builds from showing the entire page of connections.
 If an older build is unavoidable, keep reads closed and restore a compatible
 management build before relying on individual revoke controls. Personal stop
 and receipt lookup remain available independently of that list. Stop affects
 all of the member's connections and requires their explicit decision.
 
-Remove the variable, deploy and drain **all** older API instances. Verify
+For an authorized eligibility replacement or shutdown only, remove the variable,
+deploy and drain **all** older API instances. Verify
 discovery and both resources are unavailable and authenticated management
 still works. A running instance retains its original selection. Obtain
 confirmed withdrawal of previous connections before reactivation. A removed
@@ -78,12 +84,12 @@ python -m tests.owner_reads.demo proof
 REQUIRE_TEST_DATABASE=1 python -m pytest --noconftest -o addopts= \
   tests/owner_reads/postgres.py tests/owner_reads/test_owner_oauth_http.py \
   tests/owner_reads/test_owner_release.py tests/owner_reads/test_owner_reads.py \
-  tests/test_agent_docs.py
+  tests/owner_reads/test_owner_readiness.py tests/test_agent_docs.py
 ```
 
 The demo compares fixture adapters. The PostgreSQL suite creates its own
 socket-only cluster. Its composed-app test runs the CLI parser and MCP requests
-through FastAPI with separate credentials, including both sealed contract
+through FastAPI with separate credentials, including the sealed contract
 versions using fictional identities. Browser consent and keychain storage
 are simulated. Exercise overlapping generations locally to prove earlier
 approvals, codes and credentials cannot cross versions. Require no skips. Check the installed CLI
@@ -150,6 +156,29 @@ Keep the same scopes, client ID and callback. Start a new session after login.
 enabled_tools = ["workspace_status", "planned_stories", "planning_calendar", "planned_reviews"]
 ```
 
+### Separate readiness approval on an eligible sd3 seat
+
+For the CLI, use a fresh alias such as `studio-ready` and append
+`--access planning-and-readiness` to the connect command. For Codex,
+keep the current entry and use the distinct block offered by Settings.
+
+```toml
+[mcp_servers.storydump_ready]
+url = "https://api.storydump.app/mcp"
+scopes = ["stories:planned", "workspace:readiness", "workspace:status"]
+enabled_tools = ["workspace_status", "planned_stories", "planning_calendar", "planned_reviews", "account_summary", "source_summary", "workspace_readiness"]
+
+[mcp_servers.storydump_ready.oauth]
+client_id = "storydump-codex"
+callback_url = "http://127.0.0.1/callback"
+resource = "https://api.storydump.app/mcp"
+```
+
+The owner starts `codex mcp login storydump_ready`, checks the new request
+and opens a new session after approval. Verify the new server by name.
+Leave the other connection alone. A fresh alias or entry does not revoke
+a previous grant. Only withdraw a previous grant by explicit owner choice.
+
 For each approved MCP client, use the API origin plus `/mcp` and the client's
 preassigned ID. Verify the installed version supports a pre-registered public
 client, S256, the exact callback and the bound resource at authorization and
@@ -173,15 +202,17 @@ client. Record unsupported versions as blocked. Never relax server checks for a 
    against the fixture or the member’s current dashboard. Confirm the client profile and exact
    redirect. The local MCP profile uses Streamable HTTP with `2025-11-25`.
 2. As a current member, explicitly select one workspace in Settings. Check the
-   client, audience, workspace and fields before consenting. Allow only
+   client, audience, workspace and fields before consenting. Check
    `workspace:status` for pause and dry-run flags and `stories:planned` for
-   state, UTC time and pagination. Under sd3 the latter also includes UTC day
-   counts and planned slots awaiting approval. Start unverified. Never substitute an API
+   state, UTC time and pagination. Under sd3 and sd4 the latter also includes UTC day
+   counts and planned slots awaiting approval. Only for sd4, also review
+   `workspace:readiness` for aggregate setup and coverage. Start unverified. Never substitute an API
    token or share a credential between clients.
 3. Discover with `storydump owner list --workspace <alias> --json` or MCP
    `tools/list`. Expect exactly the allowed subset of `workspace_status` and
-   `planned_stories` for sd2. For sd3, also expect `planning_calendar` and
-   `planned_reviews` when granted `stories:planned`. Check the
+   `planned_stories` for sd2. For sd3 and sd4, also expect `planning_calendar` and
+   `planned_reviews` when granted `stories:planned`. With `workspace:readiness`
+   expect `account_summary`, `source_summary` and `workspace_readiness`. Check the
    [partial count and unknown total rules](../guides/owner-planning.md).
    Discovery alone must leave the last read unset.
 4. Run each permitted read with the same explicit CLI selection and JSON output

@@ -4,7 +4,7 @@ Guides for using, developing and operating Storydump.
 
 ## Guides
 
-- [Read a Story plan from the CLI or Codex](guides/owner-planning.md) — available tools, local examples, pagination and limits
+- [Check Story plans and workspace readiness from the CLI or Codex](guides/owner-planning.md) — available tools, local examples, pagination and limits
 - [Quick Start](guides/quickstart.md) — where to begin, by role: use, develop or operate
 - [Development environment setup](guides/dev-environment-setup.md) — local setup: virtualenv, database, environment files
 - [Testing guide](guides/testing-guide.md) — how the suite is laid out, what needs a PostgreSQL, how to run it

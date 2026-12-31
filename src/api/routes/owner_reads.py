@@ -19,7 +19,11 @@ from src.services.target import owner_reads as reads
 
 BODY_BYTES = 8192
 WIRE_BYTES = 16384
+DISCOVERY_BYTES = 32768
 BODY_SECONDS = 3
+# Bound the entire snapshot, including pool wait and all destinations. Leave
+# time within the CLI's ten seconds for resolution and locked delivery.
+READINESS_SECONDS = 5
 VERSION = "2025-11-25"
 PATHS = {"mcp": "/mcp", "cli": "/owner"}
 METADATA = "/.well-known/oauth-protected-resource"
@@ -37,7 +41,7 @@ class Access(Protocol):
     scopes, stop state and expiry, and record a sanitized outcome or refuse.
     """
 
-    operations: Mapping[str, reads.Operation]
+    def operations_for(self, grant: reads.Grant) -> Mapping[str, reads.Operation]: ...
 
     async def resolve(
         self, bearer: str, audience: str, resource: str
@@ -118,9 +122,9 @@ def decode_json(raw):
     )
 
 
-def _json(data, status=200):
+def _json(data, status=200, *, discovery=False):
     response = _ReadResponse(data, status, headers=HEADERS)
-    if len(response.body) > WIRE_BYTES:
+    if len(response.body) > (DISCOVERY_BYTES if discovery else WIRE_BYTES):
         raise ValueError("response too large")
     return response
 
@@ -132,8 +136,10 @@ def _rpc_error(code, message, request_id=None, status=200, data=None):
     return _json({"jsonrpc": "2.0", "id": request_id, "error": error}, status)
 
 
-def _reply(request_id, result):
-    return _json({"jsonrpc": "2.0", "id": request_id, "result": result})
+def _reply(request_id, result, *, discovery=False):
+    return _json(
+        {"jsonrpc": "2.0", "id": request_id, "result": result}, discovery=discovery
+    )
 
 
 def _refuse(status, reason="not_authorized"):
@@ -174,11 +180,18 @@ async def _body(request):
     return decode_json(raw)
 
 
-async def _call(access, grant, audience, name, arguments):
+async def _call(access, grant, audience, name, arguments, operations):
+    spec = operations.get(name)
+    budget = READINESS_SECONDS if spec and spec.scope == reads.READINESS_SCOPE else None
     try:
-        async with access.tenant(grant) as session:
+        async with asyncio.timeout(budget), access.tenant(grant) as session:
             answer = await reads.execute(
-                session, grant, audience, name, arguments, operations=access.operations
+                session,
+                grant,
+                audience,
+                name,
+                arguments,
+                operations=operations,
             )
     except TenantResolutionError:
         answer = reads.failure("not_found", name)
@@ -189,10 +202,11 @@ async def _call(access, grant, audience, name, arguments):
 
 
 async def _dispatch(access, grant, audience, name, arguments, request_id=None):
-    if name not in access.operations and name != "tools/list":
+    operations = access.operations_for(grant)
+    if name not in operations and name != "tools/list":
         answer = reads.failure("unknown_command")
     else:
-        answer = await _call(access, grant, audience, name, arguments)
+        answer = await _call(access, grant, audience, name, arguments, operations)
     error = answer["error"]
     outcome = error["reason"] if error else "ok"
     if audience == "cli":
@@ -203,7 +217,7 @@ async def _dispatch(access, grant, audience, name, arguments, request_id=None):
             "invalid_args": 400,
             "api_unreachable": 503,
         }.get(outcome, 200)
-        response = _json(answer, status)
+        response = _json(answer, status, discovery=name == "tools/list" and not error)
     elif outcome in {"unknown_command", "invalid_args"}:
         response = _rpc_error(
             -32602, "Unknown tool or invalid arguments", request_id, data=answer
@@ -212,7 +226,7 @@ async def _dispatch(access, grant, audience, name, arguments, request_id=None):
         response = (
             _rpc_error(-32603, "Discovery unavailable", request_id, data=answer)
             if error
-            else _reply(request_id, answer["data"])
+            else _reply(request_id, answer["data"], discovery=True)
         )
     else:
         response = _reply(
@@ -235,7 +249,7 @@ async def _dispatch(access, grant, audience, name, arguments, request_id=None):
         return _refuse(404, "not_found")
     # A withdrawn connection above gets a fresh 401. Only a *current*
     # connection gets a scope challenge, with the original normalized error.
-    operation = access.operations.get(name)
+    operation = operations.get(name)
     if (
         outcome == "not_authorized"
         and operation

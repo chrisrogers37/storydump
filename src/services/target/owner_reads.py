@@ -13,7 +13,12 @@ from typing import Annotated, Awaitable, Callable, Generic, Literal, TypeVar
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.exceptions.tenancy import TenantResolutionError
-from src.services.target import tenant_resolution, vocabulary, workspaces
+from src.services.target import (
+    owner_readiness,
+    tenant_resolution,
+    vocabulary,
+    workspaces,
+)
 
 # A successful product decision may carry a server-side receipt to run only
 # after the response body has been handed to the ASGI server.
@@ -301,12 +306,51 @@ PLANNING_CATALOG = (
 PLANNING_BY_NAME = {op.name: op for op in PLANNING_CATALOG}
 
 
+READINESS_SCOPE = "workspace:readiness"
+READINESS_CATALOG = (
+    *PLANNING_CATALOG,
+    Operation(
+        "account_summary",
+        "Count connected, inactive and incomplete Instagram accounts and explain setup gaps. No handles.",
+        READINESS_SCOPE,
+        Selection,
+        owner_readiness.AccountSummary,
+        owner_readiness.account_summary,
+        floor="owner",
+        version=3,
+    ),
+    Operation(
+        "source_summary",
+        "Count source states and explain coverage gaps. A missing Instagram observation count means unknown.",
+        READINESS_SCOPE,
+        Selection,
+        owner_readiness.SourceSummary,
+        owner_readiness.source_summary,
+        floor="owner",
+        version=3,
+    ),
+    Operation(
+        "workspace_readiness",
+        "Summarize account and source setup and next steps. Excludes pause and dry-run settings. Cannot predict publishing.",
+        READINESS_SCOPE,
+        Selection,
+        owner_readiness.WorkspaceReadiness,
+        owner_readiness.workspace_readiness,
+        floor="owner",
+        version=3,
+    ),
+)
+READINESS_BY_NAME = {op.name: op for op in READINESS_CATALOG}
+
+
 def catalog_for_contract(version: str):
     """Validate and serve the same operations for each sealed contract."""
     if version == "sd2":
         return CATALOG, BY_NAME
     if version == "sd3":
         return PLANNING_CATALOG, PLANNING_BY_NAME
+    if version == "sd4":
+        return READINESS_CATALOG, READINESS_BY_NAME
     raise ValueError("Unknown read contract")
 
 
