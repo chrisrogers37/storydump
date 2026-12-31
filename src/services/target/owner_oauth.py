@@ -71,7 +71,7 @@ class IssuerProfile:
                 c.client_id,
                 c.audience,
                 c.redirect_uri,
-                connections.catalog_scopes(c.audience),
+                connections.permitted_scopes(c.audience, enrollment),
             )
             for c in enrollment.clients
         )
@@ -95,7 +95,8 @@ class IssuerProfile:
                     not isinstance(c.scopes, frozenset)
                     # A retired audience must not block session withdrawal.
                     or (not c.scopes and bool(self.enrollment.seats))
-                    or not c.scopes <= connections.catalog_scopes(c.audience)
+                    or not c.scopes
+                    <= connections.permitted_scopes(c.audience, self.enrollment)
                     for c in self.clients
                 )
             ):
@@ -383,16 +384,23 @@ class Issuer:
         digest = _digest(kind, secret)
         async with self.access.engine.begin() as tx:
             await connections._guard(tx)
-            route = await readers.row(
+            # Refresh may omit scope or narrow it. Only the immutable stored
+            # registration can identify the contract that was reviewed.
+            registrations = self.access.registrations(client.client_id)
+            routes = await readers.rows(
                 tx,
-                "SELECT * FROM public.fn_owner_read_exchange_route(:kind,:digest,:client,:resource)",
+                "SELECT route.*, candidate.registration"
+                " FROM unnest(CAST(:clients AS text[])) AS candidate(registration)"
+                " CROSS JOIN LATERAL public.fn_owner_read_exchange_route("
+                " :kind,:digest,candidate.registration,:resource) AS route",
                 kind=kind,
                 digest=digest,
-                client=self.access.registration_id(client.client_id),
+                clients=list(registrations),
                 resource=params["resource"],
             )
-        if not route:
+        if len(routes) != 1:
             raise OAuthError("invalid_grant")
+        route = routes[0]
         actor = sessions.Session(str(route["session_id"]), str(route["user_id"]))
         ws = str(route["workspace_id"])
         try:
@@ -400,7 +408,8 @@ class Issuer:
                 row = await self.access._locked(tx, actor, ws, route["id"])
                 x = await self._exchange_row(tx, row)
                 if (
-                    row["client_id"] != client.client_id
+                    row.get("contract", "sd2") != registrations[route["registration"]]
+                    or row["client_id"] != client.client_id
                     or row["resource"] != params["resource"]
                 ):
                     raise OAuthError("invalid_grant")

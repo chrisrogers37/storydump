@@ -230,6 +230,9 @@ class Fixture:
         c = self.connections[grant.ref]
         return self._current(c) and c.grant == grant
 
+    def operations_for(self, grant):
+        return self.operations
+
     async def resolve(self, bearer, audience, resource):
         grant = self.credentials.get(bearer)
         if grant and self.live(grant):

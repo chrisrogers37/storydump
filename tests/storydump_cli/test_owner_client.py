@@ -18,13 +18,16 @@ import httpx
 import pytest
 
 from scripts import owner_catalog
-from src.services.target import vocabulary
+from src.services.target import owner_readiness, vocabulary
 from storydump_cli import owner_client
 from storydump_cli.config import DEFAULT_API_URL
 from storydump_cli.main import Runtime, build_runtime, cli, main
-from storydump_cli.owner_catalog import SCOPES
+from storydump_cli.owner_catalog import READINESS_SCOPES, SCOPES
 from storydump_cli.owner_client import HostedOwnerProfile, OwnerProfile
 from tests.owner_reads.fixture import Fixture, NOW, ORIGIN, PRIVATE, PROFILES
+
+PLANNING = "stories:planned workspace:status"
+READINESS = "stories:planned workspace:readiness workspace:status"
 
 
 class Store:
@@ -51,6 +54,7 @@ class Client:
         self.now = NOW
         self.selection = "studio"
         self.grants = []
+        self.refreshes = {}
         self.requests = []
         self.callback = lambda uri: uri
         self.answer = lambda pair: httpx.Response(200, json=pair)
@@ -75,7 +79,7 @@ class Client:
         self.request = dict(parse_qsl(urlsplit(url).query))
         assert self.request["response_type"] == "code"
         assert self.request["code_challenge_method"] == "S256"
-        assert self.request["scope"] == self.profile.scope
+        assert self.request["scope"] in (self.profile.scope, READINESS)
         assert self.request["resource"] == self.profile.origin + "/owner"
         assert self.request["client_id"] == self.profile.client_id
         assert "workspace" not in self.request
@@ -105,6 +109,7 @@ class Client:
         assert params["resource"] == self.profile.origin + "/owner"
         self.grants.append(params["grant_type"])
         if params["grant_type"] == "authorization_code":
+            selection, scope = self.selection, self.request["scope"]
             assert params["redirect_uri"] == self.request["redirect_uri"]
             assert params["code"] == "c" * 43
             digest = hashlib.sha256(params["code_verifier"].encode()).digest()
@@ -113,10 +118,12 @@ class Client:
                 == self.request["code_challenge"]
             )
         else:
-            assert params["refresh_token"] == self.refresh
+            assert "scope" not in params
+            selection, scope = self.refreshes.pop(params["refresh_token"])
         self.refresh = str(len(self.grants)).zfill(43)
+        self.refreshes[self.refresh] = selection, scope
         token = "a" + str(len(self.grants)).zfill(42)
-        index = list(PROFILES).index(self.selection)
+        index = list(PROFILES).index(selection)
         self.fixture.credentials[token] = self.fixture.connections[f"cli-{index}"].grant
         return self.answer(
             dict(
@@ -124,8 +131,8 @@ class Client:
                 access_token=token,
                 refresh_token=self.refresh,
                 expires_in=899,
-                workspace_ref=PROFILES[self.selection],
-                scope=self.profile.scope,
+                workspace_ref=PROFILES[selection],
+                scope=scope,
             )
         )
 
@@ -143,8 +150,11 @@ class Client:
         vocabulary.check_envelope(answer)
         return answer
 
-    def connect(self, capsys, name="studio", code=0):
-        return self.run(capsys, "owner", "connect", "--alias", name, code=code)
+    def connect(self, capsys, name="studio", code=0, *, access=None):
+        options = [] if access is None else ["--access", access]
+        return self.run(
+            capsys, "owner", "connect", "--alias", name, *options, code=code
+        )
 
     def read(self, capsys, selection="studio", code=0):
         return self.run(
@@ -162,6 +172,7 @@ def test_catalog_is_generated_from_cli_operations():
     assert owner_catalog.TARGET.read_text() == owner_catalog.render()
     assert owner_catalog.SETTINGS.read_text() == owner_catalog.render_settings()
     assert SCOPES == {"workspace:status", "stories:planned"}
+    assert READINESS_SCOPES == SCOPES | {"workspace:readiness"}
 
 
 def test_installed_two_workspaces_discovery_reads_and_withdrawal(
@@ -424,6 +435,12 @@ def test_ordinary_release_offline_help_and_fixed_host(installed, monkeypatch, ca
     assert main(["owner", "--help"]) == 0
     help_text = capsys.readouterr().out
     assert "connect --alias" in help_text and "--workspace" in help_text
+    assert "planning-and-readiness" in help_text
+    assert main(["owner", "connect", "--help"]) == 0
+    assert (
+        "--alias studio-ready --access planning-and-readiness"
+        in capsys.readouterr().out
+    )
     installed.wire.assert_not_called()
     installed.browser.assert_not_called()
     installed.listener.bind.assert_not_called()
@@ -433,6 +450,152 @@ def test_ordinary_release_offline_help_and_fixed_host(installed, monkeypatch, ca
 def hosted(installed):
     installed.profile = build_runtime().owner_profile
     return installed
+
+
+def test_separate_readiness_alias_and_independent_rotation(hosted, capsys):
+    hosted.answer = lambda pair: httpx.Response(200, json={**pair, "expires_in": 1})
+    hosted.connect(capsys)
+    assert hosted.request["scope"] == PLANNING
+    hosted.connect(capsys, access="planning-and-readiness", code=3)
+    hosted.browser.assert_called_once()
+    hosted.selection = "gallery"
+    hosted.connect(capsys, "studio-ready", access="planning-and-readiness")
+    assert hosted.request["scope"] == READINESS
+    assert hosted.browser.call_count == 2
+    assert hosted.read(capsys)["data"]["paused"] is False
+    assert hosted.read(capsys, "studio-ready")["data"]["paused"] is True
+    assert hosted.grants == ["authorization_code"] * 2 + ["refresh_token"] * 2
+    assert len({service for service, _ in hosted.store.entries}) == 1
+    stored = {
+        ref: json.loads(value)[1]["scope"]
+        for (_, ref), value in hosted.store.entries.items()
+        if ref != "aliases"
+    }
+    assert stored == {PROFILES["studio"]: PLANNING, PROFILES["gallery"]: READINESS}
+
+
+@pytest.mark.parametrize("access", ["planning", "planning-and-readiness"])
+@pytest.mark.parametrize("refresh", [False, True])
+def test_exchange_requires_the_exact_scope_even_for_valid_alternative(
+    client, capsys, access, refresh
+):
+    expected = PLANNING if access == "planning" else READINESS
+    wrong = READINESS if expected == PLANNING else PLANNING
+    if refresh:
+        client.connect(capsys, access=access)
+        client.now += timedelta(minutes=15)
+    client.answer = lambda pair: httpx.Response(200, json={**pair, "scope": wrong})
+    if refresh:
+        error = client.read(capsys, code=4)["error"]
+        client.read(capsys, code=3)
+    else:
+        error = client.connect(capsys, access=access, code=4)["error"]
+        client.read(capsys, code=1)
+    assert client.request["scope"] == expected
+    assert "unconfirmed" in error["detail"]
+    assert client.requests == ["/oauth/token"] * (2 if refresh else 1)
+
+
+def test_invalid_or_ambiguous_access_never_starts_consent(hosted, capsys):
+    hosted.connect(capsys, access=PRIVATE, code=64)
+    hosted.run(
+        capsys,
+        "owner",
+        "connect",
+        "--alias",
+        "studio",
+        "--access",
+        "planning",
+        "--access",
+        "planning-and-readiness",
+        code=64,
+    )
+    hosted.browser.assert_not_called()
+    hosted.wire.assert_not_called()
+    assert not hosted.store.entries
+
+
+def test_installed_readiness_envelopes_and_human_setup_guidance(hosted, capsys):
+    hosted.connect(capsys, "studio-ready", access="planning-and-readiness")
+    assert hosted.request["scope"] == READINESS
+    accounts = owner_readiness.AccountSummary(
+        total=2,
+        connected=1,
+        needs_connection=0,
+        needs_reconnect=1,
+        inactive=0,
+        ready=1,
+        incomplete=1,
+        unknown=0,
+        remedies=[owner_readiness.Remedy.RECONNECT],
+    )
+    sources = owner_readiness.SourceSummary(
+        total=1,
+        enabled=1,
+        off=0,
+        paused=0,
+        errors=0,
+        unobserved=1,
+        stale=0,
+        partial_coverage=0,
+        unavailable=0,
+        observed_posts=None,
+        remedies=[owner_readiness.Remedy.WAIT],
+    )
+    workspace = owner_readiness.WorkspaceReadiness(
+        state="partial",
+        active=2,
+        ready=1,
+        incomplete=1,
+        unknown=0,
+        partial_coverage=1,
+        remedies=[owner_readiness.Remedy.COVERAGE],
+    )
+
+    def read(request):
+        assert request.url.path == "/owner"
+        assert json.loads(request.content) == {
+            "name": verb,
+            "arguments": {"workspace": PROFILES["studio"]},
+        }
+        return httpx.Response(200, json=envelope)
+
+    hosted.wire.side_effect = lambda **_: httpx.MockTransport(read)
+    for verb, result, text in [
+        ("account_summary", accounts, "1 ready   1 incomplete"),
+        ("source_summary", sources, "Observed Instagram posts   unknown"),
+        (
+            "source_summary",
+            sources.model_copy(update={"unobserved": 0, "observed_posts": 0}),
+            "Observed Instagram posts   0",
+        ),
+        ("workspace_readiness", workspace, "Workspace setup   partial"),
+    ]:
+        envelope = vocabulary.envelope(verb, result.model_dump(mode="json"))
+        argv = ["owner", verb, "--workspace", "studio-ready"]
+        assert hosted.run(capsys, *argv) == envelope
+        assert main(argv) == 0
+        output = capsys.readouterr().out
+        assert text in output and result.remedies[0] in output
+        assert "paused" not in output.lower() or verb == "source_summary"
+        assert "dry run" not in output.lower()
+
+
+@pytest.mark.parametrize(
+    "verb,size,code",
+    [("list", 32768, 0), ("list", 32769, 4), ("workspace_status", 16385, 4)],
+)
+def test_only_discovery_has_a_larger_response_budget(hosted, capsys, verb, size, code):
+    hosted.connect(capsys, access="planning-and-readiness")
+    kind = "tools/list" if verb == "list" else verb
+    data = {"tools": []} if verb == "list" else {"paused": False, "dry_run": True}
+    body = json.dumps(vocabulary.envelope(kind, data)).ljust(size)
+    hosted.wire.side_effect = lambda **_: httpx.MockTransport(
+        lambda _: httpx.Response(
+            200, content=body, headers={"content-type": "application/json"}
+        )
+    )
+    hosted.run(capsys, "owner", verb, "--workspace", "studio", code=code)
 
 
 def test_hosted_binding_and_direct_http(hosted, monkeypatch, capsys, caplog, tmp_path):

@@ -312,14 +312,14 @@ def _management(issuer: Issuer) -> APIRouter:
             if values.keys() - {"workspace_id"}:
                 raise OAuthError("invalid_request")
             _ids(values)
-            allowed = await issuer.access.eligible_clients(
+            allowed, contract = await issuer.access.eligible_clients(
                 actor, values.get("workspace_id")
             )
             return {
                 "issuer": issuer_profile.origin,
                 **(
-                    {"contract": enrollment.contract}
-                    if allowed and enrollment.contract == "sd3"
+                    {"contract": contract}
+                    if allowed and contract in ("sd3", "sd4")
                     else {}
                 ),
                 "clients": [
@@ -463,7 +463,10 @@ def install_release(app: FastAPI, env: Mapping[str, str]) -> None:
 def _install(app: FastAPI, profile: IssuerProfile):
     hosted = profile.enrollment is not None
     access = owner_connections.PostgresAccess(
-        app.state.engine, clients=profile.read_clients, enrollment=profile.enrollment
+        app.state.engine,
+        clients=profile.read_clients,
+        enrollment=profile.enrollment,
+        past_posts_capability=getattr(app.state, "past_posts_capability", None),
     )
     issuer = Issuer(access, profile)
     app.add_middleware(_OwnerBoundary, origin=profile.origin, hosted=hosted)

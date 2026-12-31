@@ -83,13 +83,17 @@ it("keeps disabled distinct from management and rejects untrusted or identifying
   const planning = { ...profile, contract: "sd3" };
   reply(planning);
   expect(await (await get()).json()).toEqual(planning);
+  const readiness = { ...profile, contract: "sd4" };
+  reply(readiness);
+  expect(await (await get()).json()).toEqual(readiness);
   reply(profile);
   expect((await get({ "X-Owner-Actor": actor })).status).toBe(502);
   for (const malformed of [
-    { ...disabled, contract: "sd3" }, { ...profile, contract: "sd2" }, { ...profile, contract: "sd4" },
-    { ...planning, extra: "field" }, { ...planning, clients: [
+    { ...disabled, contract: "sd3" }, { ...disabled, contract: "sd4" },
+    { ...profile, contract: "sd2" }, { ...profile, contract: "sd5" },
+    { ...planning, extra: "field" }, ...[planning, readiness].map(offer => ({ ...offer, clients: [
       { ...client, client_id: "storydump-claude", label: "Claude", redirect_uri: "https://claude.ai/api/mcp/auth_callback" },
-    ] },
+    ] })),
     { ...profile, user: actor }, { ...profile, issuer: "https://issuer.invalid" },
     { issuer, clients: [client, client] },
     ...[{ client_id: "storydump-workspace-cli" }, { audience: "cli" }, { label: "Claude" },
@@ -125,13 +129,21 @@ it("preserves each connection’s consent version on a mixed page and refuses un
     connection_ref: crypto.randomUUID(), workspace_ref: "ws_" + "a".repeat(32), scopes: [setup.scope],
     state: "blocked", expires_at: "2026-01-01T00:00:00Z", first_read_at: null, last_read_at: null, access_until: null,
   };
-  const current = { ...row, connection_ref: crypto.randomUUID(), contract: "sd3", state: "pending" };
+  const planning = { ...row, connection_ref: crypto.randomUUID(), contract: "sd3", state: "pending" };
+  const current = { ...planning, connection_ref: crypto.randomUUID(), contract: "sd4", scopes: ["workspace:readiness"] };
+  const narrowed = { ...row, connection_ref: crypto.randomUUID(), contract: "sd4", state: "revoked" };
   const url = web + path + "?workspace_id=" + workspace;
-  const page = { connections: [row, current], next_cursor: null };
+  const page = { connections: [row, planning, current, narrowed], next_cursor: null };
   reply(page);
   expect(await (await list(new NextRequest(url, { headers }))).json()).toEqual(page);
-  reply({ ...page, connections: [{ ...current, contract: "sd4" }] });
-  expect((await list(new NextRequest(url, { headers }))).status).toBe(502);
+  for (const malformed of [
+    { ...row, scopes: current.scopes }, { ...planning, scopes: current.scopes },
+    { ...current, scopes: row.scopes }, { ...current, contract: "sd5" },
+    { ...current, client_id: "storydump-claude" }, { ...current, resource: "https://issuer.invalid/mcp" },
+  ]) {
+    reply({ ...page, connections: [malformed] });
+    expect((await list(new NextRequest(url, { headers }))).status).toBe(502);
+  }
 });
 
 function post(action: string, body: object, origin = web) {
@@ -158,6 +170,17 @@ it("binds the hosted review to the session selection and accepts a registered MC
   expect(await (await post("review", body)).json()).toEqual(planning);
   reply({ ...review, contract: "sd4" });
   expect((await post("review", body)).status).toBe(502);
+  const request = { ...setup, scope: "workspace:status workspace:readiness" };
+  const ready = { ...review, contract: "sd4", scopes: ["workspace:readiness", "workspace:status"] };
+  reply(ready);
+  expect(await (await post("review", { ...body, request })).json()).toEqual(ready);
+  for (const malformed of [
+    { ...review, scopes: ready.scopes }, { ...planning, scopes: ready.scopes },
+    { ...ready, scopes: ["workspace:readiness"] }, { ...ready, scopes: [...ready.scopes, "stories:planned"] },
+  ]) {
+    reply(malformed);
+    expect((await post("review", { ...body, request })).status).toBe(502);
+  }
   const decision = { workspace_id: workspace, connection_ref: review.connection_ref, decision: "deny", state: setup.state };
   const callback = (iss: string) => ({
     redirect_uri: setup.redirect_uri + "?" + new URLSearchParams({ iss, state: setup.state, error: "access_denied" }),

@@ -292,6 +292,7 @@ async def pool(
     folders: Optional[list[dict]] = None,
     capability=None,
     context=None,
+    candidates_only=False,
 ) -> Pool:
     """The planner's pool for one account: the folders a draw can land on
     (:func:`pool_folders`, read here unless *folders* hands that read in),
@@ -323,14 +324,27 @@ async def pool(
             " WHERE EXISTS (SELECT 1 FROM ig_accounts a WHERE a.workspace_id = :ws"
             " AND a.id = :acct AND a.state = 'active')"
         )
+        # A setup summary consumes candidate counts and reasons only. Keep
+        # removed or inaccessible sources out of the aggregate and skip the
+        # independent verification pass and the example item's identifier.
+        extra = {}
+        if candidates_only:
+            extra["folders"] = [str(r["source_id"]) for r in folders]
+            suffix = "WHERE c.source_id = ANY(CAST(:folders AS uuid[]))"
+            example = "NULL::text"
+        else:
+            suffix = f"UNION ALL {proven}"
+            example = (
+                "max(media_item_id::text) FILTER(WHERE suitable AND NOT strict"
+                " AND provider='instagram_past_posts')"
+            )
         query = (
             f"WITH candidates AS ({source_policy.CANDIDATE_SQL}),"
             "verdicts AS (SELECT false AS strict,c.* FROM candidates c"
-            f" UNION ALL {proven}),"
+            f" {suffix}),"
             "counts AS (SELECT source_id,count(*) FILTER(WHERE suitable AND NOT strict) AS n,"
             "count(*) FILTER(WHERE suitable AND strict) AS verified,"
-            "max(media_item_id::text) FILTER(WHERE suitable AND NOT strict"
-            " AND provider='instagram_past_posts') AS example FROM verdicts GROUP BY source_id),"
+            f"{example} AS example FROM verdicts GROUP BY source_id),"
             "reasons AS (SELECT source_id,jsonb_object_agg(reason,n) AS exclusions FROM "
             "(SELECT source_id,reason,count(*) AS n FROM verdicts WHERE NOT strict AND reason IS NOT NULL "
             "GROUP BY source_id,reason) r GROUP BY source_id) "
@@ -340,6 +354,7 @@ async def pool(
             executor,
             query,
             **context.binds(),
+            **extra,
             acct=str(ig_account_id),
             sid=None,
             media=None,
@@ -560,12 +575,12 @@ def _source_facts(row, account_id, *, assignable, exclusions, past_posts):
 #: whose scope admits it. A Drive folder is workspace-wide; a past-posts source serves
 #: only its origin, through an active self-assignment, which is the v1
 #: `origin_only` rule `fn_source_asset_suitability` applies to each item.
-_DESTINATIONS_SQL = (
-    "SELECT a.id::text AS account_id, a.handle, a.display_name, a.state,"
+_DESTINATION_FACTS_SQL = (
+    " a.state,"
     "       a.provider_account_ref LIKE :manual_prefix AS handle_only,"
     f"      {CREDENTIAL_STATUS_SQL},"
     "       ARRAY(SELECT s.id::text FROM media_sources s"
-    "              WHERE s.workspace_id = :ws"
+    "              WHERE s.workspace_id = :ws {source_filter}"
     "                AND (s.provider = 'gdrive'"
     "                     OR (s.provider = 'instagram_past_posts'"
     "                         AND s.origin_ig_account_id = a.id"
@@ -581,6 +596,49 @@ _DESTINATIONS_SQL = (
     f" WHERE a.workspace_id = :ws AND {LISTED_ACCOUNT_SQL}"
     f" {LISTED_ACCOUNT_ORDER_SQL}"
 )
+
+
+async def destination_accounts(executor, *, workspace_id, summary_probe=None):
+    """The summary counts connected sources only and needs no account labels."""
+    from src.services.target import provisioning
+
+    summary = summary_probe is not None
+    labels = "" if summary else " a.handle, a.display_name,"
+    return await readers.rows(
+        executor,
+        "SELECT a.id::text AS account_id,"
+        + labels
+        + _DESTINATION_FACTS_SQL.format(
+            source_filter=f"AND {CONNECTED_SQL}" if summary else ""
+        )
+        + (" LIMIT :probe" if summary else ""),
+        ws=str(workspace_id),
+        provider=IG_LOGIN_PROVIDER,
+        manual_prefix=f"{provisioning.MANUAL_REF_PREFIX}%",
+        **({"probe": summary_probe} if summary else {}),
+    )
+
+
+def destination_facts(account, rows, past_posts_sources, drawn):
+    """Combine the account, mix, progress and planner counts for the state table."""
+    assignable = set(account["assignable"])
+    exclusions = drawn.exclusions or {}
+    return destination_readiness.DestinationFacts(
+        account_state=account["state"],
+        handle_only=bool(account["handle_only"]),
+        credential_status=account["credential_status"],
+        candidates=drawn.candidates,
+        sources=[
+            _source_facts(
+                r,
+                account["account_id"],
+                assignable=r["source_id"] in assignable,
+                exclusions=exclusions.get(r["source_id"], {}),
+                past_posts=past_posts_sources.get(r["source_id"], {}),
+            )
+            for r in rows
+        ],
+    )
 
 
 async def _first_old_enough_on(executor, *, context, account_id, source_id):
@@ -725,20 +783,13 @@ async def destination_projection(executor, *, workspace_id, rows):
     """
     from src.services.target import (
         instagram_sync,
-        provisioning,
         source_policy,
         versioned_mix,
     )
 
     ws = str(workspace_id)
     context = await source_policy.suitability_context(executor, workspace_id=ws)
-    accounts = await readers.rows(
-        executor,
-        _DESTINATIONS_SQL,
-        ws=ws,
-        provider=IG_LOGIN_PROVIDER,
-        manual_prefix=f"{provisioning.MANUAL_REF_PREFIX}%",
-    )
+    accounts = await destination_accounts(executor, workspace_id=ws)
     capability = executor.info.get("past_posts_capability")
     past_posts_sources = {}
     for r in rows:
@@ -772,24 +823,7 @@ async def destination_projection(executor, *, workspace_id, rows):
             folders=folders,
             context=context,
         )
-        assignable = set(account["assignable"])
-        exclusions = drawn.exclusions or {}
-        facts = destination_readiness.DestinationFacts(
-            account_state=account["state"],
-            handle_only=bool(account["handle_only"]),
-            credential_status=account["credential_status"],
-            candidates=drawn.candidates,
-            sources=[
-                _source_facts(
-                    r,
-                    account["account_id"],
-                    assignable=r["source_id"] in assignable,
-                    exclusions=exclusions.get(r["source_id"], {}),
-                    past_posts=past_posts_sources.get(r["source_id"], {}),
-                )
-                for r in rows
-            ],
-        )
+        facts = destination_facts(account, rows, past_posts_sources, drawn)
         state, tone, remedy = destination_readiness.readiness(facts)
         # Nothing can be posted to it, so it shows no supply.
         shown = not destination_readiness.own_grant_unusable(

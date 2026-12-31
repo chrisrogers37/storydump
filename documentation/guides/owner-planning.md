@@ -1,4 +1,4 @@
-# Read a Story plan from the CLI or Codex
+# Check Story plans and workspace readiness from the CLI or Codex
 
 Start in **Settings → Connections** for the workspace you want. The member
 connects the [CLI and Codex separately](../operations/owner-read-canary.md#client-setup).
@@ -19,10 +19,13 @@ it unchanged. Expand **What can I read?** on an active connection for details.
 | --- | --- | --- | --- |
 | Is the workspace paused or in dry run? | `workspace_status` | `workspace:status` | Hosted and local |
 | When are the next planned Stories and which await approval? | `planned_stories` | `stories:planned` | Hosted and local |
-| How many are scheduled or waiting on each UTC day? | `planning_calendar` | `stories:planned` | Fresh sd3 approval or local demo |
-| Which planned slots need a decision? | `planned_reviews` | `stories:planned` | Fresh sd3 approval or local demo |
+| How many are scheduled or waiting on each UTC day? | `planning_calendar` | `stories:planned` | sd3, sd4 or local demo |
+| Which planned slots need a decision? | `planned_reviews` | `stories:planned` | sd3, sd4 or local demo |
+| How many accounts need attention? | `account_summary` | `workspace:readiness` | Owner with fresh sd4 approval |
+| How many sources are enabled, stale or missing observations? | `source_summary` | `workspace:readiness` | Owner with fresh sd4 approval |
+| Is setup complete and what can I do next? | `workspace_readiness` | `workspace:readiness` | Owner with fresh sd4 approval |
 
-**Existing sd2 connections keep their two reads.** Installing the client,
+**Existing sd2 and sd3 connections keep their two and four reads respectively.** Installing the client,
 refreshing credentials or editing a tool allowlist cannot upgrade consent.
 An eligible member can approve the four-read catalog once Settings offers it,
 separately for each client. Check the tool names before approving.
@@ -47,6 +50,47 @@ awaiting approval. Automatic cadence, history and publishing outcomes are
 outside this view. The dashboard calendar uses workspace days. These tools
 use UTC, so a late evening slot can fall on the following day.
 
+## Add readiness to one client
+
+If you own the selected workspace and Settings offers readiness, choose **one**
+client to upgrade. Keep your current entry while verifying the new one.
+For the CLI, use a fresh alias and check the workspace and all seven tools
+on the consent screen before allowing read access.
+
+```sh
+storydump owner connect --alias studio-ready --access planning-and-readiness
+storydump owner list --workspace studio-ready --json
+storydump owner account_summary --workspace studio-ready --json
+storydump owner source_summary --workspace studio-ready --json
+storydump owner workspace_readiness --workspace studio-ready --json
+```
+
+For Codex, copy the separate `storydump_ready` entry from Settings and follow
+[client setup](../operations/owner-read-canary.md#client-setup). Approve it
+separately. In a new session ask “Use storydump_ready to check account and
+source setup. Which steps are incomplete and what remains unknown?”
+
+A new approval gives that client its own reference and expiry. Declining or
+abandoning the request leaves earlier approvals intact. Compare discovery and
+a verified read before deciding whether to revoke an older connection. You
+can keep either client on planning only. Omitting `--access` requests planning.
+
+The three setup reads take just the workspace. Counts cover listed destinations and
+connected sources in a snapshot. A connected account can lack eligible items.
+Enabled means included in the posting mix. A cached item from an expired
+Drive grant cannot establish readiness. Source pauses and errors can
+overlap with enabled counts. A null `observed_posts` means there is no reliable
+total for current Instagram observations, including when there are no past-post
+sources. A source total of zero means there are no connected sources.
+
+An empty setup has no listed accounts. Inactive accounts and an intentionally
+disabled mix can produce `inactive` and `off`. A blocked setup has a known gap.
+With incomplete observations and no evidence of supply, readiness can be
+`unknown`. A `partial` result means some destinations are ready and others
+are missing setup, or coverage is incomplete. Check the returned next steps.
+Even `ready` describes setup only. Read `workspace_status` separately for pause
+and dry-run flags. No result guarantees a Story will publish.
+
 ## Try the planning catalog locally
 
 From the checkout with test dependencies, use the existing in-process demo.
@@ -63,7 +107,7 @@ Studio has one scheduled Story and one waiting on December 27, 2026 UTC.
 The review list contains only 13:00 UTC. Gallery has no plans and a known
 review total of zero. The proof runs the same requests through both clients.
 
-For MCP, call the listed tool with `workspace`, optional `limit` and `offset`.
+For paginated MCP reads, call the listed tool with `workspace`, optional `limit` and `offset`.
 The CLI's JSON and MCP's structured result and decoded text share the same
 `v`, `kind`, `data` and `error`. A request for an unknown tool or invalid
 arguments carries the refusal in JSON-RPC error data. Never infer an empty
@@ -98,9 +142,9 @@ and API retain their existing permissions. The owner catalog in
 | --- | --- | --- |
 | Connections, `owner connect`, `owner list`, MCP discovery, consent and withdrawal | Supported | Each member manages their own clients. Approval and withdrawal stay with the member. |
 | General settings and workspace detail | Supported | Only pause and dry-run flags via `workspace_status`. |
-| Calendar, Queue, `planned`, intent list | Supported | Only the four reads and availability above, including page limits and explanations. The shared intent reader projects state and slot only. |
-| Destinations, `account`, accounts resource | Needs a separate decision | Choose minimum connection and readiness counts, role and consent. Even counts reveal account setup. Omit handles and identifiers. |
-| Sources, Drive status, posting mix and past-post coverage | Needs a separate decision | Define source visibility, freshness and authorization generation. Preserve unobserved counts as unknown. Omit folder and provider references. |
+| Calendar, Queue, `planned`, intent list | Supported | Only the bounded Story views above, including page limits and explanations. The shared intent reader projects state and slot only. |
+| Destinations, `account`, accounts resource | Supported | Owner-only aggregate connection and setup counts with next steps. No handles or identifiers. |
+| Sources, Drive status, posting mix and past-post coverage | Supported | Owner-only aggregate health and coverage. No folder or provider references. Current generation observations only. |
 | Workspace-local calendar, account filters, cadence queue, upcoming estimates, stats and runway | Needs a separate decision | These need extra fields, a different population or a wider time range. Predicted slots need an explicit uncertainty model. |
 | Story detail, history, missed or failed Stories, recovery and `floating` | Needs a separate decision | Decide which outcomes and explanations can be shown without exposing a timeline, raw errors or private item details. |
 | Other settings, source policy, library eligibility and selection explanations | Needs a separate decision | Agree on a minimal projection and who may see it. |
@@ -111,24 +155,30 @@ and API retain their existing permissions. The owner catalog in
 
 ## Release and future changes
 
-The API recognizes two independently pinned contracts. The sd2 selection
-keeps the original catalog. The sd3 selection adds the same two planning
-reads as the local demo. Both use the same scopes. An operator must arrange
-a supervised replacement before the member approves the new catalog.
-Keep the two-tool allowlist until then. Follow the
+The API pins three contracts independently. A new sd4 approval uses the
+existing sd3 eligibility record and a separate registration. Only a change
+of eligibility generation needs the
 [withdrawal and replacement procedure](../operations/owner-read-canary.md#disable-or-replace).
-Never replace the current fingerprint in place or restore a retired selection.
 
-Any future write needs a separate product and permission decision.
+### Next increment for both clients
 
-1. Start with a narrowly chosen action such as moving a planned slot. Show
+The first planned write is rescheduling one planned Story. It is outside
+all three read contracts. An assistant must never treat a chat reply, a
+read grant or a tool argument such as `confirm=true` as execution authority.
+
+1. Start with a preview of one scheduled, non-repeating Story. Provide a
+   scoped opaque selector for the exact Story since UTC slots may tie.
+   Leave ambiguous choices, series and overrides with the dashboard. Show
    the exact workspace, target, current and proposed time, zone, repeat
    consequences, conflicts and effects on review or publishing. A preview
    grants no authority to execute.
-2. Require a separate write grant and deliberate confirmation bound to the
+2. Require a separate per-client write grant and one explicit confirmation
+   by the signed-in person in Storydump for each move. Bind it to the
    member, client, workspace, target revision, exact change and expiry.
    Recheck the role, current grant, scope and target before invoking the
-   existing command port. Refuse stale or withdrawn decisions.
+   existing reschedule command. Consume the confirmation once and refuse
+   stale, changed or withdrawn decisions. Neither CLI nor MCP can approve
+   its own preview.
 3. Use the command's idempotency and audit guarantees. Return the same
    receipt on replay. Distinguish acceptance from completion. Reconcile a
    lost answer through a status read before considering another attempt.

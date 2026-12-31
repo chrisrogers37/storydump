@@ -353,6 +353,7 @@ def test_planning_scope_discovery_matches_call_and_generated_grammar(f, capsys):
         assert next(t for t in TOOLS if t["name"] == name) == {
             "name": name,
             "description": tool["description"],
+            "scope": "stories:planned",
             "inputSchema": schema,
         }
         assert tool["_meta"]["storydump.app/contract"]["scope"] == "stories:planned"
@@ -440,7 +441,7 @@ def test_failures_are_not_empty_and_private(f, monkeypatch, caplog):
 def test_response_caps(f, monkeypatch):
     monkeypatch.setattr(reads, "MAX_RESULT_BYTES", 50)
     assert document(call(f))["error"]["reason"] == "api_unreachable"
-    monkeypatch.setattr(http, "WIRE_BYTES", 350)
+    monkeypatch.setattr(http, "DISCOVERY_BYTES", 350)
     assert f.rpc("tools/list").status_code == 503
     assert not f.verified
 

@@ -1003,6 +1003,54 @@ def _owner_continuation(console: Console, data: Any) -> None:
         console.print("More planned Stories exist beyond the read limit.")
 
 
+def _owner_setup(console: Console, data: Any) -> None:
+    console.print(
+        f"Account setup   {data['ready']} ready   {data['incomplete']} incomplete   "
+        f"{data['unknown']} unknown"
+    )
+    for remedy in data["remedies"]:
+        console.print(remedy)
+
+
+def _owner_accounts(console: Console, data: Any) -> None:
+    console.print(
+        f"Accounts   {data['total']} total   {data['connected']} connected   "
+        f"{data['inactive']} inactive"
+    )
+    console.print(
+        f"Need to connect   {data['needs_connection']}   "
+        f"Need to reconnect   {data['needs_reconnect']}"
+    )
+    _owner_setup(console, data)
+
+
+def _owner_sources(console: Console, data: Any) -> None:
+    console.print(
+        f"Sources   {data['total']} total   {data['enabled']} enabled   "
+        f"{data['off']} off   {data['paused']} paused"
+    )
+    console.print(
+        f"{data['errors']} with errors   {data['unobserved']} unobserved   "
+        f"{data['stale']} stale   {data['unavailable']} unavailable"
+    )
+    console.print(f"Sources with partial coverage   {data['partial_coverage']}")
+    console.print(
+        f"Observed Instagram posts   {_text(data['observed_posts'], 'unknown')}"
+    )
+    for remedy in data["remedies"]:
+        console.print(remedy)
+
+
+def _owner_readiness(console: Console, data: Any) -> None:
+    console.print(f"Workspace setup   {data['state']}")
+    console.print(
+        f"Active accounts   {data['active']}   "
+        f"Accounts with partial coverage   {data['partial_coverage']}"
+    )
+    _owner_setup(console, data)
+    console.print("Setup checks do not predict publishing.")
+
+
 RENDERERS: Mapping[str, Callable[[Console, Any], None]] = {
     "owner": _owner_connected,
     "tools/list": _owner_tools,
@@ -1010,6 +1058,9 @@ RENDERERS: Mapping[str, Callable[[Console, Any], None]] = {
     "planned_stories": _owner_planned,
     "planning_calendar": _owner_calendar,
     "planned_reviews": _owner_reviews,
+    "account_summary": _owner_accounts,
+    "source_summary": _owner_sources,
+    "workspace_readiness": _owner_readiness,
     "approve": _render_write,
     "skip": _render_write,
     "reject": _render_write,

@@ -178,7 +178,16 @@ def test_sd3_has_an_independent_catalog_and_selection(selected, monkeypatch):
     )
     seat = member, workspace, "storydump-codex"
     enrollment = owner_release.selection(sd3)
-    assert enrollment.contract == "sd3"
+    assert enrollment.contracts == ("sd3", "sd4")
+    with monkeypatch.context() as patch:
+        patch.setitem(owner_release._CONTRACTS, "sd4", "0" * 64)
+        assert owner_release.selection(sd3).contracts == ("sd3",)
+    with monkeypatch.context() as patch:
+        patch.setitem(
+            owner_reads.READINESS_BY_NAME, "source_summary", owner_reads.CATALOG[0]
+        )
+        assert owner_release.selection(sd3).contracts == ("sd3",)
+    assert owner_release.selection(env).contracts == ("sd2",)
     assert seat in enrollment.seats
     assert owner_release.selection(env).contract == "sd2"
     copied = dict(

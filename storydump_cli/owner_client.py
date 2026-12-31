@@ -34,7 +34,7 @@ from storydump_cli.commands import begin
 from storydump_cli.commands.owner import owner_command
 from storydump_cli.config import API_URL_ENV, DEFAULT_API_URL
 from storydump_cli.output import Failure, emit
-from storydump_cli.owner_catalog import SCOPES, TOOLS
+from storydump_cli.owner_catalog import READINESS_SCOPES, SCOPES, TOOLS
 from storydump_cli.storage import resolve_os_keychain
 
 _REF = re.compile(TOOLS[0]["inputSchema"]["properties"]["workspace"]["pattern"])
@@ -43,6 +43,9 @@ _SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
 _WAIT_SECONDS = 180
 _HTTP_SECONDS = 10
 _MAX_RESPONSE = 16384
+_MAX_DISCOVERY = 32768
+_PLANNING = "planning"
+_WITH_READINESS = "planning-and-readiness"
 
 
 def _issuer_unavailable(*, uncertain: bool) -> Failure:
@@ -158,7 +161,15 @@ class _OwnerClient:
     def scope(self):
         return " ".join(sorted(self.scopes))
 
-    def code(self):
+    @property
+    def access_options(self):
+        # Synthetic profiles may intentionally request less than planning.
+        options = {_PLANNING: self.scope}
+        if self.scopes == SCOPES:
+            options[_WITH_READINESS] = " ".join(sorted(READINESS_SCOPES))
+        return options
+
+    def code(self, scope):
         state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         digest = hashlib.sha256(verifier.encode()).digest()
 
@@ -170,7 +181,7 @@ class _OwnerClient:
                     dict(
                         self.binding,
                         response_type="code",
-                        scope=self.scope,
+                        scope=scope,
                         state=state,
                         redirect_uri=uri,
                         code_challenge_method="S256",
@@ -225,6 +236,11 @@ class _OwnerClient:
         return result
 
     async def _send(self, path, deadline, **kwargs):
+        limit = (
+            _MAX_DISCOVERY
+            if path == "/owner" and kwargs["json"]["name"] == "tools/list"
+            else _MAX_RESPONSE
+        )
         request = httpx.Request(
             "POST",
             self.origin + path,
@@ -257,7 +273,7 @@ class _OwnerClient:
             async for chunk in response.aiter_bytes():
                 if asyncio.get_running_loop().time() >= deadline:
                     raise httpx.ReadTimeout("Response deadline elapsed.")
-                if len(raw) + len(chunk) > _MAX_RESPONSE:
+                if len(raw) + len(chunk) > limit:
                     raise ValueError
                 raw.extend(chunk)
             data = json.loads(raw, object_pairs_hook=_unique)
@@ -342,7 +358,7 @@ def installed_owner_profile() -> HostedOwnerProfile:
     return HostedOwnerProfile()
 
 
-def _check_pair(profile, pair):
+def _check_pair(pair, *, allowed_scopes):
     if not (
         pair.keys()
         == {
@@ -354,7 +370,7 @@ def _check_pair(profile, pair):
             "expires_in",
         }
         and pair["token_type"] == "Bearer"
-        and pair["scope"] == profile.scope
+        and pair["scope"] in allowed_scopes
         and _REF.fullmatch(pair["workspace_ref"])
         and type(pair["expires_in"]) is int
         and 0 < pair["expires_in"] <= 900
@@ -435,7 +451,7 @@ class _Connections:
         if store.get_password(self.service, key) != encoded:
             raise _denied()
 
-    def exchange(self, store, params, *, aliases, ref=None):
+    def exchange(self, store, params, *, aliases, scope, ref=None):
         issued = int(self.runtime.now_fn().timestamp())
         try:
             response = self.profile.post(
@@ -463,7 +479,7 @@ class _Connections:
                 ):
                     raise _denied()
                 raise ValueError
-            _check_pair(self.profile, pair)
+            _check_pair(pair, allowed_scopes=(scope,))
             if ref is None and pair["workspace_ref"] in aliases.values():
                 raise ValueError
             if ref is not None and (
@@ -480,9 +496,12 @@ class _Connections:
         self._save(store, pair["workspace_ref"], [issued, pair])
         return pair
 
-    def connect(self, alias):
+    def connect(self, alias, access):
         if not _ALIAS.fullmatch(alias):
             raise click.UsageError("Invalid alias.")
+        scope = self.profile.access_options.get(access)
+        if scope is None:
+            raise _denied()
         with self.locked() as (store, aliases):
             if alias in aliases:
                 raise _denied("Alias already assigned.", "Choose a new alias.")
@@ -491,13 +510,13 @@ class _Connections:
             if isinstance(self.profile, HostedOwnerProfile):
                 self._save(store, "aliases", aliases)
         try:
-            params = self.profile.code()
+            params = self.profile.code(scope)
         except Exception:
             raise _denied() from None
         with self.locked() as (store, aliases):
             if alias in aliases:
                 raise _denied("Alias already assigned.", "Choose a new alias.")
-            pair = self.exchange(store, params, aliases=aliases)
+            pair = self.exchange(store, params, aliases=aliases, scope=scope)
             ref = pair["workspace_ref"]
             aliases[alias] = ref
             self._save(store, "aliases", aliases)
@@ -510,7 +529,7 @@ class _Connections:
             issued, pair = json.loads(
                 store.get_password(self.service, ref), object_pairs_hook=_unique
             )
-            _check_pair(self.profile, pair)
+            _check_pair(pair, allowed_scopes=self.profile.access_options.values())
             # A damaged issue time cannot establish either access freshness
             # or that a single-use refresh should be spent.
             now = self.runtime.now_fn().timestamp()
@@ -530,6 +549,7 @@ class _Connections:
                         grant_type="refresh_token", refresh_token=pair["refresh_token"]
                     ),
                     aliases=aliases,
+                    scope=pair["scope"],
                     ref=ref,
                 )
         try:
@@ -559,24 +579,38 @@ def installed_owner() -> click.Group:
         "--alias", multiple=True, required=True, help="New lowercase connection name."
     )
     @click.option(
+        "--access",
+        type=click.Choice([_PLANNING, _WITH_READINESS]),
+        multiple=True,
+        default=(_PLANNING,),
+        show_default=True,
+        help="Request planning reads or also ask for account and source setup summaries.",
+    )
+    @click.option(
         "--json",
         "json_mode",
         is_flag=True,
         help="Print the versioned response envelope.",
     )
     @click.pass_context
-    def connect(ctx, alias, json_mode):
+    def connect(ctx, alias, access, json_mode):
         """Authorize one read-only workspace in Settings. User only.
 
+        Only workspace owners can approve readiness. Use a new alias for
+        separate approval. Existing connections keep their permissions.
+
         \b
-        Example
+        Examples
           storydump owner connect --alias studio
+          storydump owner connect --alias studio-ready --access planning-and-readiness
         """
         runtime = begin(ctx, "owner")
         runtime.json_mode |= json_mode
         if len(alias) != 1:
             raise click.UsageError("Select one alias.")
-        ref = _Connections().connect(alias[0])
+        if len(access) != 1:
+            raise click.UsageError("Select one access level.")
+        ref = _Connections().connect(alias[0], access[0])
         emit(
             vocabulary.envelope(runtime.kind, {"workspace_ref": ref}),
             json_mode=runtime.json_mode,

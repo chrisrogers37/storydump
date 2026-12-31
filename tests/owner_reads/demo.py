@@ -7,7 +7,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from src.api.routes.owner_reads import VERSION
-from storydump_cli.owner_catalog import TOOLS
+from storydump_cli.owner_catalog import SCOPES, TOOLS
 from storydump_cli.commands.owner import owner_command
 from storydump_cli.main import Cli, Runtime
 from tests.owner_reads.fixture import Fixture, ORIGIN, PROFILES
@@ -34,7 +34,9 @@ def proof(fixture, transcript=None):
         )
         assert init.json()["result"]["protocolVersion"] == VERSION
         listed = fixture.rpc("tools/list", alias=alias).json()["result"]["tools"]
-        assert [t["name"] for t in listed] == [tool["name"] for tool in TOOLS]
+        assert [t["name"] for t in listed] == [
+            tool["name"] for tool in TOOLS if tool["scope"] in SCOPES
+        ]
         if transcript is not None:
             transcript[alias] = {
                 "initialize": init.json(),

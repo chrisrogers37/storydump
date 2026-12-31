@@ -1,8 +1,8 @@
 """PostgreSQL access for owner reads.
 
 Management takes an already authenticated web Session, never a caller's user ID.
-An issuer supplies only a digest. Only the isolated test composition
-currently issues handles. No live client is registered here.
+An issuer supplies only a digest. The API composition supplies the
+registrations and the sealed contracts for this deployment.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ class Selection(reads.Grant):
     client: Client
     session_id: str = field(repr=False)
     epoch: int
+    contract: str = "sd2"
 
 
 def handle_hash(handle: str) -> str:
@@ -49,7 +50,7 @@ def _decode_registration(row):
     A colon cannot occur in a public client ID. Unprefixed registrations keep
     their original identity and wire shape, including during rolling deploys.
     """
-    if row and row["client_id"].startswith("sd3:"):
+    if row and row["client_id"].startswith(("sd3:", "sd4:")):
         row["contract"], row["client_id"] = row["client_id"].split(":", 1)
     return row
 
@@ -65,11 +66,24 @@ def _selection(row):
         Client(row["client_id"], row["audience"], row["resource"]),
         str(row["session_id"]),
         row["epoch"],
+        row.get("contract", "sd2"),
     )
 
 
 def catalog_scopes(audience):
     return frozenset(op.scope for op in reads.CATALOG if audience in op.transports)
+
+
+def permitted_scopes(audience, enrollment):
+    if enrollment and "sd4" in enrollment.contracts:
+        return frozenset(
+            op.scope for op in reads.READINESS_CATALOG if audience in op.transports
+        )
+    return catalog_scopes(audience)
+
+
+def _registration(client_id, contract):
+    return client_id if contract == "sd2" else f"{contract}:{client_id}"
 
 
 class _EnrollmentClosed(TenantResolutionError):
@@ -256,13 +270,14 @@ async def _member(tx, actor, workspace_id, floor="member"):
     await tx.execute(
         text("SELECT id FROM workspaces WHERE id=:ws FOR SHARE"), {"ws": workspace_id}
     )
-    await tx.execute(
+    role = await tx.scalar(
         text(
-            "SELECT user_id FROM workspace_members WHERE workspace_id=:ws AND user_id=:u FOR SHARE"
+            "SELECT role FROM workspace_members WHERE workspace_id=:ws AND user_id=:u FOR SHARE"
         ),
         {"ws": workspace_id, "u": actor.user_id},
     )
     await reads.active_workspace_for(tx, workspace_id, actor.user_id, floor)
+    return role
 
 
 async def _revoke_locked(tx, ref):
@@ -283,37 +298,52 @@ class PostgresAccess:
         *,
         clients: frozenset[Client] | Mapping[Client, frozenset[str]],
         enrollment: Enrollment | None = None,
+        past_posts_capability=None,
     ):
         self.engine = engine
         self.enrollment = enrollment
-        # The injected fixture and a sealed sd3 selection share one catalog.
-        version = "sd3" if enrollment is None else enrollment.contract
-        _, operations = reads.catalog_for_contract(version)
-        self.operations = MappingProxyType(operations)
+        self.past_posts_capability = past_posts_capability
+        # Synthetic storage fixtures retain their unprefixed registrations.
+        contracts = enrollment.contracts if enrollment else ("sd2",)
+        self.catalogs = {
+            version: MappingProxyType(
+                reads.catalog_for_contract(version if enrollment else "sd3")[1]
+            )
+            for version in contracts
+        }
         # The storage-only fixture passes a set. The installed adapters also
         # enforce each registration's current ceiling at resolution and delivery.
         self.clients = MappingProxyType(
             {
-                c: catalog_scopes(c.audience) & clients[c]
+                c: permitted_scopes(c.audience, enrollment) & clients[c]
                 if isinstance(clients, Mapping)
-                else catalog_scopes(c.audience)
+                else permitted_scopes(c.audience, enrollment)
                 for c in clients
             }
         )
 
-    def registration_id(self, client_id: str) -> str:
-        # The issuer, never the caller, chooses the stored registration.
-        if self.enrollment is not None and self.enrollment.contract == "sd3":
-            return f"sd3:{client_id}"
-        return client_id
+    def operations_for(self, grant: Selection):
+        return self.catalogs[grant.contract]
+
+    def registrations(self, client_id: str):
+        return {_registration(client_id, version): version for version in self.catalogs}
+
+    def _supported(self, row):
+        version = row.get("contract", "sd2")
+        return version in self.catalogs and (
+            version == "sd4" or reads.READINESS_SCOPE not in row["scopes"]
+        )
 
     def _allowed(self, client, scopes):
         return bool(scopes) and scopes <= self.clients.get(client, frozenset())
 
     @asynccontextmanager
-    async def _tenant(self, actor, workspace_id):
+    async def _tenant(self, actor, workspace_id, *, snapshot=False):
+        engine = self.engine
+        if snapshot:
+            engine = engine.execution_options(isolation_level="REPEATABLE READ")
         async with uow.unit_of_work(
-            self.engine,
+            engine,
             workspace_id,
             actor_kind="user",
             actor_user_id=actor.user_id,
@@ -325,8 +355,28 @@ class PostgresAccess:
     @asynccontextmanager
     async def tenant(self, grant: Selection):
         actor = sessions.Session(grant.session_id, grant.user_id)
-        async with self._tenant(actor, grant.workspace_id) as tx:
+        snapshot = reads.READINESS_SCOPE in grant.scopes
+        async with self._tenant(actor, grant.workspace_id, snapshot=snapshot) as tx:
             await tx.execute(text("SET TRANSACTION READ ONLY"))
+            if snapshot:
+                if not await tx.scalar(
+                    text(
+                        "SELECT row_security_active('public.ig_accounts')"
+                        " AND row_security_active('public.oauth_credentials')"
+                        " AND row_security_active('public.media_sources')"
+                        " AND row_security_active('public.media_source_destinations')"
+                        " AND row_security_active('public.category_post_case_mix')"
+                        " AND row_security_active('public.media_items')"
+                        " AND row_security_active('public.post_locks')"
+                        " AND row_security_active('public.audit_events')"
+                        " AND row_security_active('public.instagram_past_posts_generations')"
+                        " AND row_security_active('public.instagram_source_policies')"
+                        " AND row_security_active('public.instagram_media_index')"
+                        " AND row_security_active('public.instagram_media_assets')"
+                    )
+                ):
+                    raise PermissionError("Readiness requires restricted ingress")
+                tx.info["past_posts_capability"] = self.past_posts_capability
             yield tx
 
     async def check_window(self, tx, row, *, issuing, expires=None) -> float | None:
@@ -338,7 +388,7 @@ class PostgresAccess:
         started = time.monotonic()
         now = await tx.scalar(text("SELECT clock_timestamp()"))
         if enrollment is not None:
-            if row.get("contract", "sd2") != enrollment.contract:
+            if not self._supported(row):
                 raise _EnrollmentClosed("not_a_member")
             if not enrollment.permits(
                 row["user_id"],
@@ -361,12 +411,17 @@ class PostgresAccess:
     async def eligible_clients(self, actor, workspace_id):
         # Management stays available without a workspace or open enrollment.
         if self.enrollment is None or workspace_id is None:
-            return set()
+            return set(), None
         async with self._tenant(actor, workspace_id) as tx:
             await _lock_session(tx, actor)
-            await _member(tx, actor, workspace_id)
+            role = await _member(tx, actor, workspace_id)
             await _check_time(tx, actor)
             now = await tx.scalar(text("SELECT clock_timestamp()"))
+            contract = (
+                self.enrollment.contracts[-1]
+                if role == "owner"
+                else self.enrollment.contract
+            )
             return {
                 c.client_id
                 for c in self.clients
@@ -378,7 +433,7 @@ class PostgresAccess:
                     now=now,
                     issuing=True,
                 )
-            }
+            }, contract
 
     async def begin_setup(
         self,
@@ -396,7 +451,11 @@ class PostgresAccess:
         if not self._allowed(client, scopes):
             raise ValueError("Unsupported client or scope")
         epoch = await _lock_person(tx, actor, create=True)
-        await _member(tx, actor, workspace_id)
+        readiness = reads.READINESS_SCOPE in scopes
+        await _member(tx, actor, workspace_id, "owner" if readiness else "member")
+        contract = self.enrollment.contract if self.enrollment else "sd2"
+        if readiness:
+            contract = "sd4"
         end = await _check_time(tx, actor)
         if self.enrollment is not None:
             now = await tx.scalar(text("SELECT clock_timestamp()"))
@@ -420,7 +479,7 @@ class PostgresAccess:
             ws=workspace_id,
             sid=actor.id,
             epoch=epoch,
-            client=self.registration_id(client.client_id),
+            client=_registration(client.client_id, contract),
             audience=client.audience,
             resource=client.resource,
             scopes=sorted(scopes),
@@ -432,7 +491,7 @@ class PostgresAccess:
         epoch = await _lock_person(tx, actor)
         if epoch is None:
             return None
-        await _member(tx, actor, ws, floor)
+        role = await _member(tx, actor, ws, floor)
         row = await readers.row(
             tx,
             "SELECT * FROM public.owner_read_connections"
@@ -449,6 +508,8 @@ class PostgresAccess:
             _decode_registration(row)
             await self.check_window(tx, row, issuing=False)
             selected = _selection(row)
+            if reads.READINESS_SCOPE in selected.scopes and role != "owner":
+                raise TenantResolutionError("insufficient_role")
             if self._allowed(selected.client, selected.scopes):
                 return row
         return None
@@ -599,7 +660,7 @@ class PostgresAccess:
         """Report the family deadline separately from the renewable access clock."""
         async with self._tenant(actor, workspace_id) as tx:
             epoch = await _lock_person(tx, actor)
-            await _member(tx, actor, workspace_id)
+            role = await _member(tx, actor, workspace_id)
             page = await readers.rows(
                 tx,
                 """
@@ -643,17 +704,20 @@ class PostgresAccess:
                 _decode_registration(row)
                 created = row.pop("created_at")
                 if self.enrollment and row["state"] not in ("expired", "revoked"):
-                    self._project_window(row, actor.user_id, workspace_id, created, now)
+                    self._project_window(
+                        row, actor.user_id, workspace_id, created, now, role
+                    )
             return page
 
-    def _project_window(self, row, user_id, workspace_id, created, now):
+    def _project_window(self, row, user_id, workspace_id, created, now, role):
         """Blocked grants remain revocable. Keep their historical verification."""
         enrollment = self.enrollment
         pending = row["state"] == "pending"
         client = Client(row["client_id"], row["audience"], row["resource"])
         scopes = frozenset(row["scopes"])
         if (
-            row.get("contract", "sd2") != enrollment.contract
+            not self._supported(row)
+            or (reads.READINESS_SCOPE in scopes and role != "owner")
             or not self._allowed(client, scopes)
             or not enrollment.permits(
                 user_id,
@@ -736,7 +800,7 @@ class PostgresAccess:
             return False
 
     async def _record(self, grant, operation, outcome):
-        spec = self.operations.get(operation)
+        spec = self.operations_for(grant).get(operation)
         if not spec and operation not in {"tools/list", "owner"}:
             return False
         if outcome != "ok":

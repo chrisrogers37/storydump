@@ -47,15 +47,21 @@ def owner_command(
         Start with owner connect --alias studio and approve one eligible
         workspace in Settings. Use its alias or reference with --workspace.
         After expiry, reconnect with a new alias. Requires an OS keychain.
+
+        Owners can request account and source setup summaries with a new
+        alias. Approve the CLI and Codex separately.
+
         Help describes this CLI. Use owner list to check which reads your
         connection supports. Use each read's own next_offset for later pages.
 
         \b
-        Example
+        Examples
           storydump owner list --workspace studio --json
+          storydump owner connect --alias studio-ready --access planning-and-readiness
+          storydump owner workspace_readiness --workspace studio-ready
         """
 
-    def add(verb, name, help_text, fields):
+    def add(verb, name, help_text, fields, scope=None):
         def run(workspace, json_mode, **options):
             if len(workspace) != 1:
                 raise click.UsageError("Select one workspace.")
@@ -127,7 +133,8 @@ def owner_command(
                     help=f"{spec['description']} ({spec['minimum']} to {maximum}).",
                 )
             )
-        example = f"storydump owner {verb} --workspace studio --json"
+        alias = "studio-ready" if scope == "workspace:readiness" else "studio"
+        example = f"storydump owner {verb} --workspace {alias} --json"
         owner.add_command(
             click.Command(
                 verb,
@@ -145,5 +152,6 @@ def owner_command(
             tool["name"],
             tool["description"],
             tool["inputSchema"]["properties"],
+            tool["scope"],
         )
     return owner

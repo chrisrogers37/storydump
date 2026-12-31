@@ -3,12 +3,16 @@
 import json
 
 SCOPES = frozenset(["stories:planned", "workspace:status"])
+READINESS_SCOPES = frozenset(
+    ["stories:planned", "workspace:readiness", "workspace:status"]
+)
 TOOLS = json.loads(
     r"""
 [
   {
     "name": "workspace_status",
     "description": "Read pause and dry-run settings only.",
+    "scope": "workspace:status",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -29,6 +33,7 @@ TOOLS = json.loads(
   {
     "name": "planned_stories",
     "description": "Read scheduled and awaiting-approval planned Stories by UTC slot, earliest first. First 199 only.",
+    "scope": "stories:planned",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -65,6 +70,7 @@ TOOLS = json.loads(
   {
     "name": "planning_calendar",
     "description": "Count scheduled and awaiting-approval Stories by UTC day, earliest first. Only days with plans appear. Counts cover the first 199 planned Stories. If truncated, the last day may be partial.",
+    "scope": "stories:planned",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -101,6 +107,7 @@ TOOLS = json.loads(
   {
     "name": "planned_reviews",
     "description": "List UTC slots awaiting approval among the first 199 planned Stories, earliest first. Page by review. Excludes automatic cadence. If truncated, the total is unknown.",
+    "scope": "stories:planned",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -131,6 +138,69 @@ TOOLS = json.loads(
         "workspace"
       ],
       "title": "Window",
+      "type": "object"
+    }
+  },
+  {
+    "name": "account_summary",
+    "description": "Count connected, inactive and incomplete Instagram accounts and explain setup gaps. No handles.",
+    "scope": "workspace:readiness",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "workspace": {
+          "description": "Selected workspace reference",
+          "pattern": "^ws_[a-zA-Z0-9_-]{1,60}$",
+          "title": "Workspace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "title": "Selection",
+      "type": "object"
+    }
+  },
+  {
+    "name": "source_summary",
+    "description": "Count source states and explain coverage gaps. A missing Instagram observation count means unknown.",
+    "scope": "workspace:readiness",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "workspace": {
+          "description": "Selected workspace reference",
+          "pattern": "^ws_[a-zA-Z0-9_-]{1,60}$",
+          "title": "Workspace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "title": "Selection",
+      "type": "object"
+    }
+  },
+  {
+    "name": "workspace_readiness",
+    "description": "Summarize account and source setup and next steps. Excludes pause and dry-run settings. Cannot predict publishing.",
+    "scope": "workspace:readiness",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "workspace": {
+          "description": "Selected workspace reference",
+          "pattern": "^ws_[a-zA-Z0-9_-]{1,60}$",
+          "title": "Workspace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "title": "Selection",
       "type": "object"
     }
   }
