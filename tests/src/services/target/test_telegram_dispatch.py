@@ -758,7 +758,6 @@ class TestTheConfigureMenu:
 HEADER = "📸 @example.brand\nSlot: 2026-09-09 14:30 UTC"
 #: The same card as a text, which also names the file.
 TEXT = "📸 mug.jpg\nSlot: 2026-09-09 14:30 UTC"
-ASK = f"v1:rejyes:{INTENT}"
 
 
 class TestRejectAsksFirst:
@@ -925,9 +924,9 @@ class TestRejectAsksFirst:
         [
             ("rejyes", None, True),
             ("rejno", None, True),
-            ("skip", ASK, True),
-            ("skip", f"v1:skip:{INTENT}", False),
-            ("reject", f"v1:reject:{INTENT}", False),
+            ("skip", "rejyes", True),
+            ("skip", "skip", False),
+            ("reject", "reject", False),
         ],
     )
     async def test_a_command_knows_whether_its_card_still_asks(
@@ -936,7 +935,8 @@ class TestRejectAsksFirst:
         """The question can land after the line that ended the story, and the
         ledger has that line's edit as landed: a tap from such a card says so,
         and the outbox writes the line again (`outbox.adopt_card`)."""
-        await self._tap(action, reply_markup=_one_button(shows) if shows else None)
+        markup = _one_button(f"v1:{shows}:{INTENT}") if shows else None
+        await self._tap(action, reply_markup=markup)
         (command,) = card["log"]["executed"] + card["log"]["looked"]
         assert command.card_asks is asks
 
