@@ -86,12 +86,20 @@ it("keeps disabled distinct from management and rejects untrusted or identifying
   const readiness = { ...profile, contract: "sd4" };
   reply(readiness);
   expect(await (await get()).json()).toEqual(readiness);
+  const inspection = { ...profile, contract: "sd5", contracts: ["sd3", "sd4", "sd5"] };
+  for (const offer of [inspection, { ...inspection, contracts: ["sd3", "sd5"] }]) {
+    reply(offer);
+    expect(await (await get()).json()).toEqual(offer);
+  }
   reply(profile);
   expect((await get({ "X-Owner-Actor": actor })).status).toBe(502);
   for (const malformed of [
     { ...disabled, contract: "sd3" }, { ...disabled, contract: "sd4" },
     { ...profile, contract: "sd2" }, { ...profile, contract: "sd5" },
-    { ...planning, extra: "field" }, ...[planning, readiness].map(offer => ({ ...offer, clients: [
+    { ...inspection, clients: [] }, { ...inspection, contract: "sd4" }, { ...inspection, user: actor },
+    ...[null, "sd5", ["sd5"], ["sd3", "sd4"], ["sd5", "sd3"], ["sd3", "sd5", "sd5"],
+      ["sd3", "sd4", "sd5", "sd6"]].map(contracts => ({ ...inspection, contracts })),
+    { ...planning, extra: "field" }, ...[planning, readiness, inspection].map(offer => ({ ...offer, clients: [
       { ...client, client_id: "storydump-claude", label: "Claude", redirect_uri: "https://claude.ai/api/mcp/auth_callback" },
     ] })),
     { ...profile, user: actor }, { ...profile, issuer: "https://issuer.invalid" },
@@ -132,13 +140,19 @@ it("preserves each connection’s consent version on a mixed page and refuses un
   const planning = { ...row, connection_ref: crypto.randomUUID(), contract: "sd3", state: "pending" };
   const current = { ...planning, connection_ref: crypto.randomUUID(), contract: "sd4", scopes: ["workspace:readiness"] };
   const narrowed = { ...row, connection_ref: crypto.randomUUID(), contract: "sd4", state: "revoked" };
+  const inspection = { ...planning, connection_ref: crypto.randomUUID(), contract: "sd5", scopes: ["stories:history"] };
+  const blocked = { ...inspection, connection_ref: crypto.randomUUID(), state: "blocked", scopes: ["workspace:settings"] };
+  const expired = { ...inspection, connection_ref: crypto.randomUUID(), state: "expired", scopes: current.scopes };
   const url = web + path + "?workspace_id=" + workspace;
-  const page = { connections: [row, planning, current, narrowed], next_cursor: null };
+  const page = { connections: [row, planning, current, narrowed, inspection, blocked, expired], next_cursor: null };
   reply(page);
   expect(await (await list(new NextRequest(url, { headers }))).json()).toEqual(page);
   for (const malformed of [
     { ...row, scopes: current.scopes }, { ...planning, scopes: current.scopes },
     { ...current, scopes: row.scopes }, { ...current, contract: "sd5" },
+    { ...row, scopes: inspection.scopes }, { ...planning, scopes: blocked.scopes },
+    { ...narrowed, scopes: inspection.scopes }, { ...inspection, contract: "sd6" },
+    { ...blocked, scopes: [...blocked.scopes, "stories:write"] }, { ...blocked, contracts: ["sd3", "sd5"] },
     { ...current, client_id: "storydump-claude" }, { ...current, resource: "https://issuer.invalid/mcp" },
   ]) {
     reply({ ...page, connections: [malformed] });
@@ -151,6 +165,32 @@ function post(action: string, body: object, origin = web) {
     method: "POST", body: JSON.stringify(body), headers: { ...headers, origin, "Content-Type": "application/json" },
   }), { params: Promise.resolve({ action }) });
 }
+
+it("relays new reads only under the exact requested scopes and pinned registration", async () => {
+  const request = { ...setup, scope: "workspace:settings stories:history" };
+  const body = { workspace_id: workspace, request };
+  const review = {
+    client_id: request.client_id, audience: "mcp", resource: request.resource, redirect_uri: request.redirect_uri,
+    connection_ref: crypto.randomUUID(), workspace_ref: "ws_" + "a".repeat(32),
+    scopes: ["stories:history", "workspace:settings"], contract: "sd5", pending_until: "2026-01-01T00:00:00Z",
+  };
+  for (const scope of ["workspace:settings stories:write", "stories:history stories:history"]) {
+    expect((await post("review", { ...body, request: { ...request, scope } })).status).toBe(400);
+  }
+  expect(upstream).not.toHaveBeenCalled();
+  reply(review);
+  expect(await (await post("review", body)).json()).toEqual(review);
+  for (const malformed of [
+    { ...review, contract: "sd4" }, { ...review, contracts: ["sd3", "sd5"] },
+    { ...review, scopes: ["stories:history"] }, { ...review, scopes: [...review.scopes, "workspace:status"] },
+    { ...review, redirect_uri: "http://127.0.0.1:1235/callback" },
+  ]) {
+    reply(malformed);
+    expect((await post("review", body)).status).toBe(502);
+  }
+  reply({ ...review, scopes: ["workspace:readiness"] });
+  expect((await post("review", { ...body, request: { ...request, scope: "workspace:readiness" } })).status).toBe(502);
+});
 
 it("binds the hosted review to the session selection and accepts a registered MCP loopback callback", async () => {
   const review = {

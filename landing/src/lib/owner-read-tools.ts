@@ -16,3 +16,9 @@ export const readinessReads = [
   {"name": "source_summary", "scope": "workspace:readiness", "description": "Count source states and explain coverage gaps. A missing Instagram observation count means unknown."},
   {"name": "workspace_readiness", "scope": "workspace:readiness", "description": "Summarize account and source setup and next steps. Excludes pause and dry-run settings. Cannot predict publishing."},
 ] as const;
+
+export const inspectionReads = [
+  ...readinessReads,
+  {"name": "workspace_settings", "scope": "workspace:settings", "description": "Read workspace posting hours, time zone, frequency, approval policy, reuse periods and publishing controls. Account settings can override defaults."},
+  {"name": "story_history", "scope": "stories:history", "description": "Read the latest state of up to 199 planned and automatic Stories, newest state change first. Times are UTC. Check the evidence before reporting a post. No media, captions or live Instagram check."},
+] as const;

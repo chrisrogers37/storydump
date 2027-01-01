@@ -6,6 +6,9 @@ SCOPES = frozenset(["stories:planned", "workspace:status"])
 READINESS_SCOPES = frozenset(
     ["stories:planned", "workspace:readiness", "workspace:status"]
 )
+SETTINGS_SCOPE = "workspace:settings"
+HISTORY_SCOPE = "stories:history"
+INSPECTION_SCOPES = READINESS_SCOPES | {HISTORY_SCOPE, SETTINGS_SCOPE}
 TOOLS = json.loads(
     r"""
 [
@@ -201,6 +204,64 @@ TOOLS = json.loads(
         "workspace"
       ],
       "title": "Selection",
+      "type": "object"
+    }
+  },
+  {
+    "name": "workspace_settings",
+    "description": "Read workspace posting hours, time zone, frequency, approval policy, reuse periods and publishing controls. Account settings can override defaults.",
+    "scope": "workspace:settings",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "workspace": {
+          "description": "Selected workspace reference",
+          "pattern": "^ws_[a-zA-Z0-9_-]{1,60}$",
+          "title": "Workspace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "title": "Selection",
+      "type": "object"
+    }
+  },
+  {
+    "name": "story_history",
+    "description": "Read the latest state of up to 199 planned and automatic Stories, newest state change first. Times are UTC. Check the evidence before reporting a post. No media, captions or live Instagram check.",
+    "scope": "stories:history",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "workspace": {
+          "description": "Selected workspace reference",
+          "pattern": "^ws_[a-zA-Z0-9_-]{1,60}$",
+          "title": "Workspace",
+          "type": "string"
+        },
+        "limit": {
+          "default": 5,
+          "description": "Maximum stories to return",
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Previous next_offset, or zero",
+          "exclusiveMaximum": 199,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "title": "Window",
       "type": "object"
     }
   }

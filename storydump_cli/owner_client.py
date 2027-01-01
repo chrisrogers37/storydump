@@ -34,7 +34,14 @@ from storydump_cli.commands import begin
 from storydump_cli.commands.owner import owner_command
 from storydump_cli.config import API_URL_ENV, DEFAULT_API_URL
 from storydump_cli.output import Failure, emit
-from storydump_cli.owner_catalog import READINESS_SCOPES, SCOPES, TOOLS
+from storydump_cli.owner_catalog import (
+    HISTORY_SCOPE,
+    SETTINGS_SCOPE,
+    INSPECTION_SCOPES,
+    READINESS_SCOPES,
+    SCOPES,
+    TOOLS,
+)
 from storydump_cli.storage import resolve_os_keychain
 
 _REF = re.compile(TOOLS[0]["inputSchema"]["properties"]["workspace"]["pattern"])
@@ -46,6 +53,11 @@ _MAX_RESPONSE = 16384
 _MAX_DISCOVERY = 32768
 _PLANNING = "planning"
 _WITH_READINESS = "planning-and-readiness"
+_INSPECTION_ACCESS = {
+    "settings": SETTINGS_SCOPE,
+    "history": HISTORY_SCOPE,
+    "all-reads": " ".join(sorted(INSPECTION_SCOPES)),
+}
 
 
 def _issuer_unavailable(*, uncertain: bool) -> Failure:
@@ -346,6 +358,10 @@ class HostedOwnerProfile(_OwnerClient):
     keyring = None
     authorize = None
 
+    @property
+    def access_options(self):
+        return {**super().access_options, **_INSPECTION_ACCESS}
+
     def open_browser(self, url):
         return _open_browser(url)
 
@@ -580,11 +596,11 @@ def installed_owner() -> click.Group:
     )
     @click.option(
         "--access",
-        type=click.Choice([_PLANNING, _WITH_READINESS]),
+        type=click.Choice([_PLANNING, _WITH_READINESS, *_INSPECTION_ACCESS]),
         multiple=True,
         default=(_PLANNING,),
         show_default=True,
-        help="Request planning reads or also ask for account and source setup summaries.",
+        help="Choose planning, planning with setup summaries, settings only, recent Story outcomes only or all reads.",
     )
     @click.option(
         "--json",
@@ -596,13 +612,15 @@ def installed_owner() -> click.Group:
     def connect(ctx, alias, access, json_mode):
         """Authorize one read-only workspace in Settings. User only.
 
-        Only workspace owners can approve readiness. Use a new alias for
-        separate approval. Existing connections keep their permissions.
+        Only workspace owners can approve readiness, settings or history.
+        Choose a new alias for separate approval. Existing connections keep
+        their permissions. History excludes media and captions.
 
         \b
         Examples
           storydump owner connect --alias studio
           storydump owner connect --alias studio-ready --access planning-and-readiness
+          storydump owner connect --alias studio-all --access all-reads
         """
         runtime = begin(ctx, "owner")
         runtime.json_mode |= json_mode

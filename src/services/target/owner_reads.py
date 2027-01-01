@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from enum import StrEnum
 from itertools import groupby
 from typing import Annotated, Awaitable, Callable, Generic, Literal, TypeVar
@@ -14,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.exceptions.tenancy import TenantResolutionError
 from src.services.target import (
+    owner_inspection,
     owner_readiness,
     tenant_resolution,
     vocabulary,
@@ -197,13 +197,10 @@ async def _slots(session, workspace, start: int, end: int) -> tuple[list[Story],
     )
     stories = []
     for row in rows[start:end]:
-        slot = row["schedule_slot_at"]
-        if not isinstance(slot, datetime) or slot.utcoffset() is None:
-            raise ValueError("Missing time zone")
         stories.append(
             Story(
                 state=row["state"],
-                at=slot.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+                at=owner_inspection.utc_slot(row["schedule_slot_at"]),
             )
         )
     return stories, len(rows) > end
@@ -343,12 +340,73 @@ READINESS_CATALOG = (
 READINESS_BY_NAME = {op.name: op for op in READINESS_CATALOG}
 
 
+SETTINGS_SCOPE = "workspace:settings"
+HISTORY_SCOPE = "stories:history"
+
+
+class RecentStory(Closed):
+    state: Literal[*vocabulary.INTENT_STATES]
+    origin: Literal["planned", "cadence"]
+    scheduled_at: Slot
+    state_since: Slot
+    evidence: owner_inspection.Evidence
+
+
+class History(Closed):
+    stories: list[RecentStory] = Field(max_length=PAGE)
+    next_offset: int | None
+    truncated: bool
+
+
+async def _history(session, workspace, args: Window) -> History:
+    end = min(args.offset + args.limit, HORIZON)
+    stories, more = await owner_inspection.recent(
+        session, workspace["id"], offset=args.offset, limit=end - args.offset
+    )
+    return History(
+        stories=stories,
+        next_offset=end if more and end < HORIZON else None,
+        truncated=more and end == HORIZON,
+    )
+
+
+INSPECTION_CATALOG = (
+    *READINESS_CATALOG,
+    Operation(
+        "workspace_settings",
+        "Read workspace posting hours, time zone, frequency, approval policy, "
+        "reuse periods and publishing controls. Account settings can override defaults.",
+        SETTINGS_SCOPE,
+        Selection,
+        owner_inspection.WorkspaceSettings,
+        owner_inspection.settings,
+        floor="owner",
+        version=4,
+    ),
+    Operation(
+        "story_history",
+        f"Read the latest state of up to {HORIZON} planned and automatic Stories, "
+        "newest state change first. Times are UTC. Check the evidence before reporting "
+        "a post. No media, captions or live Instagram check.",
+        HISTORY_SCOPE,
+        Window,
+        History,
+        _history,
+        floor="owner",
+        version=4,
+    ),
+)
+INSPECTION_BY_NAME = {op.name: op for op in INSPECTION_CATALOG}
+
+
 def catalog_for_contract(version: str):
     """Validate and serve the same operations for each sealed contract."""
     if version == "sd2":
         return CATALOG, BY_NAME
     if version == "sd3":
         return PLANNING_CATALOG, PLANNING_BY_NAME
+    if version == "sd5":
+        return INSPECTION_CATALOG, INSPECTION_BY_NAME
     if version == "sd4":
         return READINESS_CATALOG, READINESS_BY_NAME
     raise ValueError("Unknown read contract")
@@ -436,9 +494,11 @@ async def execute(
         operation.scope not in grant.scopes or audience not in operation.transports
     ):
         return failure("not_authorized", name)
-    workspace = await active_workspace(
-        session, grant, "member" if listing else operation.floor
-    )
+    floor = "member" if listing else operation.floor
+    # An owner registration remains owner-bound even after narrowing.
+    if getattr(grant, "contract", None) == "sd5":
+        floor = "owner"
+    workspace = await active_workspace(session, grant, floor)
     if listing:
         return vocabulary.envelope(
             name,

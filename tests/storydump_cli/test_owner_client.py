@@ -22,7 +22,7 @@ from src.services.target import owner_readiness, vocabulary
 from storydump_cli import owner_client
 from storydump_cli.config import DEFAULT_API_URL
 from storydump_cli.main import Runtime, build_runtime, cli, main
-from storydump_cli.owner_catalog import READINESS_SCOPES, SCOPES
+from storydump_cli.owner_catalog import INSPECTION_SCOPES, READINESS_SCOPES, SCOPES
 from storydump_cli.owner_client import HostedOwnerProfile, OwnerProfile
 from tests.owner_reads.fixture import Fixture, NOW, ORIGIN, PRIVATE, PROFILES
 
@@ -79,7 +79,7 @@ class Client:
         self.request = dict(parse_qsl(urlsplit(url).query))
         assert self.request["response_type"] == "code"
         assert self.request["code_challenge_method"] == "S256"
-        assert self.request["scope"] in (self.profile.scope, READINESS)
+        assert self.request["scope"] in self.profile.access_options.values()
         assert self.request["resource"] == self.profile.origin + "/owner"
         assert self.request["client_id"] == self.profile.client_id
         assert "workspace" not in self.request
@@ -173,6 +173,10 @@ def test_catalog_is_generated_from_cli_operations():
     assert owner_catalog.SETTINGS.read_text() == owner_catalog.render_settings()
     assert SCOPES == {"workspace:status", "stories:planned"}
     assert READINESS_SCOPES == SCOPES | {"workspace:readiness"}
+    assert INSPECTION_SCOPES == READINESS_SCOPES | {
+        "workspace:settings",
+        "stories:history",
+    }
 
 
 def test_installed_two_workspaces_discovery_reads_and_withdrawal(
@@ -909,3 +913,70 @@ def test_desktop_handoff_ignores_shell_browser_and_legacy_credentials(
     assert not {"BROWSER", "STORYDUMP_TOKEN"}.intersection(options["env"])
     assert options["stdout"] == options["stderr"] == owner_client.subprocess.DEVNULL
     assert 0 < options["timeout"] <= 10
+
+
+@pytest.mark.parametrize(
+    "access,scope",
+    [
+        ("settings", "workspace:settings"),
+        ("history", "stories:history"),
+        ("all-reads", " ".join(sorted(INSPECTION_SCOPES))),
+    ],
+)
+def test_installed_owner_choices_and_no_silent_widening(hosted, capsys, access, scope):
+    hosted.answer = lambda pair: httpx.Response(200, json={**pair, "expires_in": 1})
+    hosted.connect(capsys, access=access)
+    assert hosted.request["scope"] == scope
+    hosted.answer = lambda pair: httpx.Response(200, json={**pair, "scope": READINESS})
+    assert "unconfirmed" in hosted.read(capsys, code=4)["error"]["detail"]
+    assert hosted.requests == ["/oauth/token", "/oauth/token"]
+
+
+def test_installed_owner_history_and_settings_in_terminal(hosted, capsys):
+    hosted.connect(capsys, access="all-reads")
+
+    def read(request):
+        op = json.loads(request.content)["name"]
+        assert request.url.path == "/owner"
+        if op == "workspace_settings":
+            data = dict(
+                timezone="UTC",
+                posts_per_day=3,
+                posting_hours_start=21,
+                posting_hours_end=2,
+                paused=True,
+                dry_run=True,
+                api_publishing_enabled=False,
+                approval_mode="manual",
+                approval_ttl_minutes=dict(value=30, inherited=True),
+                skip_ttl_days=dict(value=1, inherited=False),
+                repost_ttl_days=dict(value=5, inherited=True),
+            )
+        else:
+            assert op == "story_history"
+            data = dict(
+                stories=[
+                    dict(
+                        origin="planned",
+                        state="posted",
+                        scheduled_at="2026-12-27T12:00:00Z",
+                        state_since="2026-12-27T12:01:00Z",
+                        evidence="Dry run only",
+                    )
+                ],
+                next_offset=1,
+                truncated=False,
+            )
+        return httpx.Response(200, json=vocabulary.envelope(op, data))
+
+    hosted.wire.side_effect = lambda **_: httpx.MockTransport(read)
+    assert main(["owner", "workspace_settings", "--workspace", "studio"]) == 0
+    output = capsys.readouterr().out
+    assert "21:00 to 02:00" in output and "30 minutes (inherited)" in output
+    assert "API publishing off" in output and "Paused" in output
+    assert (
+        main(["owner", "story_history", "--workspace", "studio", "--limit", "1"]) == 0
+    )
+    output = capsys.readouterr().out
+    assert "Dry run only" in output and "--offset 1" in output
+    assert "12:00:00Z" in output and "12:01:00Z" in output

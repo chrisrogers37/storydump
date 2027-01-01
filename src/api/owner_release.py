@@ -15,26 +15,64 @@ _CONTRACTS = {
     "sd2": "750a29c1b71a7b3fe8077e74a0af948fb51e661d55abd39b829b9f3a4a0c337d",
     "sd3": "05ccd96b9c8ad58cb1ba4ae856dac93f5f8e916ed260a3ecbebebeefe9f80d1c",
     "sd4": "b4a82d72164e010a47ff84eb6cb76182e31c00b512152c09c712c496105f0449",
+    "sd5": "1d4bf9999622e43d60230e461f503b7e03470ac78872d1a24ff3fa59f0276b87",
 }
+
+
+def _readers(version: str):
+    # The public descriptor digest cannot detect a misrouted implementation.
+    readers = {
+        "workspace_status": owner_reads._status,
+        "planned_stories": owner_reads._planned,
+    }
+    if version != "sd2":
+        readers.update(
+            planning_calendar=owner_reads._calendar,
+            planned_reviews=owner_reads._reviews,
+        )
+    if version in ("sd4", "sd5"):
+        readers.update(
+            account_summary=owner_reads.owner_readiness.account_summary,
+            source_summary=owner_reads.owner_readiness.source_summary,
+            workspace_readiness=owner_reads.owner_readiness.workspace_readiness,
+        )
+    if version == "sd5":
+        readers.update(
+            workspace_settings=owner_reads.owner_inspection.settings,
+            story_history=owner_reads._history,
+        )
+    return readers
 
 
 def _matches_catalog(version: str) -> bool:
     catalog, operations = owner_reads.catalog_for_contract(version)
+    readers = _readers(version)
     tools = [op.tool("ws_selected") for op in catalog]
     contract = json.dumps(tools, sort_keys=True).encode()
-    if version == "sd4" and (
-        owner_reads.READINESS_SCOPE != "workspace:readiness"
-        or any(
-            op.floor != "owner" or op.scope != owner_reads.READINESS_SCOPE
+    if version in ("sd4", "sd5"):
+        inspection = {
+            "workspace_settings": "workspace:settings",
+            "story_history": "stories:history",
+        }
+        if owner_reads.READINESS_SCOPE != "workspace:readiness" or any(
+            op.floor != "owner"
+            or op.scope != inspection.get(op.name, owner_reads.READINESS_SCOPE)
             for op in catalog
             if op not in owner_reads.PLANNING_CATALOG
-        )
+        ):
+            return False
+    if version == "sd5" and (
+        owner_reads.SETTINGS_SCOPE != "workspace:settings"
+        or owner_reads.HISTORY_SCOPE != "stories:history"
     ):
         return False
     return (
         hashlib.sha256(contract).hexdigest() == _CONTRACTS[version]
-        and len(operations) == len(catalog)
-        and all(operations.get(op.name) is op for op in catalog)
+        and len(operations) == len(catalog) == len(readers)
+        and all(
+            operations.get(op.name) is op and op.read is readers[op.name]
+            for op in catalog
+        )
         and all(
             owner_connections.catalog_scopes(audience)
             == {"workspace:status", "stories:planned"}
@@ -59,19 +97,21 @@ def selection(env: Mapping[str, str]) -> owner_access.Enrollment:
             or not _matches_catalog(version)
         ):
             raise ValueError
-        # sd4 is an additional consent on the same seat. A failed pin must
-        # never close an independently valid planning registration.
-        extensions = ()
+        # A failed extension pin cannot close any independently valid consent.
+        extensions = []
         if version == "sd3":
-            try:
-                if _matches_catalog("sd4"):
-                    extensions = ("sd4",)
-            except (KeyError, TypeError, ValueError):
-                logger.warning("Readiness catalog unavailable.")
+            for extension in ("sd4", "sd5"):
+                try:
+                    if _matches_catalog(extension):
+                        extensions.append(extension)
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    logger.warning("Additional read catalog unavailable.")
         return owner_access.Enrollment(
-            binding, datetime.fromtimestamp(int(seconds), UTC), extensions=extensions
+            binding,
+            datetime.fromtimestamp(int(seconds), UTC),
+            extensions=tuple(extensions),
         )
-    except (TypeError, ValueError, OverflowError, OSError, KeyError):
+    except (AttributeError, TypeError, ValueError, OverflowError, OSError, KeyError):
         logger.warning(
             "Workspace selection unavailable. Only connection management is active."
         )

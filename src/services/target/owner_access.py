@@ -113,7 +113,8 @@ class Enrollment:
         ):
             raise ValueError("Invalid workspace selection")
         if self.extensions != () and not (
-            self.contract == "sd3" and self.extensions == ("sd4",)
+            self.contract == "sd3"
+            and self.extensions in (("sd4",), ("sd5",), ("sd4", "sd5"))
         ):
             raise ValueError("Invalid additional contract")
         if self.issue_until is not None and (

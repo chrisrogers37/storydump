@@ -243,6 +243,13 @@ Use a fresh CLI alias with `storydump owner connect --alias studio-ready --acces
 or the separate Codex entry in Settings. Check the seven tool names before
 approving. Installing the CLI leaves consent unchanged.
 
+Under **Settings → Connections → How to connect**, owners can also choose
+**Workspace settings only**, **Story history only** or **All reads**.
+Use a new CLI alias with `--access settings`, `--access history` or
+`--access all-reads`. For Codex, use the matching separate entry shown
+in Settings. [Learn how to interpret posting evidence](documentation/guides/owner-planning.md#check-settings-and-recent-outcomes).
+These approvals grant no access to media, captions or writes.
+
 Revoke one connection to end its access. **Stop all my connections** covers
 your active and pending connections across all workspaces and leaves teammates
 alone. If the reply is lost, check the original receipt in Settings before

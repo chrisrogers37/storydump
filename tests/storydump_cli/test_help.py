@@ -74,6 +74,8 @@ def test_every_verbs_help_carries_an_example(tmp_path, name):
                 "account_summary",
                 "source_summary",
                 "workspace_readiness",
+                "workspace_settings",
+                "story_history",
             },
         ),
     ],

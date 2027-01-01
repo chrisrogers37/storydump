@@ -8,11 +8,11 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { PortalScope } from "@/components/ui/portal-scope";
 import {
-  enrolled, isHostedProfile, isOwnerId, OWNER_ISSUER, OWNER_WEB, synthetic, type OwnerProfile,
+  enrolled, isHostedProfile, isOwnerId, offers, OWNER_ISSUER, OWNER_WEB, synthetic, type OwnerProfile,
   isOwnerCallback, isOwnerOperationId, isOwnerPage, isOwnerReceipt, isOwnerReview, isOwnerRevoke,
   type OwnerConnection, type OwnerDecision, type OwnerPage, type OwnerRequest, type OwnerReview, type OwnerScope,
 } from "@/lib/owner-connections";
-import { hostedReads, planningReads, readinessReads } from "@/lib/owner-read-tools";
+import { hostedReads, inspectionReads, planningReads, readinessReads } from "@/lib/owner-read-tools";
 import { workspaceEditorKey, type WorkspaceContext } from "@/lib/workspace-context";
 import { selectionIsCurrent } from "@/lib/workspace-selection";
 import { atReview, callOwner, takeRequest } from "./owner-connections-client";
@@ -27,6 +27,8 @@ const fields: Record<OwnerScope, string> = {
   "workspace:status": "Pause and dry-run settings",
   "stories:planned": "Planned Story times in UTC and approval states",
   "workspace:readiness": "Account and source setup counts and issues",
+  "workspace:settings": "Workspace defaults and publishing settings",
+  "stories:history": "Recent Story states and posting outcomes",
 };
 const timestamp = (date: string) => new Date(date).toISOString().slice(0, 19).replace("T", " ") + " UTC";
 const restart = "Start again from your client to review a new request.";
@@ -154,7 +156,7 @@ function HostedSelection({ userId, context, navigate, holdPanel, rechecking = fa
       if (response.ok && response.status === 200 && isHostedProfile(response.data)
         && (workspaceId || response.data.clients.length === 0)) {
         const offer = response.data;
-        setProfile(offer.contract === "sd4" && !owner ? { ...offer, contract: "sd3" } : offer);
+        setProfile(offer.contract && !owner ? { issuer: offer.issuer, clients: offer.clients, contract: "sd3" } : offer);
       } else {
         setProfile(response.status === 404 ? "hidden" : "unavailable");
       }
@@ -185,6 +187,7 @@ function HostedSelection({ userId, context, navigate, holdPanel, rechecking = fa
 type Call = (path: string, body?: Record<string, unknown>) => Promise<unknown>;
 
 function readCatalog(contract: OwnerProfile["contract"]) {
+  if (contract === "sd5") return inspectionReads;
   if (contract === "sd4") return readinessReads;
   return contract === "sd3" ? planningReads : hostedReads;
 }
@@ -195,19 +198,33 @@ function readTools(grant: OwnerReview | OwnerConnection, scopes = grant.scopes) 
   return catalog.filter(tool => scopes.includes(tool.scope));
 }
 
-function clientSetup(client: OwnerProfile["clients"][number], profile: OwnerProfile) {
-  const readiness = profile.contract === "sd4";
+type AccessChoice = {
+  title: string;
+  contract: NonNullable<OwnerProfile["contract"]>;
+  access?: string;
+  suffix: string;
+  only?: OwnerScope;
+};
+const choices: readonly AccessChoice[] = [
+  { title: "Planning only", contract: "sd3", suffix: "" },
+  { title: "Planning and readiness", contract: "sd4", access: "planning-and-readiness", suffix: "ready" },
+  { title: "Workspace settings only", contract: "sd5", access: "settings", suffix: "settings", only: "workspace:settings" },
+  { title: "Story history only", contract: "sd5", access: "history", suffix: "history", only: "stories:history" },
+  { title: "All reads", contract: "sd5", access: "all-reads", suffix: "all" },
+];
+
+function clientSetup(client: OwnerProfile["clients"][number], profile: OwnerProfile, choice?: AccessChoice) {
   if (client.audience === "cli") {
-    const alias = readiness ? "studio-ready" : "studio";
+    const alias = choice?.suffix ? "studio-" + choice.suffix : "studio";
     return <><strong>CLI</strong> · With Storydump installed and your OS keychain available, use a fresh alias for each new connection.
-      <p className="my-2"><code>storydump owner connect --alias {alias}{readiness && " --access planning-and-readiness"}</code></p>
+      <p className="my-2"><code>storydump owner connect --alias {alias}{choice?.access && " --access " + choice.access}</code></p>
       After approval, run <code>storydump owner list --workspace {alias}</code> with your alias to see your reads.</>;
   }
   if (client.client_id !== "storydump-codex" || profile.issuer !== OWNER_ISSUER) {
     return <>In {client.label}, open the Storydump connector and choose Connect.</>;
   }
-  const server = readiness ? "storydump_ready" : "storydump";
-  const tools = readCatalog(profile.contract);
+  const server = choice?.suffix ? "storydump_" + choice.suffix : "storydump";
+  const tools = readCatalog(choice?.contract ?? profile.contract).filter(tool => !choice?.only || tool.scope === choice.only);
   const scopes = [...new Set(tools.map(tool => tool.scope))].sort();
   return <>
     <strong>Codex</strong> · Add a separate entry in <code>~/.codex/config.toml</code> and run <code>codex mcp login {server}</code>.
@@ -225,9 +242,9 @@ resource = "${OWNER_ISSUER}/mcp"`}</code></pre>
   </>;
 }
 
-function ClientInstructions({ profile }: Pick<Props, "profile">) {
+function ClientInstructions({ profile, choice }: Pick<Props, "profile"> & { choice?: AccessChoice }) {
   return <ul className="mt-2 space-y-3 break-words text-muted-foreground">
-    {profile.clients.map(client => <li key={client.client_id}>{clientSetup(client, profile)}</li>)}
+    {profile.clients.map(client => <li key={client.client_id}>{clientSetup(client, profile, choice)}</li>)}
   </ul>;
 }
 
@@ -314,18 +331,16 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh, id
   if (!request) return <>
     <p>If sign-in interrupted your request, start again from your client.</p>
     <details>
-      <summary className="cursor-pointer font-medium">How to connect</summary>
+      <summary className="cursor-pointer font-medium pointer-coarse:min-h-11">How to connect</summary>
       <p className="mt-2">Connect each client separately. You can add the other later. Only start a connection on your own device.</p>
-      {profile.contract === "sd4" ? <>
-        <p className="mt-2">Planning is the default. Workspace owners can approve account and source readiness on a new connection for each client. Existing connections keep their permissions.</p>
-        <details className="mt-2">
-          <summary className="cursor-pointer py-2 font-medium">Planning only</summary>
-          <ClientInstructions profile={{ ...profile, contract: "sd3" }} />
-        </details>
-        <details className="mt-2">
-          <summary className="cursor-pointer py-2 font-medium">Planning and readiness</summary>
-          <ClientInstructions profile={profile} />
-        </details>
+      {profile.contract === "sd4" || profile.contract === "sd5" ? <>
+        <p className="mt-2">Planning is the default. Only workspace owners can approve additional reads on a new connection. Existing connections keep their permissions.</p>
+        {choices.filter(choice => offers(profile, choice.contract)).map(choice =>
+          <details key={choice.title} className="mt-2">
+            <summary className="cursor-pointer py-2 font-medium pointer-coarse:min-h-11">{choice.title}</summary>
+            {choice.access === "all-reads" && <p>Includes planning, account and source readiness, workspace settings and Story history. This won’t let a client change settings or publish.</p>}
+            <ClientInstructions profile={profile} choice={choice} />
+          </details>)}
       </> : <ClientInstructions profile={profile} />}
       <p className="mt-2">Sign in and check the workspace and read permissions before approving. Run one listed read, then refresh here to verify access. Listing tools alone won’t verify it. Sessions expire and you can revoke individual connections at any time.</p>
     </details>
@@ -350,6 +365,15 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh, id
             {scope === "workspace:readiness" && <p>
               Includes aggregate counts and suggested next steps. Account names and workspace settings stay outside this permission.
               Counts can be incomplete. Readiness doesn’t guarantee a Story will publish.
+            </p>}
+            {scope === "workspace:settings" && <p>
+              Includes time zone, posts per day, posting hours, approval mode and timeout, reuse and skip periods,
+              pause, dry run and API publishing. Individual accounts can override workspace defaults.
+            </p>}
+            {scope === "stories:history" && <p>
+              Includes up to 199 planned and automatic Stories, their UTC slots, last change and evidence of posting.
+              Results show the latest state only. A dry run or manual report doesn’t confirm publication.
+              Pages can shift as Stories change. History can’t tell you whether a Story is still visible.
             </p>}
             <p className="break-words text-sm">{readTools(review, [scope]).map(tool => tool.name).join(", ")}</p>
           </li>)}
@@ -585,7 +609,7 @@ function Panel({ userId, context: selected, profile, navigate, receiveRequest, h
                               <code>{tool.name}</code> · {tool.description}
                             </li>)}
                           </ul>
-                          {row.scopes.includes("stories:planned") && <p className="mt-2 text-muted-foreground">
+                          {(row.scopes.includes("stories:planned") || row.scopes.includes("stories:history")) && <p className="mt-2 text-muted-foreground">
                             Use each read’s <code>next_offset</code> for the next page. If <code>truncated</code> is true,
                             more Stories exist beyond the read limit.
                           </p>}

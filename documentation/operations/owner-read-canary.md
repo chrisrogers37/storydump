@@ -6,7 +6,7 @@ An eligible current member can connect the installed CLI and Codex separately
 to one workspace, at any time. Each requires its own explicit approval in
 Settings › Connections. Read access covers pause and dry-run flags and bounded
 planned Story times and states. A separately approved owner connection can
-also read aggregate account and source readiness. Neither client can view media or captions,
+also read aggregate account and source readiness, workspace defaults or recent Story outcomes. Neither client can view media or captions,
 schedule, approve or publish. Other people and workspaces remain ineligible.
 Revocation and personal stop remain available when enrollment is off.
 
@@ -41,19 +41,20 @@ shell history, analytics, logs or public evidence.
    digest offers no clients to the member. Never broaden eligibility to debug.
 4. Preserve the selection across compatible releases. The contract fingerprint
    covers the sorted-key JSON of that catalog's tools for `ws_selected`.
-   The sd3 seat also supports a separately pinned sd4 registration for owners
-   requesting `workspace:readiness`. Keep the existing selection and generation.
-   Never set an sd4 selection. No release expands an existing grant.
-   Serve the compatible Settings build first and verify all API instances
-   support both registrations before starting fresh approvals. An sd4 pin
-   mismatch disables only the additional registration. Verify existing
+   On an sd3 seat, owners can authorize separate sd4 and sd5 registrations.
+   Settings or history selects sd5. Readiness without either selects sd4.
+   Preserve the existing selection and generation. Never set an sd4 or sd5
+   selection. No release expands an existing grant. Serve compatible Settings
+   first and verify that all API instances understand the new registrations
+   before starting fresh approvals. An extension pin mismatch disables that
+   version. A shared definition change can affect multiple pins. Verify existing
    planning reads and management before proceeding. The original session
    and credential deadlines still apply.
 
 ### Disable or replace
 
 Keep API and dashboard builds that understand every reviewed version, including
-sd4, even when enrollment is closed. A pending, expired or revoked row can
+sd4 and sd5, even when enrollment is closed. A pending, expired or revoked row can
 prevent older builds from showing the entire page of connections.
 If an older build is unavoidable, keep reads closed and restore a compatible
 management build before relying on individual revoke controls. Personal stop
@@ -84,7 +85,7 @@ python -m tests.owner_reads.demo proof
 REQUIRE_TEST_DATABASE=1 python -m pytest --noconftest -o addopts= \
   tests/owner_reads/postgres.py tests/owner_reads/test_owner_oauth_http.py \
   tests/owner_reads/test_owner_release.py tests/owner_reads/test_owner_reads.py \
-  tests/owner_reads/test_owner_readiness.py tests/test_agent_docs.py
+  tests/owner_reads/test_owner_readiness.py tests/owner_reads/test_owner_inspection.py tests/test_agent_docs.py
 ```
 
 The demo compares fixture adapters. The PostgreSQL suite creates its own
@@ -179,6 +180,18 @@ and opens a new session after approval. Verify the new server by name.
 Leave the other connection alone. A fresh alias or entry does not revoke
 a previous grant. Only withdraw a previous grant by explicit owner choice.
 
+### Separately approve settings or Story history
+
+Use **How to connect** and select **Workspace settings only**, **Story history
+only** or **All reads**. The CLI choices are `--access settings`, `--access
+history` and `--access all-reads` respectively. Start a fresh CLI alias or a
+new Codex entry using the exact scopes and tools shown in Settings. Each
+client needs a separate review. Only the owner initiates and approves.
+Check that discovery lists one, one or nine reads respectively. See the
+[examples and outcome limits](../guides/owner-planning.md#check-settings-and-recent-outcomes).
+
+### Check the client registration
+
 For each approved MCP client, use the API origin plus `/mcp` and the client's
 preassigned ID. Verify the installed version supports a pre-registered public
 client, S256, the exact callback and the bound resource at authorization and
@@ -204,15 +217,19 @@ client. Record unsupported versions as blocked. Never relax server checks for a 
 2. As a current member, explicitly select one workspace in Settings. Check the
    client, audience, workspace and fields before consenting. Check
    `workspace:status` for pause and dry-run flags and `stories:planned` for
-   state, UTC time and pagination. Under sd3 and sd4 the latter also includes UTC day
-   counts and planned slots awaiting approval. Only for sd4, also review
-   `workspace:readiness` for aggregate setup and coverage. Start unverified. Never substitute an API
+   state, UTC time and pagination. Under sd3, sd4 and sd5 the latter also includes UTC day
+   counts and planned slots awaiting approval. For sd4 or sd5, check any request for
+   `workspace:readiness` for aggregate setup and coverage. For sd5 check
+   `workspace:settings` for workspace defaults and `stories:history` for recent
+   Story states and evidence. Approve only the requested subset. Start unverified. Never substitute an API
    token or share a credential between clients.
 3. Discover with `storydump owner list --workspace <alias> --json` or MCP
    `tools/list`. Expect exactly the allowed subset of `workspace_status` and
-   `planned_stories` for sd2. For sd3 and sd4, also expect `planning_calendar` and
+   `planned_stories` for sd2. For sd3, sd4 and sd5, also expect `planning_calendar` and
    `planned_reviews` when granted `stories:planned`. With `workspace:readiness`
-   expect `account_summary`, `source_summary` and `workspace_readiness`. Check the
+   expect `account_summary`, `source_summary` and `workspace_readiness`. For each
+   additional permission expect only its corresponding `workspace_settings`
+   or `story_history` tool. Check the
    [partial count and unknown total rules](../guides/owner-planning.md).
    Discovery alone must leave the last read unset.
 4. Run each permitted read with the same explicit CLI selection and JSON output

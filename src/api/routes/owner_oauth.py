@@ -312,16 +312,17 @@ def _management(issuer: Issuer) -> APIRouter:
             if values.keys() - {"workspace_id"}:
                 raise OAuthError("invalid_request")
             _ids(values)
-            allowed, contract = await issuer.access.eligible_clients(
+            allowed, contracts = await issuer.access.eligible_clients(
                 actor, values.get("workspace_id")
             )
+            versions = {}
+            if contracts and contracts != ("sd2",):
+                versions["contract"] = contracts[-1]
+                if "sd5" in contracts:
+                    versions["contracts"] = list(contracts)
             return {
                 "issuer": issuer_profile.origin,
-                **(
-                    {"contract": contract}
-                    if allowed and contract in ("sd3", "sd4")
-                    else {}
-                ),
+                **versions,
                 "clients": [
                     asdict(c) for c in enrollment.clients if c.client_id in allowed
                 ],

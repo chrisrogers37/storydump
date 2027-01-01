@@ -48,8 +48,8 @@ def owner_command(
         workspace in Settings. Use its alias or reference with --workspace.
         After expiry, reconnect with a new alias. Requires an OS keychain.
 
-        Owners can request account and source setup summaries with a new
-        alias. Approve the CLI and Codex separately.
+        Owners can request setup summaries, workspace settings or recent Story
+        outcomes. Approve the CLI and Codex separately using new connections.
 
         Help describes this CLI. Use owner list to check which reads your
         connection supports. Use each read's own next_offset for later pages.
@@ -59,6 +59,8 @@ def owner_command(
           storydump owner list --workspace studio --json
           storydump owner connect --alias studio-ready --access planning-and-readiness
           storydump owner workspace_readiness --workspace studio-ready
+          storydump owner connect --alias studio-all --access all-reads
+          storydump owner story_history --workspace studio-all --limit 5
         """
 
     def add(verb, name, help_text, fields, scope=None):
@@ -133,7 +135,11 @@ def owner_command(
                     help=f"{spec['description']} ({spec['minimum']} to {maximum}).",
                 )
             )
-        alias = "studio-ready" if scope == "workspace:readiness" else "studio"
+        alias = {
+            "workspace:readiness": "studio-ready",
+            "workspace:settings": "studio-settings",
+            "stories:history": "studio-history",
+        }.get(scope, "studio")
         example = f"storydump owner {verb} --workspace {alias} --json"
         owner.add_command(
             click.Command(

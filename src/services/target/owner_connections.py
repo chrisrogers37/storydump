@@ -50,7 +50,7 @@ def _decode_registration(row):
     A colon cannot occur in a public client ID. Unprefixed registrations keep
     their original identity and wire shape, including during rolling deploys.
     """
-    if row and row["client_id"].startswith(("sd3:", "sd4:")):
+    if row and row["client_id"].startswith(("sd3:", "sd4:", "sd5:")):
         row["contract"], row["client_id"] = row["client_id"].split(":", 1)
     return row
 
@@ -75,11 +75,20 @@ def catalog_scopes(audience):
 
 
 def permitted_scopes(audience, enrollment):
-    if enrollment and "sd4" in enrollment.contracts:
-        return frozenset(
-            op.scope for op in reads.READINESS_CATALOG if audience in op.transports
-        )
-    return catalog_scopes(audience)
+    if not enrollment or not enrollment.extensions:
+        return catalog_scopes(audience)
+    return frozenset(
+        op.scope
+        for version in enrollment.contracts
+        for op in reads.catalog_for_contract(version)[0]
+        if audience in op.transports
+    )
+
+
+def _requires_owner(contract, scopes):
+    # An inspection registration stays owner-only through every rotation.
+    # Earlier readiness grants keep their existing scope-based role floor.
+    return contract == "sd5" or (contract == "sd4" and reads.READINESS_SCOPE in scopes)
 
 
 def _registration(client_id, contract):
@@ -324,13 +333,29 @@ class PostgresAccess:
         return {_registration(client_id, version): version for version in self.catalogs}
 
     def _supported(self, row):
-        version = row.get("contract", "sd2")
-        return version in self.catalogs and (
-            version == "sd4" or reads.READINESS_SCOPE not in row["scopes"]
-        )
+        # A renewal can narrow the grant. It cannot change the registration.
+        operations = self.catalogs.get(row.get("contract", "sd2"))
+        return operations is not None and set(row["scopes"]) <= {
+            op.scope for op in operations.values() if row["audience"] in op.transports
+        }
 
     def _allowed(self, client, scopes):
         return bool(scopes) and scopes <= self.clients.get(client, frozenset())
+
+    def review_contract(self, client, scopes):
+        """Only fresh consent selects a registration. Never upgrade implicitly."""
+        if not self._allowed(client, scopes):
+            return None
+        if scopes <= catalog_scopes(client.audience):
+            return self.enrollment.contract if self.enrollment else "sd2"
+        if "sd5" in self.catalogs and scopes & {
+            reads.SETTINGS_SCOPE,
+            reads.HISTORY_SCOPE,
+        }:
+            return "sd5"
+        if "sd4" in self.catalogs and reads.READINESS_SCOPE in scopes:
+            return "sd4"
+        return None
 
     @asynccontextmanager
     async def _tenant(self, actor, workspace_id, *, snapshot=False):
@@ -350,10 +375,13 @@ class PostgresAccess:
     @asynccontextmanager
     async def tenant(self, grant: Selection):
         actor = sessions.Session(grant.session_id, grant.user_id)
-        snapshot = reads.READINESS_SCOPE in grant.scopes
-        async with self._tenant(actor, grant.workspace_id, snapshot=snapshot) as tx:
+        readiness = reads.READINESS_SCOPE in grant.scopes
+        history = grant.contract == "sd5" and reads.HISTORY_SCOPE in grant.scopes
+        async with self._tenant(
+            actor, grant.workspace_id, snapshot=readiness or history
+        ) as tx:
             await tx.execute(text("SET TRANSACTION READ ONLY"))
-            if snapshot:
+            if readiness:
                 if not await tx.scalar(
                     text(
                         "SELECT row_security_active('public.ig_accounts')"
@@ -372,6 +400,10 @@ class PostgresAccess:
                 ):
                     raise PermissionError("Readiness requires restricted ingress")
                 tx.info["past_posts_capability"] = self.past_posts_capability
+            elif history and not await tx.scalar(
+                text("SELECT row_security_active('public.audit_events')")
+            ):
+                raise PermissionError("Story history requires restricted ingress")
             yield tx
 
     async def check_window(self, tx, row, *, issuing, expires=None) -> float | None:
@@ -406,21 +438,21 @@ class PostgresAccess:
     async def eligible_clients(self, actor, workspace_id):
         # Management stays available without a workspace or open enrollment.
         if self.enrollment is None or workspace_id is None:
-            return set(), None
+            return set(), ()
         async with self._tenant(actor, workspace_id) as tx:
             await _lock_session(tx, actor)
             role = await _member(tx, actor, workspace_id)
             await _check_time(tx, actor)
             now = await tx.scalar(text("SELECT clock_timestamp()"))
-            contract = (
-                self.enrollment.contracts[-1]
-                if role == "owner"
-                else self.enrollment.contract
-            )
-            return {
+            # The profile gives all displayed clients the same setup choices.
+            # Omit a restricted registration that cannot request that set.
+            offer = self.enrollment if role == "owner" else None
+            allowed = {
                 c.client_id
                 for c in self.clients
-                if self.enrollment.permits(
+                if self.clients[c]
+                and permitted_scopes(c.audience, offer) <= self.clients[c]
+                and self.enrollment.permits(
                     actor.user_id,
                     workspace_id,
                     c.client_id,
@@ -428,7 +460,13 @@ class PostgresAccess:
                     now=now,
                     issuing=True,
                 )
-            }, contract
+            }
+            contracts = (
+                self.enrollment.contracts
+                if role == "owner"
+                else (self.enrollment.contract,)
+            )
+            return allowed, contracts if allowed else ()
 
     async def begin_setup(
         self,
@@ -443,14 +481,12 @@ class PostgresAccess:
 
     async def begin_setup_in(self, tx, actor, workspace_id, client, scopes):
         """Create the selection in the same transaction as the issuer review."""
-        if not self._allowed(client, scopes):
+        contract = self.review_contract(client, scopes)
+        if contract is None:
             raise ValueError("Unsupported client or scope")
         epoch = await _lock_person(tx, actor, create=True)
-        readiness = reads.READINESS_SCOPE in scopes
-        await _member(tx, actor, workspace_id, "owner" if readiness else "member")
-        contract = self.enrollment.contract if self.enrollment else "sd2"
-        if readiness:
-            contract = "sd4"
+        floor = "owner" if _requires_owner(contract, scopes) else "member"
+        await _member(tx, actor, workspace_id, floor)
         end = await _check_time(tx, actor)
         if self.enrollment is not None:
             now = await tx.scalar(text("SELECT clock_timestamp()"))
@@ -503,7 +539,7 @@ class PostgresAccess:
             _decode_registration(row)
             await self.check_window(tx, row, issuing=False)
             selected = _selection(row)
-            if reads.READINESS_SCOPE in selected.scopes and role != "owner":
+            if _requires_owner(selected.contract, selected.scopes) and role != "owner":
                 raise TenantResolutionError("insufficient_role")
             if self._allowed(selected.client, selected.scopes):
                 return row
@@ -712,7 +748,7 @@ class PostgresAccess:
         scopes = frozenset(row["scopes"])
         if (
             not self._supported(row)
-            or (reads.READINESS_SCOPE in scopes and role != "owner")
+            or (_requires_owner(row.get("contract", "sd2"), scopes) and role != "owner")
             or not self._allowed(client, scopes)
             or not enrollment.permits(
                 user_id,

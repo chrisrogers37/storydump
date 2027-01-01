@@ -21,7 +21,7 @@ BODY_BYTES = 8192
 WIRE_BYTES = 16384
 DISCOVERY_BYTES = 32768
 BODY_SECONDS = 3
-# Bound the entire snapshot, including pool wait and all destinations. Leave
+# Bound owner reads, including pool wait and all destinations. Leave
 # time within the CLI's ten seconds for resolution and locked delivery.
 READINESS_SECONDS = 5
 VERSION = "2025-11-25"
@@ -182,7 +182,7 @@ async def _body(request):
 
 async def _call(access, grant, audience, name, arguments, operations):
     spec = operations.get(name)
-    budget = READINESS_SECONDS if spec and spec.scope == reads.READINESS_SCOPE else None
+    budget = READINESS_SECONDS if spec and spec.floor == "owner" else None
     try:
         async with asyncio.timeout(budget), access.tenant(grant) as session:
             answer = await reads.execute(

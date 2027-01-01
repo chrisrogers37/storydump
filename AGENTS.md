@@ -42,7 +42,10 @@ and every `storydump owner` read require one explicit workspace alias or
 reference. The planning reads are `workspace_status`, `planned_stories`,
 `planning_calendar` and `planned_reviews`. Only an owner can separately
 approve `account_summary`, `source_summary` and `workspace_readiness` for
-each client. Existing grants keep their original permissions. The production
+each client. Owners may also approve `workspace_settings` and `story_history`
+individually or as part of all reads. These return workspace defaults and recent
+Story states without media or captions. Check the evidence before describing
+a post as confirmed. Existing grants keep their original permissions. The production
 API can select one member and workspace for the CLI and Codex. Keep that
 selection private. Each client requires separate member consent.
 Never start its login, approve a callback,

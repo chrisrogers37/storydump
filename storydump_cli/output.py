@@ -1051,6 +1051,41 @@ def _owner_readiness(console: Console, data: Any) -> None:
     console.print("Setup checks do not predict publishing.")
 
 
+def _owner_settings(console: Console, data: Any) -> None:
+    console.print(
+        f"Workspace defaults   {data['timezone']}   {data['posts_per_day']} posts/day"
+    )
+    console.print(
+        f"Posting hours   {data['posting_hours_start']:02}:00 to {data['posting_hours_end']:02}:00"
+    )
+    console.print("Account settings can override these defaults.")
+    _owner_status(console, data)
+    console.print(
+        "API publishing on" if data["api_publishing_enabled"] else "API publishing off"
+    )
+    console.print("Approval mode", data["approval_mode"])
+    for label, key, unit in (
+        ("Approval timeout", "approval_ttl_minutes", "minutes"),
+        ("Repost delay", "repost_ttl_days", "days"),
+        ("Skip delay", "skip_ttl_days", "days"),
+    ):
+        period = data[key]
+        source = " (inherited)" if period["inherited"] else ""
+        console.print(f"{label}   {period['value']} {unit}{source}")
+
+
+def _owner_history(console: Console, data: Any) -> None:
+    if not data["stories"]:
+        console.print("No Stories on this page.")
+    for row in data["stories"]:
+        console.print(f"{row['state_since']}   {row['state']}   {row['evidence']}")
+        console.print(f"  {row['origin']} slot   {row['scheduled_at']}")
+    if data["next_offset"] is not None:
+        console.print(f"Next page with --offset {data['next_offset']}")
+    if data["truncated"]:
+        console.print("Older entries exist beyond the read limit.")
+
+
 RENDERERS: Mapping[str, Callable[[Console, Any], None]] = {
     "owner": _owner_connected,
     "tools/list": _owner_tools,
@@ -1061,6 +1096,8 @@ RENDERERS: Mapping[str, Callable[[Console, Any], None]] = {
     "account_summary": _owner_accounts,
     "source_summary": _owner_sources,
     "workspace_readiness": _owner_readiness,
+    "workspace_settings": _owner_settings,
+    "story_history": _owner_history,
     "approve": _render_write,
     "skip": _render_write,
     "reject": _render_write,
