@@ -93,11 +93,15 @@ installs the PostgreSQL 17 server programs first.
 [`owner-read-issuer.md`](../operations/owner-read-issuer.md) has the command.
 
 When the shards drift apart (the slowest more than about 25% over the
-fastest), refresh the file from a green `main` run: every such run's `Test`
-job publishes the merged times as the `test-durations` artifact.
+fastest), refresh the file from several green runs: every run's `Test` job
+publishes the merged times as the `test-durations` artifact. One run's times
+also carry the speed of the machines it ran on, so the file is the mean of each
+test's time over at least three runs.
 
 ```bash
-gh run download <run-id> -n test-durations   # writes .test_durations
+times=$(mktemp -d)
+for run in <run-id> <run-id> <run-id>; do gh run download "$run" -n test-durations -D "$times/$run"; done
+jq -S --indent 4 -s 'map(to_entries[]) | group_by(.key) | map({key: .[0].key, value: ((map(.value) | add / length * 1000 | round) / 1000)}) | from_entries' "$times"/*/.test_durations > .test_durations
 ```
 
 Commit it at the repository root with a `### Tests` changelog fragment. To
