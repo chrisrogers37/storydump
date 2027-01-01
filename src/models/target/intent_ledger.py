@@ -133,6 +133,8 @@ class PostIntent(TargetBase):
     repeat_every = Column(SmallInteger, nullable=True)
     repeat_days = Column(ARRAY(SmallInteger), nullable=True)
     repeat_at = Column(Time, nullable=True)
+    # Scoped hashes only. The terminal transition clears even these.
+    owner_publication = Column(JSONB, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("workspace_id", "id", name="uq_intents_ws_id"),

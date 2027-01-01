@@ -1103,6 +1103,21 @@ def _owner_preview(console: Console, data: Any) -> None:
     console.print(data["review_url"], markup=False, soft_wrap=True)
 
 
+def _owner_review_image(console: Console, data: Any) -> None:
+    console.print("Change reference", data["change_ref"], markup=False)
+    if data["status"] == "attached":
+        console.print(
+            "Saved a private preview. Review the photo and destination before deciding."
+        )
+        console.print(
+            "Photo review code", data["review_code"], markup=False, soft_wrap=True
+        )
+    else:
+        console.print(
+            "Photo unavailable. No file was saved. Check the request in Settings."
+        )
+
+
 def _owner_targets(console: Console, data: Any) -> None:
     if not data["items"]:
         console.print("No eligible targets on this page.")
@@ -1120,16 +1135,26 @@ def _owner_review(console: Console, data: Any) -> None:
     console.print("Before", data["before"], markup=False)
     console.print("After", data["after"], markup=False)
     console.print(data["effects"], markup=False)
-    if data["publishing"]:
+    publication = data["operation"] == "preview_publish"
+    if data["publishing"] and not publication:
         console.print("This change can affect automatic posting.")
     console.print("Change reference", data["change_ref"], markup=False)
     if data["state"] == "pending":
         console.print("Expires", data["expires_at"], markup=False)
+        if publication and data["confirmation"] == "chat":
+            console.print(
+                "Use review_image to inspect the exact proposed photo before you decide."
+            )
         console.print(
             "Review this request in Settings → Connections."
             if data["confirmation"] == "browser"
             else "Wait for the owner to approve or decline this exact change."
         )
+    elif data["state"] == "queued":
+        console.print(
+            "Request queued. Publication remains unconfirmed. Check the outcome before taking further action."
+        )
+        console.print(data["review_url"], markup=False, soft_wrap=True)
     elif data["state"] != "verified":
         console.print("This proposal was not applied.")
 
@@ -1138,6 +1163,8 @@ RENDERERS: Mapping[str, Callable[[Console, Any], None]] = {
     "change_targets": _owner_targets,
     "preview_settings": _owner_review,
     "preview_reschedule": _owner_review,
+    "preview_publish": _owner_review,
+    "review_image": _owner_review_image,
     "change_status": _owner_review,
     "apply_change": _owner_review,
     "decline_change": _owner_review,

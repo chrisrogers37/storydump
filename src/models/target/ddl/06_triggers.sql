@@ -176,3 +176,11 @@ CREATE TRIGGER tg_session_tokens_retire_owner_reads AFTER UPDATE OF revoked_at O
 
 CREATE TRIGGER tg_owner_read_epoch_retire AFTER UPDATE OF epoch ON public.owner_read_people
     FOR EACH ROW EXECUTE FUNCTION public.trg_owner_read_epoch_retire();
+
+CREATE TRIGGER tg_owner_publication
+  BEFORE UPDATE OF state, owner_publication, transit_asset_ref, ig_container_id ON post_intents
+  FOR EACH ROW WHEN (OLD.owner_publication IS NOT NULL OR NEW.owner_publication IS NOT NULL)
+  EXECUTE FUNCTION trg_owner_publication();
+
+CREATE TRIGGER tg_reviewed_job BEFORE INSERT ON jobs
+FOR EACH ROW WHEN (NEW.kind='publish_pipeline') EXECUTE FUNCTION trg_reviewed_job();

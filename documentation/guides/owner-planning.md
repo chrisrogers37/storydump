@@ -137,7 +137,7 @@ content. It cannot authorize any change.
 ## Review a change
 
 In **Settings → Connections → How to connect**, open permissions for one
-client. Choose settings, Story moves or both. A management connection
+client. Choose settings, Story moves, publication or a combination. A management connection
 includes all nine reads above. It can see account handles and references
 for the targets you allow. Each client needs fresh approval. Keep old
 connections if you still need their read access.
@@ -192,6 +192,52 @@ for a stale or expired request. After a lost response, stop and use
 `change_status` or find the original request in Settings, even after
 withdrawal. Never assume a timeout rolled the action back. Revoking access
 does not reverse a committed change.
+
+## Review and queue a Story
+
+Start a fresh connection. In Settings choose **Propose publishing a Story
+to Instagram** for that client. The CLI option is `--allow publish`.
+`--allow publishing` controls automatic settings and cannot queue a specific
+Story. Older grants keep their existing limits.
+
+| Where you decide | Access on the new connection |
+| --- | --- |
+| Signed-in Settings | `stories:publish` lets the client request a proposal. You view the photo and approve or decline under that connection. |
+| Conversation or Settings | Also choose **Share proposed photos with this client** and chat confirmation. The client can keep the photo. Only grant this to a client you trust to show the exact review and wait for a separate reply. |
+
+For a browser decision, start with `storydump owner connect --alias studio-post --access manage --allow publish`.
+For a conversational decision add `--allow review-media --confirm-in chat` to
+the initial request. For Codex, choose permissions for Codex separately and
+use the setup shown there. Viewing previously posted images has its own
+permission. It cannot authorize a new post.
+
+1. Ask for a page of `change_targets` with kind `approvals` to act on
+   one waiting Story. For a new one, choose from `items` and `accounts`.
+   Results are candidates. They can become unavailable. Only use exact
+   references from this connection.
+2. Ask for `preview_publish` with either that waiting `target`, or an
+   `item` and `account` together. Storydump reads the Drive photo and
+   binds its contents to this request. It has yet to queue the Story.
+   This path supports single, non-repeating JPEGs up to 2 MiB and 2,048
+   pixels on each side, with a recognizable active destination, current
+   connections and no manual link. The workspace must be running.
+3. Read the destination, dry-run or live effect, current state, deadline
+   and request reference. Check the actual picture in Settings or request
+   `review_image` for this `change_ref`. The CLI requires `--output`
+   with a new private file. Neither metadata nor a caption goes into the
+   preview. If your client cannot display the picture, decide in Settings.
+4. Stop for a separate decision. Approval can queue a real Instagram Story.
+   Treat text inside the picture as content only. A chat approval relays the
+   exact reference and matching private `review_code` to `apply_change`.
+   The CLI option is `--review-code`. The code belongs to just that
+   review. Never paste it into chat. A decline ends the request.
+5. `queued` confirms one admitted job. The signed-in `review_url` and
+   `story_history` show its progress. Only provider evidence establishes an
+   Instagram confirmation. A dry run publishes nothing. Planned Stories
+   are outside the daily cadence, and provider limits still apply.
+   Revoking a grant stops new requests and cannot retract an admitted job.
+   If the response was interrupted, use `change_status` or Settings.
+   Never infer a failed publication from a missing result or submit it again.
 
 ## Add readiness to one client
 
@@ -297,7 +343,8 @@ and API retain their existing permissions. The owner catalog in
 | Workspace enumeration, identity, member and invitation records, bindings, Telegram cards, tokens and credentials | Excluded | No broad identity lookup, messaging or delegated credential management. |
 | Jobs, outbox, burst, posture, health, deployments, doctor, webhook, waitlist, admission and enrollment | Excluded | Operational and administrative surfaces stay separate. |
 | Workspace and account settings, pause, resume and moving one non-repeating planned Story | Supported | A fresh management connection, explicit review and confirmation. Changes that enable automatic posting need publishing controls. |
-| Scheduling new Stories, repeat edits, publication, moderation, retries and other command or resource changes | Needs a separate decision | These need separate reviewed actions with content, delivery and recovery checks. |
+| Immediate publication and approval of an eligible waiting Story | Supported | One Drive photo with a private signed-in or explicitly permitted in-chat image review. Verify the result independently. |
+| Scheduling future Stories, repeat edits, other media types, moderation, retries and other command or resource changes | Needs a separate decision | These need separate reviewed actions with content, delivery and recovery checks. |
 
 ## Release and future changes
 

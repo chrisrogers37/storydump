@@ -5,6 +5,7 @@ import { POST } from "../[action]/route";
 import { GET as list } from "../route";
 import { GET as changes } from "../changes/route";
 import { POST as decide } from "../changes/decision/route";
+import { POST as proposedImage } from "../changes/image/route";
 
 vi.hoisted(() => { vi.stubEnv("TARGET_API_URL", "https://api.storydump.app"); });
 vi.mock("@/lib/session", async actual => ({
@@ -346,5 +347,67 @@ it("binds exact request history to the workspace, connection and one opaque refe
     const response = await readChanges(exact);
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({ error: "malformed_response" });
+  }
+});
+
+const photo = {
+  change_ref: change.change_ref, review_code: "a".repeat(64),
+  image: { type: "image", mimeType: "image/jpeg", data: "/9j/2Q==" },
+};
+const photoRequest = { ...selection, change_ref: change.change_ref };
+function readPhoto(body: unknown = photoRequest, extra = {}) {
+  return proposedImage(new NextRequest(changePath + "/image", {
+    method: "POST", headers: { ...headers, "content-type": "application/json", origin: web, ...extra }, body: JSON.stringify(body),
+  }));
+}
+
+it("relays a private image only to the selected actor and workspace for the exact pending review", async () => {
+  for (const extra of [{ cookie: "storydump_workspace=" + crypto.randomUUID() }, { origin: "https://other.invalid" }]) {
+    expect((await readPhoto(undefined, extra)).status).toBe(403);
+  }
+  expect((await readPhoto(undefined, { authorization: "Bearer ignored" })).status).toBe(401);
+  expect((await readPhoto(decision)).status).toBe(400);
+  expect(upstream).not.toHaveBeenCalled();
+  reply(photo);
+  const response = await readPhoto();
+  expect(upstream.mock.calls.at(-1)?.[0]).toBe(base + "/owner-connections/changes/image");
+  expect(upstream.mock.calls.at(-1)?.[1]).toMatchObject({ method: "POST", body: JSON.stringify(photoRequest) });
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+  expect(await response.json()).toEqual(photo);
+  for (const wrong of [
+    { ...photo, change_ref: crypto.randomUUID() }, { ...photo, review_code: "bad" },
+    { ...photo, image: { ...photo.image, mimeType: "image/svg+xml" } },
+    { ...photo, image: { ...photo.image, data: "AAAA" } },
+    { ...photo, image: { ...photo.image, url: "https://other.invalid" } },
+    { ...photo, caption: "untrusted" },
+  ]) {
+    reply(wrong);
+    expect((await readPhoto()).status).toBe(502);
+  }
+  // Oversized but otherwise valid JSON must fail even without a Content-Length.
+  upstream.mockResolvedValueOnce(Response.json({ user: { id: actor } }))
+    .mockResolvedValueOnce(new Response(JSON.stringify(photo) + " ".repeat(3 * 1024 * 1024)));
+  expect((await readPhoto()).status).toBe(502);
+});
+
+it("accepts an review code only on apply and a signed-in outcome link only on a queued publication", async () => {
+  const publishing = { ...change, operation: "preview_publish", publishing: true };
+  const queued = { ...publishing, state: "queued", review_url: web + "/dashboard/story-review#" + "e".repeat(64) };
+  const applyPhoto = JSON.stringify({ ...decision, review_code: photo.review_code });
+  expect((await apply(JSON.stringify({ ...decision, review_code: "bad" }))).status).toBe(400);
+  expect((await apply(JSON.stringify({ ...decision, decision: "decline", review_code: photo.review_code }))).status).toBe(400);
+  expect(upstream).not.toHaveBeenCalled();
+  reply(queued);
+  expect(await (await apply(applyPhoto)).json()).toEqual(queued);
+  expect(upstream.mock.calls.at(-1)?.[1]?.body).toBe(applyPhoto);
+  reply(queued);
+  expect((await apply()).status).toBe(502);
+  for (const wrong of [
+    { ...queued, review_url: "https://other.invalid" }, { ...queued, state: "pending" },
+    { ...queued, operation: "preview_settings" }, { ...publishing, state: "queued" },
+    { ...publishing, state: "verified" }, { ...publishing, publishing: false },
+  ]) {
+    reply({ changes: [wrong] });
+    expect((await readChanges()).status).toBe(502);
   }
 });

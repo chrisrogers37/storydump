@@ -19,6 +19,7 @@ export async function relay(
   accepts: (data: unknown) => boolean,
   body?: Record<string, unknown>,
   workspace: string | null = null,
+  maxResultBytes?: number,
 ) {
   // Both ends are pinned. Local fixtures remain confined to their own origins.
   const web = request.nextUrl.origin;
@@ -41,6 +42,7 @@ export async function relay(
     if ((await resolveSessionToken(token))?.userId !== actor) return refusal(401, "unauthenticated");
     const result = await targetFetch(`/me/owner-connections${suffix}`, token, {
       expectedStatus: 200,
+      ...(maxResultBytes && { maxResultBytes }),
       signal: AbortSignal.timeout(10_000),
       ...(body && { method: "POST", body: JSON.stringify(body) }),
     });

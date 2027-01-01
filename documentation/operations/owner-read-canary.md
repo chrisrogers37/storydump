@@ -198,9 +198,10 @@ Check that discovery lists one, one or nine reads respectively. See the
 On an eligible seat the owner chooses each client's settings and Story
 move permissions independently. Read the [confirmation choices and
 recovery steps](../guides/owner-planning.md#review-a-change). Verify CLI
-and MCP discovery against the exact permissions. With all management permissions expect fifteen tools.
+and MCP discovery against the exact permissions. Settings, Story moves and chat decisions give fifteen tools.
+Publication adds `preview_publish` and optionally `review_image`.
 Only a client separately approved for posted previews also gets
-`story_preview`. With fictional fixtures verify that a revoked or narrowed
+`story_preview`. Full discovery contains eighteen tools. With fictional fixtures verify that a revoked or narrowed
 grant cannot return a picture. Never request a real picture for this test. Confirmations in the browser remain available
 without granting chat confirmation. Verify actual changes and withdrawal
 with the fictional fixture only. A deployment or approval alone grants no

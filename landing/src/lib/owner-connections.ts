@@ -6,6 +6,7 @@ export const SUMMARY_SCOPES = [
 ] as const;
 const CHANGE_SCOPES = [
   "changes:review", "settings:change", "stories:reschedule", "publishing:control", "changes:confirm",
+  "stories:publish", "stories:review-media",
 ] as const;
 const OWNER_SCOPES = [...SUMMARY_SCOPES, "stories:media", ...CHANGE_SCOPES] as const;
 export type OwnerScope = (typeof OWNER_SCOPES)[number];
@@ -187,13 +188,14 @@ function accepts(client: Client, uri: string) {
 // permission, but the remaining bits alone cannot keep change tools active.
 export function canManage(requested: readonly OwnerScope[]) {
   return SUMMARY_SCOPES.every(scope => requested.includes(scope)) && requested.includes("changes:review")
-    && (requested.includes("settings:change") || requested.includes("stories:reschedule"));
+    && (requested.includes("settings:change") || requested.includes("stories:reschedule") || requested.includes("stories:publish"));
 }
 
 // A rotation may retain individual scopes after dropping their prerequisites.
 export function usableScope(scope: OwnerScope, granted: readonly OwnerScope[]) {
   if (!granted.includes(scope)) return false;
   if (scope === "stories:media") return granted.includes("stories:history");
+  if (scope === "stories:review-media") return canManage(granted) && granted.includes("stories:publish");
   return SUMMARY_SCOPES.some(summary => summary === scope) || canManage(granted);
 }
 

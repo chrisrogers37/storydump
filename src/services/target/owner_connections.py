@@ -365,6 +365,8 @@ class PostgresAccess:
             return None
         if reads.MEDIA_SCOPE in scopes and reads.HISTORY_SCOPE not in scopes:
             return None
+        if changes.REVIEW_MEDIA in scopes and changes.PUBLISH not in scopes:
+            return None
         if scopes & changes.PERMISSIONS:
             return (
                 "sd6" if "sd6" in self.catalogs and reads.can_manage(scopes) else None
@@ -990,6 +992,8 @@ class PostgresAccess:
                 },
             )
             session_end = await _check_time(tx, actor)
+            if allow_attachment and operation == "review_image":
+                session_end = min(session_end, preview.expires_at)
             if not await self._unexpired(tx, grant.ref):
                 raise _Expired
             handoff = await self.check_window(

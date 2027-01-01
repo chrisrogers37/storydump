@@ -15,7 +15,7 @@ _CONTRACTS = {
     "sd2": "750a29c1b71a7b3fe8077e74a0af948fb51e661d55abd39b829b9f3a4a0c337d",
     "sd3": "05ccd96b9c8ad58cb1ba4ae856dac93f5f8e916ed260a3ecbebebeefe9f80d1c",
     "sd4": "b4a82d72164e010a47ff84eb6cb76182e31c00b512152c09c712c496105f0449",
-    "sd6": "290ecc868af58955f36389979e1a0fe122a5aa96a024b4d779ea90d3c2aff2bf",
+    "sd6": "85c9746fc7ab8aedd2f1111b7ff55968eaceab171543ae8033dbde37154d4174",
     "sd5": "ddf0996c37868c9f68a2107c4d2b809cf7418818916cdd8482503c82d7275f0d",
 }
 
@@ -50,6 +50,8 @@ def _readers(version: str):
                     "change_targets",
                     "preview_settings",
                     "preview_reschedule",
+                    "preview_publish",
+                    "review_image",
                     "change_status",
                     "decline_change",
                     "apply_change",
@@ -74,6 +76,8 @@ def _matches_catalog(version: str) -> bool:
             "decline_change": "changes:review",
             "preview_settings": "settings:change",
             "preview_reschedule": "stories:reschedule",
+            "preview_publish": "stories:publish",
+            "review_image": "stories:review-media",
             "apply_change": "changes:confirm",
         }
         if owner_reads.READINESS_SCOPE != "workspace:readiness" or any(

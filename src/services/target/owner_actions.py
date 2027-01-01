@@ -19,6 +19,9 @@ from src.services.target import (
     audit,
     commands,
     owner_connections as connections,
+    owner_inspection,
+    owner_admission,
+    owner_publish_review,
     owner_proposals as proposals,
     owner_reads as reads,
     readers,
@@ -28,10 +31,12 @@ from src.services.target import (
 from src.services.target.owner_oauth import TimedReply
 
 _SCOPES = {
+    "preview_publish": "stories:publish",
     "preview_settings": "settings:change",
     "preview_reschedule": "stories:reschedule",
 }
 _KINDS = {
+    "preview_publish": {"approve", "publish_now"},
     "preview_settings": {
         "settings_change",
         "account_settings_change",
@@ -71,6 +76,7 @@ async def _bind(tx, ref):
             " AND row_security_active('public.media_items')"
             " AND row_security_active('public.audit_events')"
             " AND row_security_active('public.jobs')"
+            " AND row_security_active('public.provider_operations')"
             " AND row_security_active('public.post_intents')"
             " AND row_security_active('public.post_locks')"
             " AND row_security_active('public.oauth_credentials')"
@@ -178,10 +184,16 @@ def _state(row, grant, now, member_revision):
 def _review(row, grant, now, member_revision):
     proposal = row["proposal"]
     expires = row["expires_at"].astimezone(UTC)
+    queued = row["operation"] == "preview_publish" and row["state"] == "verified"
     return {
+        **(
+            {"review_url": owner_inspection.REVIEW_PAGE + row["review_ref"]}
+            if queued
+            else {}
+        ),
         "change_ref": str(row["id"]),
         "operation": row["operation"],
-        "state": _state(row, grant, now, member_revision),
+        "state": "queued" if queued else _state(row, grant, now, member_revision),
         "confirmation": row["confirmation"],
         "expires_at": expires.isoformat().replace("+00:00", "Z"),
         "publishing": proposal["publishing"],
@@ -191,7 +203,7 @@ def _review(row, grant, now, member_revision):
 
 def _permission(grant, operation, proposal):
     _require(grant, _SCOPES[operation])
-    if proposal["publishing"]:
+    if proposal["publishing"] and operation != "preview_publish":
         _require(grant, "publishing:control")
 
 
@@ -228,7 +240,10 @@ async def _preview(tx, grant, name, params, expires, member_revision):
         op=name,
         params=_json(params),
         proposal=_json(proposal | {"member_revision": member_revision}),
-        mode="chat" if "changes:confirm" in grant.scopes else "browser",
+        mode="chat"
+        if "changes:confirm" in grant.scopes
+        and (name != "preview_publish" or "stories:review-media" in grant.scopes)
+        else "browser",
         expires=expires,
     )
 
@@ -239,26 +254,29 @@ async def _ingest(tx, grant, row, via):
     # The existing command port admits delegated clients on the CLI channel.
     # Pin the transport on the principal and audit even for browser decisions.
     await unit_of_work.apply_gucs(tx, tenant_id=grant.workspace_id, channel="cli")
-    command = commands.Command(
-        kind=proposal["kind"],
-        workspace_id=grant.workspace_id,
-        actor_user_id=grant.user_id,
-        channel="cli",
-        args=proposal["args"],
-    )
-    result = await commands.ingest(
-        tx,
-        command,
-        external_ref=change_ref,
-        principal=f"owner:{grant.client.audience}:{grant.ref}",
-        payload=proposal,
-    )
-    if (
-        result.outcome != "executed"
-        or result.after_commit is not None
-        or not await proposals.verify(tx, grant, proposal)
-    ):
-        raise commands.CommandRefused("invalid_args")
+    if row["operation"] == "preview_publish":
+        result = await owner_admission.admit(tx, grant, row, via)
+    else:
+        command = commands.Command(
+            kind=proposal["kind"],
+            workspace_id=grant.workspace_id,
+            actor_user_id=grant.user_id,
+            channel="cli",
+            args=proposal["args"],
+        )
+        result = await commands.ingest(
+            tx,
+            command,
+            external_ref=change_ref,
+            principal=f"owner:{grant.client.audience}:{grant.ref}",
+            payload=proposal,
+        )
+        if (
+            result.outcome != "executed"
+            or result.after_commit is not None
+            or not await proposals.verify(tx, grant, proposal)
+        ):
+            raise commands.CommandRefused("invalid_args")
     story = result.data.get("intent_id")
     await audit.record(
         tx,
@@ -271,23 +289,28 @@ async def _ingest(tx, grant, row, via):
         detail={
             "v": 1,
             "event": "owner_command",
-            "kind": command.kind,
+            "kind": proposal["kind"],
             "change_ref": change_ref,
             "audience": grant.client.audience,
             "confirmation": via,
         },
     )
 
+    if row["operation"] == "preview_publish":
+        return owner_inspection.review_link(grant.workspace_ref, story).split("#")[1]
+    return None
 
-async def _settle(tx, row, state, via):
+
+async def _settle(tx, row, state, via, review_ref=None):
     updated = await readers.row(
         tx,
-        "UPDATE public.owner_changes SET state=:state,decided_via=:via,decided_at=statement_timestamp()"
+        "UPDATE public.owner_changes SET state=:state,decided_via=:via,decided_at=statement_timestamp(),review_ref=:review_ref"
         " WHERE id=:id AND state='pending'"
         " AND (:state <> 'verified' OR expires_at>statement_timestamp()) RETURNING *",
         id=row["id"],
         state=state,
         via=via,
+        review_ref=review_ref,
     )
     if not updated:
         if state == "verified":
@@ -296,7 +319,7 @@ async def _settle(tx, row, state, via):
     return updated
 
 
-async def _decide(tx, grant, ref, decision, via, member_revision):
+async def _decide(tx, grant, ref, decision, via, member_revision, review_code=None):
     row = await _change(tx, grant, ref, lock=True)
     name = row["operation"]
     _permission(grant, name, row["proposal"])
@@ -304,6 +327,13 @@ async def _decide(tx, grant, ref, decision, via, member_revision):
         _require(grant, "changes:confirm")
         if row["confirmation"] != "chat":
             raise PermissionError
+    if decision == "apply" and name == "preview_publish":
+        if via == "chat":
+            _require(grant, "stories:review-media")
+        if not review_code or review_code != row["params"]["proof"]:
+            raise PermissionError
+    elif review_code is not None:
+        raise ValueError
     if row["state"] != "pending":
         return row
     state = _state(
@@ -330,8 +360,8 @@ async def _decide(tx, grant, ref, decision, via, member_revision):
         async with tx.begin_nested():
             if row["expires_at"] <= await tx.scalar(text("SELECT clock_timestamp()")):
                 raise _Expired
-            await _ingest(tx, grant, row, via)
-            return await _settle(tx, row, "verified", via)
+            ref = await _ingest(tx, grant, row, via)
+            return await _settle(tx, row, "verified", via, ref)
     except commands.CommandRefused:
         return await _settle(tx, row, "refused", via)
     except _Expired:
@@ -353,6 +383,7 @@ async def _write(
     params=None,
     change_ref=None,
     decision=None,
+    review_code=None,
 ):
     via = "chat" if grant else "browser"
     async with access._tenant(actor, ws) as tx:
@@ -387,7 +418,9 @@ async def _write(
         if preview:
             row = await _preview(tx, grant, preview, params, expires, revision)
         else:
-            row = await _decide(tx, grant, change_ref, decision, via, revision)
+            row = await _decide(
+                tx, grant, change_ref, decision, via, revision, review_code
+            )
         now = await tx.scalar(text("SELECT clock_timestamp()"))
         _, handoff = await _deadline(access, tx, locked, grant, browser=actor)
     connections.require_handoff(handoff)
@@ -403,20 +436,19 @@ async def perform(access, grant, name: str, params: dict) -> dict:
     try:
         if name in _SCOPES:
             _require(grant, _SCOPES[name])
+            if name == "preview_publish":
+                params = await owner_publish_review.prepare(access, grant, params)
             return await _write(
                 access, actor, ws, ref, grant=grant, preview=name, params=params
             )
-        if name == "change_targets":
-            kind = params.get("kind")
-            if kind not in ("accounts", "stories"):
+        if name != "change_targets":
+            if name not in ("apply_change", "decline_change", "change_status"):
                 raise ValueError
-            _require(
-                grant, "settings:change" if kind == "accounts" else "stories:reschedule"
-            )
-        else:
-            if name not in ("apply_change", "decline_change", "change_status") or set(
-                params
-            ) != {"change_ref"}:
+            if set(params) != {"change_ref"} and not (
+                name == "apply_change"
+                and set(params) == {"change_ref", "review_code"}
+                and params["review_code"]
+            ):
                 raise ValueError
             change_ref = _reference(params["change_ref"])
             if name != "change_status":
@@ -430,6 +462,7 @@ async def perform(access, grant, name: str, params: dict) -> dict:
                     grant=grant,
                     change_ref=change_ref,
                     decision="apply" if name == "apply_change" else "decline",
+                    review_code=params.get("review_code"),
                 )
         async with access.tenant(grant) as tx:
             await _bind(tx, ref)
@@ -454,6 +487,7 @@ async def browser_decide(
     connection_ref: str,
     change_ref: str,
     decision: str,
+    review_code: str | None = None,
 ) -> TimedReply:
     if decision not in ("apply", "decline"):
         raise ValueError
@@ -465,6 +499,7 @@ async def browser_decide(
             connection_ref,
             change_ref=_reference(change_ref),
             decision=decision,
+            review_code=review_code,
         )
     except TenantResolutionError as exc:
         raise PermissionError from exc

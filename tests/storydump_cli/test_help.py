@@ -80,6 +80,8 @@ def test_every_verbs_help_carries_an_example(tmp_path, name):
                 "change_targets",
                 "preview_settings",
                 "preview_reschedule",
+                "preview_publish",
+                "review_image",
                 "change_status",
                 "decline_change",
                 "apply_change",

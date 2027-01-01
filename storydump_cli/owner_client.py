@@ -23,6 +23,7 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from contextlib import aclosing, contextmanager
 from dataclasses import dataclass, field
+from itertools import combinations
 from threading import Thread
 from urllib.parse import parse_qsl, urlencode
 
@@ -66,12 +67,16 @@ _CHANGE_SCOPES = {
     "settings": "settings:change",
     "reschedule": "stories:reschedule",
     "publishing": "publishing:control",
+    "publish": "stories:publish",
+    "review-media": "stories:review-media",
 }
 
 
 def _management_scope(allowed, confirm_in):
-    if not set(allowed) & {"settings", "reschedule"}:
-        raise click.UsageError("Choose settings, reschedule or both.")
+    if not set(allowed) & {"settings", "reschedule", "publish"}:
+        raise click.UsageError("Choose settings, reschedule or publish.")
+    if "review-media" in allowed and "publish" not in allowed:
+        raise click.UsageError("Reviewing proposed photos requires publish.")
     scopes = INSPECTION_SCOPES | {
         "changes:review",
         *(_CHANGE_SCOPES[key] for key in allowed),
@@ -84,10 +89,14 @@ def _management_scope(allowed, confirm_in):
 def _base_scopes(profile):
     yield from profile.access_options.values()
     if isinstance(profile, HostedOwnerProfile):
-        for kinds in (["settings"], ["reschedule"], ["settings", "reschedule"]):
-            for mode in ("browser", "chat"):
-                yield _management_scope(kinds, mode)
-                yield _management_scope([*kinds, "publishing"], mode)
+        powers = ("settings", "reschedule", "publish")
+        for count in range(1, len(powers) + 1):
+            for kinds in combinations(powers, count):
+                for mode in ("browser", "chat"):
+                    for group in (kinds, (*kinds, "publishing")):
+                        yield _management_scope(group, mode)
+                        if "publish" in group:
+                            yield _management_scope((*group, "review-media"), mode)
 
 
 def _with_media(scope):
@@ -291,9 +300,11 @@ class _OwnerClient:
     async def _send(self, path, deadline, **kwargs):
         limit = _MAX_RESPONSE
         if path == "/owner":
-            limit = {"tools/list": _MAX_DISCOVERY, "story_preview": _MAX_PREVIEW}.get(
-                kwargs["json"]["name"], _MAX_RESPONSE
-            )
+            limit = {
+                "tools/list": _MAX_DISCOVERY,
+                "story_preview": _MAX_PREVIEW,
+                "review_image": _MAX_PREVIEW,
+            }.get(kwargs["json"]["name"], _MAX_RESPONSE)
         request = httpx.Request(
             "POST",
             self.origin + path,
@@ -603,13 +614,22 @@ class _Connections:
                 store.get_password(self.service, ref), object_pairs_hook=_unique
             )
             _check_pair(pair, allowed_scopes=_known_scopes(self.profile))
-            if payload["name"] == "story_preview" and not {
-                HISTORY_SCOPE,
-                MEDIA_SCOPE,
-            }.issubset(pair["scope"].split()):
+            scopes = set(pair["scope"].split())
+            if (
+                payload["name"] == "story_preview"
+                and not {HISTORY_SCOPE, MEDIA_SCOPE} <= scopes
+            ):
                 raise _denied(
                     "This connection cannot retrieve Story previews.",
                     "Open the review link in a signed-in browser instead.",
+                )
+            if (
+                payload["name"] == "review_image"
+                and not {"stories:publish", "stories:review-media"} <= scopes
+            ):
+                raise _denied(
+                    "This connection cannot retrieve proposed photos.",
+                    "Review the pending request in Settings instead.",
                 )
             # A damaged issue time cannot establish either access freshness
             # or that a single-use refresh should be spent.
@@ -672,7 +692,7 @@ def installed_owner() -> click.Group:
         "allowed",
         multiple=True,
         type=click.Choice([*_CHANGE_SCOPES, "media"]),
-        help="With history, all-reads or manage, add media for requested previews. With manage, choose settings, reschedule or both. Add publishing to allow changes that can start automatic posting.",
+        help="With history, all-reads or manage, add media for posted previews. With manage, choose settings, reschedule or publish. Add review-media to see proposed photos with publish. Add publishing to allow changes that can start automatic posting.",
     )
     @click.option(
         "--confirm-in",
@@ -695,6 +715,11 @@ def installed_owner() -> click.Group:
         their permissions. History returns browser links without media or
         captions. Use --allow media to enable a separate preview request.
 
+        Use --allow publish to propose an individual Story. Confirm in
+        Settings by default. To confirm photos through a trusted client,
+        include --allow review-media and --confirm-in chat. The client may
+        keep a copy. Review the exact image before each explicit decision.
+
         \b
         Examples
           storydump owner connect --alias studio
@@ -702,6 +727,7 @@ def installed_owner() -> click.Group:
           storydump owner connect --alias studio-all --access all-reads
           storydump owner connect --alias studio-media --access history --allow media
           storydump owner connect --alias studio-manage --access manage --allow settings
+          storydump owner connect --alias studio-post --access manage --allow publish
         """
         runtime = begin(ctx, "owner")
         runtime.json_mode |= json_mode

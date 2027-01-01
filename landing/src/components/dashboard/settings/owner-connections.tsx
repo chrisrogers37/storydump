@@ -35,6 +35,8 @@ const fields: Record<OwnerScope, string> = {
   "changes:review": "Find targets, check requests and decline changes",
   "settings:change": "Change workspace and account settings",
   "stories:reschedule": "Move individual planned Stories",
+  "stories:publish": "Propose publishing a Story to Instagram",
+  "stories:review-media": "Share proposed photos with this client",
   "publishing:control": "Allow changes that can start or speed up publishing",
   "changes:confirm": "Trust this client to confirm changes in chat",
 };
@@ -237,7 +239,7 @@ function clientSetup(client: OwnerProfile["clients"][number], profile: OwnerProf
   const server = choice?.suffix ? "storydump_" + choice.suffix : "storydump";
   const tools = catalog(choice?.contract ?? profile.contract).filter(tool =>
     choice?.permissions ? usableScope(tool.scope, choice.permissions) : tool.scope !== "stories:media");
-  // Publishing is an additional permission on a preview, never its own tool.
+  // Automatic publishing controls modify setting or move permissions.
   const scopes = [...new Set(choice?.permissions ?? tools.map(tool => tool.scope))].sort();
   return <>
     <strong>Codex</strong> · Add a separate entry in <code>~/.codex/config.toml</code> and run <code>codex mcp login {server}</code>.
@@ -267,7 +269,7 @@ function PermissionOption({ scope, checked, select, client }: {
   scope: OwnerScope; checked: boolean; select: (checked: boolean) => void; client?: string;
 }) {
   return <label className="flex cursor-pointer items-start gap-3 py-2 pointer-coarse:min-h-11">
-    <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-tap-ink" checked={checked}
+    <input type="checkbox" name={scope} className="mt-0.5 size-4 shrink-0 accent-tap-ink" checked={checked}
       onChange={event => select(event.target.checked)} />
     {fields[scope]}{client && " for " + client}
   </label>;
@@ -298,19 +300,38 @@ function ClientInstructions({ profile, choice }: Pick<Props, "profile"> & { choi
   </>;
 }
 
+function PublishTerms({ scopes }: { scopes: readonly OwnerScope[] }) {
+  const images = usableScope("stories:review-media", scopes);
+  const chat = scopes.includes("changes:confirm") && images;
+  return <div className="space-y-1">
+    <p>Choose one eligible Drive photo or a Story awaiting approval. Confirming can publish to Instagram.
+      Withdrawing access does not cancel work already queued.</p>
+    <p>{images
+      ? "This client can request the proposed photo and may keep a copy after you revoke access."
+      : "The proposed photo stays in Storydump."}</p>
+    <p className="font-medium">{chat
+      ? "Review the photo and destination in chat or Settings before confirming."
+      : "To publish, review the photo and confirm in Settings. Chat approval requires both photo access and trusted chat confirmation."}</p>
+  </div>;
+}
+
 function ManagementSetup({ profile, client }: { profile: OwnerProfile; client: OwnerProfile["clients"][number] }) {
   const [selected, setSelected] = useState<OwnerScope[]>([]);
   const permissions: OwnerScope[] = [...SUMMARY_SCOPES, "changes:review", ...selected];
   const settings = selected.includes("settings:change");
   const move = selected.includes("stories:reschedule");
+  const publish = selected.includes("stories:publish");
+  const images = selected.includes("stories:review-media");
   const publishing = selected.includes("publishing:control");
   const chat = selected.includes("changes:confirm");
   const access = "manage" + (settings ? " --allow settings" : "") + (move ? " --allow reschedule" : "")
+    + (publish ? " --allow publish" : "") + (images ? " --allow review-media" : "")
     + (publishing ? " --allow publishing" : "") + (chat ? " --confirm-in chat" : "");
 
   function option(scope: OwnerScope) {
     return <PermissionOption scope={scope} checked={selected.includes(scope)}
-      select={checked => setSelected(checked ? [...selected, scope] : selected.filter(s => s !== scope))} />;
+      select={checked => setSelected(checked ? [...selected, scope]
+        : selected.filter(s => s !== scope && !(scope === "stories:publish" && s === "stories:review-media")))} />;
   }
 
   return <details className="rounded-xl border p-3">
@@ -320,6 +341,11 @@ function ManagementSetup({ profile, client }: { profile: OwnerProfile; client: O
       {option("settings:change")}
       {option("stories:reschedule")}
       <p className="text-muted-foreground">Moves cover one scheduled Story at a time. Repeating Stories stay put.</p>
+      {option("stories:publish")}
+      {publish && <div className="rounded-lg bg-muted/60 px-3 pb-3">
+        {option("stories:review-media")}
+        <PublishTerms scopes={permissions} />
+      </div>}
     </fieldset>
     <fieldset className="my-3 border-t pt-2">
       <legend className="font-medium">Optional permissions</legend>
@@ -339,7 +365,7 @@ function ManagementSetup({ profile, client }: { profile: OwnerProfile; client: O
       ? <div className="space-y-2 border-t pt-3">
           {clientSetup(client, profile, { title: client.label, contract: "sd6", suffix: "manage", access, permissions })}
         </div>
-      : <p className="font-medium">Select settings or Story moves to see the setup for {client.label}.</p>}
+      : <p className="font-medium">Choose at least one action to see the setup for {client.label}.</p>}
   </details>;
 }
 
@@ -356,14 +382,17 @@ function ManagementChoices({ profile }: { profile: OwnerProfile }) {
 }
 
 function ManagementTerms({ scopes }: { scopes: OwnerScope[] }) {
+  const chat = scopes.includes("changes:confirm") && (scopes.includes("settings:change")
+    || scopes.includes("stories:reschedule") || usableScope("stories:review-media", scopes));
   return <div className="space-y-2 rounded-lg border bg-background p-3">
-    <p className="font-semibold">{scopes.includes("changes:confirm") ? "Settings or chat confirmation" : "Settings confirmation only"}</p>
-    <p>{scopes.includes("changes:confirm")
+    <p className="font-semibold">{chat ? "Settings or chat confirmation" : "Settings confirmation only"}</p>
+    <p>{chat
       ? "You trust this client to show the exact change, stop and wait for your next explicit reply. It can then apply the change without a browser check. Storydump cannot verify who replied."
       : "This client can propose and decline changes. Only you can apply each change here in Settings after signing in."}</p>
     <p>{scopes.includes("publishing:control")
       ? "A change you approve can start or speed up automatic publishing."
       : "Changes that could start or speed up automatic publishing are excluded."}</p>
+    {usableScope("stories:publish", scopes) && <PublishTerms scopes={scopes} />}
   </div>;
 }
 
@@ -486,6 +515,8 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh, id
             {scope === "changes:review" && <p>Includes account handles, settings summaries and account and Story references specific to this connection.</p>}
             {scope === "settings:change" && <p>Includes posting defaults, approval policy, pause and account overrides. Publishing controls need separate permission.</p>}
             {scope === "stories:reschedule" && <p>Move one scheduled, non-repeating Story at a time.</p>}
+            {scope === "stories:publish" && <p>Includes eligible photo, account and approval references. A queued Story still needs confirmation from Instagram before it’s marked posted.</p>}
+            {scope === "stories:review-media" && <p>Includes photos for this connection’s pending publications. Viewing posted photos needs separate permission.</p>}
             {review.contract && scope === "stories:planned" && <p>
               Includes daily counts in UTC and a list of planned Stories awaiting approval. Results can be partial.
             </p>}

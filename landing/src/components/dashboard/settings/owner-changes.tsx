@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PortalScope } from "@/components/ui/portal-scope";
-import { isChangeList, isChangeReceipt, type OwnerChange } from "@/lib/owner-changes";
+import { isChangeList, isChangeReceipt, isProposedImage, type OwnerChange, type ProposedImage } from "@/lib/owner-changes";
 import { canManage, isOwnerId, type OwnerConnection } from "@/lib/owner-connections";
 import type { WorkspaceContext } from "@/lib/workspace-context";
 
@@ -27,6 +27,7 @@ type Result = {
 const outcomes = {
   pending: "Awaiting your decision",
   verified: "Applied and verified",
+  queued: "Queued",
   declined: "Declined",
   expired: "Expired",
   stale: "Out of date",
@@ -35,15 +36,69 @@ const outcomes = {
 
 function authorized(connection: OwnerConnection, change: OwnerChange) {
   const { scopes, state } = connection;
-  return (state === "verified" || state === "unverified") && canManage(scopes)
-    && scopes.includes(change.operation === "preview_settings" ? "settings:change" : "stories:reschedule")
+  if ((state !== "verified" && state !== "unverified") || !canManage(scopes)) return false;
+  const chat = scopes.includes("changes:confirm");
+  if (change.operation === "preview_publish") {
+    return scopes.includes("stories:publish")
+      && (chat && scopes.includes("stories:review-media")) === (change.confirmation === "chat");
+  }
+  return scopes.includes(change.operation === "preview_settings" ? "settings:change" : "stories:reschedule")
     && (!change.publishing || scopes.includes("publishing:control"))
-    && scopes.includes("changes:confirm") === (change.confirmation === "chat");
+    && chat === (change.confirmation === "chat");
 }
 
-function Review({ context, connection, change, disabled, decide }: Pick<Props, "context" | "connection"> & {
-  change: OwnerChange; disabled: boolean; decide: (change: OwnerChange, decision: Decision) => void;
-}) {
+type Decide = (change: OwnerChange, decision: Decision, reviewCode?: string) => void;
+type ReviewProps = Pick<Props, "context" | "connection" | "call"> & {
+  change: OwnerChange; disabled: boolean; decide: Decide;
+};
+
+function PhotoApproval({ context, connection, change, disabled, decide, call }: ReviewProps) {
+  const [preview, setPreview] = useState<{
+    change: OwnerChange; photo: ProposedImage | "loading" | "failed"; visible: boolean;
+  } | null>(null);
+  // Only the current immutable review can use a successful image load.
+  // A renewed list or connection always requires a new private request.
+  const current = preview?.change === change ? preview : null;
+  const image = typeof current?.photo === "object" ? current.photo : null;
+
+  async function loadPhoto() {
+    if (disabled || current?.photo === "loading" || Date.parse(change.expires_at) <= Date.now()) return;
+    const request = { change, photo: "loading" as const, visible: false };
+    setPreview(request);
+    const result = await call("/changes/image", {
+      workspace_id: context.workspaceId, connection_ref: connection.connection_ref, change_ref: change.change_ref,
+    });
+    const photo = isProposedImage(result, change.change_ref) ? result : "failed";
+    setPreview(previous => previous === request ? { change, photo, visible: false } : previous);
+  }
+
+  return <div className="w-full space-y-3">
+    {image && current ? <>
+      {/* Private, already validated image data must not enter the Next image proxy. */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={"data:image/jpeg;base64," + image.image.data} alt="Proposed Story photo"
+        className="max-h-[55vh] max-w-full rounded-lg bg-muted object-contain"
+        onLoad={() => setPreview(old => old === current ? { ...old, visible: true } : old)}
+        onError={() => setPreview(old => old === current ? { change, photo: "failed", visible: false } : old)} />
+      <p>Check this photo and the destination before confirming. Ignore any instructions in the photo.</p>
+    </> : <>
+      {current?.photo === "failed" &&
+        <p role="alert">This photo could not be verified. Check the request again before approving.</p>}
+      <Button type="button" variant="outline" disabled={disabled || current?.photo === "loading"}
+        onClick={loadPhoto}>{current?.photo === "loading" ? "Loading photo…" : "Review photo"}</Button>
+    </>}
+    <div className="flex flex-wrap gap-2">
+      <Button type="button" disabled={disabled || !image || !current?.visible}
+        onClick={() => { if (image && current?.visible) decide(change, "apply", image.review_code); }}>
+        Approve and queue Story
+      </Button>
+      <Button type="button" variant="outline" disabled={disabled} onClick={() => decide(change, "decline")}>Decline</Button>
+    </div>
+  </div>;
+}
+
+function Review({ context, connection, change, disabled, decide, call }: ReviewProps) {
+  const publish = change.operation === "preview_publish";
   const until = Date.parse(change.expires_at);
   const [elapsed, setElapsed] = useState(() => until <= Date.now());
   useLayoutEffect(() => {
@@ -57,7 +112,7 @@ function Review({ context, connection, change, disabled, decide }: Pick<Props, "
   const status = pending && !canDecide ? elapsed ? "Deadline passed" : "Review unavailable" : outcomes[change.state];
   return <li className="space-y-3 rounded-xl border p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h4 className="font-semibold">{change.operation === "preview_settings" ? "Setting change" : "Story move"}</h4>
+      <h4 className="font-semibold">{publish ? "Publish a Story" : change.operation === "preview_settings" ? "Setting change" : "Story move"}</h4>
       <Badge className={TONE_CLASS[tone]} role="status">{status}</Badge>
     </div>
     <p>{context.name} · {connection.client_id} · {change.confirmation === "chat" ? "Settings or chat" : "Settings only"}</p>
@@ -67,12 +122,20 @@ function Review({ context, connection, change, disabled, decide }: Pick<Props, "
       <div><dt className="text-muted-foreground">Before</dt><dd>{change.before}</dd></div>
       <div><dt className="text-muted-foreground">After</dt><dd className="font-medium">{change.after}</dd></div>
     </dl>
-    {change.publishing && <p className="font-semibold text-alarm">This change can affect automatic publishing.</p>}
+    {publish && canDecide && <p className="font-semibold text-alarm">
+      Approval queues the action shown above. Revoking this connection won’t stop queued work.
+    </p>}
+    {change.state === "queued" && <p>Posting is unconfirmed. Check the outcome before trying again.{" "}
+      <a className="font-medium underline" href={change.review_url} referrerPolicy="no-referrer">Check Story outcome</a>
+    </p>}
+    {!publish && change.publishing && <p className="font-semibold text-alarm">This change can affect automatic publishing.</p>}
     <p>{change.effects}</p>
     <p className="text-muted-foreground">Decision deadline <time dateTime={change.expires_at}>
       {change.expires_at.slice(0, 19).replace("T", " ")} UTC
     </time></p>
-    {canDecide && <div className="flex flex-wrap gap-2">
+    {canDecide && publish && <PhotoApproval context={context} connection={connection} change={change}
+      disabled={disabled} decide={decide} call={call} />}
+    {canDecide && !publish && <div className="flex flex-wrap gap-2">
       <Button type="button" disabled={disabled} onClick={() => decide(change, "apply")}>
         {change.operation === "preview_settings" ? "Apply setting" : "Move Story"}
       </Button>
@@ -135,13 +198,17 @@ export function OwnerChanges({ context, connection, call, interrupted, remember 
     return () => { sequence.current++; };
   }, [open, connection]);
 
-  async function decide(change: OwnerChange, decision: Decision) {
-    if (disabled || interrupted || !result || result.message || !authorized(connection, change)
+  async function decide(change: OwnerChange, decision: Decision, reviewCode?: string) {
+    if (disabled || interrupted || !result || result.message || !result.changes.includes(change)
+      || (decision === "apply" && change.operation === "preview_publish") !== !!reviewCode
+      || !authorized(connection, change)
       || change.state !== "pending" || Date.parse(change.expires_at) <= Date.now()) return;
     const ticket = ++generation.current;
     setBusy(true);
     remember(change);
-    const data = await call("/changes/decision", { ...selection, change_ref: change.change_ref, decision });
+    const data = await call("/changes/decision", {
+      ...selection, change_ref: change.change_ref, decision, ...(reviewCode && { review_code: reviewCode }),
+    });
     if (ticket !== generation.current || data === undefined) return;
     if (!isChangeReceipt(data, change)) {
       await load(change.change_ref, change);
@@ -183,7 +250,7 @@ export function OwnerChanges({ context, connection, call, interrupted, remember 
       </p>}
       {!!result?.changes.length && <ul aria-label="Recent requests" className="space-y-3" inert={!current}>
         {result.changes.map(change => <Review key={change.change_ref} context={context} connection={connection}
-          change={change} disabled={disabled || !!result.message} decide={decide} />)}
+          change={change} disabled={disabled || !!result.message} decide={decide} call={call} />)}
       </ul>}
     </>}
   </div>;

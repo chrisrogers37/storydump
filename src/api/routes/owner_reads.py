@@ -16,7 +16,12 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Router
 
 from src.exceptions.tenancy import TenantResolutionError
-from src.services.target import owner_actions, owner_media, owner_reads as reads
+from src.services.target import (
+    owner_actions,
+    owner_media,
+    owner_publish_review,
+    owner_reads as reads,
+)
 from src.services.target.instagram_past_posts_adapter import (
     PREVIEW_BUDGET_S,
     PREVIEW_MAX_BYTES,
@@ -59,7 +64,9 @@ class Access(Protocol):
         operation: str,
         outcome: str,
         *,
-        preview: owner_media.PostedPreview | None = None,
+        preview: owner_media.PostedPreview
+        | owner_publish_review.ProposedImage
+        | None = None,
     ) -> bool | reads.Handoff: ...
 
 
@@ -231,6 +238,8 @@ async def _change(access, grant, audience, spec, arguments):
 async def _call(access, grant, audience, name, arguments, operations):
     spec = operations.get(name)
     budget = READINESS_SECONDS if spec and spec.floor == "owner" else None
+    if name == "preview_publish":
+        budget = PREVIEW_BUDGET_S
     try:
         if spec and spec.read is None:
             async with asyncio.timeout(budget):
@@ -252,8 +261,8 @@ async def _call(access, grant, audience, name, arguments, operations):
     return answer
 
 
-async def _posted_preview(access, grant, audience, operation, arguments):
-    # Only this explicit operation can produce an attachment. A history read
+async def _preview(access, grant, audience, operation, arguments):
+    # Only an explicit preview operation can produce an attachment. A history read
     # never requests an asset. The locator is data, never a URL to fetch.
     name = operation.name
     if (
@@ -271,7 +280,12 @@ async def _posted_preview(access, grant, audience, operation, arguments):
         return reads.failure("not_found", name), None
     try:
         async with asyncio.timeout(PREVIEW_BUDGET_S):
-            image = await owner_media.preview(access, grant, params.review_url)
+            if name == "review_image":
+                image = await owner_publish_review.image(
+                    access, grant, params.change_ref
+                )
+            else:
+                image = await owner_media.preview(access, grant, params.review_url)
     except (PermissionError, TenantResolutionError):
         return reads.failure("not_authorized", name), None
     except LookupError:
@@ -280,20 +294,31 @@ async def _posted_preview(access, grant, audience, operation, arguments):
         image = None
     except Exception:
         return reads.failure("api_unreachable", name), None
-    if image and (
-        image.review_url != params.review_url
-        or not 0 < len(image.data) <= PREVIEW_MAX_BYTES
-    ):
+    if image and not 0 < len(image.data) <= PREVIEW_MAX_BYTES:
         image = None
+    if name == "review_image":
+        if image and image.change_ref != params.change_ref:
+            image = None
+        fields = {
+            "change_ref": params.change_ref,
+            "review_code": image.review_code if image else None,
+        }
+    else:
+        if image and image.review_url != params.review_url:
+            image = None
+        fields = {"review_url": params.review_url, "caption": "not_sent"}
     answer = reads.result(
-        operation,
-        {
-            "review_url": params.review_url,
-            "status": "attached" if image else "unavailable",
-            "caption": "not_sent",
-        },
+        operation, fields | {"status": "attached" if image else "unavailable"}
     )
     return answer, image
+
+
+def jpeg_content(data):
+    return {
+        "type": "image",
+        "mimeType": "image/jpeg",
+        "data": base64.b64encode(data).decode("ascii"),
+    }
 
 
 def _render(answer, audience, name, request_id, attachment):
@@ -349,15 +374,9 @@ async def _dispatch(access, grant, audience, name, arguments, request_id=None):
     if name not in operations and name != "tools/list":
         answer = reads.failure("unknown_command")
     elif operation and operation.attachment:
-        answer, preview = await _posted_preview(
-            access, grant, audience, operation, arguments
-        )
+        answer, preview = await _preview(access, grant, audience, operation, arguments)
         if preview:
-            attachment = {
-                "type": "image",
-                "mimeType": "image/jpeg",
-                "data": base64.b64encode(preview.data).decode("ascii"),
-            }
+            attachment = jpeg_content(preview.data)
     else:
         answer = await _call(access, grant, audience, name, arguments, operations)
     error = answer["error"]
@@ -380,6 +399,8 @@ async def _dispatch(access, grant, audience, name, arguments, request_id=None):
             isinstance(decision, reads.Handoff) and decision.allow_attachment
         ):
             answer["data"]["status"] = "unavailable"
+            if name == "review_image":
+                answer["data"]["review_code"] = None
             response = _render(answer, audience, name, request_id, None)
         if isinstance(decision, reads.Handoff):
             response.handoff = decision

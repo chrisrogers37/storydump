@@ -25,11 +25,14 @@ from storydump_cli.owner_catalog import REVIEW_FIELDS
 _REVIEW = {
     "preview_settings",
     "preview_reschedule",
+    "preview_publish",
     "apply_change",
     "decline_change",
     "change_status",
 }
+_IMAGES = {"story_preview", "review_image"}
 _JPEG_LIMIT = 2 * 1024 * 1024
+_HASH = re.compile("[0-9a-f]{64}")
 
 
 def _save_preview(path: Path, content: bytes):
@@ -60,13 +63,24 @@ def _save_preview(path: Path, content: bytes):
                 raise
 
 
-def _preview(data, review_url, output):
+def _preview(data, options, output):
     """Consume the attachment locally. Only the matching summary may be printed."""
-    expected = {"review_url": review_url, "caption": "not_sent"}
-    if data == {**expected, "status": "unavailable"}:
-        return
     if not isinstance(data, dict):
         raise ValueError
+    if "review_url" in options:
+        expected = {"review_url": options["review_url"], "caption": "not_sent"}
+        fix = f"Choose a new local file or sign in to review {options['review_url']}"
+    else:
+        expected = {"change_ref": options["change_ref"], "review_code": None}
+        fix = "Choose a new local file or review the proposal in Settings."
+    if data == {**expected, "status": "unavailable"}:
+        return
+    if "review_code" in expected:
+        # This opaque code belongs to one pending review on this connection.
+        digest = data.get("review_code")
+        if not isinstance(digest, str) or not _HASH.fullmatch(digest):
+            raise ValueError
+        expected["review_code"] = digest
     image = data.pop("image", None)
     if (
         data != {**expected, "status": "attached"}
@@ -92,16 +106,28 @@ def _preview(data, review_url, output):
             code=vocabulary.EXIT_REFUSED,
             reason="storage_unavailable",
             detail="Could not save the Story preview.",
-            fix=f"Choose a new local file or sign in to review {review_url}",
+            fix=fix,
         ) from None
 
 
 def _check_review(name, options, data):
     """Only render a receipt for the requested change and known wire shape."""
-    if not isinstance(data, dict) or data.keys() != REVIEW_FIELDS.keys():
+    if not isinstance(data, dict):
         raise ValueError
-    for key, spec in REVIEW_FIELDS.items():
-        value = data[key]
+    queued = data.get("state") == "queued"
+    publication = data.get("operation") == "preview_publish"
+    if (queued and not publication) or (
+        publication
+        and (data.get("state") == "verified" or data.get("publishing") is not True)
+    ):
+        raise ValueError
+    required = REVIEW_FIELDS.keys() if queued else REVIEW_FIELDS.keys() - {"review_url"}
+    if data.keys() != required:
+        raise ValueError
+    for key, value in data.items():
+        spec = REVIEW_FIELDS[key]
+        if "anyOf" in spec:
+            spec = spec["anyOf"][0]
         if spec["type"] == "boolean":
             if type(value) is not bool:
                 raise ValueError
@@ -117,7 +143,11 @@ def _check_review(name, options, data):
     datetime.fromisoformat(data["expires_at"])
     if "change_ref" in options and options["change_ref"] != data["change_ref"]:
         raise ValueError
-    if name.startswith("preview_") and data["operation"] != name:
+    if "review_code" in options and not publication:
+        raise ValueError
+    if name.startswith("preview_") and (
+        data["operation"] != name or data["state"] != "pending"
+    ):
         raise ValueError
 
 
@@ -162,6 +192,9 @@ def owner_command(
         full preview. Wait for an explicit decision about that change before
         applying. Browser decisions happen in Settings. After an interrupted
         reply check change_status before taking any further action.
+        For a Story, use preview_publish to review the destination and
+        review_image to inspect the proposed photo if allowed. A queued
+        receipt requires checking the outcome in Story history.
 
         Help describes this CLI. Use owner list to check which tools your
         connection supports. Use each read's own next_offset for later pages.
@@ -188,20 +221,28 @@ def owner_command(
                     else:
                         del options[key]
             runtime = begin(click.get_current_context(), name)
-            if name == "story_preview":
+            if name == "preview_publish" and options.keys() not in (
+                {"target"},
+                {"item", "account"},
+            ):
+                raise click.UsageError(
+                    "Choose one awaiting Story or one item and account."
+                )
+            if "review_code" in options and not _HASH.fullmatch(options["review_code"]):
+                raise click.UsageError("Use the review code returned with this photo.")
+            if name in _IMAGES:
                 output = options.pop("output")
+                key = "review_url" if name == "story_preview" else "change_ref"
                 if (
                     len(json_mode) > 1
-                    or not re.fullmatch(
-                        fields["review_url"]["pattern"], options["review_url"]
-                    )
+                    or not re.fullmatch(fields[key]["pattern"], options[key])
                     or output.startswith("-")
                     or "\0" in output
                     or os.path.basename(output) in ("", ".", "..")
                     or "://" in output
                 ):
                     raise click.UsageError(
-                        "Supply one review link and a new local file."
+                        "Supply the exact review reference and a new local file."
                     )
             runtime.json_mode |= bool(json_mode)
             aliases = profiles() if callable(profiles) else profiles
@@ -234,15 +275,10 @@ def owner_command(
                             raise ValueError
                         if name in _REVIEW:
                             _check_review(name, options, answer["data"])
-                        if name == "story_preview":
-                            _preview(answer["data"], options["review_url"], output)
+                        if name in _IMAGES:
+                            _preview(answer["data"], options, output)
                 except (ValueError, TypeError, httpx.HTTPError):
-                    uncertain = name in {
-                        "apply_change",
-                        "decline_change",
-                        "preview_settings",
-                        "preview_reschedule",
-                    }
+                    uncertain = name in _REVIEW and name != "change_status"
                     answer = vocabulary.error_envelope(
                         name,
                         code=vocabulary.EXIT_API_UNREACHABLE,
@@ -267,18 +303,18 @@ def owner_command(
             click.Option(
                 ["--json", "json_mode"],
                 is_flag=True,
-                multiple=name == "story_preview",
+                multiple=name in _IMAGES,
                 help="Print the versioned response envelope.",
             ),
         ]
-        if name == "story_preview":
+        if name in _IMAGES:
             params.append(
                 click.Option(
                     ["--output"],
                     metavar="NEW_LOCAL_FILE",
                     required=True,
                     multiple=True,
-                    help="Save an available JPEG preview privately. Use a new path without symlinks. JSON includes only the summary and browser link.",
+                    help="Save an available JPEG preview privately. Use a new path without symlinks. JSON contains the summary only.",
                 )
             )
         for key, spec in fields.items():
@@ -318,6 +354,8 @@ def owner_command(
             "change_targets": "--kind stories",
             "preview_settings": "--setting approval_ttl_minutes --value 60",
             "preview_reschedule": "--target <story-ref> --local-at 'YYYY-MM-DD HH:MM'",
+            "preview_publish": "--item <item-ref> --account <account-ref>",
+            "review_image": "--change-ref <reference> --output proposed.jpg",
             "change_status": "--change-ref <reference>",
             "decline_change": "--change-ref <reference>",
             "apply_change": "--change-ref <reference>",

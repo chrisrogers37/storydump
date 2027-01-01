@@ -260,6 +260,12 @@ You confirm in Settings by default. You can separately trust a client to
 relay your explicit reply in chat. Changes that could start or accelerate
 automatic posting need additional permission. Always read the impact first.
 
+To [review and queue a Story](documentation/guides/owner-planning.md#review-and-queue-a-story),
+allow publication for a new connection. Confirm the exact Drive photo and
+destination in Settings. For a conversation-only review, also allow proposed
+photos and trusted chat confirmation. A queued Story still needs a provider
+outcome. Check the signed-in link before deciding what to do next.
+
 Revoke one connection to end its access. **Stop all my connections** covers
 your active and pending connections across all workspaces and leaves teammates
 alone. If the reply is lost, check the original receipt in Settings before

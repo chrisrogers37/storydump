@@ -38,6 +38,7 @@ from src.services.target import (
     owner_actions,
     owner_change_contract as changes,
     owner_connections,
+    owner_publish_review,
     sessions,
 )
 from src.services.target.owner_oauth import (
@@ -170,12 +171,20 @@ def _ids(values: dict) -> None:
                 raise OAuthError("invalid_request")
 
 
-async def _payload(request: Request, *keys: str) -> dict:
+async def _payload(request: Request, *keys: str, optional_hash=False) -> dict:
     raw = await _body(request, JSON)
     try:
         values = owner_reads.decode_json(raw)
     except (ValueError, RecursionError):
         raise OAuthError("invalid_request") from None
+    if optional_hash and isinstance(values, dict) and "review_code" in values:
+        if (
+            values.get("decision") != "apply"
+            or not isinstance(values["review_code"], str)
+            or not re.fullmatch("[0-9a-f]{64}", values["review_code"])
+        ):
+            raise OAuthError("invalid_request")
+        keys = (*keys, "review_code")
     if not isinstance(values, dict) or values.keys() != set(keys):
         raise OAuthError("invalid_request")
     if "request" in values:
@@ -285,7 +294,9 @@ async def _browser_change(request, access, actor, values):
         raise OAuthError("not_found", status=404) from None
     except ValueError:
         raise OAuthError("invalid_request") from None
-    return model.model_validate(_issued(request, data)).model_dump(mode="json")
+    return model.model_validate(_issued(request, data)).model_dump(
+        mode="json", exclude_unset=True
+    )
 
 
 def _management(issuer: Issuer) -> APIRouter:
@@ -366,10 +377,36 @@ def _management(issuer: Issuer) -> APIRouter:
             _ids(values)
             return await _browser_change(request, issuer.access, actor, values)
 
+        @router.post("/changes/image")
+        async def pending_photo(request: Request, actor=Depends(_actor)):
+            values = await _payload(
+                request, "workspace_id", "connection_ref", "change_ref"
+            )
+            try:
+                async with asyncio.timeout(owner_reads.PREVIEW_BUDGET_S):
+                    picture, deadline = await owner_publish_review.browser_image(
+                        issuer.access, actor, **values
+                    )
+                    data = {
+                        "change_ref": picture.change_ref,
+                        "review_code": picture.review_code,
+                        "image": owner_reads.jpeg_content(picture.data),
+                    }
+                    return _issued(request, TimedReply(data, deadline))
+            except (PermissionError, LookupError, ValueError, TenantResolutionError):
+                raise not_found() from None
+            except Exception:
+                raise OAuthError("temporarily_unavailable", status=503) from None
+
         @router.post("/changes/decision")
         async def decide_change(request: Request, actor=Depends(_actor)):
             values = await _payload(
-                request, "workspace_id", "connection_ref", "change_ref", "decision"
+                request,
+                "workspace_id",
+                "connection_ref",
+                "change_ref",
+                "decision",
+                optional_hash=True,
             )
             if values["decision"] not in ("apply", "decline"):
                 raise OAuthError("invalid_request")
@@ -490,6 +527,7 @@ class _OwnerBoundary:
                         "/decision",
                         "/changes",
                         "/changes/decision",
+                        "/changes/image",
                         "/story-review",
                     )
                 }

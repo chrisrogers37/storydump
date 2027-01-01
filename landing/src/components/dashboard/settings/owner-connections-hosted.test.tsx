@@ -968,23 +968,26 @@ it.each([
   expect(navigate).not.toHaveBeenCalled();
 });
 
+function toggleScope(panel: Element, name: string) {
+  return act(async () => panel.querySelector<HTMLInputElement>(`input[name="${name}"]`)!.click());
+}
+
 it("builds independent CLI and Codex permissions, with no write or chat default", async () => {
   fetcher.mockResolvedValueOnce(Response.json(management));
   await show("owner");
   expect(host.textContent).not.toMatch(/--access manage|storydump_manage|--access all-reads|--access planning-and-readiness/);
   const [cli, codex] = [...host.querySelectorAll("details")].filter(item =>
     ["CLI permissions", "Codex permissions"].includes(item.querySelector("summary")?.textContent ?? ""));
-  const select = (panel: Element, index: number) => act(async () => panel.querySelectorAll("input")[index].click());
-  await select(cli, 0);
+  await toggleScope(cli, "settings:change");
   expect(cli.textContent).toContain("storydump owner connect --alias studio-manage --access manage --allow settings");
   expect(cli.textContent).not.toMatch(/--confirm-in|--allow publishing|--allow reschedule|--allow media/);
   expect(codex.querySelector("pre")).toBeNull();
-  await select(codex, 1);
+  await toggleScope(codex, "stories:reschedule");
   const config = () => codex.querySelector("pre")!.textContent!;
   expect(config()).toContain("preview_reschedule");
   expect(config()).not.toMatch(/preview_settings|apply_change|changes:confirm|publishing:control|stories:media|story_preview/);
-  await select(codex, 2);
-  await select(codex, 3);
+  await toggleScope(codex, "publishing:control");
+  await toggleScope(codex, "changes:confirm");
   expect(JSON.parse(config().match(/^scopes = (.*)$/m)![1])).toEqual(
     [...readScopes, "changes:review", "stories:reschedule", "publishing:control", "changes:confirm"].sort(),
   );
@@ -992,16 +995,16 @@ it("builds independent CLI and Codex permissions, with no write or chat default"
   expect(config()).toContain("apply_change");
   expect(config()).not.toContain("preview_settings");
   expect(cli.textContent).not.toMatch(/--confirm-in|--allow publishing/);
-  await select(cli, 1);
-  await select(cli, 2);
-  await select(cli, 3);
+  await toggleScope(cli, "stories:reschedule");
+  await toggleScope(cli, "publishing:control");
+  await toggleScope(cli, "changes:confirm");
   expect(cli.textContent).toContain("--allow settings --allow reschedule --allow publishing --confirm-in chat");
   const original = config();
-  await select(cli, 4);
+  await toggleScope(cli, "stories:media");
   expect(cli.textContent).toContain("--allow media");
   expect(config()).toBe(original);
-  await select(cli, 4);
-  await select(codex, 4);
+  await toggleScope(cli, "stories:media");
+  await toggleScope(codex, "stories:media");
   expect(cli.textContent).not.toContain("--allow media");
   expect(config()).toContain("stories:media");
   expect(config()).toContain("story_preview");
@@ -1262,4 +1265,133 @@ it("keeps an interrupted decision pinned through empty, conflicting and withdraw
     changesPath, "/changes/decision", lookupPath(change), lookupPath(change), list, lookupPath(change),
   ]);
   expect(sessionStorage.length).toBe(0);
+});
+
+const publishScopes = [...readScopes, "changes:review", "stories:publish"];
+const photoChange = () => ({
+  ...pendingChange(), operation: "preview_publish", publishing: true,
+  target: "Story photo for the studio", before: "Awaiting approval", after: "Queue for publication",
+  effects: "Publish to the selected account.",
+});
+const proposedImage = (change: { change_ref: string }) => ({
+  change_ref: change.change_ref, review_code: "b".repeat(64),
+  image: { type: "image", mimeType: "image/jpeg", data: "/9j/2Q==" },
+});
+
+it("separates photo review, posted previews and the right to propose a publication for each client", async () => {
+  fetcher.mockResolvedValueOnce(Response.json(management));
+  await show("owner");
+  const [cli, codex] = [...host.querySelectorAll("details")].filter(item =>
+    ["CLI permissions", "Codex permissions"].includes(item.querySelector("summary")?.textContent ?? ""));
+  expect(cli.querySelector('input[name="stories:review-media"]')).toBeNull();
+  await toggleScope(cli, "stories:publish");
+  expect(cli.textContent).toContain("--access manage --allow publish");
+  expect(cli.textContent).not.toMatch(/--allow publishing|--allow media|--allow review-media/);
+  expect(codex.querySelector("pre")).toBeNull();
+  await toggleScope(codex, "stories:publish");
+  const config = () => codex.querySelector("pre")!.textContent!;
+  expect(JSON.parse(config().match(/^scopes = (.*)$/m)![1])).toEqual([...publishScopes].sort());
+  expect(config()).toContain("preview_publish");
+  expect(config()).not.toMatch(/apply_change|review_image|story_preview|preview_settings|preview_reschedule/);
+  await toggleScope(codex, "changes:confirm");
+  expect(codex.textContent).toContain("confirm in Settings");
+  await toggleScope(codex, "stories:review-media");
+  expect(codex.textContent).toContain("in chat or Settings");
+  expect(config()).toContain("review_image");
+  expect(config()).toContain("apply_change");
+  expect(config()).not.toMatch(/story_preview|publishing:control/);
+  expect(cli.textContent).not.toContain("--allow review-media");
+  await toggleScope(cli, "stories:review-media");
+  expect(cli.textContent).toContain("--allow publish --allow review-media");
+  await toggleScope(cli, "stories:publish");
+  await toggleScope(cli, "stories:publish");
+  expect(cli.textContent).not.toContain("--allow review-media");
+  expect(paths()).toEqual(["/profile", list]);
+});
+
+it.each([clients[0], clients[2]])("pins photo access to a publication grant for $label", async client => {
+  expect(isOwnerRequest({ ...setup(client), scope: [...manageScopes, "stories:review-media"].join(" ") })).toBe(false);
+  const scopes = [...publishScopes, "stories:review-media", "changes:confirm"];
+  const request = { ...setup(client), scope: scopes.join(" ") };
+  history.replaceState(null, "", settings + "#" + new URLSearchParams(request));
+  fetcher.mockResolvedValueOnce(Response.json(management));
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ ...reviewFor(request), contract: "sd6" }));
+  await click("Use this workspace");
+  for (const text of ["preview_publish", "review_image", "already queued", "may keep a copy", "apply_change",
+    "cannot verify who replied", "Review the photo and destination"]) expect(host.textContent).toContain(text);
+  expect(host.textContent).not.toMatch(/story_preview|stories:media|publishing:control/);
+  expect(host.querySelector("img")).toBeNull();
+  expect(paths()).toEqual(["/profile", list, "/review"]);
+});
+
+it.each([false, true])("requires a displayed photo before queueing even when chat is allowed %s", async chat => {
+  const change = { ...photoChange(), confirmation: chat ? "chat" : "browser" };
+  const photo = proposedImage(change);
+  const link = "https://storydump.app/dashboard/story-review#" + "1".repeat(64);
+  offerManaged({ ...managed, scopes: [...publishScopes, "changes:confirm", ...(chat ? ["stories:review-media"] : [])] });
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [change] }));
+  await click("View requests");
+  expect(button("Approve and queue Story")?.disabled).toBe(true);
+  expect(host.querySelector("img")).toBeNull();
+  expect(paths()).toEqual(["/profile", list, changesPath]);
+  fetcher.mockResolvedValueOnce(Response.json(photo));
+  await click("Review photo");
+  expect(paths().at(-1)).toBe("/changes/image");
+  const selection = { workspace_id: context.workspaceId, connection_ref: managed.connection_ref, change_ref: change.change_ref };
+  expect(body(3)).toEqual(selection);
+  const img = host.querySelector("img")!;
+  expect(img.src).toBe("data:image/jpeg;base64," + photo.image.data);
+  expect(button("Approve and queue Story")?.disabled).toBe(true);
+  await act(async () => { img.dispatchEvent(new Event("load")); });
+  expect(button("Approve and queue Story")?.disabled).toBe(false);
+  fetcher.mockResolvedValueOnce(Response.json({ ...change, state: "queued", review_url: link }));
+  await click("Approve and queue Story");
+  expect(paths().at(-1)).toBe("/changes/decision");
+  expect(body(4)).toEqual({ ...selection, decision: "apply", review_code: photo.review_code });
+  expect(host.textContent).toContain("Posting is unconfirmed");
+  expect(host.querySelector('a[href*="/dashboard/story-review#"]')?.getAttribute("href")).toBe(link);
+  expect(host.querySelector("img")).toBeNull();
+  expect(button("Approve and queue Story")).toBeUndefined();
+  expect(sessionStorage.length).toBe(0);
+});
+
+it("rejects mismatched and undecodable photos and permits decline without sharing an review code", async () => {
+  const change = photoChange();
+  offerManaged({ ...managed, scopes: publishScopes });
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [change] }));
+  await click("View requests");
+  fetcher.mockResolvedValueOnce(Response.json(proposedImage(photoChange())));
+  await click("Review photo");
+  expect(host.querySelector("img")).toBeNull();
+  expect(host.textContent).toContain("could not be verified");
+  fetcher.mockResolvedValueOnce(Response.json(proposedImage(change)));
+  await click("Review photo");
+  await act(async () => { host.querySelector("img")!.dispatchEvent(new Event("error")); });
+  expect(button("Approve and queue Story")?.disabled).toBe(true);
+  fetcher.mockResolvedValueOnce(Response.json({ ...change, state: "declined" }));
+  await click("Decline");
+  expect(body(5)).toEqual({
+    workspace_id: context.workspaceId, connection_ref: managed.connection_ref, change_ref: change.change_ref, decision: "decline",
+  });
+  expect(host.textContent).toContain("Declined");
+});
+
+it("discards a late proposed photo after the request list is refreshed", async () => {
+  const change = photoChange();
+  offerManaged({ ...managed, scopes: publishScopes });
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [change] }));
+  await click("View requests");
+  let late!: (response: Response) => void;
+  fetcher.mockImplementationOnce(() => new Promise(resolve => { late = resolve; }));
+  await click("Review photo");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [change] }));
+  await click("Refresh requests");
+  await act(async () => { late(Response.json(proposedImage(change))); });
+  expect(host.querySelector("img")).toBeNull();
+  expect(button("Approve and queue Story")?.disabled).toBe(true);
+  expect(paths()).not.toContain("/changes/decision");
 });

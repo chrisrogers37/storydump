@@ -62,7 +62,7 @@ export type TargetResult<T> =
 export async function targetFetch<T = unknown>(
   path: string,
   sessionToken: string | null,
-  init?: RequestInit & { revalidate?: number; plane?: ApiPlane; refusalFacts?: boolean; resourceMetadata?: boolean; expectedStatus?: number },
+  init?: RequestInit & { revalidate?: number; plane?: ApiPlane; refusalFacts?: boolean; resourceMetadata?: boolean; expectedStatus?: number; maxResultBytes?: number },
 ): Promise<TargetResult<T>> {
   const headers = new Headers(init?.headers);
   headers.set("Accept", "application/json");
@@ -70,11 +70,43 @@ export async function targetFetch<T = unknown>(
     headers.set("Content-Type", "application/json");
   }
 
-  const { expectedStatus, ...options } = init ?? {};
+  const { expectedStatus, maxResultBytes, ...options } = init ?? {};
   const response = await send(path, sessionToken, headers, options);
   if (response === null) {
     // The router is not reachable, which must not be reported as "no data".
     return { ok: false, status: 503, error: "target_router_unreachable" };
+  }
+
+  // Enforce a private attachment limit before parsing. Count the actual
+  // response stream even when the upstream omits its size or compresses it.
+  if (maxResultBytes !== undefined) {
+    const failed = { ok: false as const, status: response.ok ? 502 : response.status, error: "malformed_response" };
+    if (!response.ok || (expectedStatus !== undefined && response.status !== expectedStatus)
+      || !response.body || Number(response.headers.get("content-length")) > maxResultBytes) {
+      void response.body?.cancel().catch(() => {});
+      return failed;
+    }
+    const reader = response.body.getReader();
+    try {
+      const bytes = new Uint8Array(maxResultBytes);
+      let length = 0;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (length + value.length > maxResultBytes) {
+          void reader.cancel().catch(() => {});
+          return failed;
+        }
+        bytes.set(value, length);
+        length += value.length;
+      }
+      const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length));
+      return { ok: true, data: JSON.parse(raw) as T };
+    } catch {
+      return failed;
+    } finally {
+      reader.releaseLock();
+    }
   }
 
   if (!response.ok) {

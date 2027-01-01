@@ -46,12 +46,20 @@ _RLS = text(
 
 
 @asynccontextmanager
-async def _owner(access, grant, *, lock_sources=False):
+async def _owner(
+    access, grant, *, lock_sources=False, browser=None, review_expires=None
+):
     actor = sessions.Session(grant.session_id, grant.user_id)
     ws = grant.workspace_id
     async with access._tenant(actor, ws) as tx:
         if not await tx.scalar(_RLS):
             raise PermissionError
+        if browser is not None:
+            if browser.user_id != grant.user_id:
+                raise PermissionError
+            for principal in sorted({actor, browser}, key=lambda s: s.id):
+                await connections._lock_session(tx, principal)
+            await connections._check_time(tx, browser)
         if lock_sources:
             # As for owner_actions, take the source prefix before membership's
             # workspace SHARE. Two readers must never both need to upgrade.
@@ -67,6 +75,11 @@ async def _owner(access, grant, *, lock_sources=False):
         ):
             raise PermissionError
         yield tx
+        end = await connections._check_time(tx, actor)
+        if browser is not None:
+            end = min(end, await connections._check_time(tx, browser))
+        if review_expires is not None:
+            end = min(end, review_expires)
         deadline = await access.check_window(
             tx,
             row,
@@ -74,7 +87,7 @@ async def _owner(access, grant, *, lock_sources=False):
             expires=min(
                 row["access_until"],
                 row["expires_at"],
-                await connections._check_time(tx, actor),
+                end,
             ),
         )
     connections.require_handoff(deadline)

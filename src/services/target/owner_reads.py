@@ -159,7 +159,7 @@ class Operation:
 
     @property
     def attachment(self):
-        return self.name == "story_preview"
+        return self.name in ("story_preview", "review_image")
 
     @property
     def mutation(self):
@@ -175,11 +175,15 @@ class Operation:
 
     @property
     def required_scopes(self):
+        if self.name == "review_image":
+            return (changes.PUBLISH, changes.REVIEW_MEDIA)
         return (HISTORY_SCOPE, MEDIA_SCOPE) if self.attachment else (self.scope,)
 
     def visible(self, scopes):
         if self.attachment:
-            return set(self.required_scopes) <= scopes
+            return set(self.required_scopes) <= scopes and (
+                self.name == "story_preview" or can_manage(scopes)
+            )
         return self.scope in scopes and (self.read is not None or can_manage(scopes))
 
     def granted_tool(self, grant: Grant) -> dict:
@@ -190,18 +194,27 @@ class Operation:
             meta["permissions"] = sorted(permissions)
             if self.name == "change_targets":
                 kinds = []
-                if changes.SETTINGS in permissions:
+                if permissions & {changes.SETTINGS, changes.PUBLISH}:
                     kinds.append("accounts")
                 if changes.RESCHEDULE in permissions:
                     kinds.append("stories")
+                if changes.PUBLISH in permissions:
+                    kinds.extend(["items", "approvals"])
                 tool["inputSchema"]["properties"]["kind"]["enum"] = kinds
             if self.name.startswith("preview_"):
                 tool["description"] += (
                     " This client may relay a decision in chat."
                     if changes.CONFIRM in permissions
+                    and (
+                        self.name != "preview_publish"
+                        or changes.REVIEW_MEDIA in permissions
+                    )
                     else " Confirm only in Settings."
                 )
-                if changes.PUBLISHING not in permissions:
+                if (
+                    changes.PUBLISHING not in permissions
+                    and self.name != "preview_publish"
+                ):
                     tool["description"] += (
                         " Changes that could start or accelerate publishing are unavailable."
                     )
@@ -227,7 +240,7 @@ class Operation:
                     "readOnlyHint": False,
                     "destructiveHint": self.name == "apply_change",
                     "idempotentHint": self.name in {"apply_change", "decline_change"},
-                    "openWorldHint": self.name == "apply_change",
+                    "openWorldHint": self.name in ("apply_change", "preview_publish"),
                 }
                 if self.mutation
                 else {"readOnlyHint": True, "openWorldHint": self.attachment}
@@ -413,9 +426,7 @@ READINESS_BY_NAME = {op.name: op for op in READINESS_CATALOG}
 SETTINGS_SCOPE = "workspace:settings"
 HISTORY_SCOPE = "stories:history"
 MEDIA_SCOPE = "stories:media"
-ReviewLink = Annotated[
-    str, Field(pattern=r"^https://storydump[.]app/dashboard/story-review#[0-9a-f]{64}$")
-]
+ReviewLink = changes.ReviewLink
 
 
 class PreviewRequest(Selection):
@@ -519,7 +530,7 @@ MANAGEMENT_BASE = frozenset(
 
 def can_manage(scopes):
     return MANAGEMENT_BASE <= scopes and bool(
-        scopes & {changes.SETTINGS, changes.RESCHEDULE}
+        scopes & {changes.SETTINGS, changes.RESCHEDULE, changes.PUBLISH}
     )
 
 
@@ -657,7 +668,9 @@ async def execute(
 
 
 def result(operation: Operation, value) -> dict:
-    data = operation.output.model_validate(value).model_dump(mode="json")
+    data = operation.output.model_validate(value).model_dump(
+        mode="json", exclude_unset=operation.output is changes.Review
+    )
     answer = vocabulary.envelope(operation.name, data)
     if len(json.dumps(answer).encode()) > MAX_RESULT_BYTES:
         return failure("api_unreachable", operation.name)

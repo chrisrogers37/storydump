@@ -30,7 +30,7 @@ async def lock_source(tx, grant, name, params):
     # This prefix itself takes the workspace UPDATE lock. Enter it before
     # membership's SHARE. A setting's publishing impact (including inherited
     # TTLs) isn't known until the current values are read under this lock.
-    if name in ("preview_reschedule", "preview_settings"):
+    if name in ("preview_reschedule", "preview_settings", "preview_publish"):
         await source_state.lock_workspace_sources(tx, workspace_id=grant.workspace_id)
 
 
@@ -47,6 +47,10 @@ async def prepare(tx, grant, name, params):
         if "settings:change" not in grant.scopes:
             raise PermissionError
         proposal = await _settings(tx, grant, params)
+    elif name == "preview_publish":
+        from src.services.target import owner_publish_review
+
+        proposal = await owner_publish_review.proposal(tx, grant, params)
     elif name == "preview_reschedule":
         if "stories:reschedule" not in grant.scopes:
             raise PermissionError
@@ -56,7 +60,11 @@ async def prepare(tx, grant, name, params):
             raise ValueError("Unavailable time or media") from None
     else:
         raise ValueError("Unknown proposal")
-    if proposal["publishing"] and "publishing:control" not in grant.scopes:
+    if (
+        name != "preview_publish"
+        and proposal["publishing"]
+        and "publishing:control" not in grant.scopes
+    ):
         raise PermissionError
     if not re.fullmatch(r"ws_[a-zA-Z0-9_-]{1,60}", grant.workspace_ref):
         raise ValueError("Invalid workspace reference")

@@ -29,7 +29,7 @@ The service starts a monotonic timer before sampling the database clock and chec
 ## Reviewed management
 
 An sd6 registration requires all five read scopes, `changes:review` and
-either `settings:change`, `stories:reschedule` or both. Optional
+at least one of `settings:change`, `stories:reschedule` or `stories:publish`. Optional
 `publishing:control` permits changes affecting automatic posting.
 `changes:confirm` allows that client to relay an explicit decision.
 The owner chooses permissions at consent. A renewal can only narrow them.
@@ -45,6 +45,26 @@ original receipt. A signed-in owner can inspect recent decisions or find
 an exact request under its connection even after withdrawal, until removal
 of the connection also removes its requests. Discovery and mutations do
 not count as verified reads.
+
+## Confirmed publication
+
+The maximum catalog includes 18 tools. An owner can separately authorize
+`stories:publish` and `stories:review-media`. The latter allows a bounded
+photo review with a private per-request code. Only a connection with both
+and `changes:confirm` can relay a publication decision. Otherwise the
+signed-in owner decides in Settings. Never log the code or any picture.
+The preview and review operations fetch from Drive outside database
+transactions. Source authority, client access and request freshness are
+checked around each request and at delivery.
+
+Migration 021 binds the exact bytes, destination, policy and upload
+checkpoints to the approved Story. Initial admission and later retry jobs
+carry the publication protocol version. Workers using the older claim
+signatures leave those jobs unclaimed. When rolling back, retain both
+migrations and restore a compatible worker before expecting those jobs
+to progress. Withdrawal cannot cancel them. A changed upload or
+destination needs review. An unresolved provider response still takes
+precedence over another attempt. Terminal Stories discard the binding.
 
 ## Local contract
 

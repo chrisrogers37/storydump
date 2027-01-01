@@ -12,6 +12,7 @@ from datetime import timedelta
 from threading import Barrier, Event
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import click
 import httpx
@@ -1026,6 +1027,38 @@ def test_installed_owner_history_and_settings_in_terminal(hosted, capsys, with_l
     "flags,added",
     [
         (("--allow", "settings"), {"settings:change"}),
+        (("--allow", "publish"), {"stories:publish"}),
+        (
+            ("--allow", "publish", "--allow", "review-media", "--confirm-in", "chat"),
+            {"stories:publish", "stories:review-media", "changes:confirm"},
+        ),
+        (
+            (
+                "--allow",
+                "publish",
+                "--allow",
+                "review-media",
+                "--allow",
+                "publishing",
+                "--allow",
+                "reschedule",
+                "--allow",
+                "settings",
+                "--allow",
+                "media",
+                "--confirm-in",
+                "chat",
+            ),
+            {
+                "stories:publish",
+                "stories:review-media",
+                "stories:reschedule",
+                "settings:change",
+                "publishing:control",
+                MEDIA_SCOPE,
+                "changes:confirm",
+            },
+        ),
         (("--allow", "reschedule", "--confirm-in", "browser"), {"stories:reschedule"}),
         (
             ("--allow", "reschedule", "--allow", "media"),
@@ -1065,6 +1098,9 @@ def test_installed_change_permissions_are_explicit(hosted, capsys, flags, added)
     [
         ("--access", "manage"),
         ("--access", "manage", "--allow", "publishing"),
+        ("--access", "manage", "--allow", "review-media"),
+        ("--access", "manage", "--allow", "settings", "--allow", "review-media"),
+        ("--access", "all-reads", "--allow", "publish"),
         ("--allow", "media"),
         ("--access", "planning-and-readiness", "--allow", "media"),
         ("--access", "settings", "--allow", "media"),
@@ -1098,8 +1134,6 @@ def test_ambiguous_authority_stops_before_consent(hosted, capsys, flags):
     "fault", ["another_review", "wrong_kind", "malformed", "lost", "none"]
 )
 def test_change_receipt_requires_the_requested_reference(hosted, capsys, fault):
-    from uuid import uuid4
-
     hosted.run(
         capsys,
         "owner",
@@ -1368,3 +1402,245 @@ def test_preview_only_accepts_bounded_wire_and_image(hosted, capsys, tmp_path):
             assert out.read_bytes() == jpeg
         else:
             assert not out.exists()
+
+
+@pytest.fixture
+def publication(hosted, capsys):
+    hosted.run(
+        capsys,
+        "owner",
+        "connect",
+        "--alias",
+        "studio",
+        "--access",
+        "manage",
+        "--allow",
+        "publish",
+        "--allow",
+        "review-media",
+        "--confirm-in",
+        "chat",
+    )
+    return dict(
+        change_ref=str(uuid4()),
+        operation="preview_publish",
+        state="pending",
+        before="Ready for review",
+        after="Queue one Story",
+        effects="A dry run only.",
+        target="Proposed photo",
+        confirmation="chat",
+        publishing=True,
+        expires_at="2027-01-15T10:00:00Z",
+    )
+
+
+def _reply_for(hosted, operation, data, **args):
+    def response(request):
+        assert request.url.path == "/owner"
+        assert json.loads(request.content) == {
+            "name": operation,
+            "arguments": {"workspace": PROFILES["studio"], **args},
+        }
+        return httpx.Response(200, json=vocabulary.envelope(operation, data))
+
+    hosted.wire.side_effect = lambda **_: httpx.MockTransport(response)
+
+
+def test_publication_selectors_and_hash_checked_before_access(hosted, capsys):
+    propose = ["owner", "preview_publish", "--workspace", "studio"]
+    for args in (
+        [],
+        ["--item", "item"],
+        ["--account", "account"],
+        ["--target", "upcoming", "--item", "item", "--account", "account"],
+        ["--target", "one", "--target", "two"],
+    ):
+        hosted.run(capsys, *propose, *args, code=64)
+    decide = [
+        "owner",
+        "apply_change",
+        "--workspace",
+        "studio",
+        "--change-ref",
+        str(uuid4()),
+    ]
+    for args in (
+        ["--review-code", "BAD"],
+        ["--review-code", "f" * 64, "--review-code", "b" * 64],
+    ):
+        hosted.run(capsys, *decide, *args, code=64)
+    assert hosted.requests == []
+
+
+def test_publication_targets_proposal_and_queued_receipt(hosted, publication, capsys):
+    for kind in ("accounts", "items", "approvals"):
+        page = dict(items=[], next_offset=None, truncated=False)
+        _reply_for(hosted, "change_targets", page, kind=kind, limit=5, offset=0)
+        assert (
+            hosted.run(
+                capsys,
+                "owner",
+                "change_targets",
+                "--workspace",
+                "studio",
+                "--kind",
+                kind,
+            )["data"]
+            == page
+        )
+    for args in ({"target": "b" * 64}, {"item": "e" * 64, "account": "a" * 64}):
+        _reply_for(hosted, "preview_publish", publication, **args)
+        options = [v for key, value in args.items() for v in ("--" + key, value)]
+        assert (
+            hosted.run(
+                capsys, "owner", "preview_publish", "--workspace", "studio", *options
+            )["data"]
+            == publication
+        )
+    ref = publication["change_ref"]
+    digest = "a" * 64
+    queued = publication | {"state": "queued", "review_url": REVIEW_LINK}
+    _reply_for(hosted, "apply_change", queued, change_ref=ref, review_code=digest)
+    options = ["--workspace", "studio", "--change-ref", ref]
+    assert (
+        hosted.run(capsys, "owner", "apply_change", *options, "--review-code", digest)[
+            "data"
+        ]
+        == queued
+    )
+    _reply_for(hosted, "change_status", queued, change_ref=ref)
+    assert main(["owner", "change_status", *options]) == 0
+    output = capsys.readouterr().out
+    assert "Publication remains unconfirmed" in output and REVIEW_LINK in output
+    assert "automatic posting" not in output and "not applied" not in output
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing_link",
+        "wrong_link",
+        "other_operation",
+        "verified",
+        "missing_permission",
+        "unexpected_link",
+    ],
+)
+def test_reject_misleading_publication_receipt(hosted, publication, capsys, fault):
+    queued = publication | {"state": "queued", "review_url": REVIEW_LINK}
+    if fault == "missing_link":
+        queued.pop("review_url")
+    elif fault == "wrong_link":
+        queued["review_url"] = "https://example.invalid"
+    elif fault == "other_operation":
+        queued["operation"] = "preview_settings"
+    elif fault == "verified":
+        queued.pop("review_url")
+        queued["state"] = "verified"
+    elif fault == "missing_permission":
+        queued["publishing"] = False
+    else:
+        queued["state"] = "pending"
+    ref = publication["change_ref"]
+    _reply_for(hosted, "change_status", queued, change_ref=ref)
+    answer = hosted.run(
+        capsys,
+        "owner",
+        "change_status",
+        "--workspace",
+        "studio",
+        "--change-ref",
+        ref,
+        code=4,
+    )
+    assert answer["error"]["reason"] == "api_unreachable"
+
+
+def test_posted_media_permission_does_not_reveal_proposed_photo(
+    hosted, capsys, tmp_path
+):
+    hosted.run(
+        capsys,
+        "owner",
+        "connect",
+        "--alias",
+        "studio",
+        "--access",
+        "manage",
+        "--allow",
+        "publish",
+        "--allow",
+        "media",
+        "--confirm-in",
+        "chat",
+    )
+    out = tmp_path / "review.jpg"
+    answer = hosted.run(
+        capsys,
+        "owner",
+        "review_image",
+        "--workspace",
+        "studio",
+        "--change-ref",
+        str(uuid4()),
+        "--output",
+        str(out),
+        code=3,
+    )
+    assert answer["error"]["reason"] == "not_authorized" and not out.exists()
+    assert hosted.requests == ["/oauth/token"]
+
+
+@pytest.mark.parametrize(
+    "mode", ["ok", "unavailable", "hash", "missing", "mismatch", "extra", "leak"]
+)
+def test_review_image_is_private_and_identifies_the_proposal(
+    hosted, publication, capsys, tmp_path, mode
+):
+    ref = publication["change_ref"]
+    data = dict(
+        change_ref=ref,
+        status="attached",
+        review_code="a" * 64,
+        image={
+            "type": "image",
+            "mimeType": "image/jpeg",
+            "data": base64.b64encode(JPEG).decode(),
+        },
+    )
+    if mode in ("unavailable", "leak"):
+        data.update(status="unavailable", review_code=None)
+        if mode == "unavailable":
+            data.pop("image")
+    elif mode == "hash":
+        data["review_code"] = "z" * 64
+    elif mode == "mismatch":
+        data["change_ref"] = str(uuid4())
+    elif mode == "extra":
+        data["caption"] = PRIVATE
+    elif mode == "missing":
+        data.pop("review_code")
+    _reply_for(hosted, "review_image", data, change_ref=ref)
+    out = tmp_path / "photo.jpg"
+    ok = mode in ("ok", "unavailable")
+    result = hosted.run(
+        capsys,
+        "owner",
+        "review_image",
+        "--workspace",
+        "studio",
+        "--change-ref",
+        ref,
+        "--output",
+        str(out),
+        code=0 if ok else 4,
+    )
+    if ok:
+        assert result["data"] == {k: v for k, v in data.items() if k != "image"}
+    else:
+        assert result["error"]["reason"] == "api_unreachable"
+    if mode == "ok":
+        assert out.read_bytes() == JPEG and out.stat().st_mode & 0o777 == 0o600
+    else:
+        assert not out.exists()

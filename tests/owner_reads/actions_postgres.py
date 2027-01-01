@@ -396,9 +396,9 @@ async def test_interruption_before_commit_leaves_no_command_or_terminal_receipt(
     request = await preview(access, grant)
     settle = actions._settle
 
-    async def interrupt(tx, row, state, via):
+    async def interrupt(tx, row, state, via, review_ref):
         assert state == "verified"
-        await settle(tx, row, state, via)
+        await settle(tx, row, state, via, review_ref)
         raise ConnectionError("lost before commit")
 
     monkeypatch.setattr(actions, "_settle", interrupt)
