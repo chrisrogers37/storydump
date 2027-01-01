@@ -1,6 +1,5 @@
 @import "tailwindcss";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
 @import "../design/tokens.css";
 
 /* A right-edge fade on a box that scrolls sideways, so a phone reader can
