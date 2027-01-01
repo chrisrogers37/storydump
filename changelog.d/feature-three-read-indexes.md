@@ -1,0 +1,3 @@
+### Changed
+
+- **Three reads no longer get slower with every job, message and photo.** The worker's clock looks for a kind's open job on every tick and went through every job there is. Each delivery to a chat looks for sends that were left unfinished and went through every message. The Library and the media list show the newest photos and read every photo of the workspace for it. Each has an index of its own now, each built by its own migration, and a page of the Library reads its photos once instead of twice. The Library can still read every photo when it shows only what one account can use, or with a filter that few photos match. A write to a table waits while that table's own index is built, not for the other two.

@@ -363,6 +363,14 @@ class MediaItem(TargetBase):
         ),
         UniqueConstraint("workspace_id", "content_hash", name="uq_media_dedup"),
         Index("ix_media_selection", "workspace_id", "state", "category"),
+        # `ix_media_newest`: the Library's page and the media list, newest first.
+        Index(
+            "ix_media_newest",
+            "workspace_id",
+            text("created_at DESC"),
+            "id",
+            postgresql_where=text("state = 'available'"),
+        ),
         Index(
             "ix_media_provider_ref", "workspace_id", "source_id", "provider_file_ref"
         ),
