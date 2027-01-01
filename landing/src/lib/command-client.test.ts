@@ -44,6 +44,7 @@ import {
   revokeEndedIt,
   revokeInvitationRefusalCopy,
   rescheduleRefusalCopy,
+  storyItemRefusalCopy,
   REPEAT_COPY,
   submitSetItemLink,
   linkRefusalCopy,
@@ -536,6 +537,17 @@ describe("planning a repeating story — schedule_item with repeat (#485)", () =
   });
 });
 
+/** Every reason a `media_unsuitable` refusal can carry, read from the relation that decides. */
+function givenReasons(): Set<string> {
+  const ddl = readFileSync(new URL("../../../src/models/target/ddl/04_functions.sql", import.meta.url), "utf8");
+  // The last definition: the one before it only passes its arguments on to this one.
+  const relation = ddl.split("CREATE FUNCTION fn_source_asset_suitability(").at(-1)!.split("\n$$;")[0];
+  const given = [...relation.matchAll(/THEN '([a-z_]+)'|IN \('(helper_unavailable)','(asset_unavailable)'\)/g)]
+    .flatMap(([, ...codes]) => codes.filter(Boolean));
+  // The API's own, for an item the relation has no row for.
+  return new Set([...given, "not_found"]);
+}
+
 describe("scheduleRefusalCopy", () => {
   it("names the member floor on a role refusal", () => {
     expect(scheduleRefusalCopy("insufficient_role", 403)).toMatch(/member/i);
@@ -660,13 +672,7 @@ describe("scheduleRefusalCopy", () => {
     });
 
   it("has words for every reason the command or the Library check can give, and for no other", () => {
-    const ddl = readFileSync(new URL("../../../src/models/target/ddl/04_functions.sql", import.meta.url), "utf8");
-    // The last definition: the one before it only passes its arguments on to this one.
-    const relation = ddl.split("CREATE FUNCTION fn_source_asset_suitability(").at(-1)!.split("\n$$;")[0];
-    const given = [...relation.matchAll(/THEN '([a-z_]+)'|IN \('(helper_unavailable)','(asset_unavailable)'\)/g)]
-      .flatMap(([, ...codes]) => codes.filter(Boolean));
-    // The API's own, for an item the relation has no row for.
-    const reasons = new Set([...given, "not_found"]);
+    const reasons = givenReasons();
     // Neither gives these: both have a clock and a repost window, both ask about
     // no story that exists yet, and a lock has its own words (`LOCK_CLAUSES`).
     for (const other of ["context_unavailable", "selected_asset_changed", "past_posts_revalidation_required", "locked"]) {
@@ -825,6 +831,102 @@ describe("rescheduleRefusalCopy (#1413)", () => {
     expect(rescheduleRefusalCopy("http_401", 401)).toMatch(/not signed in/i);
     expect(rescheduleRefusalCopy("unreachable", 0)).toMatch(/nothing was moved/i);
     expect(rescheduleRefusalCopy("something_new", 500)).toMatch(/nothing changed/i);
+  });
+});
+
+describe("a Story whose item can't be used any more (#313)", () => {
+  const MIX = "An owner or admin can change that in Settings, under Posting mix.";
+  const LOGIN = "An owner or admin can reconnect it in Settings, under Connections.";
+
+  it.each([
+    ["source_off", `its source is Off. ${MIX}`],
+    ["slide_not_first", `its source uses only the first slide of each carousel. ${MIX}`],
+    ["credited_excluded", `it credits another account, and its source leaves credited posts out. ${MIX}`],
+    ["attribution_unknown", `who made it is unknown, and its source leaves such posts out. ${MIX}`],
+    ["origin_unavailable", `its source's Instagram access needs reconnecting. ${LOGIN}`],
+    ["generation_unavailable", `its source's Instagram access needs reconnecting. ${LOGIN}`],
+    ["credential_unavailable", `its source's Instagram access needs reconnecting. ${LOGIN}`],
+    ["source_unavailable", "its source is not available. An owner or admin can check it in Settings."],
+    ["destination_not_allowed",
+      "it can't be used for this account right now. An owner or admin can check the account and the source in Settings."],
+  ])("says the same of both buttons where Settings can change it: %s", (source_reason, why) => {
+    expect(storyItemRefusalCopy("approve", { source_reason })).toBe(`This item can't be posted: ${why}`);
+    expect(storyItemRefusalCopy("reschedule", { source_reason })).toBe(`This item can't be scheduled: ${why}`);
+  });
+
+  it.each([
+    ["unavailable", "it is no longer available"],
+    ["identity_conflict_or_deleted", "it is no longer available"],
+    ["not_found", "it is no longer in the library"],
+    ["unsupported", "its format can't be posted as a Story"],
+    ["past_posts_not_activated", "its source is not available"],
+    ["unsupported_source_policy", "its source is not available"],
+    ["live_intent", "it is already waiting to post on this account"],
+    ["selected_asset_changed", "the post it comes from has changed on Instagram since this Story was made"],
+  ])("names each button's other way on where nothing brings the item back: %s", (source_reason, why) => {
+    expect(storyItemRefusalCopy("approve", { source_reason })).toBe(`This item can't be posted: ${why}. Skip this Story.`);
+    expect(storyItemRefusalCopy("reschedule", { source_reason })).toBe(
+      `This item can't be scheduled: ${why}. Cancel this Story and schedule another item.`);
+  });
+
+  it.each([
+    ["awaiting_reobservation", "it is waiting to be indexed again"],
+    ["validation_pending", "it is waiting to be indexed again"],
+    ["helper_unavailable", "its media could not be checked"],
+    ["asset_unavailable", "its media could not be checked"],
+  ])("offers another try to Reschedule alone, since a Story's file isn't checked again for Approve: %s", (source_reason, why) => {
+    expect(storyItemRefusalCopy("approve", { source_reason })).toBe(
+      `This item can't be posted: ${why}. Skip this Story.`);
+    expect(storyItemRefusalCopy("reschedule", { source_reason })).toBe(
+      `This item can't be scheduled: ${why}. Try again later, or cancel this Story and schedule another item.`);
+  });
+
+  it("offers Approve no other try over a check that is out of date", () => {
+    expect(storyItemRefusalCopy("approve", { source_reason: "past_posts_revalidation_required" })).toBe(
+      "This item can't be posted: the post it comes from needs another check. Skip this Story.");
+  });
+
+  it("offers both buttons to wait until an item is old enough, beside the other way on", () => {
+    const young = { source_reason: "too_recent" };
+    expect(storyItemRefusalCopy("approve", young)).toBe(
+      "This item can't be posted: it is newer than its source's minimum age. Wait until it is old enough, or skip this Story.");
+    expect(storyItemRefusalCopy("reschedule", young)).toBe(
+      "This item can't be scheduled: it is newer than its source's minimum age."
+      + " Wait until it is old enough, or cancel this Story and schedule another item.");
+  });
+
+  it("names the lock in the way, and the Library's way back for a rejected item", () => {
+    const locked = (...in_the_way: string[]) => storyItemRefusalCopy("approve", { source_reason: "locked", in_the_way });
+    expect(locked("reject")).toBe(
+      "This item can't be posted: it was rejected. Allow it again in the Library, or skip this Story.");
+    expect(locked("skip")).toBe("This item can't be posted: it was skipped recently. Skip this Story.");
+    expect(locked("reject", "skip")).toBe(
+      "This item can't be posted: it was rejected and it was skipped recently. Skip this Story.");
+  });
+
+  it.each([undefined, {}, { source_reason: "something_new" }, { source_reason: "constructor" },
+    { source_reason: "locked" }, { source_reason: "locked", in_the_way: ["something_new"] }])(
+    "asks for no other try over a reason it has no words for: %j", (facts) => {
+      expect(storyItemRefusalCopy("approve", facts)).toBe("This item can't be posted. Skip this Story.");
+      expect(storyItemRefusalCopy("reschedule", facts)).toBe(
+        "This item can't be scheduled. Cancel this Story and schedule another item.");
+    });
+
+  it("has a reason's words for every one the two buttons can be given", () => {
+    const reasons = givenReasons();
+    // Never given: the command always has a clock and a repost window.
+    expect(reasons.delete("context_unavailable")).toBe(true);
+    for (const source_reason of reasons) {
+      const facts = { source_reason, ...(source_reason === "locked" && { in_the_way: ["reject"] }) };
+      expect(storyItemRefusalCopy("approve", facts), source_reason).toMatch(/^This item can't be posted: \S/);
+      expect(storyItemRefusalCopy("reschedule", facts), source_reason).toMatch(/^This item can't be scheduled: \S/);
+    }
+  });
+
+  it("is what Reschedule and Edit series answer", () => {
+    for (const facts of [{ source_reason: "source_off" }, { source_reason: "source_unavailable" }, { source_reason: "unavailable" }, undefined]) {
+      expect(rescheduleRefusalCopy("media_unsuitable", 409, facts)).toBe(storyItemRefusalCopy("reschedule", facts));
+    }
   });
 });
 

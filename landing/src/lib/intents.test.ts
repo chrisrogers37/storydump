@@ -297,6 +297,22 @@ describe("refusal copy", () => {
     expect(refusalCopy("not_found")).toMatch(/no longer/i);
   });
 
+  it.each([
+    ["source_off", "its source is Off."],
+    ["source_unavailable", "its source is not available."],
+    ["unavailable", "it is no longer available."],
+  ])("says why a waiting Story's item can't be posted: %s", (source_reason, why) => {
+    const copy = refusalCopy("media_unsuitable", "approve", { source_reason });
+    expect(copy).toContain(`This item can't be posted: ${why}`);
+    expect(copy).not.toMatch(/try again/i);
+  });
+
+  it("asks for no other try when the reason has no words here", () => {
+    for (const facts of [undefined, { source_reason: "something_new" }]) {
+      expect(refusalCopy("media_unsuitable", "approve", facts)).toBe("This item can't be posted. Skip this Story.");
+    }
+  });
+
   it("separates the person's session from the router being down", () => {
     // #1140: the DISTINCTION this test is named for is the property worth
     // pinning, so it is asserted directly: the two branches must not render

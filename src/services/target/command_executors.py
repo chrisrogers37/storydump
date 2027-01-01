@@ -2656,8 +2656,12 @@ async def _admit_media(session, command, intent, *, require_validation, at=None)
         verdict["suitable"] or (usable and override and not verdict["blocking_locks"])
     )
     if not allowed:
-        raise CommandRefused(
-            "media_unsuitable",
-            "media admission refused",
-            facts={"source_reason": verdict["reason"] if verdict else "not_found"},
-        )
+        facts = {"source_reason": verdict["reason"] if verdict else "not_found"}
+        if facts["source_reason"] == "locked":
+            # A planned story's warnings were answered when it was planned.
+            planned = intent["origin"] == "planned"
+            facts["in_the_way"] = [
+                *verdict["blocking_locks"],
+                *([] if planned else verdict["warning_locks"]),
+            ]
+        raise CommandRefused("media_unsuitable", "media admission refused", facts=facts)

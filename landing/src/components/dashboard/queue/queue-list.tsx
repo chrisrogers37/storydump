@@ -20,6 +20,7 @@ import {
   type IntentKeyedAction,
   type TapAction,
 } from "@/lib/intents";
+import { refusalFacts } from "@/lib/refusal-facts";
 
 /**
  * The real Queue: `QueueView`'s rows, with the levers the matrix allows and a
@@ -196,10 +197,12 @@ export function QueueList({
         const aboutRow = result.status === 409 || result.status === 404;
         const uncertain = approving &&
           (result.status === 0 || result.status === 408 || result.status >= 500);
+        // A tap's answer comes as it was sent, so its facts pass the allow-list here.
+        const facts = refusalFacts("body" in result ? result.body.facts : result.facts) ?? undefined;
         setNotice(uncertain
           ? { intentId: intent.id, place, text: UNCERTAIN_APPROVAL, tone: "alert" }
           // A refusal about the row outlives it. One about the request does not: the tap may have gone through.
-          : { intentId: intent.id, text: refusalCopy(result.error, action), tone: "alert",
+          : { intentId: intent.id, text: refusalCopy(result.error, action, facts), tone: "alert",
               ...(decision && aboutRow && { place }) });
         // A refusal about the ROW (already moved on, no longer here) means the
         // list is stale; a refusal about the request or the session does not.
