@@ -329,4 +329,31 @@ class TestMovingAPlannedStoryGoesByItsNewDay:
         with pytest.raises(CommandRefused) as refused:
             await command_executors.reschedule_item(ex, self._move())
         assert refused.value.reason == "media_unsuitable"
-        assert refused.value.facts == {"source_reason": "locked"}
+        assert refused.value.facts == {
+            "source_reason": "locked",
+            "in_the_way": ["reject"],
+        }, "which lock it is, as scheduling names it"
+
+    @pytest.mark.parametrize(
+        "origin, in_the_way",
+        [("planned", ["reject"]), ("cadence", ["reject", "recent"])],
+    )
+    async def test_a_refusal_names_only_the_locks_that_stop_the_story(
+        self, monkeypatch, origin, in_the_way
+    ):
+        """A planned story's warnings were answered when it was planned, so they
+        are not in its way."""
+        monkeypatch.setattr(
+            source_policy,
+            "intent_suitability",
+            AsyncMock(return_value=_verdict("reject", warning=["recent"])),
+        )
+        intent = {"id": STORY, "origin": origin, "_suitability_context": None}
+        with pytest.raises(CommandRefused) as refused:
+            await command_executors._admit_media(
+                None, self._move(), intent, require_validation=True
+            )
+        assert refused.value.facts == {
+            "source_reason": "locked",
+            "in_the_way": in_the_way,
+        }

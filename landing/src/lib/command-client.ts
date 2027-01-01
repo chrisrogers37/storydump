@@ -292,18 +292,81 @@ export const REASON_CLAUSES: Record<string, string> = {
   asset_unavailable: UNCHECKED,
 };
 
-/** What to do about a reason, where another item is not the only way on. */
-const NEXT_STEPS: [step: string, reasons: string[]][] = [
+type NextSteps = [step: string, reasons: string[]][];
+
+/** What Settings can change about a reason, for an item and for a Story that already waits. */
+const SETTINGS_STEPS: NextSteps = [
   ["An owner or admin can change that in Settings, under Posting mix.",
     ["source_off", "slide_not_first", "credited_excluded", "attribution_unknown"]],
   ["An owner or admin can reconnect it in Settings, under Connections.",
     ["origin_unavailable", "generation_unavailable", "credential_unavailable"]],
   ["An owner or admin can check it in Settings.", ["source_unavailable"]],
-  ["Try again later.",
-    ["awaiting_reobservation", "validation_pending", "helper_unavailable", "asset_unavailable"]],
+];
+
+const CHECKED_LATER = ["awaiting_reobservation", "validation_pending", "helper_unavailable", "asset_unavailable"];
+
+/** What to do about a reason, where another item is not the only way on. */
+const NEXT_STEPS: NextSteps = [
+  ...SETTINGS_STEPS,
+  ["Try again later.", CHECKED_LATER],
   ["Choose an older one.", ["too_recent"]],
   ["Choose another account, or another item.", ["destination_not_allowed"]],
 ];
+
+function nextStep(steps: NextSteps, why: string): string | undefined {
+  return steps.find(([, reasons]) => reasons.includes(why))?.[0];
+}
+
+/**
+ * The clauses for a Story that already waits. Only such a one has a post that can
+ * have changed since it was made. The account it is for was chosen with it, so a
+ * refused account is one that can't be used now.
+ */
+const STORY_REASON_CLAUSES: Record<string, string> = {
+  ...REASON_CLAUSES,
+  selected_asset_changed: "the post it comes from has changed on Instagram since this Story was made",
+  past_posts_revalidation_required: "the post it comes from needs another check",
+  destination_not_allowed: "it can't be used for this account right now",
+};
+
+const STORY_SETTINGS_STEPS: NextSteps = [
+  ...SETTINGS_STEPS,
+  ["An owner or admin can check the account and the source in Settings.", ["destination_not_allowed"]],
+];
+
+const OLD_ENOUGH: NextSteps[number] = ["Wait until it is old enough", ["too_recent"]];
+
+/**
+ * Each Queue button that needs the item: what the item can't be, the other way on,
+ * and what can pass by itself. Another try never helps Approve: once a Story's card
+ * is out, its file isn't checked again until the Story is approved.
+ */
+const STORY_BUTTONS: Record<"approve" | "reschedule", { cannot: string; instead: string; waits: NextSteps }> = {
+  approve: { cannot: "posted", instead: "skip this Story", waits: [OLD_ENOUGH] },
+  reschedule: {
+    cannot: "scheduled",
+    instead: "cancel this Story and schedule another item",
+    waits: [["Try again later", CHECKED_LATER], OLD_ENOUGH],
+  },
+};
+
+/**
+ * Why a Story that waits can't be approved or moved (`media_unsuitable`): its item
+ * can't be used any more. The reason is the Library's, and the next step is one the
+ * row offers. A reason with no words here asks for no other try.
+ */
+export function storyItemRefusalCopy(
+  button: keyof typeof STORY_BUTTONS,
+  facts: RefusalFacts | undefined,
+): string {
+  const { cannot, instead, waits } = STORY_BUTTONS[button];
+  const why = facts?.source_reason ?? "";
+  const locks = why === "locked" ? facts?.in_the_way : undefined;
+  const clauses = Object.hasOwn(STORY_REASON_CLAUSES, why) ? [STORY_REASON_CLAUSES[why]] : lockClauses(locks);
+  const wait = locks?.join() === "reject" ? "Allow it again in the Library" : nextStep(waits, why);
+  const step = nextStep(STORY_SETTINGS_STEPS, why) ?? (wait ? `${wait}, or ${instead}.` : `${capitalized(instead)}.`);
+  return `This item can't be ${cannot}${clauses.length > 0 ? `: ${clauses.join(" and ")}` : ""}. ${step}`;
+}
 
 /**
  * A refused planned time, by the rule it broke (`facts.at_rule`), keyed by the
@@ -399,8 +462,7 @@ export function scheduleRefusalCopy(
     case "media_unsuitable": {
       const why = facts?.source_reason ?? "";
       const clause = Object.hasOwn(REASON_CLAUSES, why) ? `: ${REASON_CLAUSES[why]}` : "";
-      const [step] = NEXT_STEPS.find(([, reasons]) => reasons.includes(why)) ?? ["Choose another item."];
-      return `This item can't be scheduled${clause}. ${step}`;
+      return `This item can't be scheduled${clause}. ${nextStep(NEXT_STEPS, why) ?? "Choose another item."}`;
     }
     case "illegal_transition": {
       // A duplicate. Its `existing` may be absent when that story ended before
@@ -478,6 +540,8 @@ export function rescheduleRefusalCopy(
     case "locked":
       if (facts?.not_before) return tooEarlyCopy(facts.not_before, "remove the date in the Library");
       break;
+    case "media_unsuitable":
+      return storyItemRefusalCopy("reschedule", facts);
     case "not_found":
       return "This story is no longer in the queue. Reload the page.";
     case REPLAYED_ERROR:

@@ -281,6 +281,18 @@ describe("QueueList: the wiring", () => {
     expect(hoisted.refresh).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["Reschedule", { localAt: "2026-10-09T09:30" }],
+    ["Edit series", { repeat: { unit: "day" as const, every: 2 } }],
+  ])("tells %s why the item can't be used, and re-reads the list", async (_, change) => {
+    stubFetch({ error: "media_unsuitable", facts: { source_reason: "source_off" } }, 409);
+    const answer = await list().props.onReschedule!(intent({ state: "scheduled", origin: "planned" }), change);
+
+    expect(answer).toBe(
+      "This item can't be scheduled: its source is Off. An owner or admin can change that in Settings, under Posting mix.");
+    expect(hoisted.refresh).toHaveBeenCalledTimes(1);
+  });
+
   it("sends Stop repeating as a tap: the rule cleared, then the list re-read (#485)", async () => {
     stubFetch({ outcome: "executed" });
     list().props.onAction(intent(), "stop_repeating");
@@ -325,6 +337,20 @@ describe("QueueList: the wiring", () => {
       text: "This post already moved on — the list has been refreshed.",
       tone: "alert",
     });
+  });
+
+  it.each([
+    [{ source_reason: "source_off" },
+      "This item can't be posted: its source is Off. An owner or admin can change that in Settings, under Posting mix."],
+    [{ source_reason: "unavailable" }, "This item can't be posted: it is no longer available. Skip this Story."],
+    [{ source_reason: "locked", in_the_way: ["skip"] },
+      "This item can't be posted: it was skipped recently. Skip this Story."],
+  ])("says under the row why an item can't be approved: %j", async (facts, text) => {
+    stubFetch({ error: "media_unsuitable", facts }, 409);
+    list().props.onAction(intent(), "approve");
+
+    await vi.waitFor(() => expect(hoisted.refresh).toHaveBeenCalledTimes(1));
+    expect(hoisted.setters[1]).toHaveBeenLastCalledWith({ intentId: INTENT_ID, text, tone: "alert" });
   });
 
   it.each([

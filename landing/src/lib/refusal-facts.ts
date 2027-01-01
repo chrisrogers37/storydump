@@ -46,7 +46,7 @@ export function isPlainCode(value: unknown): value is string {
 export type RefusalFacts = {
   /** `locked`: whether `override_locks` gets past what is in the way. */
   overridable?: boolean;
-  /** `locked`: the lock kinds in the way, or `item_<state>` for the item itself. */
+  /** `locked`, as the reason or as `source_reason`: the lock kinds in the way, or `item_<state>` for the item itself. */
   in_the_way?: string[];
   /** `locked`: the day the item may run again, `YYYY-MM-DD`, when only that is in the way. */
   not_before?: string;

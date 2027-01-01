@@ -1,6 +1,8 @@
 import { ruleLabel, type ApprovalRule } from "./approvals";
+import { storyItemRefusalCopy } from "./command-client";
 import type { MediaProvenance } from "./past-posts-media";
 import { notAuthenticatedCopy } from "./refusal-copy";
+import type { RefusalFacts } from "./refusal-facts";
 import type { RepeatRule } from "./repeat";
 /**
  * The web queue's contract with the ledger, and its pure decisions.
@@ -403,9 +405,9 @@ function storyLevers(intent: ActionsInput, apiPublishingEnabled: boolean): RowAc
  * errors: "this post already moved on" and "this workspace posts by hand" send
  * a person to different next moves, and neither is theirs to apologise for.
  * A retry comes from a review, where the approval card's Posted myself
- * action is unavailable.
+ * action is unavailable. `facts` name why an item can't be used.
  */
-export function refusalCopy(reason: unknown, action?: TapAction): string {
+export function refusalCopy(reason: unknown, action?: TapAction, facts?: RefusalFacts): string {
   if (action === "retry" && (reason === "manual_mode" || reason === "not_connected")) {
     const cause = reason === "manual_mode"
       ? "Direct publishing is off."
@@ -426,6 +428,8 @@ export function refusalCopy(reason: unknown, action?: TapAction): string {
       return "This Story has a link to add. Post it on Instagram with the link, then choose Posted myself.";
     case "may_have_posted":
       return "Instagram may have posted this one. Check your story first: choose It posted if it is there.";
+    case "media_unsuitable":
+      return storyItemRefusalCopy("approve", facts);
     case "cancelling":
       return "This post is being cancelled.";
     case "not_found":
