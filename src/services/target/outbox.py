@@ -879,6 +879,7 @@ async def adopt_card(
     intent_id: str,
     ref: str,
     outcome_text: str,
+    again: bool = False,
 ) -> bool:
     """The message a tap came from shows its story as it is now —
     restate-by-ref on touch.
@@ -894,7 +895,8 @@ async def adopt_card(
     reaches the known card. A card of this story the ledger knows is edited
     again only when its newest edit did not land (failed, retired, or never
     queued); one with an edit in flight or landed is left to it
-    (`_LANDING`). Returns True when an
+    (`_LANDING`), unless the message shows words the ledger did not write
+    (*again*): then only an edit still to come is left to it. Returns True when an
     edit was queued. Queues nothing when the story has no card on the
     binding, when another row on the binding owns the ref (another story's
     card, an invitation, a notice — Telegram does not bind a callback's token
@@ -932,7 +934,8 @@ async def adopt_card(
                 {"ws": workspace_id, "b": binding_id, "i": intent_id, "ref": str(ref)},
             )
         ).first()
-        if newest is not None and newest[0] in _LANDING:
+        coming = ("pending", "ambiguous") if again else _LANDING
+        if newest is not None and newest[0] in coming:
             return False
         template = dict(_json(card[0]))
     else:
@@ -986,6 +989,56 @@ async def adopt_card(
         intent_id=intent_id,
     )
     return True
+
+
+class CardRecord(NamedTuple):
+    """What the ledger knows of the message a tap came from: the card's own
+    words, as a *text* and as the *caption* of its photo or video, how it went out
+    (*sent_as*), and whether the message is a card the ledger knows (*known*).
+    When it is not, the rest is the story's newest card in that chat, which a copy
+    of it shares."""
+
+    text: Optional[str]
+    caption: Optional[str]
+    sent_as: Optional[str]
+    known: bool
+
+    def words(self, stands_as: str) -> str:
+        """The words on a message that stands as *stands_as*, `media` or `text`. A
+        card whose picture never arrived shows its text, the one place that names
+        the file."""
+        if stands_as == "media":
+            return self.caption or self.text or ""
+        return self.text or self.caption or ""
+
+
+async def card_at(
+    session, *, workspace_id: str, binding_id: str, intent_id: str, ref: str
+) -> Optional[CardRecord]:
+    """The record of the message *ref* as a card of *intent_id* on *binding_id*,
+    for an edit that rewrites its words. None when the chat has no card of the
+    story."""
+    row = (
+        await session.execute(
+            text(
+                "SELECT payload, external_message_ref = :ref AS known"
+                "  FROM channel_outbox"
+                " WHERE workspace_id = :ws AND binding_id = :b AND intent_id = :i"
+                "   AND kind = 'approval_prompt' AND external_message_ref IS NOT NULL"
+                " ORDER BY known DESC, created_at DESC LIMIT 1"
+            ),
+            {"ws": workspace_id, "b": binding_id, "i": intent_id, "ref": str(ref)},
+        )
+    ).first()
+    if row is None:
+        return None
+    payload = _json(row[0])
+    return CardRecord(
+        text=payload.get("text"),
+        caption=payload.get("caption"),
+        sent_as=payload.get("sent_as"),
+        known=bool(row[1]),
+    )
 
 
 async def restate_everywhere(

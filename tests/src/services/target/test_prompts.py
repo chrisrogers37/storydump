@@ -303,6 +303,41 @@ class TestTheOutcomeLine:
             "rejected", by="Sam", at=at, tz="UTC", series=prompts.SERIES_ENDED
         ).endswith(" · the series ended")
 
+    def test_what_a_rejection_leaves_stands_under_the_line(self):
+        from datetime import datetime, timezone
+
+        at = datetime(2026, 9, 9, 18, 14, tzinfo=timezone.utc)
+        assert prompts.outcome_line(
+            "rejected",
+            by="Sam",
+            at=at,
+            tz="UTC",
+            series=prompts.SERIES_ENDED,
+            below=prompts.KEPT_OUT,
+        ) == (
+            "🚫 Rejected by Sam · 2026-09-09 18:14 UTC · the series ended\n"
+            "It stays out until someone allows it again."
+        )
+
+    @pytest.mark.parametrize(
+        "pickable, then",
+        [
+            (True, "It can be picked again. This Story stays rejected."),
+            (
+                False,
+                "Something else still keeps it out, such as a Skip."
+                " This Story stays rejected.",
+            ),
+        ],
+    )
+    def test_an_allowed_item_says_who_when_and_what_holds_now(self, pickable, then):
+        from datetime import datetime, timezone
+
+        at = datetime(2026, 9, 9, 18, 20, tzinfo=timezone.utc)
+        assert prompts.allowed_again(by="Ben", at=at, tz="UTC", pickable=pickable) == (
+            f"↩️ Allowed again by Ben · 2026-09-09 18:20 UTC\n{then}"
+        )
+
     @pytest.mark.parametrize(
         "state",
         [
@@ -632,6 +667,27 @@ class TestTheCardKeyboard:
         )
         assert self._datas(kb) == [[f"v1:cfg:{INTENT}"]]
 
+    def test_a_rejected_card_offers_to_allow_its_item_again(self):
+        """While the Reject keeps the item out, and nothing else: the story is
+        over, so there is no decision and no Configure."""
+        kb = prompts.card_keyboard(
+            INTENT, state="rejected", api_publishing_enabled=True, kept_out=True
+        )
+        assert kb == {
+            "inline_keyboard": [
+                [{"text": "↩️ Allow again", "callback_data": f"v1:allow:{INTENT}"}]
+            ]
+        }
+
+    @pytest.mark.parametrize("state", ["awaiting_approval", "posted", "skipped"])
+    def test_only_a_rejected_storys_card_offers_it(self, state):
+        """Another story of the same item can be out while the item is kept
+        out: its card does not take back a Reject that was not its own."""
+        kb = prompts.card_keyboard(
+            INTENT, state=state, api_publishing_enabled=True, kept_out=True
+        )
+        assert f"v1:allow:{INTENT}" not in sum(self._datas(kb), [])
+
     @pytest.mark.parametrize(
         "state, item_state",
         [
@@ -668,6 +724,115 @@ class TestTheCardKeyboard:
                             callback_tokens.parse(b["callback_data"]).intent_id
                             == INTENT
                         )
+
+
+class TestTheRejectQuestion:
+    """What a tap on Reject puts on the card before anything is decided: what
+    Reject does, how Skip differs, and three buttons."""
+
+    @staticmethod
+    def _rows(**kw):
+        kb = prompts.reject_keyboard(INTENT, **{"skip_days": 45, **kw})
+        assert all(len(row) == 1 for row in kb["inline_keyboard"]), (
+            "a row each: in half a row a phone cuts the label"
+        )
+        return [(b["text"], b["callback_data"]) for (b,) in kb["inline_keyboard"]]
+
+    def test_it_says_what_reject_does_and_how_skip_differs(self):
+        assert prompts.reject_question(media_kind="image", skip_days=45) == (
+            "Reject this photo? It won't come back by itself, for any account in"
+            " this workspace. Skip lets it come back after 45 days."
+        )
+
+    def test_a_video_is_not_called_a_photo(self):
+        text = prompts.reject_question(media_kind="video", skip_days=45)
+        assert text.startswith("Reject this video? ") and "photo" not in text
+
+    def test_a_kind_nobody_told_is_called_neither(self):
+        text = prompts.reject_question(media_kind=None, skip_days=45)
+        assert text.startswith("Reject this item? ")
+
+    @pytest.mark.parametrize("days, words", [(1, "1 day"), (2, "2 days")])
+    def test_the_days_are_the_workspaces_own(self, days, words):
+        text = prompts.reject_question(media_kind="image", skip_days=days)
+        assert text.endswith(f"Skip lets it come back after {words}.")
+        assert self._rows(skip_days=days)[-1][0] == f"⏭️ Skip for {words}"
+
+    def test_a_series_is_told_that_reject_ends_it_and_skip_does_not(self):
+        text = prompts.reject_question(media_kind="image", skip_days=45, repeats=True)
+        assert text == (
+            "Reject this photo? It won't come back by itself, for any account in"
+            " this workspace. Its series ends too, and Allow again doesn't start it"
+            " again. Skip leaves out only this Story, and the series goes on."
+        )
+        assert self._rows(repeats=True)[-1] == (
+            "⏭️ Skip this one",
+            f"v1:skip:{INTENT}",
+        )
+
+    @pytest.mark.parametrize("repeats", [False, True])
+    @pytest.mark.parametrize("has_link", [False, True])
+    def test_back_stands_where_reject_stood(self, repeats, has_link):
+        """A hurried second tap on Reject can arrive when the question's buttons
+        are already there, under the same finger. A chat keeps a card's buttons
+        in place from the bottom, so the row Reject was in must have the one
+        button that decides nothing. Do not sort Back to the end."""
+        card = prompts.card_keyboard(
+            INTENT,
+            state="awaiting_approval",
+            api_publishing_enabled=True,
+            has_link=has_link,
+        )["inline_keyboard"]
+        (reject_row,) = (
+            n
+            for n, row in enumerate(reversed(card))
+            if any(b.get("callback_data") == f"v1:reject:{INTENT}" for b in row)
+        )
+        question = self._rows(repeats=repeats)
+        assert list(reversed(question))[reject_row] == (
+            "‹ Back",
+            f"v1:rejno:{INTENT}",
+        )
+        assert [data for _, data in question] == [
+            f"v1:rejyes:{INTENT}",
+            f"v1:rejno:{INTENT}",
+            f"v1:skip:{INTENT}",
+        ]
+
+    def test_the_question_fits_under_the_longest_header(self):
+        """A caption takes 1,024 characters, and an edit past them is cut: the
+        end of the question is where Skip is explained."""
+        card = prompts.render_card(
+            {
+                "intent_id": INTENT,
+                "file_name": "f" * 400,
+                "media_kind": "video",
+                "schedule_slot_at": "2026-09-09T18:14:00+00:00",
+                "tz": "America/Argentina/ComodRivadavia",
+                "origin": "planned",
+                "scheduled_by": "S" * 64,
+                "repeat": {
+                    "unit": "week",
+                    "every": 2,
+                    "days": [1, 2, 3, 4, 5, 6, 7],
+                    "at": "09:00",
+                },
+                "repeat_tz": "America/North_Dakota/New_Salem",
+                "trimmed_to_seconds": "60",
+                "link_url": "https://example.com/" + "l" * 300,
+                "handle": "h" * 30,
+                "source_provider": "instagram_past_posts",
+                "source_id": "s",
+                "provider_file_ref": "r",
+                "workspace_id": "w",
+            },
+            api_publishing_enabled=True,
+            note="n" * 100,
+        )
+        question = prompts.reject_question(
+            media_kind="video", skip_days=365, repeats=True
+        )
+        assert len(f"{card['caption']}\n\n{question}") <= 1024
 
 
 class TestTheMenuKeyboard:
@@ -739,6 +904,7 @@ class TestARendersAgainForAResend:
             "created_at": at,
             "refusal": refusal,
             "not_posted_error": not_posted,
+            **NO_REJECT,
         }
 
     class _Session:
@@ -1234,6 +1400,17 @@ class _ReadSession:
         return _Answer(self.row)
 
 
+#: What the settlement read answers about a Reject for a story that had none.
+NO_REJECT = {
+    "repeats": False,
+    "kept_out": False,
+    "allowed_by_user_id": None,
+    "allowed_at": None,
+    "pickable": False,
+    "tz": "UTC",
+}
+
+
 def _settlement_row(state, refusal, not_posted=None):
     """The settlement read's row, as the database hands it: the story's state, its
     last move, the refusal its `last_error` holds, and its whole error when it
@@ -1247,6 +1424,7 @@ def _settlement_row(state, refusal, not_posted=None):
         "created_at": None,
         "refusal": refusal,
         "not_posted_error": not_posted,
+        **NO_REJECT,
     }
 
 
@@ -1314,6 +1492,57 @@ class TestTheSettlementCarriesTheRefusal:
         assert "i.last_error -> 'error' -> 'refusal' AS refusal" in sql
         assert "WHERE i.id = :i AND i.workspace_id = :ws" in sql
         assert params == {"i": INTENT, "ws": WORKSPACE}
+
+
+class TestTheSettledLineSaysWhatARejectLeft:
+    """The one spelling for the sweep, a late tap and a card written again:
+    what the tap itself wrote, read back from the ledger, and what is true since
+    somebody allowed the item again."""
+
+    AT = datetime(2026, 9, 12, 13, 2, tzinfo=timezone.utc)
+    REJECTED = "🚫 Rejected · 2026-09-12 13:02 UTC"
+
+    async def _line(self, monkeypatch, state="rejected", **found):
+        from src.services.target import identity
+
+        async def display_name_for(session, *, user_id):
+            return {"u-ben": "Ben"}[user_id]
+
+        monkeypatch.setattr(identity, "display_name_for", display_name_for)
+        settled = {"state": state, "at": None, **NO_REJECT, **found}
+        return await prompts.settled_line(None, settled, tz="UTC", at=self.AT)
+
+    async def test_a_reject_that_holds(self, monkeypatch):
+        assert await self._line(monkeypatch, kept_out=True, repeats=True) == (
+            f"{self.REJECTED} · the series ended\n{prompts.KEPT_OUT}"
+        )
+
+    async def test_a_reject_somebody_took_back(self, monkeypatch):
+        line = await self._line(
+            monkeypatch, allowed_by_user_id="u-ben", allowed_at=self.AT, pickable=True
+        )
+        assert line == (
+            f"{self.REJECTED}\n↩️ Allowed again by Ben · 2026-09-12 13:02 UTC\n"
+            "It can be picked again. This Story stays rejected."
+        )
+
+    async def test_an_item_rejected_once_more_is_out_whoever_allowed_it(
+        self, monkeypatch
+    ):
+        line = await self._line(
+            monkeypatch,
+            kept_out=True,
+            allowed_by_user_id="u-ben",
+            allowed_at=self.AT,
+        )
+        assert line == f"{self.REJECTED}\n{prompts.KEPT_OUT}"
+
+    async def test_a_reject_that_cannot_be_taken_back_says_no_more(self, monkeypatch):
+        assert await self._line(monkeypatch) == self.REJECTED
+
+    async def test_no_other_state_speaks_of_one(self, monkeypatch):
+        line = await self._line(monkeypatch, "skipped", kept_out=True, repeats=True)
+        assert line == "⏭️ Skipped · 2026-09-12 13:02 UTC"
 
 
 class TestTheSettledLineSaysWhyAStoryWasRefused:

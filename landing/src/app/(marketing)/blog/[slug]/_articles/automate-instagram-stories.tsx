@@ -31,7 +31,8 @@ export function AutomateInstagramStories() {
         can review waiting Stories in the web Queue. Telegram is optional.
         Link a group if you’d like review cards there too. Pick{" "}
         <strong>Skip</strong> to set a photo aside for a while,
-        or <strong>Reject</strong> to keep it out of the workspace’s rotation.
+        or <strong>Reject</strong> to keep it out of the workspace’s rotation
+        until someone allows it again.
       </p>
       <p>
         Love the photo? Use the original to make and share your Story in

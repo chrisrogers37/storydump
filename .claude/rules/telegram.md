@@ -64,12 +64,15 @@ Telegram redeliver it forever.
 The tap (`_tap`, `:595`): parse the token (`callback_tokens.parse`,
 `v1:<action>:<intent-uuid>`; actions `post`, `posted`, `skip`, `reject`, the
 review card's `itposted`, `notposted`, `again`, `giveup` (each carries the time
-its review began, so an older review's button is refused), and Configure's `cfg`,
-`back`, `aa1`, `aa0`, served by `_menu` below) → resolve the chat
+its review began, so an older review's button is refused), Configure's `cfg`,
+`back`, `aa1`, `aa0`, served by `_menu` below, and what follows a Reject:
+`rejyes`, `rejno`, `allow`) → resolve the chat
 (`tenant_resolution.resolve_chat`, the `fn_resolve_binding` door) → resolve the
 tapper (`user_identities`; none is `unlinked`) → `apply_gucs` with the tenant,
 the actor and a 2 s `lock_timeout` → `commands.execute` as that member, inside a
-savepoint. Action → command is `ACTION_TO_COMMAND` (`:89`); the review buttons
+savepoint. **`reject` runs no command: it asks** (`_ask`, below), so a button
+that has been in a chat since before the question decides nothing either; `rejyes`
+runs it. Action → command is `ACTION_TO_COMMAND` (`:89`); the review buttons
 all run `resolve_review` with the resolution in `args`, and `notposted` carries
 the member's `not_posted` verdict. `again` carries none: it is on the card of a
 story that was never posted, and once an answer was lost the port refuses it.
@@ -155,7 +158,8 @@ the chat and the same upload goes again after it.
 edit of a card once the row's pacing has passed (`outbox._with_the_storys_keyboard`
 over `prompts.card_facts`, one read of the story and its item). No outbox door
 takes a keyboard, so no caller picks one, and a rejected card loses its
-buttons because it is rejected. ⚙️ **Configure** is on every card for the
+decision buttons because it is rejected; it carries ↩️ **Allow again** while the
+Reject keeps the item out (`KEPT_OUT_SQL`). ⚙️ **Configure** is on every card for the
 card's whole life, except a rejected story's or a removed item's:
 - a waiting card shows the decision buttons, with Configure beside 📱 Open Instagram;
 - a `review_required` card shows the three resolutions, then Configure, every
@@ -173,6 +177,27 @@ card's whole life, except a rejected story's or a removed item's:
   (`has_link`);
 - any other card shows Configure alone.
 
+**Reject asks first, in the card** (`TelegramDispatcher._ask`). A tap on 🚫 Reject
+writes nothing about the story. The route's one edit puts `reject_question` under
+the card's own words and swaps its buttons for `reject_keyboard`: 🚫 Yes, reject,
+‹ Back, and Skip with this workspace's days.
+- **In the card, not in a popup:** several people share a card, and a popup is
+  seen by the one who tapped.
+- **Back stands in the middle on purpose**, in the row Reject was in, so a hurried
+  second tap decides nothing. A test keeps it there.
+- **The question is never in the ledger.** The story waits as before, on the web
+  too, and whatever the outbox next writes on the card (a post, an expiry, a
+  Reject on the web) writes over the question. One that lands after such a line
+  goes on the next touch: a tap from a card that still asks says so
+  (`Command.card_asks`), and `adopt_card` writes the line again.
+- **The card's words come from the ledger** (`outbox.card_at`), since a tap on an
+  old message arrives without them.
+- **After a Reject** the line says that the item stays out until someone allows it
+  again, and the card offers ↩️ Allow again: `allow_item`, the Library's command,
+  whose own edits tell every card of the Reject who allowed it, whichever of the two
+  was used. `intent_ledger.settlement` reads what became of a Reject, and
+  `prompts.rejected_line` spells it. The story stays rejected, and its series ended.
+
 Configure opens a menu one level down (`menu_keyboard`): 🔁 Auto-approve this
 item (on/off, the member command `set_item_auto_approve`), ⚙️ Approval settings
 ↗ (only for an https web origin), and ‹ Back.
@@ -183,7 +208,8 @@ item (on/off, the member command `set_item_auto_approve`), ⚙️ Approval setti
   `editMessageReplyMarkup`). It never goes through the outbox.
 - **Healing:** a menu tap on a card that cannot post again (a rejected
   story's, a removed item's) heals it on touch to its story's own keyboard:
-  none, or, for a removed item's story in review, the review keyboard above.
+  none, ↩️ Allow again, or, for a removed item's story in review, the review
+  keyboard above.
   Back and the heal read the story as the sender does (`card_facts`,
   `keyboard_of`).
 - **The toggle:** it never decides the card it was tapped on; the flag
@@ -263,12 +289,13 @@ says so in one line under its slot (`prompt_rendering.block_note`).
   flip writes `prompt_supersede` rows for every known card of the intent in
   every binding (`supersede_all`, `:610`); that paced edit writes the outcome
   line with the story's keyboard as the sender claims it (⚙️ Configure alone on
-  a settled card, or none for a rejected story or a removed item) — one Telegram
-  message per tap per binding. The route edits a card only for Configure's menu
-  (`edit_markup`). A card with buttons the ledger never learned is adopted
-  when it is tapped, and a tapped card whose newest edit did not land is
-  edited again (`adopt_card`). "Message to edit not found" fails the edit
-  after one call: the message is gone.
+  a settled card, ↩️ Allow again on a rejected one, or none for a removed item):
+  one Telegram message per tap per binding. The route edits a card only for
+  Configure's menu (`edit_markup`) and for the question before a Reject, with the
+  way back from it (`edit_text`, `edit_markup` and `edit_card`). A card with
+  buttons the ledger never learned is adopted when it is tapped, and a tapped
+  card whose newest edit did not land is edited again (`adopt_card`). "Message
+  to edit not found" fails the edit after one call: the message is gone.
 - Pacing is two `rate_counters` scopes, `tg_chat` per binding and `tg_global`.
   Over budget is a deferral (the row stays `pending`), and a 429 writes the
   provider's `retry_after` as a durable hold — never an in-task sleep. A 400

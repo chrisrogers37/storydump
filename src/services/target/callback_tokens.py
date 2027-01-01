@@ -1,8 +1,9 @@
 """The card button's `callback_data`: minted here, parsed here.
 
 `token` mints `v1:<action>:<intent-uuid>` for every card button that calls
-back: the card's own (`prompts.card_keyboard`) and its Configure menu's
-(`prompts.menu_keyboard`); the ingress dispatcher reads it back. Mint and
+back: the card's own (`prompts.card_keyboard`), its Configure menu's
+(`prompts.menu_keyboard`) and those of the question before a Reject
+(`prompts.reject_keyboard`); the ingress dispatcher reads it back. Mint and
 parse both live in this one module, and a test round-trips them, so a button
 cannot call back with nothing to consume it.
 
@@ -42,8 +43,12 @@ REVIEW_ACTIONS = ("itposted", "notposted", "again", "giveup")
 
 #: The actions a card offers. `post` is "Post now" (→ `approve`, which
 #: checks direct publishing at tap time), `posted` is "Posted myself" (→
-#: `mark_posted`), `skip` and `reject` their commands (one tap is final;
-#: no confirm token). The review card's own (the workspace
+#: `mark_posted`) and `skip` its command, each in one tap. `reject` runs no
+#: command: it asks, in the card, whichever card it is on, so a button that has
+#: been in a chat since before the question decides nothing either. `rejyes` is
+#: the answer that runs `reject`, `rejno` takes the question off the card, and
+#: `allow`, on a rejected story's card, runs `allow_item`. The review card's own
+#: (the workspace
 #: resolves its own `review_required` card): `itposted` (Instagram did post
 #: it), `notposted` (it is not on the story — post again; the label IS the
 #: member's verdict, which the resolution needs when the publish answer was
@@ -66,6 +71,9 @@ ACTIONS: tuple[str, ...] = (
     "back",
     "aa1",
     "aa0",
+    "rejyes",
+    "rejno",
+    "allow",
 )
 
 

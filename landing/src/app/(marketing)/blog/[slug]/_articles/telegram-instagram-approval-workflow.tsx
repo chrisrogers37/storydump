@@ -31,8 +31,9 @@ export function TelegramInstagramApproval() {
         </li>
         <li>
           <strong>Skip</strong> sets the item aside for a while.{" "}
-          <strong>Reject</strong> takes it out of rotation for the whole
-          workspace.
+          <strong>Reject</strong> asks first, then takes it out of rotation
+          for the whole workspace. Changed your mind? Someone can choose{" "}
+          <strong>Allow again</strong> on the card or in the Library.
         </li>
         <li>
           <strong>Post now</strong> asks Storydump to post through Instagram’s

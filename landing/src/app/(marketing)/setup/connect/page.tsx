@@ -134,6 +134,7 @@ export default function ConnectTelegram() {
           <p className="mt-3">
             Post it yourself in Instagram and choose <UiTerm>Posted myself</UiTerm>{" "}
             afterward, or choose <UiTerm>Skip</UiTerm> or <UiTerm>Reject</UiTerm>.
+            Reject asks first, and says how it differs from Skip.
             With direct publishing enabled, <UiTerm>Post now</UiTerm> requests
             publishing when that action is offered. Dry run simulates the result.
           </p>

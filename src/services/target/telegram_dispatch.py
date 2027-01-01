@@ -40,8 +40,8 @@ import re
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from dataclasses import dataclass, replace
+from typing import Any, Callable, NamedTuple, Optional
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -57,6 +57,7 @@ from src.services.target import (
     identity,
     identity_link,
     membership_sync,
+    outbox,
     prompts,
     enrollment,
     signup_admissions,
@@ -90,12 +91,15 @@ ACTION_TO_COMMAND = {
     "post": "approve",
     "posted": "mark_posted",
     "skip": "skip",
-    "reject": "reject",
+    # "Yes, reject". A tap on Reject itself runs nothing (`ASKING`).
+    "rejyes": "reject",
     # The review card: one command, the resolution in `args`.
     "itposted": "resolve_review",
     "notposted": "resolve_review",
     "again": "resolve_review",
     "giveup": "resolve_review",
+    # On a rejected story's card, for its item (`TelegramDispatcher._allow`).
+    "allow": "allow_item",
 }
 RESOLUTION_OF = {
     "itposted": "posted",
@@ -109,12 +113,18 @@ RESOLUTION_OF = {
 #: "🔁 Post again" carries none: nothing was posted, so nobody was asked.
 VERDICT_OF = {"notposted": "not_posted"}
 
+#: The two taps that only ask, each with the command it asks about: 🚫 Reject and
+#: the way back from its question (`TelegramDispatcher._ask`). Apart from
+#: `ACTION_TO_COMMAND`, so that neither can ever run it.
+ASKING = {"reject": "reject", "rejno": "reject"}
+
 #: The outcomes a tap can end in that are not a command refusal reason or a
 #: resolver refusal reason. Every one has an entry in ANSWERS.
 TAP_OUTCOMES = (
     "executed",
     "answered",
     "menu",
+    "asked",
     "older_card",
     "other_buttons",
     "no_message",
@@ -132,6 +142,7 @@ ANSWERS: dict[str, tuple[str, bool]] = {
     "executed": ("Done.", False),  # replaced per action by `answer_for`
     "answered": ("Already decided.", False),  # replaced by the card's state
     "menu": ("", False),  # navigation answers with no toast
+    "asked": ("", False),  # the card says it, to everybody in the chat
     "older_card": (
         f"This button is from an older card — {_WEB} for the current one.",
         True,
@@ -199,6 +210,8 @@ ANSWERS: dict[str, tuple[str, bool]] = {
     # menu's read and the flag's write (`set_item_auto_approve` refuses it as
     # `locked`).
     "locked": ("This item can't post again.", False),
+    # A Configure tap on a rejected story's card, whose one button is Allow again.
+    "rejected": ("This Story was rejected.", False),
     # The past-posts source's selected media is not authorized or ready now.
     "media_unsuitable": (f"This post's media isn't ready to use — {_WEB}.", True),
     "cancelling": ("This card is being cancelled.", False),
@@ -231,20 +244,27 @@ def _executed_text(action: Optional[str], result: CommandResult) -> str:
     if action == "giveup":
         return "🚫 Cancelled"
     if action == "skip":
-        days = data.get("lock_days")
-        return f"⏭️ Skipped for {days} days" if days else "⏭️ Skipped"
-    if action == "reject":
+        if data.get("repeats"):
+            return "⏭️ Skipped this one"
+        lasts = data.get("lock_days")
+        return f"⏭️ Skipped for {prompts.days(lasts)}" if lasts else "⏭️ Skipped"
+    if action == "rejyes":
         return "🚫 Rejected"
+    if action == "allow":
+        # An item nobody has rejected any more is answered alike, on any surface.
+        allowed = data.get("was_rejected")
+        return "↩️ Allowed again" if allowed else "Already allowed again."
     return "Done."
 
 
 def _answered_text(result: CommandResult) -> str:
     """A tap on a card already decided answers with the card's own line, the
     `outcome_text` `command_executors._settle` writes, so the toast and the
-    card never disagree — the rule that approved it included."""
+    card never disagree — the rule that approved it included. What stands under
+    the line stays on the card: Telegram takes 200 characters in an answer."""
     data = result.data or {}
     if data.get("outcome_text"):
-        return f"Already: {data['outcome_text']}"
+        return f"Already: {data['outcome_text'].splitlines()[0]}"
     state = data.get("state")
     word = (
         prompts.outcome_word(state, data.get("published_via")) if state else "decided"
@@ -322,7 +342,7 @@ def _command_for(
     *,
     user_id: str,
     actor_label: Optional[str],
-    card_ref: str,
+    message: dict,
 ) -> Command:
     """The `Command` a parsed tap runs, built from the button's action and the
     resolved chat — the middle step of `_tap`, kept out of its body so the
@@ -336,8 +356,9 @@ def _command_for(
             args["episode"] = tap.episode
     if tap.action in VERDICT_OF:
         args["verdict"] = VERDICT_OF[tap.action]
+    question = callback_tokens.token("rejyes", tap.intent_id)
     return Command(
-        kind=ACTION_TO_COMMAND[tap.action],
+        kind=ASKING.get(tap.action) or ACTION_TO_COMMAND[tap.action],
         workspace_id=tenant.workspace_id,
         actor_user_id=user_id,
         channel="telegram",
@@ -350,13 +371,35 @@ def _command_for(
         # adopting a message the ledger never learned, or repainting a known
         # card whose newest edit did not land — so no card keeps dead buttons.
         binding_id=tenant.channel_binding_id,
-        card_ref=card_ref,
+        card_ref=str(message["message_id"]),
+        # Its own buttons are the question's, or the message shows them.
+        card_asks=tap.action in ("rejyes", "rejno") or _has_button(message, question),
     )
 
 
 #: The command a card menu's toggle runs; its floor is the menu's gate,
 #: which navigation passes too.
 MENU_COMMAND = "set_item_auto_approve"
+
+
+class _CardEdit(NamedTuple):
+    """The tapped card rewritten by the route's one edit: its words, its
+    buttons and how its message stands (`TapResult.edit_card`)."""
+
+    text: str
+    markup: dict
+    stands_as: str
+
+
+def _stands_as(message: dict, record: outbox.CardRecord) -> str:
+    """Whether the tapped message is a photo or video, whose words are its
+    caption, or a text. The message says so itself; one Telegram no longer shows
+    is as the ledger recorded it."""
+    if message.get("photo") or message.get("video") or message.get("caption"):
+        return "media"
+    if message.get("text"):
+        return "text"
+    return "media" if record.sent_as == "media" else "text"
 
 
 def _has_button(message: dict, data: Any) -> bool:
@@ -404,7 +447,7 @@ class TapResult:
     """What a served `callback_query` leaves for the route: the outcome (for
     the log and the counters), the query to answer and the card it came from
     (`chat_ref`/`message_ref` — the no-message gate reads them, and so does
-    the route's one edit, `edit_text` or `edit_markup`). The route answers
+    the route's one edit, `edit_text`, `edit_markup` or both). The route answers
     AFTER the commit, best effort; the transaction is the ack. `reply`
     exists so `_acknowledge`'s `/start` branch reads False."""
 
@@ -425,6 +468,10 @@ class TapResult:
     #: menu, Back to the card's keyboard, or none. One edit by the route after
     #: the commit, best effort; never through the outbox or the ledger.
     edit_markup: Optional[dict] = None
+    #: How the tapped card's message stands, `media` or `text`, when its words
+    #: are rewritten with its buttons: the question before a Reject, or the
+    #: card's own words back. None for a message that is no story's card.
+    edit_card: Optional[str] = None
     #: The closed suitability reason of a `media_unsuitable` refusal
     #: (`CommandRefused.facts["source_reason"]`, read by `_source_reason`), for
     #: the log lines alone: the dispatcher's and the route's `tap answered`.
@@ -703,6 +750,7 @@ class TelegramDispatcher:
             answer_key: Optional[str] = None,
             answer: Optional[tuple[str, bool]] = None,
             edit_markup: Optional[dict] = None,
+            card: Optional[_CardEdit] = None,
             source_reason: Optional[str] = None,
         ) -> TapResult:
             text, alert = answer or answer_for(
@@ -726,7 +774,9 @@ class TelegramDispatcher:
                 message_ref=message_ref,
                 answer_text=text,
                 show_alert=alert,
-                edit_markup=edit_markup,
+                edit_text=card.text if card else None,
+                edit_markup=card.markup if card else edit_markup,
+                edit_card=card.stands_as if card else None,
                 source_reason=source_reason,
             )
 
@@ -796,8 +846,18 @@ class TelegramDispatcher:
                     tenant,
                     user_id=str(user_id),
                     actor_label=actor_label,
-                    card_ref=message_ref,
+                    message=message,
                 )
+                if tap.action in ASKING:
+                    return done(
+                        **await self._ask(
+                            conn, tap, command, tenant, message, window, limit
+                        )
+                    )
+                if tap.action == "allow":
+                    return done(
+                        **await self._allow(conn, tap, command, tenant, window, limit)
+                    )
                 # Tap admission: the workspace's window is DEBITED inside
                 # `_execute_with_debit`'s savepoint, only for a flip that ran —
                 # the increment's own `WHERE count < limit` is the check,
@@ -953,6 +1013,9 @@ class TelegramDispatcher:
         if card is None or row["item_state"] == "removed":
             await self._spend(conn, tenant.workspace_id, window, limit)
             return "menu", ANSWERS["locked"], card or _NO_KEYBOARD
+        if row["state"] == "rejected":
+            await self._spend(conn, tenant.workspace_id, window, limit)
+            return "menu", ANSWERS["rejected"], card
         if tap.action in ("aa1", "aa0"):
             on = tap.action == "aa1"
             command = Command(
@@ -979,26 +1042,126 @@ class TelegramDispatcher:
             return "menu", ANSWERS["menu"], menu
         return "menu", ANSWERS["menu"], card
 
+    async def _ask(
+        self, conn, tap, command: Command, tenant, message: dict, window, limit: int
+    ) -> dict[str, Any]:
+        """A tap on 🚫 Reject, or on the way back from its question: what `_tap`
+        is done with, as `done`'s arguments. *command* is what "Yes, reject"
+        would run.
+
+        **Reject decides nothing here.** The card asks, in its own words and
+        with three buttons (`prompts.reject_question`), and "Yes, reject" is a
+        command tap like any other. It is asked in the card because several
+        people share one: a popup is seen by the person who tapped, and the next
+        one would stand before the buttons without a word.
+
+        The question is an edit of the tapped message alone, by the route, as
+        Configure's menu is, and spends one admission as a menu tap does. The
+        ledger never has it, so the story waits as before, on the web too, and
+        whatever the outbox next writes on the card writes over it. A story that
+        no longer waits is answered as any late tap is, and its card's line
+        comes from the outbox (`Command.card_asks`).
+
+        The message has to be one of the story's cards, as the ledger knows it,
+        or a copy that shows the button: Telegram does not bind a button to its
+        message."""
+        found = await self._execute_with_debit(
+            conn, command, tenant, window, limit, run=commands.before_reject
+        )
+        if found.outcome == "answered":
+            return {"outcome": "answered", "result": found}
+        record = await outbox.card_at(
+            conn,
+            workspace_id=tenant.workspace_id,
+            binding_id=tenant.channel_binding_id,
+            intent_id=tap.intent_id,
+            ref=str(message["message_id"]),
+        )
+        shown = callback_tokens.token(tap.action, tap.intent_id)
+        if record is None or not (record.known or _has_button(message, shown)):
+            return {"outcome": "other_buttons"}
+        facts = await prompts.card_facts(
+            conn, workspace_id=tenant.workspace_id, intent_id=tap.intent_id
+        )
+        await self._spend(conn, tenant.workspace_id, window, limit)
+        stands_as = _stands_as(message, record)
+        words = record.words(stands_as)
+        removed = facts["item_state"] == "removed"
+        if tap.action == "rejno" or removed:
+            # The card as it was: its words, and its buttons, or none for an
+            # item that left the library.
+            own = prompts.keyboard_of(tap.intent_id, facts) or _NO_KEYBOARD
+            return {
+                "outcome": "menu",
+                "answer": ANSWERS["locked" if removed else "menu"],
+                "card": _CardEdit(words, own, stands_as),
+            }
+        story = {k: found.data[k] for k in ("skip_days", "repeats")}
+        question = prompts.reject_question(media_kind=facts["media_kind"], **story)
+        buttons = prompts.reject_keyboard(tap.intent_id, **story)
+        return {
+            "outcome": "asked",
+            "card": _CardEdit(f"{words}\n\n{question}", buttons, stands_as),
+        }
+
+    async def _allow(
+        self, conn, tap, command: Command, tenant, window, limit: int
+    ) -> dict[str, Any]:
+        """↩️ Allow again on a rejected story's card: the Library's command for
+        its item, whose own edits tell every card, this one included. When
+        somebody was first, only a card that missed their edit still shows the
+        button, so this one is written again. An item that left the library cannot
+        be allowed, and the cards stop saying that it can."""
+        ws = tenant.workspace_id
+        await commands.authorize(
+            conn, command.kind, workspace_id=ws, actor_user_id=command.actor_user_id
+        )
+        facts = await prompts.card_facts(conn, workspace_id=ws, intent_id=tap.intent_id)
+        if facts is None:
+            raise CommandRefused("not_found", f"intent {tap.intent_id}")
+        story = {"workspace_id": ws, "intent_id": tap.intent_id}
+        rejected = facts["state"] == "rejected"
+        if rejected and facts["item_state"] == "removed":
+            await self._spend(conn, ws, window, limit)
+            line = await prompts.rejected_line(conn, **story)
+            await outbox.restate_everywhere(conn, **story, outcome_text=line)
+            return {"outcome": "locked"}
+        item = {"media_item_id": str(facts["media_item_id"])}
+        result = await self._execute_with_debit(
+            conn, replace(command, args=item), tenant, window, limit
+        )
+        if rejected and not result.data["was_rejected"]:
+            await outbox.adopt_card(
+                conn,
+                **story,
+                binding_id=command.binding_id,
+                ref=command.card_ref,
+                outcome_text=await prompts.rejected_line(conn, **story),
+                again=True,
+            )
+        return {"outcome": "executed", "result": result}
+
     async def _execute_with_debit(
-        self, conn, command: Command, tenant, window, limit: int
+        self, conn, command: Command, tenant, window, limit: int, *, run=None
     ) -> CommandResult:
-        """Run the command and spend the workspace's admission for it, both
-        inside ONE savepoint. Every refusal leaves through the caller's
-        `except` arms: the savepoint unwinds here, in this frame, before the
-        exception reaches them.
+        """Run the command (through the port, or by *run*) and spend the
+        workspace's admission for it, both inside ONE savepoint. Every refusal
+        leaves through the caller's `except` arms: the savepoint unwinds here, in
+        this frame, before the exception reaches them.
 
         A savepoint: a refusal the database raised mid-executor (the guard's
         last line; `publish_cap`'s manual-post flip) must not leave the
         admission's transaction aborted — the route's COMMIT would silently
         become a ROLLBACK and the delivery would be lost with a 200.
         """
+        run = run or commands.execute
         begin_nested = getattr(conn, "begin_nested", None)
         if callable(begin_nested):
             async with begin_nested():
-                result = await commands.execute(conn, command)
+                result = await run(conn, command)
                 await self._debit(conn, tenant.workspace_id, window, limit, result)
         else:
-            result = await commands.execute(conn, command)
+            result = await run(conn, command)
             await self._debit(conn, tenant.workspace_id, window, limit, result)
         return result
 

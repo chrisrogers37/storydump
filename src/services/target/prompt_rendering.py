@@ -25,7 +25,15 @@ APPROVAL_ACTIONS = ("post", "posted", "skip", "reject")
 #: one button opening a menu one level down — the item's Auto-approve
 #: flag, the web's approval settings, Back. Navigation runs no card command.
 MENU_ACTIONS = ("cfg", "back", "aa1", "aa0")
-assert set(APPROVAL_ACTIONS) | set(REVIEW_ACTIONS) | set(MENU_ACTIONS) == set(ACTIONS)
+#: What follows a tap on 🚫 Reject: yes, back to the card, and, once the story
+#: is rejected, its item allowed again.
+REJECT_ACTIONS = ("rejyes", "rejno", "allow")
+assert set(ACTIONS) == {
+    *APPROVAL_ACTIONS,
+    *REVIEW_ACTIONS,
+    *MENU_ACTIONS,
+    *REJECT_ACTIONS,
+}
 
 #: The word a card shows for each state a tap can find it in — the outcome
 #: line and the answer a repeat tap gets both read from here, so the two
@@ -77,6 +85,10 @@ SERIES_WORDS = {True: "It repeats as planned.", False: "Its repeat has stopped."
 #: series by its nature. The card's header keeps the rule it was sent with.
 SERIES_STOPPED = "the series stopped"
 SERIES_ENDED = "the series ended"
+
+#: What a rejected story's card says under its outcome line while the Reject
+#: keeps its item out, over the button that ends that.
+KEPT_OUT = "It stays out until someone allows it again."
 
 
 #: A Drive file name has no bound of its own; a Telegram caption stops at 1024
@@ -156,6 +168,7 @@ def outcome_line(
     series: Optional[str] = None,
     refusal: Optional[Mapping] = None,
     not_posted_line: Optional[str] = None,
+    below: Optional[str] = None,
 ) -> str:
     """What a settled card says under its header: the state's word, who, when.
     *rule* is the story's `approval_rule` (`_line_actor`). *series* is what
@@ -165,19 +178,34 @@ def outcome_line(
     line in its words (`refusal_evidence.plain`), opened by "Refused" or, for a
     route that refused nothing, "Why" (`refusal_evidence.label`), when they
     say anything. *not_posted_line* stands in its place on a story that was
-    never posted (`intent_ledger.not_posted_line`)."""
+    never posted (`intent_ledger.not_posted_line`). *below* is what a rejection
+    left behind (`KEPT_OUT`, `allowed_again`), under the line."""
     word = outcome_word(state, published_via)
     by = _line_actor(state, by=by, rule=rule)
     who = f" by {by}" if by else ""
     line = f"{word}{who} · {stamp(at, tz)}"
     if series:
         line = f"{line} · {series}"
-    if not_posted_line:
-        return f"{line}\n{not_posted_line}"
+    if below or not_posted_line:
+        return f"{line}\n{below or not_posted_line}"
     reason = refusal_evidence.plain(refusal)
     if not reason:
         return line
     return f"{line}\n{refusal_evidence.label(refusal)}: {reason}."
+
+
+def allowed_again(*, by: str, at: datetime, tz: str, pickable: bool) -> str:
+    """What stands under a rejection somebody took back: who, when, and what
+    is so now. *pickable* is whether nothing else keeps the item out, since a
+    Reject taken back ends that Reject alone (`command_executors.allow_item`)."""
+    now = (
+        "It can be picked again."
+        if pickable
+        else "Something else still keeps it out, such as a Skip."
+    )
+    return (
+        f"↩️ Allowed again by {by} · {stamp(at, tz)}\n{now} This Story stays rejected."
+    )
 
 
 def _line_actor(state: str, *, by: Optional[str], rule: Optional[str]) -> Optional[str]:
@@ -238,6 +266,9 @@ _LABELS = {
     "giveup": "🚫 Give up",
     "cfg": "⚙️ Configure",
     "back": "‹ Back",
+    "rejyes": "🚫 Yes, reject",
+    "rejno": "‹ Back",
+    "allow": "↩️ Allow again",
 }
 
 
@@ -270,14 +301,16 @@ def card_keyboard(
     not_posted: bool = False,
     entered_state_at: Optional[datetime] = None,
     has_link: bool = False,
+    kept_out: bool = False,
 ) -> Optional[dict]:
     """The keyboard of an approval card for its story as it is now — the one
     spelling: the sender renders every card's keyboard with it
     when it sends or edits the card (`card_keyboard_for`), and Configure's
     Back and its heal read it the same way (`keyboard_of`), so no caller picks
     one. ⚙️ Configure is on every card but a rejected story's or a removed
-    item's. A rejected story's card carries no keyboard, and nor does a
-    removed item's, except while its story waits in review. An item with a link
+    item's. A rejected story's card carries ↩️ Allow again while the Reject
+    keeps its item out (*kept_out*), and then no keyboard. A removed item's
+    carries none, except while its story waits in review. An item with a link
     to add (*has_link*) is posted by hand, so its card has no 🚀 Post now, and in
     review no button that posts again:
 
@@ -317,6 +350,8 @@ def card_keyboard(
         if not cancelling and (not_posted or publish_step == "publish_called"):
             rows.insert(0, [posted])
         return {"inline_keyboard": rows}
+    if state == "rejected" and kept_out and item_state != "removed":
+        return {"inline_keyboard": [[_button("allow", intent_id)]]}
     if state == "rejected" or item_state == "removed":
         return None
     configure = _button("cfg", intent_id)
@@ -369,6 +404,54 @@ def menu_keyboard(intent_id: str, *, on: bool, settings_url: Optional[str]) -> d
         rows.append([{"text": "⚙️ Approval settings ↗", "url": settings_url}])
     rows.append([_button("back", intent_id)])
     return {"inline_keyboard": rows}
+
+
+#: What a card's question calls its item.
+_ITEM_NAMES = {"image": "photo", "video": "video"}
+
+
+def days(n: int) -> str:
+    """How long a Skip lasts, in words: the question's, its button's, and the
+    answer's of the tap that skipped."""
+    return "1 day" if n == 1 else f"{n} days"
+
+
+def reject_question(
+    *, media_kind: Optional[str], skip_days: int, repeats: bool = False
+) -> str:
+    """What the card asks when 🚫 Reject is tapped, before anything is decided:
+    what Reject does, and how Skip differs. *skip_days* is how long a Skip keeps
+    the item out in this workspace. A Reject ends a series (*repeats*) and a Skip
+    does not, whatever its days, so there the question says that instead."""
+    ask = (
+        f"Reject this {_ITEM_NAMES.get(media_kind or '', 'item')}? It won't come back"
+        " by itself, for any account in this workspace."
+    )
+    if repeats:
+        return (
+            f"{ask} Its series ends too, and Allow again doesn't start it again."
+            " Skip leaves out only this Story, and the series goes on."
+        )
+    return f"{ask} Skip lets it come back after {days(skip_days)}."
+
+
+def reject_keyboard(intent_id: str, *, skip_days: int, repeats: bool = False) -> dict:
+    """The question's buttons, a row each, since in half a row a phone cuts a
+    label. Skip is the card's own, one tap, and names what it does here.
+
+    **Back stands in the middle on purpose.** A chat keeps a message's buttons in
+    place from the bottom, and the middle row is where 🚫 Reject was, on every
+    waiting card. So a hurried second tap that lands on the question goes back
+    and decides nothing. At the end, where a Back button usually stands, that
+    tap would skip the story."""
+    skip = "⏭️ Skip this one" if repeats else f"⏭️ Skip for {days(skip_days)}"
+    return {
+        "inline_keyboard": [
+            [_button("rejyes", intent_id)],
+            [_button("rejno", intent_id)],
+            [_button("skip", intent_id, text=skip)],
+        ]
+    }
 
 
 #: The web's settings page, where the approval positions live.
@@ -552,6 +635,7 @@ def keyboard_of(intent_id: str, facts: Mapping) -> Optional[dict]:
         not_posted=bool(facts.get("not_posted")),
         entered_state_at=facts.get("entered_state_at"),
         has_link=bool(facts.get("has_link")),
+        kept_out=bool(facts.get("kept_out")),
     )
 
 

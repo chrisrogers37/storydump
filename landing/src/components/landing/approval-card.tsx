@@ -5,8 +5,9 @@ import { StoryArt, type ArtKind } from "@/components/landing/story-art"
  * The approval card as Storydump sends it to a Telegram group: the photo,
  * captioned "📸 @handle" and "Slot: date time zone", with the five buttons.
  * Once someone acts, the buttons go and the caption gains one line saying
- * what happened, who and when. Every string matches the real card
- * (src/services/target/prompts.py); only the handle and names are
+ * what happened, who and when. Reject asks first, and a rejected card keeps one
+ * button, to allow its item again; neither is drawn here. Every string matches
+ * the real card (src/services/target/prompts.py); only the handle and names are
  * placeholders.
  */
 export type CardAction = "post" | "posted" | "skip" | "reject" | "open"

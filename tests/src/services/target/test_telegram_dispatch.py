@@ -683,7 +683,11 @@ class TestTheConfigureMenu:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "change", [{"state": "rejected"}, {"item_state": "removed"}]
+        "change",
+        [
+            {"state": "rejected"},
+            {"item_state": "removed"},
+        ],
     )
     @pytest.mark.parametrize("action", ["cfg", "back", "aa1"])
     async def test_a_card_that_cannot_post_again_heals_on_touch(
@@ -693,6 +697,21 @@ class TestTheConfigureMenu:
         r = await telegram_dispatch.TelegramDispatcher()(None, tap(action))
         assert r.answer_text == "This item can't post again."
         assert r.edit_markup == {"inline_keyboard": []}, "its buttons go"
+        assert menu["log"]["executed"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("action", ["cfg", "back", "aa1", "aa0"])
+    async def test_a_rejected_card_heals_to_its_way_back_and_opens_no_menu(
+        self, menu, action
+    ):
+        """While the Reject stands, its card has one button, Allow again, and an
+        older Configure tap leads there, never into the menu."""
+        menu["menu_row"].update(state="rejected", kept_out=True)
+        r = await telegram_dispatch.TelegramDispatcher()(None, tap(action))
+        assert r.answer_text == "This Story was rejected."
+        assert [b["callback_data"] for (b,) in r.edit_markup["inline_keyboard"]] == [
+            f"v1:allow:{INTENT}"
+        ]
         assert menu["log"]["executed"] == []
 
     @pytest.mark.asyncio
@@ -734,6 +753,337 @@ class TestTheConfigureMenu:
         menu["exhausted"] = True
         r = await telegram_dispatch.TelegramDispatcher()(None, tap("cfg"))
         assert r.outcome == "too_many" and r.edit_markup is None
+
+
+HEADER = "📸 @example.brand\nSlot: 2026-09-09 14:30 UTC"
+#: The same card as a text, which also names the file.
+TEXT = "📸 mug.jpg\nSlot: 2026-09-09 14:30 UTC"
+
+
+class TestRejectAsksFirst:
+    """A tap on Reject decides nothing: the card asks, in its own words and
+    with three buttons, and only "Yes, reject" runs the command. The question
+    is the route's one edit of the tapped message (`edit_text`, `edit_markup`,
+    `edit_card`), as Configure's menu is, and no outbox row, so whatever the
+    outbox writes on the card next writes over it. On the real schema:
+    `tests/scripts/test_reject_asks_gate.py`."""
+
+    @pytest.fixture
+    def card(self, seams, monkeypatch):
+        from src.services.target import outbox, prompts
+
+        seams["facts"] = {
+            "state": "awaiting_approval",
+            "entered_state_at": REVIEW,
+            "cancel_requested": False,
+            "publish_step": "none",
+            "media_item_id": "m-1",
+            "media_kind": "image",
+            "item_state": "available",
+            "auto_approve": False,
+            "api_publishing_enabled": True,
+            "kept_out": False,
+        }
+        seams["found"] = CommandResult(
+            "asks", {"intent_id": INTENT, "skip_days": 45, "repeats": False}
+        )
+        seams["record"] = outbox.CardRecord(
+            text=TEXT, caption=HEADER, sent_as="media", known=True
+        )
+        seams["gate"] = None
+        seams["log"].update({"gated": [], "looked": [], "restated": [], "again": []})
+
+        async def authorize(session, kind, *, workspace_id, actor_user_id):
+            seams["log"]["gated"].append((kind, workspace_id, actor_user_id))
+            if seams["gate"] is not None:
+                raise seams["gate"]
+
+        async def card_facts(session, *, workspace_id, intent_id):
+            assert (workspace_id, intent_id) == ("ws", INTENT)
+            return seams["facts"]
+
+        async def card_at(session, *, workspace_id, binding_id, intent_id, ref):
+            assert (workspace_id, binding_id, intent_id) == ("ws", "b1", INTENT)
+            assert ref == "555"
+            return seams["record"]
+
+        async def before_reject(session, command):
+            seams["log"]["looked"].append(command)
+            if isinstance(seams["found"], Exception):
+                raise seams["found"]
+            return seams["found"]
+
+        async def rejected_line(session, *, workspace_id, intent_id):
+            return f"the line of {intent_id}"
+
+        async def restate(session, *, workspace_id, intent_id, outcome_text):
+            seams["log"]["restated"].append((workspace_id, intent_id, outcome_text))
+            return 1
+
+        monkeypatch.setattr(commands, "authorize", authorize)
+        monkeypatch.setattr(prompts, "card_facts", card_facts)
+        monkeypatch.setattr(prompts, "rejected_line", rejected_line)
+
+        async def adopt_card(session, **kw):
+            seams["log"]["again"].append(kw)
+            return True
+
+        monkeypatch.setattr(outbox, "adopt_card", adopt_card)
+        monkeypatch.setattr(outbox, "card_at", card_at)
+        monkeypatch.setattr(outbox, "restate_everywhere", restate)
+        monkeypatch.setattr(commands, "before_reject", before_reject)
+        return seams
+
+    @staticmethod
+    async def _tap(action, **message):
+        payload = tap(action)
+        payload["callback_query"]["message"].update(message)
+        return await telegram_dispatch.TelegramDispatcher()(None, payload)
+
+    @pytest.mark.asyncio
+    async def test_a_tap_on_reject_asks_and_runs_no_command(self, card):
+        from src.services.target import prompts
+
+        r = await self._tap("reject")
+        assert r.outcome == "asked" and r.answer_text == ""
+        assert r.edit_text == (
+            f"{HEADER}\n\n{prompts.reject_question(media_kind='image', skip_days=45)}"
+        )
+        assert r.edit_markup == prompts.reject_keyboard(INTENT, skip_days=45)
+        assert r.edit_card == "media"
+        assert card["log"]["executed"] == [], "nothing is decided"
+        (looked,) = card["log"]["looked"]
+        assert (looked.kind, looked.args) == ("reject", {"intent_id": INTENT})
+        assert (looked.actor_user_id, looked.card_ref) == ("u1", "555")
+        assert len(card["log"]["debits"]) == 1, "it edits a message: one unit"
+
+    @pytest.mark.asyncio
+    async def test_the_question_knows_the_story_it_is_about(self, card):
+        from src.services.target import prompts
+
+        card["facts"]["media_kind"] = "video"
+        card["found"] = CommandResult(
+            "asks", {"intent_id": INTENT, "skip_days": 1, "repeats": True}
+        )
+        r = await self._tap("reject")
+        assert r.edit_text.endswith(
+            prompts.reject_question(media_kind="video", skip_days=1, repeats=True)
+        )
+        assert r.edit_markup == prompts.reject_keyboard(
+            INTENT, skip_days=1, repeats=True
+        )
+
+    @pytest.mark.asyncio
+    async def test_yes_runs_the_command_as_the_tapper(self, card):
+        card["result"] = CommandResult("executed", {"state": "rejected"})
+        r = await self._tap("rejyes")
+        (command,) = card["log"]["executed"]
+        assert (command.kind, command.actor_user_id) == ("reject", "u1")
+        assert command.args == {"intent_id": INTENT}
+        assert (command.binding_id, command.card_ref) == ("b1", "555")
+        assert (r.outcome, r.answer_text) == ("executed", "🚫 Rejected")
+        assert r.edit_text is None and r.edit_markup is None, "the outbox edits it"
+
+    @pytest.mark.asyncio
+    async def test_back_gives_the_card_its_words_and_buttons_back(self, card):
+        from src.services.target import prompts
+
+        r = await self._tap("rejno")
+        assert r.outcome == "menu" and r.answer_text == ""
+        assert (r.edit_text, r.edit_card) == (HEADER, "media")
+        assert r.edit_markup == prompts.keyboard_of(INTENT, card["facts"])
+        assert card["log"]["executed"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("action", ["reject", "rejno", "allow"])
+    async def test_a_non_member_is_refused_and_spends_nothing(self, card, action):
+        card["gate"] = card["found"] = TenantResolutionError("not_a_member", "no")
+        r = await self._tap(action)
+        assert r.outcome == "not_a_member"
+        assert r.edit_text is None and r.edit_markup is None
+        assert card["log"]["debits"] == [] and card["log"]["executed"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("action", ["reject", "rejno"])
+    async def test_a_decided_story_answers_and_asks_nothing(self, card, action):
+        """Somebody was first: the answer any late tap gets, and no edit by the
+        route: a settled card is the outbox's to write."""
+        card["found"] = CommandResult(
+            "answered", {"state": "posted", "outcome_text": "✅ Posted by Ben · then"}
+        )
+        r = await self._tap(action)
+        assert (r.outcome, r.answer_text) == (
+            "answered",
+            "Already: ✅ Posted by Ben · then",
+        )
+        assert r.edit_text is None and card["log"]["debits"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "action, shows, asks",
+        [
+            ("rejyes", None, True),
+            ("rejno", None, True),
+            ("skip", "rejyes", True),
+            ("skip", "skip", False),
+            ("reject", "reject", False),
+        ],
+    )
+    async def test_a_command_knows_whether_its_card_still_asks(
+        self, card, action, shows, asks
+    ):
+        """The question can land after the line that ended the story, and the
+        ledger has that line's edit as landed: a tap from such a card says so,
+        and the outbox writes the line again (`outbox.adopt_card`)."""
+        markup = _one_button(f"v1:{shows}:{INTENT}") if shows else None
+        await self._tap(action, reply_markup=markup)
+        (command,) = card["log"]["executed"] + card["log"]["looked"]
+        assert command.card_asks is asks
+
+    @pytest.mark.asyncio
+    async def test_a_story_being_cancelled_is_not_asked_about(self, card):
+        card["found"] = CommandRefused("cancelling", "x")
+        r = await self._tap("reject")
+        assert (r.outcome, r.edit_text) == ("cancelling", None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("action", ["reject", "rejno"])
+    async def test_a_removed_items_waiting_card_loses_its_buttons(self, card, action):
+        card["facts"]["item_state"] = "removed"
+        r = await self._tap(action)
+        assert r.answer_text == "This item can't post again."
+        assert r.edit_text == HEADER and r.edit_markup == {"inline_keyboard": []}
+        assert card["log"]["executed"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_removed_items_rejected_cards_stop_promising_a_way_back(self, card):
+        card["facts"].update(state="rejected", item_state="removed")
+        r = await self._tap("allow")
+        assert r.answer_text == "This item can't post again." and r.edit_text is None
+        assert card["log"]["restated"] == [("ws", INTENT, f"the line of {INTENT}")]
+        assert card["log"]["executed"] == [] and len(card["log"]["debits"]) == 1
+
+    @pytest.mark.asyncio
+    async def test_allow_again_runs_the_librarys_command(self, card):
+        card["facts"].update(state="rejected", kept_out=True)
+        card["result"] = CommandResult(
+            "executed", {"media_item_id": "m-1", "was_rejected": True}
+        )
+        r = await self._tap("allow")
+        (command,) = card["log"]["executed"]
+        assert (command.kind, command.args) == ("allow_item", {"media_item_id": "m-1"})
+        assert (command.actor_user_id, command.channel) == ("u1", "telegram")
+        assert (r.outcome, r.answer_text) == ("executed", "↩️ Allowed again")
+        assert r.edit_text is None and r.edit_markup is None, "the outbox edits it"
+        assert card["log"]["gated"] == [("allow_item", "ws", "u1")]
+        assert card["log"]["again"] == []
+
+    @pytest.mark.asyncio
+    async def test_an_item_that_was_allowed_already_says_so(self, card):
+        """And the card that still had the button is written again."""
+        card["facts"].update(state="rejected", kept_out=False)
+        card["result"] = CommandResult(
+            "executed", {"media_item_id": "m-1", "was_rejected": False}
+        )
+        assert (await self._tap("allow")).answer_text == "Already allowed again."
+        assert card["log"]["again"] == [
+            {
+                "workspace_id": "ws",
+                "binding_id": "b1",
+                "intent_id": INTENT,
+                "ref": "555",
+                "outcome_text": f"the line of {INTENT}",
+                "again": True,
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_story_nobody_rejected_gets_no_line_of_a_reject(self, card):
+        """Its token can be sent all the same, and allows only the item."""
+        card["result"] = CommandResult(
+            "executed", {"media_item_id": "m-1", "was_rejected": False}
+        )
+        assert (await self._tap("allow")).answer_text == "Already allowed again."
+        assert card["log"]["again"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("action", ["reject", "rejno"])
+    async def test_a_message_that_is_not_the_storys_card_is_left_alone(
+        self, card, action
+    ):
+        """The edit goes to the message the tap names: a card the ledger knows,
+        or a copy of one that shows the button."""
+        card["record"] = card["record"]._replace(known=False)
+        r = await self._tap(action, reply_markup=None)
+        assert r.outcome == "other_buttons" and r.edit_text is None
+        assert card["log"]["debits"] == [] and card["log"]["executed"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_chat_with_no_card_of_the_story_is_left_alone(self, card):
+        card["record"] = None
+        r = await self._tap("reject")
+        assert r.outcome == "other_buttons" and r.edit_text is None
+
+    @pytest.mark.asyncio
+    async def test_a_card_telegram_no_longer_shows_can_still_be_asked(self, card):
+        """An old message arrives without its words and buttons. The ledger
+        knows it as the story's card, and its words are the ledger's."""
+        r = await self._tap("reject", reply_markup=None, date=0)
+        assert r.outcome == "asked" and r.edit_text.startswith(HEADER)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "shows, recorded, stands_as",
+        [
+            ({"photo": [{"file_id": "x"}], "caption": "c"}, "text", "media"),
+            ({"video": {"file_id": "x"}}, "text", "media"),
+            ({"text": "t"}, "media", "text"),
+            ({}, "media", "media"),
+            ({}, "text", "text"),
+            ({}, None, "text"),
+        ],
+    )
+    async def test_the_message_itself_says_how_it_stands(
+        self, card, shows, recorded, stands_as
+    ):
+        """The record can be behind the chat after a lost answer. Without a
+        look at the message, the record is what there is."""
+        card["record"] = card["record"]._replace(sent_as=recorded)
+        own = HEADER if stands_as == "media" else TEXT
+        r = await self._tap("reject", **shows)
+        assert r.edit_card == stands_as and r.edit_text.startswith(f"{own}\n\n")
+        r = await self._tap("rejno", **shows)
+        assert (r.edit_card, r.edit_text) == (stands_as, own)
+
+    @pytest.mark.asyncio
+    async def test_at_the_cap_the_tap_is_told_and_the_card_stays(self, card):
+        card["exhausted"] = True
+        r = await self._tap("reject")
+        assert r.outcome == "too_many" and r.edit_text is None
+
+    @pytest.mark.asyncio
+    async def test_a_skipped_series_is_not_told_the_days(self, card):
+        """The question said that Skip leaves out this one Story."""
+        card["result"] = CommandResult(
+            "executed", {"state": "skipped", "lock_days": 45, "repeats": True}
+        )
+        assert (await self._tap("skip")).answer_text == "⏭️ Skipped this one"
+
+    @pytest.mark.asyncio
+    async def test_one_day_is_not_called_days(self, card):
+        card["result"] = CommandResult("executed", {"state": "skipped", "lock_days": 1})
+        assert (await self._tap("skip")).answer_text == "⏭️ Skipped for 1 day"
+
+    def test_an_answer_repeats_the_line_and_not_what_stands_under_it(self):
+        """Telegram takes 200 characters in an answer, and refuses more."""
+        line = "🚫 Rejected by " + "A" * 64 + " · 2026-09-09 14:31 America/New_York"
+        text, _ = telegram_dispatch.answer_for(
+            "answered",
+            result=CommandResult(
+                "answered", {"outcome_text": f"{line}\n{'It stays out. ' * 9}"}
+            ),
+        )
+        assert text == f"Already: {line}" and len(text) <= 200
 
 
 class TestTheTap:
@@ -1240,10 +1590,11 @@ class TestEveryReasonHasAnAnswer:
     @pytest.mark.parametrize("outcome", telegram_dispatch.TAP_OUTCOMES)
     def test_every_tap_outcome_has_an_entry(self, outcome):
         """Its own entry, never the web's fallback, which has words too; and
-        every outcome but navigation's says something."""
+        every outcome but navigation's, and the question a card asks, says
+        something."""
         text, _ = telegram_dispatch.ANSWERS[outcome]
-        if outcome == "menu":
-            assert text == "", "navigation answers with no toast"
+        if outcome in ("menu", "asked"):
+            assert text == "", "the card itself says it: no toast"
         else:
             assert text
 

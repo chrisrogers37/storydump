@@ -29,7 +29,7 @@ export const faqs = [
   {
     question: "What happens if I skip or reject a story?",
     answer:
-      "Both close the review for the whole workspace. Skip pauses selection of this item temporarily. Reject excludes the item from future selection until someone allows it again in the Library.",
+      "Both close the review for the whole workspace. Skip pauses selection of this item temporarily. Reject excludes the item from future selection until someone allows it again, in the Library or on the Story's Telegram card.",
   },
   {
     question: "Is my content stored on your servers?",

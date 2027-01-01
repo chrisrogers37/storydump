@@ -8,6 +8,7 @@ a refusal, and the status code alone cannot tell those two apart.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 
 import pytest
@@ -407,7 +408,7 @@ def test_a_link_prompt_tap_is_answered_then_the_prompt_is_edited(
         calls.append(("answer", qid, text, conn.commits))
         return True
 
-    async def edit(chat_id, message_id, *, text=None, markup=None):
+    async def edit(chat_id, message_id, *, text=None, markup=None, card=None):
         calls.append(("edit", chat_id, message_id, text, conn.commits))
 
     monkeypatch.setattr(webhooks, "admit", _fake_admit)
@@ -428,7 +429,7 @@ def test_a_failed_prompt_edit_does_not_fail_the_delivery(client, armed, monkeypa
     async def dispatch(c, payload):
         return _tap_result("✅ Linked.")
 
-    async def edit(chat_id, message_id, *, text=None, markup=None):
+    async def edit(chat_id, message_id, *, text=None, markup=None, card=None):
         raise RuntimeError("telegram is down")
 
     monkeypatch.setattr(webhooks, "admit", _fake_admit)
@@ -456,7 +457,7 @@ def test_a_card_menu_tap_edits_the_keyboard_once_after_the_commit(
         calls.append(("answer", qid, conn.commits))
         return True
 
-    async def edit(chat_id, message_id, *, text=None, markup=None):
+    async def edit(chat_id, message_id, *, text=None, markup=None, card=None):
         calls.append(("edit", chat_id, message_id, text, markup, conn.commits))
 
     monkeypatch.setattr(webhooks, "admit", _fake_admit)
@@ -466,6 +467,33 @@ def test_a_card_menu_tap_edits_the_keyboard_once_after_the_commit(
     update = {"update_id": 9, "callback_query": {"id": "q-7", "data": "v1:cfg:x"}}
     assert _post(client, update).status_code == 200
     assert calls == [("answer", "q-7", 1), ("edit", "555", "77", None, menu, 1)]
+
+
+def test_a_question_on_a_card_is_one_edit_of_its_words_and_buttons(
+    client, armed, monkeypatch
+):
+    """Reject's question rides the same seam as Configure's menu: words and
+    buttons together, with how the card's message stands."""
+    calls = []
+    conn = FakeConn()
+    ask = {"inline_keyboard": [[{"text": "‹ Back", "callback_data": "v1:rejno:x"}]]}
+
+    async def dispatch(c, payload):
+        return dataclasses.replace(
+            _tap_result("📸 @h\n\nReject?", ask, outcome="asked", answer_text=""),
+            edit_card="media",
+        )
+
+    async def edit(chat_id, message_id, *, text=None, markup=None, card=None):
+        calls.append((chat_id, message_id, text, markup, card, conn.commits))
+
+    monkeypatch.setattr(webhooks, "admit", _fake_admit)
+    app.state.ingress = webhooks.IngressRuntime(
+        connect=lambda: conn, dispatch=dispatch, edit=edit
+    )
+    update = {"update_id": 9, "callback_query": {"id": "q-7", "data": "v1:reject:x"}}
+    assert _post(client, update).status_code == 200
+    assert calls == [("555", "77", "📸 @h\n\nReject?", ask, "media", 1)]
 
 
 def test_a_failed_menu_edit_is_logged_and_does_not_fail_the_delivery(
@@ -479,7 +507,7 @@ def test_a_failed_menu_edit_is_logged_and_does_not_fail_the_delivery(
     async def dispatch(c, payload):
         return _tap_result(None, edit_markup=menu, outcome="menu", answer_text="")
 
-    async def edit(chat_id, message_id, *, text=None, markup=None):
+    async def edit(chat_id, message_id, *, text=None, markup=None, card=None):
         raise RuntimeError("telegram is down")
 
     monkeypatch.setattr(webhooks, "admit", _fake_admit)

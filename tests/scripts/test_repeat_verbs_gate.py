@@ -608,7 +608,7 @@ class TestTheCardAndTheReadSayTheRule:
         "verb, args, tail",
         [
             ("cancel", {"stop_repeat": True}, " · the series stopped"),
-            ("reject", {}, " · the series ended"),
+            ("reject", {}, f" · the series ended\n{prompts.KEPT_OUT}"),
             ("cancel", {}, None),
         ],
         ids=["stop_repeat", "reject", "plain-cancel"],
