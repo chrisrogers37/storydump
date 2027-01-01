@@ -291,8 +291,8 @@ owner; there is no product door for it. In order:
     live one, with `theirs` true in a workspace the person ever belonged to
     (the audit trail's membership rows outlive the membership).
   - A private-chat binding is found through the person's linked Telegram
-    account. If they unlinked it, the second query lists every active
-    private-chat binding no linked account holds; ask the person which
+    account. If they unlinked it, the second query lists every private-chat
+    binding without a linked account, ended or not; ask the person which
     Telegram account was theirs.
 
   ```sql
@@ -303,9 +303,9 @@ owner; there is no product door for it. In order:
     FROM service_tokens t
    WHERE t.workspace_id IS NOT NULL AND t.created_by_user_id IS NULL
      AND t.revoked_at IS NULL;
-  SELECT b.id, b.workspace_id, b.external_ref, b.created_at
+  SELECT b.id, b.workspace_id, b.external_ref, b.state, b.created_at
     FROM channel_bindings b
-   WHERE b.channel = 'telegram_dm' AND b.state = 'active'
+   WHERE b.channel = 'telegram_dm'
      AND NOT EXISTS (SELECT 1 FROM user_identities x
                       WHERE x.provider = 'telegram' AND x.external_id = b.external_ref);
   ```
@@ -314,11 +314,10 @@ owner; there is no product door for it. In order:
   minted it themselves; revoke the ones they didn't inside the delete's (or
   the erase's) transaction below:
   `UPDATE service_tokens SET revoked_at = now() WHERE id = '<token id>';`.
-  Leave the other workspaces' tokens to their owners. End a private chat that
-  turns out to be theirs in the same transaction, its queue first:
-  `UPDATE channel_outbox SET state = 'superseded' WHERE binding_id =
-  '<binding id>' AND state IN ('pending', 'ambiguous');` then
-  `UPDATE channel_bindings SET state = 'revoked' WHERE id = '<binding id>';`.
+  Leave the other workspaces' tokens to their owners. Delete the binding of a
+  private chat that turns out to be theirs in the same transaction:
+  `DELETE FROM channel_bindings WHERE id = '<binding id>';`. The cards queued
+  for it and sent to it go with it.
 
 - [ ] **Remove them from every other workspace** they belong to (Settings ›
   Members → Remove). A removal revokes the workspace service tokens they
@@ -336,19 +335,26 @@ owner; there is no product door for it. In order:
   the workspace's owner — the whole of that person's Drive, Shared with me
   included.
 - [ ] **The delete**, always with an actor set and in one transaction, revoking
-  anything the removals missed on the way, dropping the owner's admission
+  anything the removals missed on the way, deleting the invitations sent to
+  them (found by their email, their Telegram account or their acceptance),
+  dropping the owner's admission
   of their email (`signup_admissions`), which would otherwise let a new
   account with that address straight back in unless the admission is already
-  marked used (an account created at an admitted address marks it, `trg_signup_admission_consume`), and
-  ending every workspace's
-  Telegram binding to their private chat, which no card reaches once they are
-  gone but which would otherwise stay active; its queued cards are superseded
-  first, as Remove does. The bot does not remove anyone from a group: an admin removes
-  them in Telegram. The delete's cascades and `SET NULL`s fire the
+  marked used (an account created at an admitted address marks it, `trg_signup_admission_consume`),
+  deleting their waitlist entry and the `send_email` jobs to their address, and
+  deleting every workspace's Telegram binding to their private chat, with the
+  cards queued for it and sent to it. Cards in the chats that stay, a group's
+  or another person's private one, keep the line they showed, the person's
+  display name included. The bot does not remove anyone from a group: an
+  admin removes them in Telegram. The delete's cascades and `SET NULL`s fire the
   governance trigger (on `workspace_members`, on `oauth_credentials` when they
   granted Drive, and on `workspaces` when they paused one), which refuses a
   write with no `app.actor_kind`; without it the delete fails and nothing is
-  removed.
+  removed. The steps look for the account's own email. Ask the person whether
+  they used another address, on the waitlist for instance, and run the same
+  invitation, admission, waitlist and job deletes with it, in lower case, in
+  this transaction (or the erase's). Names people typed themselves, a
+  workspace's or a token's, stay as they are.
 
   ```sql
   BEGIN;
@@ -356,21 +362,21 @@ owner; there is no product door for it. In order:
   UPDATE service_tokens SET revoked_at = now()
    WHERE created_by_user_id = '…' AND revoked_at IS NULL;
   UPDATE workspace_invitations SET state = 'revoked'
-   WHERE state = 'pending'
-     AND (invited_by_user_id = '…'
-          OR lower(email) = (SELECT lower(primary_email) FROM users WHERE id = '…')
-          OR invited_tg_user_id::text IN (SELECT external_id FROM user_identities
-                                           WHERE user_id = '…' AND provider = 'telegram'));
+   WHERE state = 'pending' AND invited_by_user_id = '…';
+  DELETE FROM workspace_invitations
+   WHERE accepted_by_user_id = '…'
+      OR lower(email) = (SELECT lower(primary_email) FROM users WHERE id = '…')
+      OR invited_tg_user_id::text IN (SELECT external_id FROM user_identities
+                                       WHERE user_id = '…' AND provider = 'telegram');
   DELETE FROM signup_admissions
    WHERE email = (SELECT lower(primary_email) FROM users WHERE id = '…');
-  UPDATE channel_outbox SET state = 'superseded'
-   WHERE state IN ('pending', 'ambiguous')
-     AND binding_id IN (SELECT id FROM channel_bindings
-                         WHERE channel = 'telegram_dm' AND state = 'active'
-                           AND external_ref IN (SELECT external_id FROM user_identities
-                                                 WHERE user_id = '…' AND provider = 'telegram'));
-  UPDATE channel_bindings SET state = 'revoked'
-   WHERE channel = 'telegram_dm' AND state = 'active'
+  DELETE FROM waitlist_entries
+   WHERE email = (SELECT lower(primary_email) FROM users WHERE id = '…');
+  DELETE FROM jobs
+   WHERE kind = 'send_email'
+     AND lower(payload->>'to') = (SELECT lower(primary_email) FROM users WHERE id = '…');
+  DELETE FROM channel_bindings
+   WHERE channel = 'telegram_dm'
      AND external_ref IN (SELECT external_id FROM user_identities
                            WHERE user_id = '…' AND provider = 'telegram');
   DELETE FROM users WHERE id = '…';
@@ -383,12 +389,15 @@ owner; there is no product door for it. In order:
   cannot be deleted. Erase what identifies them instead, in one transaction:
   their sign-ins, tokens and unfinished sign-in or link attempts end, their
   identities (the Google and Telegram accounts and their display names), the
-  admission of their email and the bindings to their private chat go, and
-  the `users` row stays as a bare id with no email that cannot sign in. Audit
-  rows keep that id, as they do after a delete. The invitations, admission
-  and binding steps run before the email and identities go, because they
-  find what is addressed to them by both; a revoked invitation keeps the
-  address it was sent to.
+  invitations sent to them, the admission of their email, their waitlist
+  entry, the `send_email` jobs to their address and the bindings to their
+  private chat go, and the `users` row stays as a bare id with no email, no
+  verified address and no way to sign in. Audit rows keep that id, as they do
+  after a delete. The invitation, admission, waitlist, job and binding steps
+  run before the email and identities go, because they find what is
+  addressed to them by both. An invitation they sent keeps the address of the
+  person it was sent to, and cards in the chats that stay keep their lines, as
+  after a delete.
 
   ```sql
   BEGIN;
@@ -398,26 +407,28 @@ owner; there is no product door for it. In order:
   UPDATE service_tokens SET revoked_at = now()
    WHERE (user_id = '…' OR created_by_user_id = '…') AND revoked_at IS NULL;
   UPDATE workspace_invitations SET state = 'revoked'
-   WHERE state = 'pending'
-     AND (invited_by_user_id = '…'
-          OR lower(email) = (SELECT lower(primary_email) FROM users WHERE id = '…')
-          OR invited_tg_user_id::text IN (SELECT external_id FROM user_identities
-                                           WHERE user_id = '…' AND provider = 'telegram'));
+   WHERE state = 'pending' AND invited_by_user_id = '…';
+  DELETE FROM workspace_invitations
+   WHERE accepted_by_user_id = '…'
+      OR lower(email) = (SELECT lower(primary_email) FROM users WHERE id = '…')
+      OR invited_tg_user_id::text IN (SELECT external_id FROM user_identities
+                                       WHERE user_id = '…' AND provider = 'telegram');
   DELETE FROM signup_admissions
    WHERE email = (SELECT lower(primary_email) FROM users WHERE id = '…');
-  UPDATE channel_outbox SET state = 'superseded'
-   WHERE state IN ('pending', 'ambiguous')
-     AND binding_id IN (SELECT id FROM channel_bindings
-                         WHERE channel = 'telegram_dm' AND state = 'active'
-                           AND external_ref IN (SELECT external_id FROM user_identities
-                                                 WHERE user_id = '…' AND provider = 'telegram'));
-  UPDATE channel_bindings SET state = 'revoked'
-   WHERE channel = 'telegram_dm' AND state = 'active'
+  DELETE FROM waitlist_entries
+   WHERE email = (SELECT lower(primary_email) FROM users WHERE id = '…');
+  DELETE FROM jobs
+   WHERE kind = 'send_email'
+     AND lower(payload->>'to') = (SELECT lower(primary_email) FROM users WHERE id = '…');
+  DELETE FROM channel_bindings
+   WHERE channel = 'telegram_dm'
      AND external_ref IN (SELECT external_id FROM user_identities
                            WHERE user_id = '…' AND provider = 'telegram');
   DELETE FROM oauth_states WHERE user_id = '…';
   DELETE FROM user_identities WHERE user_id = '…';
-  UPDATE users SET primary_email = NULL, state = 'disabled' WHERE id = '…';
+  UPDATE users SET primary_email = NULL, email_verified_for = NULL,
+         email_verified_until = NULL, state = 'disabled'
+   WHERE id = '…';
   COMMIT;
   ```
 
