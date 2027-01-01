@@ -356,9 +356,9 @@ jobs:
           path: durations-parts
           merge-multiple: true
 
-      # A refreshed .test_durations for when the shards drift apart: download
-      # this artifact from a green main run and commit it
-      # (documentation/guides/testing-guide.md).
+      # A refreshed .test_durations for when the shards drift apart: average
+      # this artifact over several green runs and commit it
+      # (documentation/guides/ci-cd-pipeline.md).
       - name: Merge the shards' test durations
         continue-on-error: true
         run: |
