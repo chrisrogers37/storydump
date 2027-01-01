@@ -15,8 +15,8 @@ _CONTRACTS = {
     "sd2": "750a29c1b71a7b3fe8077e74a0af948fb51e661d55abd39b829b9f3a4a0c337d",
     "sd3": "05ccd96b9c8ad58cb1ba4ae856dac93f5f8e916ed260a3ecbebebeefe9f80d1c",
     "sd4": "b4a82d72164e010a47ff84eb6cb76182e31c00b512152c09c712c496105f0449",
-    "sd6": "8a931b9c78337237fb0880125f28365e3551e567986e1b36a28e6042f23afbdf",
-    "sd5": "36d7b7e77effef656cd35246605f80b264c4e09f600cf2c35029323b1eaa1a19",
+    "sd6": "290ecc868af58955f36389979e1a0fe122a5aa96a024b4d779ea90d3c2aff2bf",
+    "sd5": "ddf0996c37868c9f68a2107c4d2b809cf7418818916cdd8482503c82d7275f0d",
 }
 
 
@@ -41,6 +41,7 @@ def _readers(version: str):
         readers.update(
             workspace_settings=owner_reads.owner_inspection.settings,
             story_history=owner_reads._history,
+            story_preview=None,
         )
     if version == "sd6":
         readers.update(
@@ -67,6 +68,7 @@ def _matches_catalog(version: str) -> bool:
         inspection = {
             "workspace_settings": "workspace:settings",
             "story_history": "stories:history",
+            "story_preview": "stories:media",
             "change_targets": "changes:review",
             "change_status": "changes:review",
             "decline_change": "changes:review",
@@ -84,6 +86,7 @@ def _matches_catalog(version: str) -> bool:
     if version in ("sd5", "sd6") and (
         owner_reads.SETTINGS_SCOPE != "workspace:settings"
         or owner_reads.HISTORY_SCOPE != "stories:history"
+        or owner_reads.MEDIA_SCOPE != "stories:media"
     ):
         return False
     if version == "sd6" and owner_reads.changes.PUBLISHING != "publishing:control":

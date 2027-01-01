@@ -22,12 +22,28 @@ from src.services.target import owner_readiness, vocabulary
 from storydump_cli import owner_client
 from storydump_cli.config import DEFAULT_API_URL
 from storydump_cli.main import Runtime, build_runtime, cli, main
-from storydump_cli.owner_catalog import INSPECTION_SCOPES, READINESS_SCOPES, SCOPES
+from storydump_cli.owner_catalog import (
+    INSPECTION_SCOPES,
+    MEDIA_SCOPE,
+    READINESS_SCOPES,
+    SCOPES,
+    TOOLS,
+)
 from storydump_cli.owner_client import HostedOwnerProfile, OwnerProfile
 from tests.owner_reads.fixture import Fixture, NOW, ORIGIN, PRIVATE, PROFILES
 
 PLANNING = "stories:planned workspace:status"
 READINESS = "stories:planned workspace:readiness workspace:status"
+REVIEW_LINK = "https://storydump.app/dashboard/story-review#" + "f" * 64
+PREVIEW = [
+    "owner",
+    "story_preview",
+    "--workspace",
+    "studio",
+    "--review-url",
+    REVIEW_LINK,
+]
+JPEG = b"\xff\xd8\xff\xe0fixture\xff\xd9"
 
 
 class Store:
@@ -177,6 +193,14 @@ def test_catalog_is_generated_from_cli_operations():
         "workspace:settings",
         "stories:history",
     }
+    assert MEDIA_SCOPE == "stories:media"
+    names = [tool["name"] for tool in TOOLS]
+    pos = names.index("story_preview")
+    assert names[pos - 1 : pos + 2] == [
+        "story_history",
+        "story_preview",
+        "change_targets",
+    ]
 
 
 def test_installed_two_workspaces_discovery_reads_and_withdrawal(
@@ -441,10 +465,15 @@ def test_ordinary_release_offline_help_and_fixed_host(installed, monkeypatch, ca
     assert "connect --alias" in help_text and "--workspace" in help_text
     assert "planning-and-readiness" in help_text
     assert main(["owner", "connect", "--help"]) == 0
-    assert (
-        "--alias studio-ready --access planning-and-readiness"
-        in capsys.readouterr().out
-    )
+    help_text = capsys.readouterr().out
+    assert "--alias studio-ready --access planning-and-readiness" in help_text
+    assert "--access history --allow media" in help_text
+    assert main(["owner", "story_preview", "--help"]) == 0
+    help_text = capsys.readouterr().out
+    assert "--output NEW_LOCAL_FILE" in help_text
+    assert "--review-url" in help_text and "--output preview.jpg" in help_text
+    assert main(["owner", "story_history", "--help"]) == 0
+    assert "--output" not in capsys.readouterr().out
     installed.wire.assert_not_called()
     installed.browser.assert_not_called()
     installed.listener.bind.assert_not_called()
@@ -589,7 +618,7 @@ def test_installed_readiness_envelopes_and_human_setup_guidance(hosted, capsys):
     "verb,size,code",
     [("list", 65536, 0), ("list", 65537, 4), ("workspace_status", 16385, 4)],
 )
-def test_only_discovery_has_a_larger_response_budget(hosted, capsys, verb, size, code):
+def test_discovery_and_regular_read_response_budgets(hosted, capsys, verb, size, code):
     hosted.connect(capsys, access="planning-and-readiness")
     kind = "tools/list" if verb == "list" else verb
     data = {"tools": []} if verb == "list" else {"paused": False, "dry_run": True}
@@ -927,7 +956,12 @@ def test_installed_owner_choices_and_no_silent_widening(hosted, capsys, access, 
     hosted.answer = lambda pair: httpx.Response(200, json={**pair, "expires_in": 1})
     hosted.connect(capsys, access=access)
     assert hosted.request["scope"] == scope
-    hosted.answer = lambda pair: httpx.Response(200, json={**pair, "scope": READINESS})
+    wrong = (
+        READINESS
+        if access == "settings"
+        else " ".join(sorted([*scope.split(), MEDIA_SCOPE]))
+    )
+    hosted.answer = lambda pair: httpx.Response(200, json={**pair, "scope": wrong})
     assert "unconfirmed" in hosted.read(capsys, code=4)["error"]["detail"]
     assert hosted.requests == ["/oauth/token", "/oauth/token"]
 
@@ -994,6 +1028,10 @@ def test_installed_owner_history_and_settings_in_terminal(hosted, capsys, with_l
         (("--allow", "settings"), {"settings:change"}),
         (("--allow", "reschedule", "--confirm-in", "browser"), {"stories:reschedule"}),
         (
+            ("--allow", "reschedule", "--allow", "media"),
+            {"stories:reschedule", MEDIA_SCOPE},
+        ),
+        (
             (
                 "--allow",
                 "settings",
@@ -1027,6 +1065,13 @@ def test_installed_change_permissions_are_explicit(hosted, capsys, flags, added)
     [
         ("--access", "manage"),
         ("--access", "manage", "--allow", "publishing"),
+        ("--allow", "media"),
+        ("--access", "planning-and-readiness", "--allow", "media"),
+        ("--access", "settings", "--allow", "media"),
+        ("--access", "history", "--allow", "media", "--allow", "media"),
+        ("--access", "history", "--allow", "media", "--confirm-in", "chat"),
+        ("--access", "manage", "--allow", "media"),
+        ("--access", "manage", "--allow", "publishing", "--allow", "media"),
         ("--access", "manage", "--allow", "settings", "--allow", "settings"),
         (
             "--access",
@@ -1122,3 +1167,204 @@ def test_change_receipt_requires_the_requested_reference(hosted, capsys, fault):
     else:
         assert "unknown" in result["error"]["detail"]
         assert "change_status" in result["error"]["fix"]
+
+
+@pytest.mark.parametrize("access", ["history", "all-reads"])
+def test_history_links_alone_do_not_allow_a_preview(hosted, capsys, tmp_path, access):
+    hosted.answer = lambda pair: httpx.Response(200, json={**pair, "expires_in": 1})
+    hosted.connect(capsys, access=access)
+    out = tmp_path / "preview.jpg"
+    error = hosted.run(capsys, *PREVIEW, "--output", str(out), code=3)["error"]
+    assert error["reason"] == "not_authorized"
+    assert hosted.requests == ["/oauth/token"]
+    assert not out.exists()
+
+
+def test_preview_arguments_checked_before_access(hosted, capsys, tmp_path):
+    destination = ["--output", str(tmp_path / "preview.jpg")]
+    for args in [
+        PREVIEW,
+        [*PREVIEW, "--output", "-"],
+        [*PREVIEW, *destination, *destination],
+        [*PREVIEW, *destination, "--workspace", "studio"],
+        [*PREVIEW, *destination, "--review-url", REVIEW_LINK],
+        [*PREVIEW, *destination, "--json"],
+        ["owner", "story_history", "--workspace", "studio", *destination],
+    ]:
+        hosted.run(capsys, *args, code=64)
+    for link in (
+        REVIEW_LINK[:-1],
+        REVIEW_LINK + "\n",
+        REVIEW_LINK.replace("https:", "http:"),
+        REVIEW_LINK.replace("storydump.app", "other.invalid"),
+        REVIEW_LINK[:-1] + "F",
+    ):
+        hosted.run(capsys, *PREVIEW[:-1], link, *destination, code=64)
+    hosted.wire.assert_not_called()
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.fixture
+def preview(hosted, capsys):
+    hosted.run(
+        capsys,
+        "owner",
+        "connect",
+        "--alias",
+        "studio",
+        "--access",
+        "history",
+        "--allow",
+        "media",
+    )
+    assert hosted.request["scope"] == "stories:history stories:media"
+    data = {
+        "review_url": REVIEW_LINK,
+        "status": "attached",
+        "caption": "not_sent",
+        "image": {
+            "type": "image",
+            "mimeType": "image/jpeg",
+            "data": base64.b64encode(JPEG).decode(),
+        },
+    }
+
+    def read(request):
+        assert request.url.path == "/owner"
+        assert json.loads(request.content) == {
+            "name": "story_preview",
+            "arguments": {"workspace": PROFILES["studio"], "review_url": REVIEW_LINK},
+        }
+        return httpx.Response(200, json=vocabulary.envelope("story_preview", data))
+
+    hosted.wire.side_effect = lambda **_: httpx.MockTransport(read)
+    return data
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_preview_summary_stays_separate_from_image(
+    hosted, preview, capsys, caplog, tmp_path, available
+):
+    if not available:
+        preview.pop("image")
+        preview["status"] = "unavailable"
+    expected = {key: value for key, value in preview.items() if key != "image"}
+    for json_mode in (True, False):
+        output = tmp_path / ("first.jpg" if json_mode else "second.jpg")
+        args = [*PREVIEW, "--output", str(output)]
+        if json_mode:
+            result = hosted.run(capsys, *args)
+            assert result == vocabulary.envelope("story_preview", expected)
+        else:
+            assert main(args) == 0
+            streams = capsys.readouterr()
+            assert not streams.err
+            assert REVIEW_LINK in streams.out and "posted caption" in streams.out
+            assert (
+                "video thumbnail" if available else "Preview unavailable"
+            ) in streams.out
+            assert base64.b64encode(JPEG).decode() not in streams.out
+        if available:
+            assert output.read_bytes() == JPEG
+            assert output.stat().st_mode & 0o777 == 0o600
+        else:
+            assert not output.exists()
+    assert base64.b64encode(JPEG).decode() not in caplog.text
+
+
+def test_preview_never_overwrites_or_follows_links(hosted, preview, capsys, tmp_path):
+    existing = tmp_path / "existing"
+    existing.write_bytes(b"keep")
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "other")
+    folder = tmp_path / "folder"
+    folder.symlink_to(tmp_path, target_is_directory=True)
+    for path in (existing, dangling, folder / "other"):
+        error = hosted.run(capsys, *PREVIEW, "--output", str(path), code=2)["error"]
+        assert error["reason"] == "storage_unavailable" and REVIEW_LINK in error["fix"]
+    assert existing.read_bytes() == b"keep"
+    assert dangling.is_symlink() and not (tmp_path / "other").exists()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "link",
+        "caption",
+        "extra",
+        "unavailable",
+        "missing",
+        "mime",
+        "base64",
+        "jpeg",
+        "oversize",
+    ],
+)
+def test_preview_fails_closed_on_unexpected_payload(
+    hosted, preview, capsys, tmp_path, fault
+):
+    image = preview["image"]
+    if fault == "link":
+        preview["review_url"] = REVIEW_LINK[:-1] + "b"
+    elif fault == "caption":
+        preview["caption"] = PRIVATE
+    elif fault == "extra":
+        preview["source"] = PRIVATE
+    elif fault == "unavailable":
+        preview["status"] = "unavailable"
+    elif fault == "missing":
+        del preview["image"]
+    elif fault == "mime":
+        image["mimeType"] = "image/png"
+    elif fault == "base64":
+        image["data"] += "!"
+    elif fault == "jpeg":
+        image["data"] = base64.b64encode(b"other").decode()
+    else:
+        image["data"] = base64.b64encode(
+            JPEG[:-2].ljust(2 * 1024 * 1024 - 1, b"x") + JPEG[-2:]
+        ).decode()
+    out = tmp_path / "preview.jpg"
+    error = hosted.run(capsys, *PREVIEW, "--output", str(out), code=4)["error"]
+    assert error["reason"] == "api_unreachable" and not out.exists()
+
+
+def test_preview_only_accepts_bounded_wire_and_image(hosted, capsys, tmp_path):
+    hosted.run(
+        capsys,
+        "owner",
+        "connect",
+        "--alias",
+        "studio",
+        "--access",
+        "all-reads",
+        "--allow",
+        "media",
+    )
+    assert hosted.request["scope"] == " ".join(
+        sorted(INSPECTION_SCOPES | {MEDIA_SCOPE})
+    )
+    jpeg = JPEG[:-2].ljust(2 * 1024 * 1024 - 2, b"x") + JPEG[-2:]
+    data = {
+        "review_url": REVIEW_LINK,
+        "status": "attached",
+        "caption": "not_sent",
+        "image": {
+            "type": "image",
+            "mimeType": "image/jpeg",
+            "data": base64.b64encode(jpeg).decode(),
+        },
+    }
+    body = json.dumps(vocabulary.envelope("story_preview", data)).ljust(3 * 1024 * 1024)
+    for extra, code in [(" ", 4), ("", 0)]:
+        out = tmp_path / f"preview-{code}.jpg"
+        hosted.wire.side_effect = lambda **_: httpx.MockTransport(
+            lambda _: httpx.Response(
+                200, content=body + extra, headers={"content-type": "application/json"}
+            )
+        )
+        hosted.run(capsys, *PREVIEW, "--output", str(out), code=code)
+        if code == 0:
+            assert out.read_bytes() == jpeg
+        else:
+            assert not out.exists()

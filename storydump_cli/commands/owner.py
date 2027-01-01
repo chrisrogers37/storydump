@@ -6,16 +6,20 @@ and a dedicated HTTP client, never Runtime.token() or a caller-specified URL.
 
 from __future__ import annotations
 
+import base64
+import os
 import re
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack, suppress
 from datetime import datetime
+from pathlib import Path
 
 import click
 import httpx
 
 from src.services.target import vocabulary
 from storydump_cli.commands import begin
-from storydump_cli.output import emit
+from storydump_cli.output import Failure, emit
 from storydump_cli.owner_catalog import REVIEW_FIELDS
 
 _REVIEW = {
@@ -25,6 +29,71 @@ _REVIEW = {
     "decline_change",
     "change_status",
 }
+_JPEG_LIMIT = 2 * 1024 * 1024
+
+
+def _save_preview(path: Path, content: bytes):
+    """Pin every directory without following links, then exclusively create."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        parent = None
+        for part in path.parent.parts:
+            parent = os.open(part, flags, dir_fd=parent)
+            stack.callback(os.close, parent)
+        fd = os.open(
+            path.name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=parent,
+        )
+        with os.fdopen(fd, "wb") as file:
+            created = os.fstat(fd)
+            try:
+                os.fchmod(fd, 0o600)
+                file.write(content)
+                file.flush()
+            except BaseException:
+                with suppress(OSError):
+                    current = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                    if os.path.samestat(created, current):
+                        os.unlink(path.name, dir_fd=parent)
+                raise
+
+
+def _preview(data, review_url, output):
+    """Consume the attachment locally. Only the matching summary may be printed."""
+    expected = {"review_url": review_url, "caption": "not_sent"}
+    if data == {**expected, "status": "unavailable"}:
+        return
+    if not isinstance(data, dict):
+        raise ValueError
+    image = data.pop("image", None)
+    if (
+        data != {**expected, "status": "attached"}
+        or not isinstance(image, dict)
+        or image.keys() != {"type", "mimeType", "data"}
+        or image["type"] != "image"
+        or image["mimeType"] != "image/jpeg"
+        or not isinstance(image["data"], str)
+        or len(image["data"]) > 4 * ((_JPEG_LIMIT + 2) // 3)
+    ):
+        raise ValueError
+    jpeg = base64.b64decode(image["data"], validate=True)
+    if (
+        len(jpeg) > _JPEG_LIMIT
+        or not jpeg.startswith(b"\xff\xd8\xff")
+        or not jpeg.endswith(b"\xff\xd9")
+    ):
+        raise ValueError
+    try:
+        _save_preview(Path(output), jpeg)
+    except OSError:
+        raise Failure(
+            code=vocabulary.EXIT_REFUSED,
+            reason="storage_unavailable",
+            detail="Could not save the Story preview.",
+            fix=f"Choose a new local file or sign in to review {review_url}",
+        ) from None
 
 
 def _check_review(name, options, data):
@@ -86,6 +155,8 @@ def owner_command(
 
         Owners can request setup summaries, workspace settings or recent Story
         outcomes. Approve the CLI and Codex separately using new connections.
+        Story history gives browser links by default. Only request a preview
+        when asked and when the connection includes media permission.
 
         A new management connection can request reviewed changes. Show the
         full preview. Wait for an explicit decision about that change before
@@ -111,13 +182,28 @@ def owner_command(
             for key, value in list(options.items()):
                 if isinstance(value, tuple):
                     if len(value) > 1:
-                        raise click.UsageError("Supply each change argument only once.")
+                        raise click.UsageError("Supply each argument only once.")
                     if value:
                         options[key] = value[0]
                     else:
                         del options[key]
             runtime = begin(click.get_current_context(), name)
-            runtime.json_mode |= json_mode
+            if name == "story_preview":
+                output = options.pop("output")
+                if (
+                    len(json_mode) > 1
+                    or not re.fullmatch(
+                        fields["review_url"]["pattern"], options["review_url"]
+                    )
+                    or output.startswith("-")
+                    or "\0" in output
+                    or os.path.basename(output) in ("", ".", "..")
+                    or "://" in output
+                ):
+                    raise click.UsageError(
+                        "Supply one review link and a new local file."
+                    )
+            runtime.json_mode |= bool(json_mode)
             aliases = profiles() if callable(profiles) else profiles
             refs = set(aliases.values())
             if len(refs) != len(aliases) or refs.intersection(aliases):
@@ -148,6 +234,8 @@ def owner_command(
                             raise ValueError
                         if name in _REVIEW:
                             _check_review(name, options, answer["data"])
+                        if name == "story_preview":
+                            _preview(answer["data"], options["review_url"], output)
                 except (ValueError, TypeError, httpx.HTTPError):
                     uncertain = name in {
                         "apply_change",
@@ -179,9 +267,20 @@ def owner_command(
             click.Option(
                 ["--json", "json_mode"],
                 is_flag=True,
+                multiple=name == "story_preview",
                 help="Print the versioned response envelope.",
             ),
         ]
+        if name == "story_preview":
+            params.append(
+                click.Option(
+                    ["--output"],
+                    metavar="NEW_LOCAL_FILE",
+                    required=True,
+                    multiple=True,
+                    help="Save an available JPEG preview privately. Use a new path without symlinks. JSON includes only the summary and browser link.",
+                )
+            )
         for key, spec in fields.items():
             if key == "workspace":
                 continue
@@ -226,6 +325,8 @@ def owner_command(
         example = f"storydump owner {verb} --workspace {alias} --json"
         if verb in examples:
             example = f"storydump owner {verb} --workspace studio-manage {examples[verb]} --json"
+        if verb == "story_preview":
+            example = 'storydump owner story_preview --workspace studio-media --review-url "<review-url>" --output preview.jpg --json'
         owner.add_command(
             click.Command(
                 verb,

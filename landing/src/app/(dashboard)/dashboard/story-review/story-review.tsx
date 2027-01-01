@@ -118,7 +118,7 @@ function Review({ context, reference, refresh }: {
       </dl>
       {result.state === "posted" && <p className="flex gap-3 text-sm text-muted-foreground">
         <ImageOff aria-hidden className="size-5 shrink-0" />
-        No verified media copy or caption is available for this Story.
+        This review shows the recorded outcome only. It doesn’t load media or captions.
       </p>}
     </CardContent>
     <CardFooter className="flex-wrap justify-between gap-3 border-t">

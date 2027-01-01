@@ -142,6 +142,8 @@ it.each([inspection, withoutReadiness])("offers matching CLI and Codex choices f
   const help = (title: string) => choices.find(choice => choice.querySelector("summary")?.textContent === title);
   expect(help("Planning only")?.textContent).toContain("storydump owner connect --alias studio");
   expect(!!help("Planning and readiness")).toBe(offer === inspection);
+  expect(host.textContent).not.toMatch(/--allow media|stories:media|story_preview/);
+  expect(host.querySelectorAll("input")).toHaveLength(4);
   for (const [title, alias, access, scopes, tools] of [
     ["Workspace settings only", "settings", "settings", ["workspace:settings"], ["workspace_settings"]],
     ["Story history only", "history", "history", ["stories:history"], ["story_history"]],
@@ -161,6 +163,26 @@ it.each([inspection, withoutReadiness])("offers matching CLI and Codex choices f
     expect(config).toContain('resource = "https://api.storydump.app/mcp"');
     expect(JSON.parse(config.match(/^scopes = (.*)$/m)![1])).toEqual(scopes);
     expect(JSON.parse(config.match(/^enabled_tools = (.*)$/m)![1]).sort()).toEqual([...tools].sort());
+    const options = choice.querySelectorAll("input");
+    if (access === "settings") {
+      expect(options).toHaveLength(0);
+      continue;
+    }
+    expect(choice.textContent).toContain("signed-in browser link by default");
+    expect(options).toHaveLength(2);
+    const [cli, codex] = options;
+    expect(cli.checked || codex.checked).toBe(false);
+    await act(async () => cli.click());
+    expect(choice.textContent).toContain(`--access ${access} --allow media`);
+    expect(choice.querySelector("pre")!.textContent).toBe(config);
+    await act(async () => codex.click());
+    await act(async () => cli.click());
+    expect(choice.textContent).not.toContain("--allow media");
+    const optedIn = choice.querySelector("pre")!.textContent;
+    expect(JSON.parse(optedIn.match(/^scopes = (.*)$/m)![1])).toEqual([...scopes, "stories:media"].sort());
+    expect(JSON.parse(optedIn.match(/^enabled_tools = (.*)$/m)![1])).toEqual([...tools, "story_preview"]);
+    await act(async () => codex.click());
+    expect(choice.querySelector("pre")!.textContent).toBe(config);
   }
   expect(host.textContent).not.toMatch(/sd[345]/);
   expect(paths()).toEqual(["/profile", list]);
@@ -210,6 +232,10 @@ it.each([inspection, readiness, closed])("preserves mixed history, narrowed scop
     { contract: "sd5", scopes: ["workspace:readiness"] },
     { contract: "sd5", scopes: ["workspace:status"] },
     { contract: "sd5", state: "blocked", scopes: ["stories:history", "workspace:settings"] },
+    { contract: "sd5", scopes: ["stories:history", "stories:media"] },
+    { contract: "sd5", scopes: ["stories:media"] },
+    { contract: "sd6", scopes: ["stories:media", "stories:planned"] },
+    { contract: "sd6", scopes: ["stories:history", "stories:media"] },
   ].map(row => ({
     connection_ref: crypto.randomUUID(), client_id: clients[2].client_id, workspace_ref: "ws_" + "a".repeat(32),
     resource: issuer + "/mcp", audience: "mcp", first_read_at: stamp, last_read_at: stamp,
@@ -236,6 +262,16 @@ it.each([inspection, readiness, closed])("preserves mixed history, narrowed scop
   expect(rows[10].textContent).toMatch(/Blocked.*Access unavailable/);
   expect(rows[10].textContent).toContain("story_history");
   expect(rows[10].textContent).toContain("workspace_settings");
+  expect(tools(11)).toEqual(["story_history", "story_preview"]);
+  expect(rows[11].textContent).toContain("Posted Story previews in chat");
+  expect(rows[11].textContent).toContain("may keep it after you revoke access");
+  expect(tools(12)).toEqual([]);
+  expect(rows[12].textContent).toContain("can’t request previews");
+  expect(rows[12].querySelector("button")?.textContent).toBe("Revoke");
+  expect(tools(13)).toEqual(["planned_stories", "planning_calendar", "planned_reviews"]);
+  expect(tools(14)).toEqual(["story_history", "story_preview"]);
+  expect(rows[14].textContent).toContain("Change permissions are incomplete");
+  expect(host.querySelector("img, video, iframe")).toBeNull();
   const target = offer === readiness ? 4 : 10;
   expect(paths()).toEqual(["/profile", list]);
   await act(async () => rows[target].querySelector("button")!.click());
@@ -278,6 +314,8 @@ it.each([profile, planning, closed, readiness])("does not start readiness review
 it.each([
   { offer: inspection, role: "admin", scope: "workspace:settings" },
   { offer: inspection, role: "member", scope: "stories:history" },
+  { offer: inspection, role: "member", scope: "stories:history stories:media" },
+  { offer: readiness, role: "owner", scope: "stories:history stories:media" },
   { offer: readiness, role: "owner", scope: "stories:history workspace:readiness" },
   { offer: planning, role: "owner", scope: "workspace:settings" },
   { offer: withoutReadiness, role: "owner", scope: "workspace:readiness stories:planned" },
@@ -318,6 +356,7 @@ it.each([
   expect(host.textContent?.includes("workspace_readiness")).toBe(scope.includes("workspace:readiness"));
   expect(host.textContent?.includes("workspace_settings")).toBe(scope.includes("workspace:settings"));
   expect(host.textContent?.includes("story_history")).toBe(scope.includes("stories:history"));
+  expect(host.textContent).not.toMatch(/stories:media|story_preview/);
   expect(paths()).toEqual(["/profile", list, "/review"]);
   expect(navigate).not.toHaveBeenCalled();
 });
@@ -906,6 +945,29 @@ const management = { ...planning, contract: "sd6", contracts: ["sd3", "sd6"] };
 const readScopes = ["workspace:status", "stories:planned", "workspace:readiness", "workspace:settings", "stories:history"];
 const manageScopes = [...readScopes, "changes:review", "settings:change"];
 
+it.each([
+  { offer: inspection, client: clients[0], base: ["stories:history"] },
+  { offer: inspection, client: clients[2], base: readScopes },
+  { offer: management, client: clients[0], base: manageScopes },
+  { offer: management, client: clients[2], base: manageScopes },
+])("explains preview access for $client.label on $offer.contract without fetching media", async ({ offer, client, base }) => {
+  const request = { ...setup(client), scope: [...base, "stories:media"].join(" ") };
+  history.replaceState(null, "", settings + "#" + new URLSearchParams(request));
+  fetcher.mockResolvedValueOnce(Response.json(offer));
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ ...reviewFor(request), contract: offer.contract }));
+  await click("Use this workspace");
+  expect(body(2)).toEqual({ workspace_id: context.workspaceId, request });
+  for (const text of [client.client_id, "Allow posted Story previews in chat", "stories:media", "story_preview",
+    "story_history", "signed-in browser link", "explicitly requests a preview", "Instagram image or video thumbnail",
+    "may keep it after you revoke access", "no captions or public links", "Instagram must have confirmed the post",
+    "active Instagram past posts source", "original signed-in link"]) expect(host.textContent).toContain(text);
+  expect(button(offer === management ? "Allow reviewed changes" : "Allow read access")).toBeDefined();
+  expect(host.querySelector("img, video, iframe")).toBeNull();
+  expect(paths()).toEqual(["/profile", list, "/review"]);
+  expect(navigate).not.toHaveBeenCalled();
+});
+
 it("builds independent CLI and Codex permissions, with no write or chat default", async () => {
   fetcher.mockResolvedValueOnce(Response.json(management));
   await show("owner");
@@ -915,12 +977,12 @@ it("builds independent CLI and Codex permissions, with no write or chat default"
   const select = (panel: Element, index: number) => act(async () => panel.querySelectorAll("input")[index].click());
   await select(cli, 0);
   expect(cli.textContent).toContain("storydump owner connect --alias studio-manage --access manage --allow settings");
-  expect(cli.textContent).not.toMatch(/--confirm-in|--allow publishing|--allow reschedule/);
+  expect(cli.textContent).not.toMatch(/--confirm-in|--allow publishing|--allow reschedule|--allow media/);
   expect(codex.querySelector("pre")).toBeNull();
   await select(codex, 1);
   const config = () => codex.querySelector("pre")!.textContent!;
   expect(config()).toContain("preview_reschedule");
-  expect(config()).not.toMatch(/preview_settings|apply_change|changes:confirm|publishing:control/);
+  expect(config()).not.toMatch(/preview_settings|apply_change|changes:confirm|publishing:control|stories:media|story_preview/);
   await select(codex, 2);
   await select(codex, 3);
   expect(JSON.parse(config().match(/^scopes = (.*)$/m)![1])).toEqual(
@@ -934,6 +996,16 @@ it("builds independent CLI and Codex permissions, with no write or chat default"
   await select(cli, 2);
   await select(cli, 3);
   expect(cli.textContent).toContain("--allow settings --allow reschedule --allow publishing --confirm-in chat");
+  const original = config();
+  await select(cli, 4);
+  expect(cli.textContent).toContain("--allow media");
+  expect(config()).toBe(original);
+  await select(cli, 4);
+  await select(codex, 4);
+  expect(cli.textContent).not.toContain("--allow media");
+  expect(config()).toContain("stories:media");
+  expect(config()).toContain("story_preview");
+  expect(JSON.parse(config().match(/^enabled_tools = (.*)$/m)![1])).toHaveLength(15);
   expect(paths()).toEqual(["/profile", list]);
   expect(navigate).not.toHaveBeenCalled();
 });
@@ -950,7 +1022,7 @@ it.each([clients[0], clients[2]])("requires fresh, exact management consent for 
   await click("Use this workspace");
   for (const text of ["Review management access", "account handles", "preview_settings", "change_targets",
     "decline_change", "change_status", "story_history", request.redirect_uri, ...scopes]) expect(host.textContent).toContain(text);
-  expect(host.textContent).not.toMatch(/preview_reschedule|can only read|No media, captions, scheduling/);
+  expect(host.textContent).not.toMatch(/preview_reschedule|can only read|No media, captions, scheduling|story_preview|stories:media/);
   expect(host.textContent).toContain(chat ? "cannot verify who replied" : "Settings confirmation only");
   expect(host.textContent?.includes("apply_change")).toBe(chat);
   expect(button("Allow read access")).toBeUndefined();

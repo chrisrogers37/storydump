@@ -76,6 +76,7 @@ def test_every_verbs_help_carries_an_example(tmp_path, name):
                 "workspace_readiness",
                 "workspace_settings",
                 "story_history",
+                "story_preview",
                 "change_targets",
                 "preview_settings",
                 "preview_reschedule",

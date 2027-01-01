@@ -51,10 +51,7 @@ async def connect(
 ):
     access, p = owner
     client = next(c for c in access.clients if c.audience == audience)
-    scopes = frozenset(op.scope for op in reads.INSPECTION_CATALOG) | {
-        "changes:review",
-        permission,
-    }
+    scopes = reads.MANAGEMENT_BASE | {permission}
     if publishing:
         scopes |= {"publishing:control"}
     if chat:

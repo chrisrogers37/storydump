@@ -28,7 +28,7 @@ const review = {
   review_url: "https://storydump.app" + path + "#" + reference,
 };
 const unavailable = "This Story review is unavailable";
-const noMedia = "No verified media copy or caption is available for this Story";
+const noMedia = "This review shows the recorded outcome only. It doesn’t load media or captions.";
 const fetcher = vi.fn<typeof fetch>();
 let host: HTMLDivElement;
 let root: Root;
@@ -78,6 +78,7 @@ it("reviews only the signed-in owner's current Story, with no media, credentials
   for (const text of [context.name, review.evidence, "Planned by a member", "2026-12-20 14:00:00 UTC",
     "2026-12-20 14:01:12 UTC", "whether the Story is still visible", noMedia]) expect(host.textContent).toContain(text);
   expect(host.querySelector("img, video, iframe, a")).toBeNull();
+  expect(host.textContent).not.toMatch(/is unavailable|No verified media/i);
   for (const id of [context.userId, context.workspaceId, reference]) expect(host.innerHTML).not.toContain(id);
   expect(sessionStorage.length).toBe(0);
   expect(localStorage.setItem).not.toHaveBeenCalled();

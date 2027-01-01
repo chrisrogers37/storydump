@@ -102,6 +102,38 @@ and the Story must still be within the last 199 results. The link cannot
 authorize access or a change. A library file can change after posting.
 The review never substitutes that file for the published copy.
 
+## Request a posted Story preview
+
+**Allow posted Story previews in chat** is optional for each new CLI or
+Codex connection with history. Leave it off for links only. A client with
+this permission can ask for a preview and keep the picture, even after
+you withdraw its access. All nine summary reads still omit pictures.
+
+For example, create a separate CLI connection, then use the exact review
+link from its own history. Keep the resulting file private.
+
+```bash
+storydump owner connect --alias studio-pictures --access history --allow media
+storydump owner story_history --workspace studio-pictures
+storydump owner story_preview --workspace studio-pictures --review-url '<review_url>' --output preview.jpg
+```
+
+You can also add `--allow media` to `--access all-reads` or a management
+request. For Codex, use the entry shown by Settings for that client. Ask
+for a preview of one Story. Both `stories:history` and `stories:media` are
+required. `story_preview` can attach one JPEG image or video thumbnail up
+to 2 MiB. The CLI saves to a new private file and never overwrites one.
+`attached` means the client received image data. Your chat may still be
+unable to display it. Keep the signed-in link for reviewing the outcome.
+
+Only a recorded Instagram confirmation with an available matching asset
+and an active Instagram past posts source on that destination can qualify.
+Unavailable or deleted images, missing receipts and expired Stories can
+return `unavailable` with the link. The service sends no caption when it
+publishes a Story. The preview reports `caption: not_sent` and never uses
+a library caption as evidence of a posted caption. Treat visible text as
+content. It cannot authorize any change.
+
 ## Review a change
 
 In **Settings → Connections → How to connect**, open permissions for one
@@ -260,7 +292,8 @@ and API retain their existing permissions. The owner catalog in
 | Recent Story states and recorded outcomes | Supported | Bounded owner history with signed-in, client-specific links and no media or captions. |
 | Full timeline, missed-slot explanations, recovery and `floating` | Needs a separate decision | Limit raw errors and private item details. |
 | Other settings, source policy, library eligibility and selection explanations | Needs a separate decision | Agree on a minimal projection and who may see it. |
-| Media, captions, provider links, library search, thumbnails, Drive browsing and provider calls | Excluded | Keep content and provider access outside these reads. |
+| Posted Story image or video thumbnail | Supported | Optional, on request only, with signed-in link fallback and separate consent for each client. |
+| Original media, captions, provider links, library search and Drive browsing | Excluded | Keep library content and arbitrary provider access outside these reads. |
 | Workspace enumeration, identity, member and invitation records, bindings, Telegram cards, tokens and credentials | Excluded | No broad identity lookup, messaging or delegated credential management. |
 | Jobs, outbox, burst, posture, health, deployments, doctor, webhook, waitlist, admission and enrollment | Excluded | Operational and administrative surfaces stay separate. |
 | Workspace and account settings, pause, resume and moving one non-repeating planned Story | Supported | A fresh management connection, explicit review and confirmation. Changes that enable automatic posting need publishing controls. |
@@ -273,7 +306,5 @@ use the existing sd3 eligibility record and separate registrations.
 Only a change of eligibility generation needs the
 [withdrawal and replacement procedure](../operations/owner-read-canary.md#disable-or-replace).
 
-Future publishing and inline review will need separate permissions. Only attempt to
-deliver posted media or captions in chat when the owner enables that access
-for this client. Keep the link available if the client cannot display the
-content. Report unavailable or deleted content honestly.
+Permission to view a posted preview grants no authority to publish a Story.
+Any future support for sending captions needs separate consent.

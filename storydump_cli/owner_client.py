@@ -36,6 +36,7 @@ from storydump_cli.config import API_URL_ENV, DEFAULT_API_URL
 from storydump_cli.output import Failure, emit
 from storydump_cli.owner_catalog import (
     HISTORY_SCOPE,
+    MEDIA_SCOPE,
     SETTINGS_SCOPE,
     INSPECTION_SCOPES,
     READINESS_SCOPES,
@@ -51,6 +52,7 @@ _WAIT_SECONDS = 180
 _HTTP_SECONDS = 10
 _MAX_RESPONSE = 16384
 _MAX_DISCOVERY = 65536
+_MAX_PREVIEW = 3 * 1024 * 1024
 _PLANNING = "planning"
 _WITH_READINESS = "planning-and-readiness"
 _INSPECTION_ACCESS = {
@@ -68,11 +70,8 @@ _CHANGE_SCOPES = {
 
 
 def _management_scope(allowed, confirm_in):
-    if len(set(allowed)) != len(allowed) or not set(allowed) & {
-        "settings",
-        "reschedule",
-    }:
-        raise click.UsageError("Choose each requested permission once.")
+    if not set(allowed) & {"settings", "reschedule"}:
+        raise click.UsageError("Choose settings, reschedule or both.")
     scopes = INSPECTION_SCOPES | {
         "changes:review",
         *(_CHANGE_SCOPES[key] for key in allowed),
@@ -82,13 +81,24 @@ def _management_scope(allowed, confirm_in):
     return " ".join(sorted(scopes))
 
 
-def _known_scopes(profile):
+def _base_scopes(profile):
     yield from profile.access_options.values()
     if isinstance(profile, HostedOwnerProfile):
         for kinds in (["settings"], ["reschedule"], ["settings", "reschedule"]):
             for mode in ("browser", "chat"):
                 yield _management_scope(kinds, mode)
                 yield _management_scope([*kinds, "publishing"], mode)
+
+
+def _with_media(scope):
+    return " ".join(sorted([*scope.split(), MEDIA_SCOPE]))
+
+
+def _known_scopes(profile):
+    for scope in _base_scopes(profile):
+        yield scope
+        if HISTORY_SCOPE in scope.split():
+            yield _with_media(scope)
 
 
 def _issuer_unavailable(*, uncertain: bool) -> Failure:
@@ -279,11 +289,11 @@ class _OwnerClient:
         return result
 
     async def _send(self, path, deadline, **kwargs):
-        limit = (
-            _MAX_DISCOVERY
-            if path == "/owner" and kwargs["json"]["name"] == "tools/list"
-            else _MAX_RESPONSE
-        )
+        limit = _MAX_RESPONSE
+        if path == "/owner":
+            limit = {"tools/list": _MAX_DISCOVERY, "story_preview": _MAX_PREVIEW}.get(
+                kwargs["json"]["name"], _MAX_RESPONSE
+            )
         request = httpx.Request(
             "POST",
             self.origin + path,
@@ -546,17 +556,25 @@ class _Connections:
     def connect(self, alias, access, allowed=(), confirm_in=()):
         if not _ALIAS.fullmatch(alias):
             raise click.UsageError("Invalid alias.")
+        if len(set(allowed)) != len(allowed):
+            raise click.UsageError("Choose each requested permission once.")
+        media = "media" in allowed
+        changes = set(allowed) - {"media"}
         scope = self.profile.access_options.get(access)
         if access == "manage" and isinstance(self.profile, HostedOwnerProfile):
             if len(confirm_in) > 1:
                 raise click.UsageError("Choose one confirmation method.")
             scope = _management_scope(
-                allowed, confirm_in[0] if confirm_in else "browser"
+                changes, confirm_in[0] if confirm_in else "browser"
             )
-        elif allowed or confirm_in:
+        elif changes or confirm_in:
             raise click.UsageError("Permissions require a new management connection.")
         if scope is None:
             raise _denied()
+        if media:
+            if HISTORY_SCOPE not in scope.split():
+                raise click.UsageError("Media previews require Story history.")
+            scope = _with_media(scope)
         with self.locked() as (store, aliases):
             if alias in aliases:
                 raise _denied("Alias already assigned.", "Choose a new alias.")
@@ -585,6 +603,14 @@ class _Connections:
                 store.get_password(self.service, ref), object_pairs_hook=_unique
             )
             _check_pair(pair, allowed_scopes=_known_scopes(self.profile))
+            if payload["name"] == "story_preview" and not {
+                HISTORY_SCOPE,
+                MEDIA_SCOPE,
+            }.issubset(pair["scope"].split()):
+                raise _denied(
+                    "This connection cannot retrieve Story previews.",
+                    "Open the review link in a signed-in browser instead.",
+                )
             # A damaged issue time cannot establish either access freshness
             # or that a single-use refresh should be spent.
             now = self.runtime.now_fn().timestamp()
@@ -645,8 +671,8 @@ def installed_owner() -> click.Group:
         "--allow",
         "allowed",
         multiple=True,
-        type=click.Choice(list(_CHANGE_SCOPES)),
-        help="With manage, choose settings, reschedule or both. Add publishing to allow changes that can start automatic posting.",
+        type=click.Choice([*_CHANGE_SCOPES, "media"]),
+        help="With history, all-reads or manage, add media for requested previews. With manage, choose settings, reschedule or both. Add publishing to allow changes that can start automatic posting.",
     )
     @click.option(
         "--confirm-in",
@@ -666,13 +692,15 @@ def installed_owner() -> click.Group:
 
         Only workspace owners can approve readiness, settings or history.
         Choose a new alias for separate approval. Existing connections keep
-        their permissions. History excludes media and captions.
+        their permissions. History returns browser links without media or
+        captions. Use --allow media to enable a separate preview request.
 
         \b
         Examples
           storydump owner connect --alias studio
           storydump owner connect --alias studio-ready --access planning-and-readiness
           storydump owner connect --alias studio-all --access all-reads
+          storydump owner connect --alias studio-media --access history --allow media
           storydump owner connect --alias studio-manage --access manage --allow settings
         """
         runtime = begin(ctx, "owner")

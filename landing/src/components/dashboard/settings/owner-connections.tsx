@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { PortalScope } from "@/components/ui/portal-scope";
 import {
-  canManage, READ_SCOPES, enrolled, isHostedProfile, isOwnerId, offers, OWNER_ISSUER, OWNER_WEB, synthetic, type OwnerProfile,
+  canManage, SUMMARY_SCOPES, usableScope, enrolled, isHostedProfile, isOwnerId, offers, OWNER_ISSUER, OWNER_WEB, synthetic, type OwnerProfile,
   isOwnerCallback, isOwnerOperationId, isOwnerPage, isOwnerReceipt, isOwnerReview, isOwnerRevoke,
   type OwnerConnection, type OwnerDecision, type OwnerPage, type OwnerRequest, type OwnerReview, type OwnerScope,
 } from "@/lib/owner-connections";
@@ -31,6 +31,7 @@ const fields: Record<OwnerScope, string> = {
   "workspace:readiness": "Account and source setup counts and issues",
   "workspace:settings": "Workspace defaults and publishing settings",
   "stories:history": "Recent Story states and posting outcomes",
+  "stories:media": "Allow posted Story previews in chat",
   "changes:review": "Find targets, check requests and decline changes",
   "settings:change": "Change workspace and account settings",
   "stories:reschedule": "Move individual planned Stories",
@@ -200,11 +201,10 @@ function catalog(contract: OwnerProfile["contract"]) {
   return contract === "sd3" ? planningReads : hostedReads;
 }
 
-function connectionTools(grant: OwnerReview | OwnerConnection, scopes = grant.scopes) {
+function connectionTools(grant: OwnerReview | OwnerConnection, scope?: OwnerScope) {
   // Synthetic fixtures have the four planning reads without a wire marker.
   const tools = grant.resource.startsWith(OWNER_ISSUER + "/") ? catalog(grant.contract) : planningReads;
-  return tools.filter(tool => scopes.includes(tool.scope)
-    && (canManage(grant.scopes) || READ_SCOPES.some(scope => scope === tool.scope)));
+  return tools.filter(tool => (!scope || tool.scope === scope) && usableScope(tool.scope, grant.scopes));
 }
 
 type AccessChoice = {
@@ -212,22 +212,23 @@ type AccessChoice = {
   contract: NonNullable<OwnerProfile["contract"]>;
   access?: string;
   suffix: string;
-  only?: OwnerScope;
-  permissions?: OwnerScope[];
+  permissions?: readonly OwnerScope[];
 };
 const choices: readonly AccessChoice[] = [
   { title: "Planning only", contract: "sd3", suffix: "" },
   { title: "Planning and readiness", contract: "sd4", access: "planning-and-readiness", suffix: "ready" },
-  { title: "Workspace settings only", contract: "sd5", access: "settings", suffix: "settings", only: "workspace:settings" },
-  { title: "Story history only", contract: "sd5", access: "history", suffix: "history", only: "stories:history" },
-  { title: "All reads", contract: "sd5", access: "all-reads", suffix: "all" },
+  { title: "Workspace settings only", contract: "sd5", access: "settings", suffix: "settings", permissions: ["workspace:settings"] },
+  { title: "Story history only", contract: "sd5", access: "history", suffix: "history", permissions: ["stories:history"] },
+  { title: "All reads", contract: "sd5", access: "all-reads", suffix: "all", permissions: SUMMARY_SCOPES },
 ];
 
 function clientSetup(client: OwnerProfile["clients"][number], profile: OwnerProfile, choice?: AccessChoice) {
   if (client.audience === "cli") {
     const alias = choice?.suffix ? "studio-" + choice.suffix : "studio";
+    const access = choice?.access ? " --access " + choice.access : "";
+    const media = choice?.permissions?.includes("stories:media") ? " --allow media" : "";
     return <><strong>CLI</strong> · With Storydump installed and your OS keychain available, use a fresh alias for each new connection.
-      <p className="my-2"><code>storydump owner connect --alias {alias}{choice?.access && " --access " + choice.access}</code></p>
+      <p className="my-2"><code>storydump owner connect --alias {alias}{access}{media}</code></p>
       After approval, run <code>storydump owner list --workspace {alias}</code> with your alias to see your tools.</>;
   }
   if (client.client_id !== "storydump-codex" || profile.issuer !== OWNER_ISSUER) {
@@ -235,7 +236,7 @@ function clientSetup(client: OwnerProfile["clients"][number], profile: OwnerProf
   }
   const server = choice?.suffix ? "storydump_" + choice.suffix : "storydump";
   const tools = catalog(choice?.contract ?? profile.contract).filter(tool =>
-    choice?.permissions ? choice.permissions.includes(tool.scope) : !choice?.only || tool.scope === choice.only);
+    choice?.permissions ? usableScope(tool.scope, choice.permissions) : tool.scope !== "stories:media");
   // Publishing is an additional permission on a preview, never its own tool.
   const scopes = [...new Set(choice?.permissions ?? tools.map(tool => tool.scope))].sort();
   return <>
@@ -254,15 +255,52 @@ resource = "${OWNER_ISSUER}/mcp"`}</code></pre>
   </>;
 }
 
+function PreviewTerms() {
+  return <p>
+    If this client explicitly requests a preview, it can receive an Instagram image or video thumbnail and may keep it after you revoke access.
+    Storydump sends no captions or public links. Instagram must have confirmed the post, and a matching preview must be
+    available from an active Instagram past posts source. Otherwise, use the original signed-in link to review the outcome.
+  </p>;
+}
+
+function PermissionOption({ scope, checked, select, client }: {
+  scope: OwnerScope; checked: boolean; select: (checked: boolean) => void; client?: string;
+}) {
+  return <label className="flex cursor-pointer items-start gap-3 py-2 pointer-coarse:min-h-11">
+    <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-tap-ink" checked={checked}
+      onChange={event => select(event.target.checked)} />
+    {fields[scope]}{client && " for " + client}
+  </label>;
+}
+
+function ReadSetup({ profile, client, choice }: {
+  profile: OwnerProfile; client: OwnerProfile["clients"][number]; choice?: AccessChoice;
+}) {
+  const [media, setMedia] = useState(false);
+  if (!choice?.permissions?.includes("stories:history")) return clientSetup(client, profile, choice);
+  return <>
+    <PermissionOption scope="stories:media" checked={media} select={setMedia} client={client.label} />
+    {clientSetup(client, profile, media ? { ...choice, permissions: [...choice.permissions, "stories:media"] } : choice)}
+  </>;
+}
+
 function ClientInstructions({ profile, choice }: Pick<Props, "profile"> & { choice?: AccessChoice }) {
-  return <ul className="mt-2 space-y-3 break-words text-muted-foreground">
-    {profile.clients.map(client => <li key={client.client_id}>{clientSetup(client, profile, choice)}</li>)}
-  </ul>;
+  return <>
+    {choice?.permissions?.includes("stories:history") && <div className="mt-2 space-y-2">
+      <p>Story history gives you a signed-in browser link by default. Previews are optional for each new connection.</p>
+      <PreviewTerms />
+    </div>}
+    <ul className="mt-2 space-y-3 break-words text-muted-foreground">
+      {profile.clients.map(client => <li key={client.client_id}>
+        <ReadSetup profile={profile} client={client} choice={choice} />
+      </li>)}
+    </ul>
+  </>;
 }
 
 function ManagementSetup({ profile, client }: { profile: OwnerProfile; client: OwnerProfile["clients"][number] }) {
   const [selected, setSelected] = useState<OwnerScope[]>([]);
-  const permissions: OwnerScope[] = [...READ_SCOPES, "changes:review", ...selected];
+  const permissions: OwnerScope[] = [...SUMMARY_SCOPES, "changes:review", ...selected];
   const settings = selected.includes("settings:change");
   const move = selected.includes("stories:reschedule");
   const publishing = selected.includes("publishing:control");
@@ -271,11 +309,8 @@ function ManagementSetup({ profile, client }: { profile: OwnerProfile; client: O
     + (publishing ? " --allow publishing" : "") + (chat ? " --confirm-in chat" : "");
 
   function option(scope: OwnerScope) {
-    return <label className="flex cursor-pointer items-start gap-3 py-2 pointer-coarse:min-h-11">
-      <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-tap-ink" checked={selected.includes(scope)}
-        onChange={event => setSelected(event.target.checked ? [...selected, scope] : selected.filter(s => s !== scope))} />
-      {fields[scope]}
-    </label>;
+    return <PermissionOption scope={scope} checked={selected.includes(scope)}
+      select={checked => setSelected(checked ? [...selected, scope] : selected.filter(s => s !== scope))} />;
   }
 
   return <details className="rounded-xl border p-3">
@@ -294,6 +329,11 @@ function ManagementSetup({ profile, client }: { profile: OwnerProfile; client: O
       <p className="text-muted-foreground">{chat
         ? "Only trust a client that shows the exact change, stops and waits for your next explicit reply. Storydump relies on the client to check your answer."
         : "You’ll need to sign in and apply each change here in Settings."}</p>
+      {option("stories:media")}
+      <div className="text-muted-foreground">
+        <p>Story history gives you a signed-in browser link by default.</p>
+        <PreviewTerms />
+      </div>
     </fieldset>
     {canManage(permissions)
       ? <div className="space-y-2 border-t pt-3">
@@ -307,7 +347,7 @@ function ManagementChoices({ profile }: { profile: OwnerProfile }) {
   return <details className="mt-2">
     <summary className="cursor-pointer py-2 font-semibold pointer-coarse:min-h-11">Manage with review</summary>
     <div className="space-y-3">
-      <p>Choose permissions separately for each new connection. Each includes all nine reads, account handles,
+      <p>Choose permissions separately for each new connection. Each includes all nine summary reads, account handles,
         settings summaries and references specific to that connection. The client can check and decline requests.</p>
       <p>Every change needs a separate decision. To reduce access, revoke the old connection and approve a new one with fewer permissions.</p>
       {profile.clients.map(client => <ManagementSetup key={client.client_id} client={client} profile={profile} />)}
@@ -418,7 +458,7 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh, id
         {choices.filter(choice => offers(profile, choice.contract)).map(choice =>
           <details key={choice.title} className="mt-2">
             <summary className="cursor-pointer py-2 font-medium pointer-coarse:min-h-11">{choice.title}</summary>
-            {choice.access === "all-reads" && <p>Includes planning, account and source readiness, workspace settings and Story history. This won’t let a client change settings or publish.</p>}
+            {choice.access === "all-reads" && <p>Includes nine summary reads covering planning, account and source readiness, workspace settings and Story history. This won’t let a client change settings or publish.</p>}
             <ClientInstructions profile={profile} choice={choice} />
           </details>)}
         {profile.contract === "sd6" && <ManagementChoices profile={profile} />}
@@ -461,8 +501,10 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh, id
               Includes up to 199 planned and automatic Stories, their UTC slots, last change and evidence of posting.
               Results show the latest state only. A dry run or manual report doesn’t confirm publication.
               Pages can shift as Stories change. History can’t tell you whether a Story is still visible.
+              Each result includes a signed-in browser link to the outcome, without media or captions.
             </p>}
-            {scope !== "publishing:control" && <p className="break-words text-sm">{connectionTools(review, [scope]).map(tool => tool.name).join(", ")}</p>}
+            {scope === "stories:media" && <PreviewTerms />}
+            {scope !== "publishing:control" && <p className="break-words text-sm">{connectionTools(review, scope).map(tool => tool.name).join(", ")}</p>}
           </li>)}
         </ul>
         <p>Return to <strong>{review.redirect_uri}</strong> by {timestamp(review.pending_until)}.</p>
@@ -662,7 +704,7 @@ function Panel({ userId, context: selected, profile, navigate, receiveRequest, h
         {context
           ? <p>Assistants and CLI sessions for <strong>{context.name}</strong>. {management
               ? "Review requests below each connection. Revoke a connection to withdraw access."
-              : "No media, captions, scheduling or publishing."}</p>
+              : "No captions, scheduling or publishing."}</p>
           : <p>You can stop your assistants and CLI sessions across all workspaces without selecting one.</p>}
       </CardHeader>
       <CardContent className="space-y-4">
@@ -691,17 +733,20 @@ function Panel({ userId, context: selected, profile, navigate, receiveRequest, h
                   const managed = row.contract === "sd6";
                   const enabled = managed && canManage(row.scopes);
                   const active = row.state === "verified" || row.state === "unverified";
+                  const permissions = row.scopes.filter(s => !active || usableScope(s, row.scopes))
+                    .map(s => s === "stories:media" ? "Posted Story previews in chat" : fields[s]);
                   return <li key={row.connection_ref} className="flex flex-wrap items-center justify-between gap-3 py-4">
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <strong>{row.client_id}</strong>
                         <Badge className={TONE_CLASS[tone]}>{row.state[0].toUpperCase() + row.state.slice(1)}</Badge>
                       </div>
-                      <p>{row.audience.toUpperCase()} · {row.connection_ref.slice(0, 8)} · {row.scopes
-                        .filter(s => !active || enabled || READ_SCOPES.some(read => read === s)).map(s => fields[s]).join(" · ")}</p>
+                      <p>{[row.audience.toUpperCase(), row.connection_ref.slice(0, 8), ...permissions].join(" · ")}</p>
+                      {active && row.scopes.includes("stories:media") && !usableScope("stories:media", row.scopes) &&
+                        <p>Story history access is missing. This client can’t request previews.</p>}
                       {managed && active && (enabled ? <ManagementTerms scopes={row.scopes} />
                         : <p>Change permissions are incomplete. Approve a new connection to request changes.</p>)}
-                      {active ?
+                      {active ? tools.length > 0 &&
                         <details className="mt-1 break-words">
                           <summary className="cursor-pointer py-2 font-medium pointer-coarse:min-h-11">{enabled ? "What can this client do?" : "What can I read?"}</summary>
                           <ul className="space-y-2">
@@ -709,6 +754,7 @@ function Panel({ userId, context: selected, profile, navigate, receiveRequest, h
                               <code>{tool.name}</code> · {tool.description}
                             </li>)}
                           </ul>
+                          {usableScope("stories:media", row.scopes) && <PreviewTerms />}
                           {(row.scopes.includes("stories:planned") || row.scopes.includes("stories:history")) && <p className="mt-2 text-muted-foreground">
                             Use each read’s <code>next_offset</code> for the next page. If <code>truncated</code> is true,
                             more Stories exist beyond the read limit.

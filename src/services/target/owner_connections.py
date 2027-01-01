@@ -313,10 +313,12 @@ class PostgresAccess:
         clients: frozenset[Client] | Mapping[Client, frozenset[str]],
         enrollment: Enrollment | None = None,
         past_posts_capability=None,
+        past_posts_preview=None,
     ):
         self.engine = engine
         self.enrollment = enrollment
         self.past_posts_capability = past_posts_capability
+        self.past_posts_preview = past_posts_preview
         # Synthetic storage fixtures retain their unprefixed registrations.
         contracts = enrollment.contracts if enrollment else ("sd2",)
         self.catalogs = {
@@ -360,6 +362,8 @@ class PostgresAccess:
     def review_contract(self, client, scopes):
         """Only fresh consent selects a registration. Never upgrade implicitly."""
         if not self._allowed(client, scopes):
+            return None
+        if reads.MEDIA_SCOPE in scopes and reads.HISTORY_SCOPE not in scopes:
             return None
         if scopes & changes.PERMISSIONS:
             return (
@@ -915,16 +919,16 @@ class PostgresAccess:
         )
 
     async def finish(
-        self, grant: Selection, operation: str, outcome: str
+        self, grant: Selection, operation: str, outcome: str, *, preview=None
     ) -> bool | reads.Handoff:
         # Delivery requires both successful commit and time left on handoff.
         # Flush or commit errors propagate and the adapter withholds the result.
         try:
-            return await self._record(grant, operation, outcome)
+            return await self._record(grant, operation, outcome, preview=preview)
         except (_Expired, _EnrollmentClosed):
             return False
 
-    async def _record(self, grant, operation, outcome):
+    async def _record(self, grant, operation, outcome, *, preview=None):
         spec = self.operations_for(grant).get(operation)
         if not spec and operation not in {"tools/list", "owner"}:
             return False
@@ -934,6 +938,19 @@ class PostgresAccess:
             return False
         actor = sessions.Session(grant.session_id, grant.user_id)
         async with self._tenant(actor, grant.workspace_id) as tx:
+            if preview is not None:
+                from src.services.target import source_state
+
+                if (
+                    not spec
+                    or not spec.attachment
+                    or outcome != "ok"
+                    or await _lock_person(tx, actor) != grant.epoch
+                ):
+                    return False
+                await source_state.lock_workspace_sources(
+                    tx, workspace_id=grant.workspace_id
+                )
             row = await self._locked(
                 tx,
                 actor,
@@ -953,6 +970,9 @@ class PostgresAccess:
                     or grant.client.audience not in spec.transports
                 ):
                     return False
+            allow_attachment = preview is not None and await preview.current(
+                tx, grant, self.past_posts_preview
+            )
             audit_id = await tx.scalar(
                 text(
                     "INSERT INTO public.owner_read_calls"
@@ -1000,4 +1020,4 @@ class PostgresAccess:
                     {"audit": audit_id, "id": grant.ref},
                 )
 
-        return reads.Handoff(handoff, verified)
+        return reads.Handoff(handoff, verified, allow_attachment=allow_attachment)

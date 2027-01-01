@@ -38,7 +38,8 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
 from PIL import Image
@@ -49,6 +50,7 @@ from src.services.target import source_read_admission as admission
 from src.services.target._dbapi import driver_candidates
 from src.services.target.instagram_past_posts_adapter import PREVIEW_MAX_BYTES, PROVIDER
 from src.services.target.instagram_sources import PastPostsCapability
+from src.services.target.instagram_catalog import TombstoneKeys
 from src.services.target.media_adapters import MEDIA_FAILURES
 from src.services.target.unit_of_work import unit_of_work
 
@@ -81,6 +83,7 @@ class PastPostsPreviewPorts:
 
     capability: PastPostsCapability
     prepare_adapter: Callable[[admission.SourceReadCapture, Any], Awaitable[Any]]
+    tombstone_keys: TombstoneKeys | None = field(default=None, repr=False)
 
 
 class _Refused(Exception):
@@ -107,6 +110,16 @@ _SUBJECT = (
 
 
 def preview_jpeg(data: bytes) -> bool:
+    return _jpeg(data, pixels_only=False) is True
+
+
+def pixels_only_jpeg(data: bytes) -> bytes | None:
+    """Return only a newly encoded image. Provider metadata never leaves via chat."""
+    result = _jpeg(data, pixels_only=True)
+    return result if isinstance(result, bytes) else None
+
+
+def _jpeg(data: bytes, *, pixels_only: bool) -> bytes | bool:
     """Whether *data* is a complete JPEG inside the preview's bounds.
 
     Every bound holds before a pixel is decoded: the size, the signature, the
@@ -129,6 +142,12 @@ def preview_jpeg(data: bytes) -> bool:
             if not (0 < width <= PREVIEW_MAX_EDGE and 0 < height <= PREVIEW_MAX_EDGE):
                 return False
             image.load()
+            if pixels_only:
+                with image.convert("RGB") as pixels:
+                    pixels.info.clear()
+                    out = io.BytesIO()
+                    pixels.save(out, format="JPEG")
+                    return out.getvalue() if out.tell() <= PREVIEW_MAX_BYTES else False
     except (
         OSError,
         ValueError,
@@ -190,15 +209,25 @@ class PastPostsPreview:
         take the last slot.
         """
         ws, mid = str(workspace_id), str(media_id)
+        with self.slot(ws) as held:
+            if not held:
+                logger.info(
+                    "past-posts preview of media %s not served: preview_slots_busy", mid
+                )
+                return None
+            return await self._serve(engine, ws, mid, version)
+
+    @contextmanager
+    def slot(self, workspace_id: str):
+        """Share the workspace's in-flight preview limit across all callers."""
+        ws = str(workspace_id)
         held = self._in_flight.get(ws, 0)
         if held >= PREVIEW_SLOTS_PER_WORKSPACE:
-            logger.info(
-                "past-posts preview of media %s not served: preview_slots_busy", mid
-            )
-            return None
+            yield False
+            return
         self._in_flight[ws] = held + 1
         try:
-            return await self._serve(engine, ws, mid, version)
+            yield True
         finally:
             if self._in_flight[ws] > 1:
                 self._in_flight[ws] -= 1

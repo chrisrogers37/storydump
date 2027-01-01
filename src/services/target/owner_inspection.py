@@ -116,10 +116,11 @@ def review_link(workspace_ref, story_id):
     return REVIEW_PAGE + prefix + story
 
 
-async def recent(session, workspace_id, *, workspace_ref, offset, limit):
+async def recent_rows(session, workspace_id, *, offset, limit):
+    """Internal history with one lookahead row. Only recent projects a response."""
     # Limit before looking up audit evidence. The most recent actual movement
     # is authoritative. A later note or same-state edit is not a transition.
-    rows = await readers.rows(
+    return await readers.rows(
         session,
         f"""
         SELECT i.id, i.state, i.origin, i.schedule_slot_at, i.entered_state_at,
@@ -146,6 +147,10 @@ async def recent(session, workspace_id, *, workspace_ref, offset, limit):
         lim=limit + 1,
         off=offset,
     )
+
+
+async def recent(session, workspace_id, *, workspace_ref, offset, limit):
+    rows = await recent_rows(session, workspace_id, offset=offset, limit=limit)
     return [
         dict(
             state=row["state"],

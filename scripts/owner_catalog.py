@@ -11,6 +11,7 @@ from src.services.target.owner_reads import (
     INSPECTION_CATALOG,
     MANAGEMENT_CATALOG,
     HISTORY_SCOPE,
+    MEDIA_SCOPE,
     SETTINGS_SCOPE,
 )
 
@@ -41,6 +42,7 @@ def render() -> str:
         f"READINESS_SCOPES = frozenset(\n    {json.dumps(readiness_scopes)}\n)\n"
         f'SETTINGS_SCOPE = "{SETTINGS_SCOPE}"\n'
         f'HISTORY_SCOPE = "{HISTORY_SCOPE}"\n'
+        f'MEDIA_SCOPE = "{MEDIA_SCOPE}"\n'
         "INSPECTION_SCOPES = READINESS_SCOPES | {HISTORY_SCOPE, SETTINGS_SCOPE}\n"
         'REVIEW_FIELDS = json.loads(\n    r"""\n'
         + json.dumps(Review.model_json_schema()["properties"], indent=2)

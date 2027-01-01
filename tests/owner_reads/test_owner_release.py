@@ -235,7 +235,7 @@ def test_only_exact_pinned_consent_is_offered(sd3, monkeypatch, disabled, expect
     issuer = Issuer(access, profile)
     planning = {"stories:planned", "workspace:status"}
     readiness = {"workspace:readiness"}
-    base = {op.scope for op in owner_reads.INSPECTION_CATALOG} | {"changes:review"}
+    base = owner_reads.MANAGEMENT_BASE
     for registration in profile.clients:
         client = registration.client(profile.origin)
         assert profile.initial_scopes(client.audience) == planning
@@ -246,6 +246,10 @@ def test_only_exact_pinned_consent_is_offered(sd3, monkeypatch, disabled, expect
             (planning | readiness, "sd4"),
             ({"workspace:settings"}, "sd5"),
             ({"stories:history"}, "sd5"),
+            ({"stories:history", "stories:media"}, "sd5"),
+            ({"stories:media"}, None),
+            ({"workspace:readiness", "stories:media"}, None),
+            (base | {"settings:change", "stories:media"}, "sd6"),
             (planning | readiness | {"stories:history"}, "sd5"),
             ({"workspace:settings", "unknown"}, None),
             (base | {"settings:change"}, "sd6"),

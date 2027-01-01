@@ -248,7 +248,10 @@ Under **Settings → Connections → How to connect**, owners can also choose
 Use a new CLI alias with `--access settings`, `--access history` or
 `--access all-reads`. For Codex, use the matching separate entry shown
 in Settings. [Learn how to interpret posting evidence](documentation/guides/owner-planning.md#check-settings-and-recent-outcomes).
-These approvals grant no access to media, captions or writes.
+These choices give you signed-in review links without media, captions or writes.
+To [request a posted Story preview](documentation/guides/owner-planning.md#request-a-posted-story-preview),
+select **Allow posted Story previews in chat** for a new connection with history.
+That client may keep a copy after you withdraw access.
 
 For [reviewed changes](documentation/guides/owner-planning.md#review-a-change),
 choose permissions for each client in Settings. A new management connection

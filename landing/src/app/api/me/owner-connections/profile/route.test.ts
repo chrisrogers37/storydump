@@ -154,6 +154,7 @@ it("preserves each connection’s consent version on a mixed page and refuses un
     { ...current, scopes: row.scopes }, { ...current, contract: "sd5" },
     { ...row, scopes: inspection.scopes }, { ...planning, scopes: blocked.scopes },
     { ...narrowed, scopes: inspection.scopes }, { ...inspection, contract: "sd6" },
+    { ...narrowed, scopes: ["stories:media"] }, { ...inspection, scopes: ["stories:media"] },
     { ...blocked, scopes: [...blocked.scopes, "stories:write"] }, { ...blocked, contracts: ["sd3", "sd5"] },
     { ...current, client_id: "storydump-claude" }, { ...current, resource: "https://issuer.invalid/mcp" },
   ]) {
@@ -176,13 +177,21 @@ it("relays new reads only under the exact requested scopes and pinned registrati
     connection_ref: crypto.randomUUID(), workspace_ref: "ws_" + "a".repeat(32),
     scopes: ["stories:history", "workspace:settings"], contract: "sd5", pending_until: "2026-01-01T00:00:00Z",
   };
-  for (const scope of ["workspace:settings stories:write", "stories:history stories:history"]) {
+  for (const scope of ["workspace:settings stories:write", "stories:history stories:history",
+    "stories:media", "workspace:settings stories:media", "stories:media stories:history stories:media"]) {
     expect((await post("review", { ...body, request: { ...request, scope } })).status).toBe(400);
   }
   expect(upstream).not.toHaveBeenCalled();
   reply(review);
   expect(await (await post("review", body)).json()).toEqual(review);
+  const previewBody = { ...body, request: { ...request, scope: request.scope + " stories:media" } };
+  const preview = { ...review, scopes: [...review.scopes, "stories:media"].sort() };
+  reply(preview);
+  expect(await (await post("review", previewBody)).json()).toEqual(preview);
+  reply(review);
+  expect((await post("review", previewBody)).status).toBe(502);
   for (const malformed of [
+    preview,
     { ...review, contract: "sd4" }, { ...review, contracts: ["sd3", "sd5"] },
     { ...review, scopes: ["stories:history"] }, { ...review, scopes: [...review.scopes, "workspace:status"] },
     { ...review, redirect_uri: "http://127.0.0.1:1235/callback" },

@@ -6,8 +6,9 @@ An eligible current member can connect the installed CLI and Codex separately
 to one workspace, at any time. Each requires its own explicit approval in
 Settings › Connections. Read access covers pause and dry-run flags and bounded
 planned Story times and states. A separately approved owner connection can
-also read aggregate account and source readiness, workspace defaults or recent Story outcomes. Read connections cannot view media or captions,
-schedule, approve or publish. A fresh owner management grant can also move
+also read aggregate account and source readiness, workspace defaults or recent Story outcomes. History includes signed-in review links. An owner can
+separately allow a particular client to request posted Story previews.
+These reads cannot send captions, schedule, approve or publish. A fresh owner management grant can also move
 a Story or change settings. Changes can enable automatic publishing. Other people and workspaces remain ineligible.
 Revocation and personal stop remain available when enrollment is off.
 
@@ -197,8 +198,10 @@ Check that discovery lists one, one or nine reads respectively. See the
 On an eligible seat the owner chooses each client's settings and Story
 move permissions independently. Read the [confirmation choices and
 recovery steps](../guides/owner-planning.md#review-a-change). Verify CLI
-and MCP discovery against the exact permissions. Only a fully opted-in
-client has all fifteen tools. Confirmations in the browser remain available
+and MCP discovery against the exact permissions. With all management permissions expect fifteen tools.
+Only a client separately approved for posted previews also gets
+`story_preview`. With fictional fixtures verify that a revoked or narrowed
+grant cannot return a picture. Never request a real picture for this test. Confirmations in the browser remain available
 without granting chat confirmation. Verify actual changes and withdrawal
 with the fictional fixture only. A deployment or approval alone grants no
 permission to test a live write.

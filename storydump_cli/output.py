@@ -1093,6 +1093,16 @@ def _owner_history(console: Console, data: Any) -> None:
         console.print("Older entries exist beyond the read limit.")
 
 
+def _owner_preview(console: Console, data: Any) -> None:
+    if data["status"] == "attached":
+        console.print("Saved a JPEG preview of the provider image or video thumbnail.")
+    else:
+        console.print("Preview unavailable. No file was saved.")
+    console.print("The original file and posted caption are not included.")
+    console.print("Sign in to review this Story in your browser.")
+    console.print(data["review_url"], markup=False, soft_wrap=True)
+
+
 def _owner_targets(console: Console, data: Any) -> None:
     if not data["items"]:
         console.print("No eligible targets on this page.")
@@ -1142,6 +1152,7 @@ RENDERERS: Mapping[str, Callable[[Console, Any], None]] = {
     "workspace_readiness": _owner_readiness,
     "workspace_settings": _owner_settings,
     "story_history": _owner_history,
+    "story_preview": _owner_preview,
     "approve": _render_write,
     "skip": _render_write,
     "reject": _render_write,

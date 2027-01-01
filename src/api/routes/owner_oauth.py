@@ -525,6 +525,7 @@ def _install(app: FastAPI, profile: IssuerProfile):
         clients=profile.read_clients,
         enrollment=profile.enrollment,
         past_posts_capability=getattr(app.state, "past_posts_capability", None),
+        past_posts_preview=getattr(app.state, "past_posts_preview", None),
     )
     issuer = Issuer(access, profile)
     app.add_middleware(_OwnerBoundary, origin=profile.origin, hosted=hosted)

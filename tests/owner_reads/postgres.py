@@ -4242,3 +4242,133 @@ async def test_exact_owner_decision_and_verified_readback_both_clients(
                 ),
                 {"ws": ws},
             )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access", ["outcomes"], indirect=True)
+@pytest.mark.parametrize("web", ["sd3"], indirect=True)
+@pytest.mark.parametrize("alias", ["studio"])
+async def test_preview_opt_in_link_scope_and_delivery(
+    web, tmp_path, monkeypatch, alias
+):
+    from PIL import Image
+    from src.api.routes import owner_reads as route
+
+    invoke, consent, receipts = installed_clients(web, tmp_path, monkeypatch, alias)
+    await invoke("connect", "--alias", alias, "--access", "history", "--allow", "media")
+    pair = await approve_mcp(web, consent, {"stories:history", "stories:media"})
+    assert web.store.review_contract(web.cli, {"stories:media"}) is None
+    assert all(row["contract"] == "sd5" for row in receipts.values())
+
+    async def mcp(name, **kwargs):
+        return (await api_read(web, web.mcp, pair, name, **kwargs)).json()["result"]
+
+    options = ("--workspace", alias)
+    tools = ["story_history", "story_preview"]
+    assert [
+        t["name"] for t in (await invoke("list", *options))["data"]["tools"]
+    ] == tools
+    assert [t["name"] for t in (await mcp("tools/list"))["tools"]] == tools
+    cli_url = (await invoke("story_history", *options, "--offset", "5"))["data"][
+        "stories"
+    ][0]["review_url"]
+    mcp_url = (await mcp("story_history", offset=5))["structuredContent"]["data"][
+        "stories"
+    ][0]["review_url"]
+    assert cli_url != mcp_url
+    assert (await mcp("story_preview", review_url=cli_url))["structuredContent"][
+        "error"
+    ]["reason"] == "not_found"
+    out = tmp_path / "result.jpg"
+    args = ("story_preview", *options, "--review-url", cli_url, "--output", str(out))
+    first = await invoke(*args)
+    other = await mcp("story_preview", review_url=mcp_url)
+    assert first["data"] == {
+        "status": "unavailable",
+        "review_url": cli_url,
+        "caption": "not_sent",
+    }
+    assert other["structuredContent"]["data"] == first["data"] | {"review_url": mcp_url}
+    assert len(other["content"]) == 1 and not out.exists()
+
+    # Substitute the content service only after exercising link resolution and
+    # the missing-source path. Both transports still use their real grants.
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(buf, format="JPEG")
+    data = buf.getvalue()
+
+    async def synthetic(access, grant, url):
+        assert access.engine is web.store.engine
+        assert grant.workspace_id == web.p.studio
+        assert url == {"mcp": mcp_url, "cli": cli_url}[grant.client.audience]
+        return route.owner_media.PostedPreview(data, url, (None, "123"))
+
+    async def current(self, tx, grant, service):
+        return (
+            self.review_url == {"mcp": mcp_url, "cli": cli_url}[grant.client.audience]
+        )
+
+    monkeypatch.setattr(route.owner_media.PostedPreview, "current", current)
+    monkeypatch.setattr(route.owner_media, "preview", synthetic)
+    printed = await invoke(*args)
+    attached = await mcp("story_preview", review_url=mcp_url)
+    assert json.loads(attached["content"][0]["text"]) == attached["structuredContent"]
+    assert printed["data"] == first["data"] | {"status": "attached"}
+    assert attached["structuredContent"]["data"] == printed["data"] | {
+        "review_url": mcp_url
+    }
+    assert attached["content"][1] == {
+        "type": "image",
+        "mimeType": "image/jpeg",
+        "data": base64.b64encode(data).decode(),
+    }
+    assert out.read_bytes() == data and out.stat().st_mode & 0o777 == 0o600
+    narrowed = (
+        await web.http.post(
+            "/oauth/token",
+            data=refresh_form(web.mcp, pair) | {"scope": "stories:history"},
+        )
+    ).json()
+    assert [
+        t["name"]
+        for t in (await api_read(web, web.mcp, narrowed, "tools/list")).json()[
+            "result"
+        ]["tools"]
+    ] == ["story_history"]
+    denied = await api_read(web, web.mcp, narrowed, "story_preview", review_url=mcp_url)
+    assert denied.status_code == 403 and b"image/jpeg" not in denied.content
+    assert 'scope="stories:history stories:media"' in denied.headers["www-authenticate"]
+    media_only = await approve_mcp(web, consent, {"stories:history", "stories:media"})
+    media_only = (
+        await web.http.post(
+            "/oauth/token",
+            data=refresh_form(web.mcp, media_only) | {"scope": "stories:media"},
+        )
+    ).json()
+    denied = await api_read(
+        web, web.mcp, media_only, "story_preview", review_url=mcp_url
+    )
+    assert denied.status_code == 403 and b"image/jpeg" not in denied.content
+    assert 'scope="stories:history stories:media"' in denied.headers["www-authenticate"]
+
+    pair = await approve_mcp(web, consent, {"stories:history", "stories:media"})
+    mcp_url = (await mcp("story_history", offset=5))["structuredContent"]["data"][
+        "stories"
+    ][0]["review_url"]
+
+    async def withdrawn(access, grant, url):
+        image = await synthetic(access, grant, url)
+        revoke = await web.http.post(
+            MANAGE + "/revoke",
+            headers=web.actor,
+            json={
+                "workspace_id": web.p.studio,
+                "connection_ref": receipts["mcp"]["connection_ref"],
+            },
+        )
+        assert revoke.status_code == 200
+        return image
+
+    monkeypatch.setattr(route.owner_media, "preview", withdrawn)
+    stopped = await api_read(web, web.mcp, pair, "story_preview", review_url=mcp_url)
+    assert stopped.status_code == 401 and b"image/jpeg" not in stopped.content

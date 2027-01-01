@@ -1,12 +1,13 @@
 /** Shared wire checks for the owner issuer. The API owns registration
  * and consent. The panel must also pin the client profile before review. */
-export const READ_SCOPES = [
+// The nine summary reads form the management base. Media is always optional.
+export const SUMMARY_SCOPES = [
   "workspace:status", "stories:planned", "workspace:readiness", "workspace:settings", "stories:history",
 ] as const;
 const CHANGE_SCOPES = [
   "changes:review", "settings:change", "stories:reschedule", "publishing:control", "changes:confirm",
 ] as const;
-const OWNER_SCOPES = [...READ_SCOPES, ...CHANGE_SCOPES] as const;
+const OWNER_SCOPES = [...SUMMARY_SCOPES, "stories:media", ...CHANGE_SCOPES] as const;
 export type OwnerScope = (typeof OWNER_SCOPES)[number];
 export type OwnerDecision = "allow" | "deny";
 export type OwnerRequest = {
@@ -185,19 +186,25 @@ function accepts(client: Client, uri: string) {
 // Consent requires the complete base. A later rotation may drop any
 // permission, but the remaining bits alone cannot keep change tools active.
 export function canManage(requested: readonly OwnerScope[]) {
-  return READ_SCOPES.every(scope => requested.includes(scope)) && requested.includes("changes:review")
+  return SUMMARY_SCOPES.every(scope => requested.includes(scope)) && requested.includes("changes:review")
     && (requested.includes("settings:change") || requested.includes("stories:reschedule"));
 }
 
-function requestScopes(value: unknown): value is OwnerScope[] {
-  return scopes(value) && (extension(value) !== "sd6" || canManage(value));
+// A rotation may retain individual scopes after dropping their prerequisites.
+export function usableScope(scope: OwnerScope, granted: readonly OwnerScope[]) {
+  if (!granted.includes(scope)) return false;
+  if (scope === "stories:media") return granted.includes("stories:history");
+  return SUMMARY_SCOPES.some(summary => summary === scope) || canManage(granted);
 }
 
-// Readiness by itself still needs its own registration. A request for either
-// inspection scope selects the new one, even when it also asks for readiness.
+function requestScopes(value: unknown): value is OwnerScope[] {
+  return scopes(value) && value.every(scope => usableScope(scope, value));
+}
+
+// Even a narrowed media scope belongs to the inspection registration or later.
 function extension(requested: readonly string[]) {
   if (CHANGE_SCOPES.some(scope => requested.includes(scope))) return "sd6";
-  if (requested.includes("workspace:settings") || requested.includes("stories:history")) return "sd5";
+  if (requested.includes("workspace:settings") || requested.includes("stories:history") || requested.includes("stories:media")) return "sd5";
   if (requested.includes("workspace:readiness")) return "sd4";
 }
 
