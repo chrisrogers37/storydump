@@ -171,10 +171,12 @@ Thirty-seven are tenant-keyed with a `workspace_id` column, or `workspaces` itse
   tenant-keyed table — one with a `workspace_id` column, or `workspaces`
   itself — lacks RLS or a policy, or departs from the shared FORCE posture.
   `ENABLE` without `FORCE` is the ratified posture (`FORCE_REQUIRED = False`,
-  `scripts/tenancy_gate.py:37`). Its tests run it on probe tables; the built
-  schema is held by the Schema consistency job's catalog comparison, which
-  includes RLS and policies. A new tenant table gets its `ENABLE ROW LEVEL
-  SECURITY` and its policy in `07_row_security.sql` in the same PR.
+  `scripts/tenancy_gate.py:37`). Its own tests run it on probe tables, and
+  `tests/scripts/test_catalog_text_migration.py` runs it on the built schema,
+  once from the migrations and once from the code. The Schema consistency
+  job's catalog comparison, which includes RLS and policies, checks that the
+  two agree. A new tenant table gets its `ENABLE ROW LEVEL SECURITY` and its
+  policy in `07_row_security.sql` in the same PR.
 
 ## How queries are written
 

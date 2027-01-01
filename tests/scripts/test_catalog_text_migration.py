@@ -822,3 +822,33 @@ def test_base_with_catalog_refresh_equals_current_code(
         )
     finally:
         lifecycle.close()
+
+
+def test_the_schema_passes_the_tenancy_gate_however_it_is_built(
+    base_world, admin_conn, owner_actor
+):
+    """Every workspace-keyed table has RLS on, a policy and the shared FORCE
+    posture, both in the base with the whole tail and in the schema built from
+    the current code."""
+    from scripts.tenancy_gate import (
+        tenancy_signature,
+        tenancy_violations,
+        tenant_keyed_tables,
+    )
+
+    _through_002(base_world)
+    apply_pending(base_world, MIGRATIONS_DIR)
+    lifecycle = _scratch(admin_conn, owner=owner_actor)
+    database = next(lifecycle)
+    try:
+        built = {
+            "migrations": base_world,
+            "code": build_world(database, owner_actor, admin_conn),
+        }
+        signatures = {how: tenancy_signature(dsn) for how, dsn in built.items()}
+    finally:
+        lifecycle.close()
+
+    for how, signature in signatures.items():
+        assert {"workspaces", "post_intents"} <= tenant_keyed_tables(signature), how
+        assert tenancy_violations(signature) == [], how
