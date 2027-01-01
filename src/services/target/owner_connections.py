@@ -19,7 +19,14 @@ from sqlalchemy import text
 
 from src.config.settings import settings
 from src.exceptions.tenancy import RecentSigninRequired, TenantResolutionError
-from src.services.target import owner_reads as reads, readers, service_tokens, sessions
+from src.services.target import (
+    owner_change_contract as changes,
+    owner_inspection,
+    owner_reads as reads,
+    readers,
+    service_tokens,
+    sessions,
+)
 from src.services.target.owner_access import Enrollment
 from src.services.target import unit_of_work as uow
 
@@ -50,7 +57,7 @@ def _decode_registration(row):
     A colon cannot occur in a public client ID. Unprefixed registrations keep
     their original identity and wire shape, including during rolling deploys.
     """
-    if row and row["client_id"].startswith(("sd3:", "sd4:", "sd5:")):
+    if row and row["client_id"].startswith(("sd3:", "sd4:", "sd5:", "sd6:")):
         row["contract"], row["client_id"] = row["client_id"].split(":", 1)
     return row
 
@@ -77,18 +84,21 @@ def catalog_scopes(audience):
 def permitted_scopes(audience, enrollment):
     if not enrollment or not enrollment.extensions:
         return catalog_scopes(audience)
-    return frozenset(
+    scopes = frozenset(
         op.scope
         for version in enrollment.contracts
         for op in reads.catalog_for_contract(version)[0]
         if audience in op.transports
     )
+    return scopes | {changes.PUBLISHING} if "sd6" in enrollment.contracts else scopes
 
 
 def _requires_owner(contract, scopes):
     # An inspection registration stays owner-only through every rotation.
     # Earlier readiness grants keep their existing scope-based role floor.
-    return contract == "sd5" or (contract == "sd4" and reads.READINESS_SCOPE in scopes)
+    return contract in {"sd5", "sd6"} or (
+        contract == "sd4" and reads.READINESS_SCOPE in scopes
+    )
 
 
 def _registration(client_id, contract):
@@ -335,9 +345,14 @@ class PostgresAccess:
     def _supported(self, row):
         # A renewal can narrow the grant. It cannot change the registration.
         operations = self.catalogs.get(row.get("contract", "sd2"))
-        return operations is not None and set(row["scopes"]) <= {
+        if operations is None:
+            return False
+        allowed = {
             op.scope for op in operations.values() if row["audience"] in op.transports
         }
+        if row.get("contract") == "sd6":
+            allowed.add(changes.PUBLISHING)
+        return set(row["scopes"]) <= allowed
 
     def _allowed(self, client, scopes):
         return bool(scopes) and scopes <= self.clients.get(client, frozenset())
@@ -346,13 +361,17 @@ class PostgresAccess:
         """Only fresh consent selects a registration. Never upgrade implicitly."""
         if not self._allowed(client, scopes):
             return None
+        if scopes & changes.PERMISSIONS:
+            return (
+                "sd6" if "sd6" in self.catalogs and reads.can_manage(scopes) else None
+            )
         if scopes <= catalog_scopes(client.audience):
             return self.enrollment.contract if self.enrollment else "sd2"
-        if "sd5" in self.catalogs and scopes & {
+        if scopes & {
             reads.SETTINGS_SCOPE,
             reads.HISTORY_SCOPE,
         }:
-            return "sd5"
+            return "sd5" if "sd5" in self.catalogs else None
         if "sd4" in self.catalogs and reads.READINESS_SCOPE in scopes:
             return "sd4"
         return None
@@ -376,7 +395,9 @@ class PostgresAccess:
     async def tenant(self, grant: Selection):
         actor = sessions.Session(grant.session_id, grant.user_id)
         readiness = reads.READINESS_SCOPE in grant.scopes
-        history = grant.contract == "sd5" and reads.HISTORY_SCOPE in grant.scopes
+        history = (
+            grant.contract in {"sd5", "sd6"} and reads.HISTORY_SCOPE in grant.scopes
+        )
         async with self._tenant(
             actor, grant.workspace_id, snapshot=readiness or history
         ) as tx:
@@ -405,6 +426,79 @@ class PostgresAccess:
             ):
                 raise PermissionError("Story history requires restricted ingress")
             yield tx
+
+    async def story_review(self, actor, workspace_id, review_ref):
+        """The signed-in owner may resolve one current Story in the same grant.
+
+        A fragment locates a row within the bounded history. Never redirect to
+        a library item or expose content that may have changed since posting.
+        """
+        if not re.fullmatch(r"[a-f0-9]{64}", review_ref):
+            raise TenantResolutionError("not_a_member")
+        async with self._tenant(actor, workspace_id, snapshot=True) as tx:
+            await tx.execute(text("SET TRANSACTION READ ONLY"))
+            await reads.active_workspace_for(tx, workspace_id, actor.user_id, "owner")
+            if not await tx.scalar(
+                text("SELECT row_security_active('public.audit_events')")
+            ):
+                raise TenantResolutionError("not_a_member")
+            row = await readers.row(
+                tx,
+                "SELECT * FROM public.owner_read_connections WHERE user_id=:u AND workspace_id=:ws"
+                " AND revoked_at IS NULL AND approved_at IS NOT NULL AND expires_at>clock_timestamp()"
+                " AND substr(encode(sha256(convert_to(workspace_ref,'UTF8')),'hex'),1,32)=:prefix",
+                u=actor.user_id,
+                ws=workspace_id,
+                prefix=review_ref[:32],
+            )
+            if not row:
+                raise TenantResolutionError("not_a_member")
+            grant = _selection(_decode_registration(row))
+            if (
+                grant.contract not in ("sd5", "sd6")
+                or reads.HISTORY_SCOPE not in grant.scopes
+            ):
+                raise TenantResolutionError("not_a_member")
+            records, _ = await owner_inspection.recent(
+                tx,
+                workspace_id,
+                workspace_ref=grant.workspace_ref,
+                offset=0,
+                limit=reads.HORIZON,
+            )
+            selected = next(
+                (
+                    r
+                    for r in records
+                    if r["review_url"] == owner_inspection.REVIEW_PAGE + review_ref
+                ),
+                None,
+            )
+            if selected is None:
+                raise TenantResolutionError("not_a_member")
+        # Recheck the originating session and the browser session at delivery.
+        # A short-lived access token need not be presented by the browser.
+        origin = sessions.Session(grant.session_id, grant.user_id)
+        async with self._tenant(actor, workspace_id) as tx:
+            for session in sorted({actor, origin}, key=lambda s: s.id):
+                await _lock_session(tx, session)
+            locked = await self._locked(
+                tx, origin, workspace_id, grant.ref, floor="owner"
+            )
+            if not locked or _selection(locked) != grant:
+                raise TenantResolutionError("not_a_member")
+            expires = min(
+                locked["expires_at"],
+                await _check_time(tx, actor),
+                await _check_time(tx, origin),
+            )
+            deadline = await self.check_window(
+                tx, locked, issuing=False, expires=expires
+            )
+        require_handoff(deadline)
+        return reads.RecentStory.model_validate(selected).model_dump(
+            mode="json"
+        ), deadline
 
     async def check_window(self, tx, row, *, issuing, expires=None) -> float | None:
         enrollment = self.enrollment
@@ -855,7 +949,7 @@ class PostgresAccess:
                 return False
             if outcome == "ok" and spec:
                 if (
-                    spec.scope not in grant.scopes
+                    not spec.visible(grant.scopes)
                     or grant.client.audience not in spec.transports
                 ):
                     return False
@@ -885,7 +979,7 @@ class PostgresAccess:
                 expires=min(session_end, row["access_until"], row["expires_at"]),
             )
         require_handoff(handoff)
-        if outcome != "ok" or not spec:
+        if outcome != "ok" or not spec or spec.mutation:
             return reads.Handoff(handoff)
 
         async def verified():

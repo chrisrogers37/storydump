@@ -3490,8 +3490,8 @@ async def test_independent_owner_approvals_and_read_parity(
     ws = getattr(web.p, alias)
     query = {"workspace_id": ws}
     profile = await web.http.get(MANAGE + "/profile", headers=web.actor, params=query)
-    assert profile.json()["contract"] == "sd5"
-    assert profile.json()["contracts"] == ["sd3", "sd4", "sd5"]
+    assert profile.json()["contract"] == "sd6"
+    assert profile.json()["contracts"] == ["sd3", "sd4", "sd5", "sd6"]
     invoke, consent, receipts = installed_clients(web, tmp_path, monkeypatch, alias)
     old = ("--workspace", alias)
     await invoke("connect", "--alias", alias)
@@ -3915,27 +3915,67 @@ async def test_individual_inspection_permissions_and_history_evidence(
             wrong["isError"]
             and wrong["structuredContent"]["error"]["reason"] == "not_found"
         )
-        reply = await invoke(op, *options)
-        assert (
-            reply
-            == (await api_read(web, web.mcp, pair, op)).json()["result"][
+
+        async def matching_page(offset):
+            reply = await invoke(
+                op, *options, *(("--offset", str(offset)) if offset else ())
+            )
+            args = {"offset": offset} if offset else {}
+            other = (await api_read(web, web.mcp, pair, op, **args)).json()["result"][
                 "structuredContent"
             ]
-        )
+            links = []
+            if task == "history":
+                for cli_row, mcp_row in zip(
+                    reply["data"]["stories"], other["data"]["stories"], strict=True
+                ):
+                    left, right = cli_row.pop("review_url"), mcp_row.pop("review_url")
+                    assert left != right
+                    links.append((left, right))
+            assert reply == other
+            return reply, links
+
+        reply, links = await matching_page(0)
         if task == "history":
             rows = reply["data"]["stories"]
             if alias == "gallery":
                 assert rows == []
                 continue
             assert reply["data"]["next_offset"] == 5
-            last = await invoke(op, *options, "--offset", "5")
-            assert (
-                last
-                == (await api_read(web, web.mcp, pair, op, offset=5)).json()["result"][
-                    "structuredContent"
-                ]
-            )
+            last, final_links = await matching_page(5)
             rows += last["data"]["stories"]
+            links += final_links
+            assert len(set(itertools.chain.from_iterable(links))) == 2 * len(rows)
+
+            async def inspect(url, actor=web.actor, workspace=web.p.studio):
+                base, ref = url.split("#")
+                assert (
+                    base == "https://storydump.app/dashboard/story-review"
+                    and len(ref) == 64
+                )
+                return await web.http.post(
+                    MANAGE + "/story-review",
+                    headers=actor,
+                    json={"workspace_id": workspace, "review_ref": ref},
+                )
+
+            cli_link, mcp_link = links[-1]
+            for link in (cli_link, mcp_link):
+                assert (await inspect(link)).json() == rows[-1] | {"review_url": link}
+            assert (await inspect(cli_link, actor=web.peer)).status_code == 404
+            assert (await inspect(cli_link, workspace=web.p.gallery)).status_code == 404
+            assert (await inspect(cli_link[:-32] + mcp_link[-32:])).status_code == 404
+            revoke = await web.http.post(
+                MANAGE + "/revoke",
+                headers=web.actor,
+                json={
+                    "workspace_id": web.p.studio,
+                    "connection_ref": receipts["cli"]["connection_ref"],
+                },
+            )
+            assert revoke.status_code == 200
+            assert (await inspect(cli_link)).status_code == 404
+            assert (await inspect(mcp_link)).status_code == 200
             assert [r["evidence"] for r in rows] == [
                 "Pending",
                 "Pending",
@@ -3963,7 +4003,242 @@ async def test_setup_omits_registration_missing_an_offered_scope(access):
     restricted = PostgresAccess(store.engine, clients=clients, enrollment=selection)
     assert await restricted.eligible_clients(people.actor, people.studio) == (
         {mcp.client_id},
-        ("sd3", "sd4", "sd5"),
+        ("sd3", "sd4", "sd5", "sd6"),
     )
     assert restricted.review_contract(cli, SCOPES) == "sd3"
     assert restricted.review_contract(cli, {"stories:history"}) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access", ["owner"], indirect=True)
+@pytest.mark.parametrize("web", ["sd3"], indirect=True)
+@pytest.mark.parametrize("alias,chat", [("studio", True), ("gallery", False)])
+async def test_reviewed_changes_across_both_installed_clients(
+    web, tmp_path, monkeypatch, alias, chat
+):
+    from storydump_cli.owner_catalog import INSPECTION_SCOPES
+
+    invoke, consent, receipts = installed_clients(web, tmp_path, monkeypatch, alias)
+    previous = await approve_mcp(web, consent, INSPECTION_SCOPES)
+    scopes = INSPECTION_SCOPES | {
+        "changes:review",
+        "settings:change",
+        "stories:reschedule",
+    }
+    config = ["--access", "manage", "--allow", "settings", "--allow", "reschedule"]
+    if chat:
+        config.extend(("--confirm-in", "chat"))
+        scopes |= {"changes:confirm"}
+    linked = await invoke("connect", "--alias", alias, *config)
+    pair = await approve_mcp(web, consent, scopes)
+    assert {r["contract"] for r in receipts.values()} == {"sd6"}
+    assert linked["data"]["workspace_ref"] != pair["workspace_ref"]
+    current = ("--workspace", alias)
+    listed = (await invoke("list", *current))["data"]["tools"]
+    response = await api_read(web, web.mcp, pair, "tools/list")
+    assert 32768 < len(response.content) <= 65536
+    advertised = response.json()["result"]["tools"]
+    for catalog, ref in (
+        (listed, linked["data"]["workspace_ref"]),
+        (advertised, pair["workspace_ref"]),
+    ):
+        for tool in catalog:
+            assert tool["inputSchema"]["properties"]["workspace"].pop("const") == ref
+    assert listed == advertised and len(listed) == 14 + int(chat)
+    writes = {t["name"] for t in listed if not t["annotations"]["readOnlyHint"]}
+    assert writes == {"preview_settings", "preview_reschedule", "decline_change"} | (
+        {"apply_change"} if chat else set()
+    )
+
+    async def mcp(name, **params):
+        result = (await api_read(web, web.mcp, pair, name, **params)).json()["result"]
+        assert result["structuredContent"] == json.loads(result["content"][0]["text"])
+        return result["structuredContent"]
+
+    assert await invoke("change_targets", *current, "--kind", "stories") == await mcp(
+        "change_targets", kind="stories"
+    )
+    params = {"setting": "approval_ttl_minutes", "value": "1500"}
+    left = (
+        await invoke(
+            "preview_settings",
+            *current,
+            "--setting",
+            params["setting"],
+            "--value",
+            params["value"],
+        )
+    )["data"]
+    right = (await mcp("preview_settings", **params))["data"]
+    assert left["change_ref"] != right["change_ref"]
+    for preview in (left, right):
+        assert preview["state"] == "pending"
+        assert preview["confirmation"] == ("chat" if chat else "browser")
+        assert (
+            preview["after"] == "approval_ttl_minutes = 1500"
+            and not preview["publishing"]
+        )
+    assert (await mcp("change_status", change_ref=left["change_ref"]))["error"][
+        "reason"
+    ] == "not_found"
+    decision = {"change_ref": right["change_ref"]}
+    assert (await api_read(web, web.mcp, previous, "apply_change", **decision)).json()[
+        "error"
+    ]["data"]["error"]["reason"] == "unknown_command"
+    invalid = await api_read(
+        web, web.mcp, pair, "preview_settings", target=None, **params
+    )
+    assert invalid.json()["error"]["data"]["error"]["reason"] == "invalid_args"
+    if chat:
+        forged = await api_read(
+            web, web.mcp, pair, "apply_change", confirm=True, **decision
+        )
+        assert forged.json()["error"]["data"]["error"]["reason"] == "invalid_args"
+    else:
+        assert (await mcp("apply_change", **decision))["error"][
+            "reason"
+        ] == "not_authorized"
+    query = {
+        "workspace_id": getattr(web.p, alias),
+        "connection_ref": receipts["mcp"]["connection_ref"],
+    }
+    path = MANAGE + "/changes"
+    assert (await web.http.get(path, params=query, headers=web.actor)).json()[
+        "changes"
+    ] == [right]
+    assert (await web.http.get(path, params=query, headers=web.peer)).status_code == 404
+    result = await web.http.post(
+        path + "/decision",
+        headers=web.actor,
+        json=query | decision | {"decision": "decline"},
+    )
+    assert result.json() == right | {"state": "declined"}
+    assert (await mcp("change_status", **decision))["data"] == result.json()
+    if chat:
+        assert (await mcp("apply_change", **decision))["data"] == result.json()
+    args = (*current, "--change-ref", left["change_ref"])
+    assert (await invoke("decline_change", *args))["data"] == left | {
+        "state": "declined"
+    }
+    assert (await invoke("change_status", *args))["data"]["state"] == "declined"
+    denied = await mcp("preview_settings", setting="dry_run_mode", value="false")
+    assert denied["error"]["reason"] == "not_authorized"
+    refresh = refresh_form(web.mcp, pair) | {
+        "scope": " ".join(sorted(INSPECTION_SCOPES))
+    }
+    narrowed = (await web.http.post("/oauth/token", data=refresh)).json()
+    assert (
+        len(
+            (await api_read(web, web.mcp, narrowed, "tools/list")).json()["result"][
+                "tools"
+            ]
+        )
+        == 9
+    )
+    assert (
+        await api_read(web, web.mcp, narrowed, "preview_settings", **params)
+    ).status_code == 403
+    assert len((await invoke("list", *current))["data"]["tools"]) == len(listed)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access", ["owner"], indirect=True)
+@pytest.mark.parametrize("web", ["sd3"], indirect=True)
+@pytest.mark.parametrize("alias,chat", [("studio", True), ("gallery", False)])
+async def test_exact_owner_decision_and_verified_readback_both_clients(
+    cluster, web, tmp_path, monkeypatch, alias, chat
+):
+    """One isolated fixture. Browser and chat follow identical command admission."""
+    from storydump_cli.owner_catalog import INSPECTION_SCOPES
+
+    ws = getattr(web.p, alias)
+    invoke, consent, receipts = installed_clients(web, tmp_path, monkeypatch, alias)
+    scope = INSPECTION_SCOPES | {"changes:review", "settings:change"}
+    flags = []
+    if chat:
+        scope |= {"changes:confirm"}
+        flags = ["--confirm-in", "chat"]
+    await invoke(
+        "connect", "--alias", alias, "--access", "manage", "--allow", "settings", *flags
+    )
+    pair = await approve_mcp(web, consent, scope)
+
+    async def call(audience, name, **options):
+        if audience == "cli":
+            args = [
+                part
+                for key, value in options.items()
+                for part in ("--" + key.replace("_", "-"), value)
+            ]
+            answer = await invoke(name, "--workspace", alias, *args)
+        else:
+            wire = (await api_read(web, web.mcp, pair, name, **options)).json()[
+                "result"
+            ]
+            answer = wire["structuredContent"]
+            assert not wire["isError"] and answer == json.loads(
+                wire["content"][0]["text"]
+            )
+        return answer["data"]
+
+    try:
+        for audience, minutes in [("cli", 6000), ("mcp", 6100)]:
+            pending = await call(
+                audience,
+                "preview_settings",
+                setting="approval_ttl_minutes",
+                value=str(minutes),
+            )
+            assert pending["state"] == "pending" and not pending["publishing"]
+            ref = {"change_ref": pending["change_ref"]}
+            assert await call(audience, "change_status", **ref) == pending
+            assert (await call(audience, "workspace_settings"))["approval_ttl_minutes"][
+                "value"
+            ] != minutes
+            receipt = pending | {"state": "verified"}
+            for _ in range(2):
+                if chat:
+                    answer = await call(audience, "apply_change", **ref)
+                else:
+                    payload = dict(
+                        workspace_id=ws,
+                        connection_ref=receipts[audience]["connection_ref"],
+                        decision="apply",
+                        **ref,
+                    )
+                    answer = (
+                        await web.http.post(
+                            MANAGE + "/changes/decision",
+                            json=payload,
+                            headers=web.actor,
+                        )
+                    ).json()
+                assert answer == receipt
+            assert await call(audience, "change_status", **ref) == receipt
+            for client in ("cli", "mcp"):
+                settings = await call(client, "workspace_settings")
+                assert settings["approval_ttl_minutes"] == {
+                    "value": minutes,
+                    "inherited": False,
+                }
+            with cluster.admin.connect() as db:
+                assert (
+                    db.scalar(
+                        text(
+                            "SELECT count(*) FROM command_dedup WHERE principal=:p AND external_ref=:ref"
+                        ),
+                        {
+                            "p": f"owner:{audience}:{receipts[audience]['connection_ref']}",
+                            "ref": ref["change_ref"],
+                        },
+                    )
+                    == 1
+                )
+    finally:
+        with cluster.admin.begin() as db:
+            db.execute(
+                text(
+                    "DELETE FROM command_dedup d USING owner_read_connections c WHERE c.workspace_id=:ws AND d.principal='owner:'||c.audience||':'||c.id::text"
+                ),
+                {"ws": ws},
+            )

@@ -1,4 +1,4 @@
-# Workspace read authorization
+# Workspace connection authorization
 
 The CLI and MCP share one authorization service and one catalog per approved connection. The installed CLI uses a fixed public client. Production mounts authenticated management and rejects injected test profiles. A [sealed API selection](owner-read-canary.md#private-release-selection) enables authorization and read routes for the selected pair. There is no dynamic client registration or outbound callback request.
 
@@ -16,15 +16,35 @@ The original sd2 catalog exposes workspace status and planned Stories. The sd3 c
 
 On an eligible sd3 seat, the server chooses an immutable registration at review. Planning alone selects sd3. Adding `workspace:readiness` selects sd4. Requesting either `workspace:settings` or `stories:history` selects sd5, with optional planning and readiness. Both extensions require the owner at approval. An sd5 connection remains owner-only even after narrowing. The original sd2 wire format stays unchanged.
 
-When sd5 is available the profile lists the exact available contracts. Settings checks the requested scopes, client and registration before approval. Each extension has its own pin covering every included tool and an implementation check. If only sd4 fails, an owner can still request sd5 with a settings or history scope. If only sd5 fails, sd4 remains available. An unreachable contract remains manageable for withdrawal.
+When sd5 or sd6 is available the profile lists the exact available contracts. Settings checks the requested scopes, client and registration before approval. Each extension has its own pin covering every included tool and an implementation check. If only sd4 fails, an owner can still request sd5 with a settings or history scope. If only sd5 fails, sd4 remains available. An unreachable contract remains manageable for withdrawal.
 
-An exchange or renewal must resolve to exactly one matching stored registration for the public client and resource. Scopes may narrow. A narrowed sd4 registration stays sd4 even when no readiness scope remains. A missing scope at refresh keeps the current grant. Readiness requires an owner at review, decision, exchange, resolution and final delivery for as long as the connection carries that permission. Readiness and history use restricted read-only repeatable-read transactions. History requires active row security on both intents and audit events. It queries the latest recorded state movement only for API posts in the selected page. A separate locked check withholds delivery after authority changes. Discovery allows 32 KiB. Each read result stays within 4 KiB. Each owner-only read has a five-second budget including pool acquisition. A timeout, inconsistent mix or a set exceeding the limits of 200 listed accounts or 500 connected sources returns `api_unreachable` and leaves the connection’s last verified read unchanged.
+An exchange or renewal must resolve to exactly one matching stored registration for the public client and resource. Scopes may narrow. A narrowed sd4 registration stays sd4 even when no readiness scope remains. A missing scope at refresh keeps the current grant. Readiness requires an owner at review, decision, exchange, resolution and final delivery for as long as the connection carries that permission. Readiness and history use restricted read-only repeatable-read transactions. History requires active row security on both intents and audit events. It queries the latest recorded state movement only for API posts in the selected page. A separate locked check withholds delivery after authority changes. Discovery allows 64 KiB. Each read result stays within 4 KiB. Each owner-only read has a five-second budget including pool acquisition. A timeout, inconsistent mix or a set exceeding the limits of 200 listed accounts or 500 connected sources returns `api_unreachable` and leaves the connection’s last verified read unchanged.
 
 The session-only `GET /api/v1/me/owner-connections/profile` returns the pinned issuer and eligible public clients for the selected `workspace_id`. Omitting the workspace or closing enrollment returns no enrollment choices. Personal stop and receipt lookup remain available with just the session, including on Welcome after losing the last workspace. A browser that blocks session storage can still submit a confirmed stop and check its receipt. The current document retains the lookup by issuer and person across dashboard replacement and client-side navigation to account recovery. Keep that tab open until confirmation. A reload or full document navigation can lose the lookup when storage is blocked. Blocked connections retain their historical verification and a revoke control. The issuer independently checks seat, session, membership and scope. A successful read depends on a final check and audit in the delivery transaction.
 
 Before enabling clients, verify the deployed API Start Command matches the [required dashboard command](../guides/cloud-deployment.md#required-dashboard-start-commands), including `--no-proxy-headers`. Only Storydump should interpret the trusted edge headers. Verify the edge replaces incoming forwarding headers and that unauthorized peers cannot change the observed scheme.
 
 The service starts a monotonic timer before sampling the database clock and checks the remaining budget again after commit. A late acknowledgment withholds the response even though an audit, approval or rotation may have committed. The same deadline bounds each server-facing ASGI send for reads, review, approval and token responses. Backpressure can interrupt a reply after headers have left the server. A timed-out send cannot verify a read. Data already handed to the server cannot be recalled. The audit records the server decision before delivery. Only after a successful product response reaches the ASGI server does a second transaction mark the connection verified, using the original audit time. A withheld response never creates that timestamp. A missed verification update may leave the previous timestamp or no timestamp. The server cannot confirm that the client received a response. After an uncertain exchange, inspect Settings, revoke any unused connection and start fresh. Never retry a consumed code or refresh token. The CLI reports an unavailable issuer or an unconfirmed exchange with exit 4. When rotation commits but its acknowledgment arrives after the deadline and before response headers, the issuer withholds all credentials and returns HTTP 500 with `server_error`. The CLI treats that reply and contradictory error payloads as unconfirmed. A recognized authorization refusal returns exit 3. A refresh retires its local copy before sending, even if no reply arrives.
+
+## Reviewed management
+
+An sd6 registration requires all five read scopes, `changes:review` and
+either `settings:change`, `stories:reschedule` or both. Optional
+`publishing:control` permits changes affecting automatic posting.
+`changes:confirm` allows that client to relay an explicit decision.
+The owner chooses permissions at consent. A renewal can only narrow them.
+Losing a required permission hides management tools. Every rotation
+invalidates pending requests. No earlier registration can gain these scopes.
+
+Migration 020 stores immutable previews and terminal decisions. Row
+security binds the tenant, user and connection. The active session,
+membership, scope, generation and reviewed state are rechecked under lock.
+The command, audit event, readback and decision share one transaction.
+A failed verification rolls back the command. After a lost answer check the
+original receipt. A signed-in owner can inspect recent decisions or find
+an exact request under its connection even after withdrawal, until removal
+of the connection also removes its requests. Discovery and mutations do
+not count as verified reads.
 
 ## Local contract
 

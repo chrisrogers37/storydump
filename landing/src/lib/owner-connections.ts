@@ -1,8 +1,12 @@
 /** Shared wire checks for the owner issuer. The API owns registration
  * and consent. The panel must also pin the client profile before review. */
-const OWNER_SCOPES = [
+export const READ_SCOPES = [
   "workspace:status", "stories:planned", "workspace:readiness", "workspace:settings", "stories:history",
 ] as const;
+const CHANGE_SCOPES = [
+  "changes:review", "settings:change", "stories:reschedule", "publishing:control", "changes:confirm",
+] as const;
+const OWNER_SCOPES = [...READ_SCOPES, ...CHANGE_SCOPES] as const;
 export type OwnerScope = (typeof OWNER_SCOPES)[number];
 export type OwnerDecision = "allow" | "deny";
 export type OwnerRequest = {
@@ -17,8 +21,8 @@ export type OwnerRequest = {
 };
 
 // The original two-read contract has no marker on the wire.
-type ReadContract = { contract?: "sd3" | "sd4" | "sd5" };
-type Selection = ReadContract & {
+type OwnerContract = { contract?: "sd3" | "sd4" | "sd5" | "sd6" };
+type Selection = OwnerContract & {
   connection_ref: string;
   workspace_ref: string;
   client_id: string;
@@ -46,6 +50,8 @@ type Client = {
 export type OwnerProfile = { issuer: string; clients: readonly Client[] } & (
   | { contract?: "sd3" | "sd4" }
   | { contract: "sd5"; contracts: readonly ["sd3", "sd4", "sd5"] | readonly ["sd3", "sd5"] }
+  | { contract: "sd6"; contracts: readonly ["sd3", "sd6"] | readonly ["sd3", "sd4", "sd6"]
+      | readonly ["sd3", "sd5", "sd6"] | readonly ["sd3", "sd4", "sd5", "sd6"] }
 );
 
 export const OWNER_WEB = "https://storydump.app";
@@ -62,17 +68,19 @@ const registrations: readonly Client[] = [
   { label: "Claude", client_id: "storydump-claude", audience: "mcp", redirect_uri: CLAUDE_CALLBACK },
 ];
 
-function clientPins(contract: ReadContract["contract"]) {
+function clientPins(contract: OwnerContract["contract"]) {
   return contract ? planningClients : registrations;
 }
 
-function profileFields(value: unknown): value is Record<string, unknown> & ReadContract {
-  if (contractFields(value, "issuer", "clients")) return value.contract !== "sd5";
-  if (!exactFields(value, "issuer", "clients", "contract", "contracts") || value.contract !== "sd5") return false;
-  const { contracts } = value;
-  return Array.isArray(contracts) && contracts[0] === "sd3"
-    && ((contracts.length === 2 && contracts[1] === "sd5")
-      || (contracts.length === 3 && contracts[1] === "sd4" && contracts[2] === "sd5"));
+function profileFields(value: unknown): value is Record<string, unknown> & OwnerContract {
+  if (contractFields(value, "issuer", "clients")) return value.contract !== "sd5" && value.contract !== "sd6";
+  if (!exactFields(value, "issuer", "clients", "contract", "contracts")) return false;
+  const { contracts, contract } = value;
+  if (!Array.isArray(contracts) || contracts[0] !== "sd3" || contracts.at(-1) !== contract
+    || (contract !== "sd5" && contract !== "sd6")) return false;
+  // Only the optional, separately enrolled extensions may be missing.
+  const ordered = ["sd3", "sd4", "sd5", "sd6"].filter(name => contracts.includes(name));
+  return contracts.length === ordered.length && contracts.every((name, i) => name === ordered[i]);
 }
 
 /** An empty projection preserves withdrawal during an enrollment pause. */
@@ -93,10 +101,10 @@ export function exactFields(value: unknown, ...keys: string[]): value is Record<
     && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 
-function contractFields(value: unknown, ...keys: string[]): value is Record<string, unknown> & ReadContract {
+function contractFields(value: unknown, ...keys: string[]): value is Record<string, unknown> & OwnerContract {
   return (exactFields(value, ...keys) && !("contract" in value))
     || (exactFields(value, ...keys, "contract")
-      && (value.contract === "sd3" || value.contract === "sd4" || value.contract === "sd5"));
+      && (value.contract === "sd3" || value.contract === "sd4" || value.contract === "sd5" || value.contract === "sd6"));
 }
 
 export function isOwnerId(value: unknown): value is string {
@@ -109,7 +117,7 @@ export function isOwnerOperationId(value: unknown): value is string {
     && /^\d{13}\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 }
 
-function timestamp(value: unknown): value is string {
+export function timestamp(value: unknown): value is string {
   return typeof value === "string"
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)$/.test(value)
     && Number.isFinite(Date.parse(value))
@@ -141,7 +149,7 @@ export function isSyntheticIssuer(value: unknown): value is string {
     && URL.canParse(value) && new URL(value).origin === value;
 }
 
-function audience(resource: unknown, clientId: string, contract?: ReadContract["contract"]): Selection["audience"] | null {
+function audience(resource: unknown, clientId: string, contract?: OwnerContract["contract"]): Selection["audience"] | null {
   if (typeof resource !== "string") return null;
   const issuer = resource.slice(0, resource.lastIndexOf("/"));
   if (issuer === OWNER_ISSUER) {
@@ -174,27 +182,39 @@ function accepts(client: Client, uri: string) {
   return client.redirect_uri === LOOPBACK ? loopback(uri) : uri === client.redirect_uri;
 }
 
+// Consent requires the complete base. A later rotation may drop any
+// permission, but the remaining bits alone cannot keep change tools active.
+export function canManage(requested: readonly OwnerScope[]) {
+  return READ_SCOPES.every(scope => requested.includes(scope)) && requested.includes("changes:review")
+    && (requested.includes("settings:change") || requested.includes("stories:reschedule"));
+}
+
+function requestScopes(value: unknown): value is OwnerScope[] {
+  return scopes(value) && (extension(value) !== "sd6" || canManage(value));
+}
+
 // Readiness by itself still needs its own registration. A request for either
 // inspection scope selects the new one, even when it also asks for readiness.
 function extension(requested: readonly string[]) {
+  if (CHANGE_SCOPES.some(scope => requested.includes(scope))) return "sd6";
   if (requested.includes("workspace:settings") || requested.includes("stories:history")) return "sd5";
   if (requested.includes("workspace:readiness")) return "sd4";
 }
 
-export function offers(profile: OwnerProfile, contract: ReadContract["contract"]) {
-  if (profile.contract === "sd5") return profile.contracts.some(available => available === contract);
+export function offers(profile: OwnerProfile, contract: OwnerContract["contract"]) {
+  if ("contracts" in profile) return profile.contracts.some(available => available === contract);
   return profile.contract === contract || (profile.contract === "sd4" && contract === "sd3");
 }
 
 export function enrolled(profile: OwnerProfile, request: OwnerRequest) {
   const requested = request.scope.split(" ");
-  if (!scopes(requested) || !offers(profile, extension(requested) ?? (profile.contract && "sd3"))) return false;
+  if (!requestScopes(requested) || !offers(profile, extension(requested) ?? (profile.contract && "sd3"))) return false;
   return profile.clients.some(client => client.client_id === request.client_id
     && request.resource === profile.issuer + (client.audience === "cli" ? "/owner" : "/mcp")
     && accepts(client, request.redirect_uri));
 }
 
-function destination(clientId: string, resource: string, uri: string, contract?: ReadContract["contract"]) {
+function destination(clientId: string, resource: string, uri: string, contract?: OwnerContract["contract"]) {
   const kind = audience(resource, clientId, contract);
   if (!kind) return false;
   if (resource.startsWith(OWNER_ISSUER + "/")) {
@@ -213,26 +233,27 @@ export function isOwnerRequest(value: unknown): value is OwnerRequest {
     && value.response_type === "code" && value.code_challenge_method === "S256"
     && typeof value.code_challenge === "string" && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value.code_challenge)
     && isOwnerClientId(value.client_id) && isOwnerState(value.state)
-    && typeof value.scope === "string" && scopes(value.scope.split(" "))
+    && typeof value.scope === "string" && requestScopes(value.scope.split(" "))
     && typeof value.resource === "string" && typeof value.redirect_uri === "string"
     && destination(value.client_id, value.resource, value.redirect_uri, extension(value.scope.split(" ")));
 }
 
 const selectionFields = ["connection_ref", "workspace_ref", "client_id", "audience", "resource", "scopes"];
-function selection(value: Record<string, unknown> & ReadContract): value is Record<string, unknown> & Selection {
+function selection(value: Record<string, unknown> & OwnerContract): value is Record<string, unknown> & Selection {
   if (!scopes(value.scopes)) return false;
   const required = extension(value.scopes);
   return isOwnerId(value.connection_ref)
     && typeof value.workspace_ref === "string" && /^ws_[0-9a-f]{32}$/.test(value.workspace_ref)
     && isOwnerClientId(value.client_id)
-    && (!required || value.contract === required || value.contract === "sd5")
+    && (!required || value.contract === required || value.contract === "sd6"
+      || (required === "sd4" && value.contract === "sd5"))
     && value.audience !== null && value.audience === audience(value.resource, value.client_id, value.contract);
 }
 
 // Only pending connections and reviews must match their initial scope set.
 // Later rotations can narrow a grant without changing its registration.
 function freshScopes(value: Selection) {
-  return extension(value.scopes) === (value.contract === "sd3" ? undefined : value.contract);
+  return requestScopes(value.scopes) && extension(value.scopes) === (value.contract === "sd3" ? undefined : value.contract);
 }
 
 export function isOwnerReview(value: unknown, request: OwnerRequest, profile?: OwnerProfile): value is OwnerReview {

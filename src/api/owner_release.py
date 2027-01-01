@@ -15,7 +15,8 @@ _CONTRACTS = {
     "sd2": "750a29c1b71a7b3fe8077e74a0af948fb51e661d55abd39b829b9f3a4a0c337d",
     "sd3": "05ccd96b9c8ad58cb1ba4ae856dac93f5f8e916ed260a3ecbebebeefe9f80d1c",
     "sd4": "b4a82d72164e010a47ff84eb6cb76182e31c00b512152c09c712c496105f0449",
-    "sd5": "1d4bf9999622e43d60230e461f503b7e03470ac78872d1a24ff3fa59f0276b87",
+    "sd6": "8a931b9c78337237fb0880125f28365e3551e567986e1b36a28e6042f23afbdf",
+    "sd5": "36d7b7e77effef656cd35246605f80b264c4e09f600cf2c35029323b1eaa1a19",
 }
 
 
@@ -30,16 +31,29 @@ def _readers(version: str):
             planning_calendar=owner_reads._calendar,
             planned_reviews=owner_reads._reviews,
         )
-    if version in ("sd4", "sd5"):
+    if version in ("sd4", "sd5", "sd6"):
         readers.update(
             account_summary=owner_reads.owner_readiness.account_summary,
             source_summary=owner_reads.owner_readiness.source_summary,
             workspace_readiness=owner_reads.owner_readiness.workspace_readiness,
         )
-    if version == "sd5":
+    if version in ("sd5", "sd6"):
         readers.update(
             workspace_settings=owner_reads.owner_inspection.settings,
             story_history=owner_reads._history,
+        )
+    if version == "sd6":
+        readers.update(
+            dict.fromkeys(
+                (
+                    "change_targets",
+                    "preview_settings",
+                    "preview_reschedule",
+                    "change_status",
+                    "decline_change",
+                    "apply_change",
+                )
+            )
         )
     return readers
 
@@ -49,10 +63,16 @@ def _matches_catalog(version: str) -> bool:
     readers = _readers(version)
     tools = [op.tool("ws_selected") for op in catalog]
     contract = json.dumps(tools, sort_keys=True).encode()
-    if version in ("sd4", "sd5"):
+    if version in ("sd4", "sd5", "sd6"):
         inspection = {
             "workspace_settings": "workspace:settings",
             "story_history": "stories:history",
+            "change_targets": "changes:review",
+            "change_status": "changes:review",
+            "decline_change": "changes:review",
+            "preview_settings": "settings:change",
+            "preview_reschedule": "stories:reschedule",
+            "apply_change": "changes:confirm",
         }
         if owner_reads.READINESS_SCOPE != "workspace:readiness" or any(
             op.floor != "owner"
@@ -61,10 +81,12 @@ def _matches_catalog(version: str) -> bool:
             if op not in owner_reads.PLANNING_CATALOG
         ):
             return False
-    if version == "sd5" and (
+    if version in ("sd5", "sd6") and (
         owner_reads.SETTINGS_SCOPE != "workspace:settings"
         or owner_reads.HISTORY_SCOPE != "stories:history"
     ):
+        return False
+    if version == "sd6" and owner_reads.changes.PUBLISHING != "publishing:control":
         return False
     return (
         hashlib.sha256(contract).hexdigest() == _CONTRACTS[version]
@@ -100,7 +122,7 @@ def selection(env: Mapping[str, str]) -> owner_access.Enrollment:
         # A failed extension pin cannot close any independently valid consent.
         extensions = []
         if version == "sd3":
-            for extension in ("sd4", "sd5"):
+            for extension in ("sd4", "sd5", "sd6"):
                 try:
                     if _matches_catalog(extension):
                         extensions.append(extension)

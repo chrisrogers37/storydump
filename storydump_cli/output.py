@@ -955,7 +955,12 @@ def _owner_connected(console: Console, data: Any) -> None:
 
 def _owner_tools(console: Console, data: Any) -> None:
     for tool in data["tools"]:
-        console.print(tool["name"], tool["description"])
+        console.print(tool["name"], tool["description"], markup=False)
+        if tool["name"] == "change_targets":
+            scopes = tool["_meta"]["storydump.app/contract"]["permissions"]
+            console.print("Granted permissions", ", ".join(scopes), markup=False)
+            kinds = tool["inputSchema"]["properties"]["kind"]["enum"]
+            console.print("Available targets", ", ".join(kinds), markup=False)
     if not data["tools"]:
         console.print("No reads available on this connection.")
 
@@ -1080,13 +1085,52 @@ def _owner_history(console: Console, data: Any) -> None:
     for row in data["stories"]:
         console.print(f"{row['state_since']}   {row['state']}   {row['evidence']}")
         console.print(f"  {row['origin']} slot   {row['scheduled_at']}")
+        if row.get("review_url"):
+            console.print(row["review_url"], markup=False, soft_wrap=True)
     if data["next_offset"] is not None:
         console.print(f"Next page with --offset {data['next_offset']}")
     if data["truncated"]:
         console.print("Older entries exist beyond the read limit.")
 
 
+def _owner_targets(console: Console, data: Any) -> None:
+    if not data["items"]:
+        console.print("No eligible targets on this page.")
+    for item in data["items"]:
+        console.print(item["label"], item["summary"], markup=False)
+        console.print(item["target"], markup=False)
+    if data["next_offset"] is not None:
+        console.print(f"Next page with --offset {data['next_offset']}")
+    if data["truncated"]:
+        console.print("Additional targets exist beyond the selection limit.")
+
+
+def _owner_review(console: Console, data: Any) -> None:
+    console.print(data["state"], data["target"], markup=False)
+    console.print("Before", data["before"], markup=False)
+    console.print("After", data["after"], markup=False)
+    console.print(data["effects"], markup=False)
+    if data["publishing"]:
+        console.print("This change can affect automatic posting.")
+    console.print("Change reference", data["change_ref"], markup=False)
+    if data["state"] == "pending":
+        console.print("Expires", data["expires_at"], markup=False)
+        console.print(
+            "Review this request in Settings → Connections."
+            if data["confirmation"] == "browser"
+            else "Wait for the owner to approve or decline this exact change."
+        )
+    elif data["state"] != "verified":
+        console.print("This proposal was not applied.")
+
+
 RENDERERS: Mapping[str, Callable[[Console, Any], None]] = {
+    "change_targets": _owner_targets,
+    "preview_settings": _owner_review,
+    "preview_reschedule": _owner_review,
+    "change_status": _owner_review,
+    "apply_change": _owner_review,
+    "decline_change": _owner_review,
     "owner": _owner_connected,
     "tools/list": _owner_tools,
     "workspace_status": _owner_status,

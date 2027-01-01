@@ -901,3 +901,293 @@ it("a fresh sign-in without a workspace can start personal withdrawal on Welcome
   await click("Stop all my connections");
   expect(button("Confirm stop")).toBeDefined();
 });
+
+const management = { ...planning, contract: "sd6", contracts: ["sd3", "sd6"] };
+const readScopes = ["workspace:status", "stories:planned", "workspace:readiness", "workspace:settings", "stories:history"];
+const manageScopes = [...readScopes, "changes:review", "settings:change"];
+
+it("builds independent CLI and Codex permissions, with no write or chat default", async () => {
+  fetcher.mockResolvedValueOnce(Response.json(management));
+  await show("owner");
+  expect(host.textContent).not.toMatch(/--access manage|storydump_manage|--access all-reads|--access planning-and-readiness/);
+  const [cli, codex] = [...host.querySelectorAll("details")].filter(item =>
+    ["CLI permissions", "Codex permissions"].includes(item.querySelector("summary")?.textContent ?? ""));
+  const select = (panel: Element, index: number) => act(async () => panel.querySelectorAll("input")[index].click());
+  await select(cli, 0);
+  expect(cli.textContent).toContain("storydump owner connect --alias studio-manage --access manage --allow settings");
+  expect(cli.textContent).not.toMatch(/--confirm-in|--allow publishing|--allow reschedule/);
+  expect(codex.querySelector("pre")).toBeNull();
+  await select(codex, 1);
+  const config = () => codex.querySelector("pre")!.textContent!;
+  expect(config()).toContain("preview_reschedule");
+  expect(config()).not.toMatch(/preview_settings|apply_change|changes:confirm|publishing:control/);
+  await select(codex, 2);
+  await select(codex, 3);
+  expect(JSON.parse(config().match(/^scopes = (.*)$/m)![1])).toEqual(
+    [...readScopes, "changes:review", "stories:reschedule", "publishing:control", "changes:confirm"].sort(),
+  );
+  expect(JSON.parse(config().match(/^enabled_tools = (.*)$/m)![1])).toHaveLength(14);
+  expect(config()).toContain("apply_change");
+  expect(config()).not.toContain("preview_settings");
+  expect(cli.textContent).not.toMatch(/--confirm-in|--allow publishing/);
+  await select(cli, 1);
+  await select(cli, 2);
+  await select(cli, 3);
+  expect(cli.textContent).toContain("--allow settings --allow reschedule --allow publishing --confirm-in chat");
+  expect(paths()).toEqual(["/profile", list]);
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it.each([clients[0], clients[2]])("requires fresh, exact management consent for $label", async client => {
+  const chat = client.audience === "mcp";
+  const scopes = chat ? [...manageScopes, "changes:confirm", "publishing:control"] : manageScopes;
+  const request = { ...setup(client), scope: scopes.join(" ") };
+  history.replaceState(null, "", settings + "#" + new URLSearchParams(request));
+  fetcher.mockResolvedValueOnce(Response.json(management));
+  await show("owner");
+  const review = { ...reviewFor(request), contract: "sd6" };
+  fetcher.mockResolvedValueOnce(Response.json(review));
+  await click("Use this workspace");
+  for (const text of ["Review management access", "account handles", "preview_settings", "change_targets",
+    "decline_change", "change_status", "story_history", request.redirect_uri, ...scopes]) expect(host.textContent).toContain(text);
+  expect(host.textContent).not.toMatch(/preview_reschedule|can only read|No media, captions, scheduling/);
+  expect(host.textContent).toContain(chat ? "cannot verify who replied" : "Settings confirmation only");
+  expect(host.textContent?.includes("apply_change")).toBe(chat);
+  expect(button("Allow read access")).toBeUndefined();
+  const redirect_uri = request.redirect_uri + "?" + new URLSearchParams({
+    iss: issuer, state: request.state, code: "a".repeat(43),
+  });
+  fetcher.mockResolvedValueOnce(Response.json({ redirect_uri }));
+  await click("Allow reviewed changes");
+  expect(body(3)).toEqual({ workspace_id: context.workspaceId, connection_ref: review.connection_ref, decision: "allow", state: request.state });
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(redirect_uri);
+});
+
+it("blocks partial, mismatched and non-owner management requests", async () => {
+  for (const missing of manageScopes) {
+    const partial = [...manageScopes.filter(s => s !== missing), "changes:confirm", "publishing:control"];
+    expect(isOwnerRequest({ ...setup(), scope: partial.join(" ") })).toBe(false);
+  }
+  expect(isOwnerRequest({ ...setup(clients[1]), scope: manageScopes.join(" ") })).toBe(false);
+  history.replaceState(null, "", settings + "#" + new URLSearchParams({ ...setup(), scope: manageScopes.join(" ") }));
+  fetcher.mockResolvedValueOnce(Response.json(management));
+  await show("admin");
+  expect(button("Use this workspace")).toBeUndefined();
+  expect(host.textContent).not.toMatch(/Manage with review|changes:review|Apply setting/);
+  expect(paths()).toEqual(["/profile", list]);
+});
+
+const managed = { ...connectionRow("2027-01-01T00:00:00Z"), contract: "sd6", scopes: manageScopes };
+const pendingChange = () => ({
+  change_ref: crypto.randomUUID(), state: "pending", operation: "preview_settings", target: "Default time zone",
+  before: "America/New_York", after: "America/Denver", effects: "Existing scheduled Stories keep their UTC times.",
+  publishing: false, confirmation: "browser", expires_at: new Date(Date.now() + 300000).toISOString(),
+});
+const changesPath = "/changes" + list + "&connection_ref=" + managed.connection_ref;
+const lookupPath = (change: { change_ref: string }) => changesPath + "&change_ref=" + change.change_ref;
+function offerManaged(row = managed) {
+  fetcher.mockResolvedValueOnce(Response.json(management))
+    .mockResolvedValueOnce(Response.json({ connections: [row], next_cursor: null }));
+}
+
+it.each(["apply", "decline"])("shows the immutable preview and submits only the selected decision %s", async decision => {
+  const change = pendingChange();
+  offerManaged();
+  await show("owner");
+  expect(paths()).toEqual(["/profile", list]);
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [change] }));
+  await click("View requests");
+  expect(paths().at(-1)).toBe(changesPath);
+  for (const text of [context.name, managed.client_id, change.target, change.before, change.after,
+    change.effects, change.expires_at.slice(0, 19).replace("T", " ") + " UTC"]) expect(host.textContent).toContain(text);
+  const apply = decision === "apply";
+  fetcher.mockResolvedValueOnce(Response.json({ ...change, state: apply ? "verified" : "declined" }));
+  await click(apply ? "Apply setting" : "Decline");
+  expect(paths().at(-1)).toBe("/changes/decision");
+  expect(body(3)).toEqual({
+    workspace_id: context.workspaceId, connection_ref: managed.connection_ref, change_ref: change.change_ref, decision,
+  });
+  expect(host.textContent).toContain(apply ? "Applied and verified" : "Declined");
+  expect(button("Apply setting")).toBeUndefined();
+  expect(button("Decline")).toBeUndefined();
+  expect(sessionStorage.length).toBe(0);
+  expect(location.href).not.toContain(change.change_ref);
+});
+
+it("checks status after an interrupted decision and never replays a move", async () => {
+  const change = { ...pendingChange(), operation: "preview_reschedule", publishing: true, confirmation: "chat",
+    target: "Planned Story AB12", before: "10:00 UTC", after: "11:00 UTC", effects: "Approval required." };
+  offerManaged({ ...managed, scopes: [...readScopes, "stories:reschedule", "changes:review", "publishing:control", "changes:confirm"] });
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [change] }));
+  await click("View requests");
+  expect(host.textContent).toContain("This change can affect automatic publishing");
+  fetcher.mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce(Response.json({ changes: [{ ...change, state: "verified" }] }));
+  await click("Move Story");
+  expect(paths().slice(2)).toEqual([changesPath, "/changes/decision", lookupPath(change)]);
+  expect(host.textContent).toContain("Applied and verified");
+  expect(button("Move Story")).toBeUndefined();
+});
+
+it("refuses a changed receipt and reports uncertainty until a fresh read", async () => {
+  const change = pendingChange();
+  offerManaged();
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [change] }));
+  await click("View requests");
+  fetcher.mockResolvedValueOnce(Response.json({ ...change, after: "UTC", state: "verified" }))
+    .mockResolvedValueOnce(Response.json({ changes: [change] }));
+  await click("Apply setting");
+  expect(host.textContent).toContain("Outcome unknown");
+  expect(host.textContent).not.toContain("Applied and verified");
+  expect(button("Apply setting")?.disabled).toBe(true);
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [{ ...change, state: "stale" }] }));
+  await click("Refresh requests");
+  expect(host.textContent).toContain("Out of date");
+  expect(paths().slice(-2)).toEqual([lookupPath(change), lookupPath(change)]);
+  expect(button("Apply setting")).toBeUndefined();
+  expect(paths().filter(p => p === "/changes/decision")).toHaveLength(1);
+});
+
+it.each([
+  { ...managed, state: "revoked" },
+  { ...managed, scopes: manageScopes.filter(s => s !== "changes:review") },
+  { ...managed, scopes: manageScopes.filter(s => s !== "workspace:status") },
+  { ...managed, scopes: [...readScopes, "changes:review", "changes:confirm"] },
+])("allows history but no actions after withdrawal or narrowing %#", async row => {
+  offerManaged(row);
+  await show("owner");
+  if (row.state !== "revoked") {
+    expect(host.querySelector('[aria-label="Your connections"]')?.textContent).not.toMatch(/apply_change|preview_settings/);
+  }
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [pendingChange(), { ...pendingChange(), state: "verified" }] }));
+  await click("View requests");
+  expect(host.textContent).toContain("Applied and verified");
+  expect(button("Apply setting")).toBeUndefined();
+  expect(button("Decline")).toBeUndefined();
+});
+
+it("discards a late decision after a selection change", async () => {
+  const change = pendingChange();
+  offerManaged();
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [change] }));
+  await click("View requests");
+  fetcher.mockImplementationOnce(async () => {
+    document.cookie = "storydump_workspace=" + crypto.randomUUID() + "; path=/";
+    return Response.json({ ...change, state: "verified" });
+  });
+  await click("Apply setting");
+  expect(host.textContent).not.toContain("Applied and verified");
+  expect(host.textContent).not.toContain(change.target);
+  expect(paths().slice(2)).toEqual([changesPath, "/changes/decision"]);
+});
+
+it("never offers a decision after expiry or after the original permission was dropped", async () => {
+  offerManaged();
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [
+    { ...pendingChange(), expires_at: "2020-01-01T00:00:00Z" },
+    { ...pendingChange(), confirmation: "chat" },
+    { ...pendingChange(), publishing: true },
+    { ...pendingChange(), operation: "preview_reschedule" },
+  ] }));
+  await click("View requests");
+  expect(host.textContent).toContain("Deadline passed");
+  expect(host.textContent).toContain("Review unavailable");
+  expect(button("Move Story")).toBeUndefined();
+  expect(button("Apply setting")).toBeUndefined();
+  expect(button("Decline")).toBeUndefined();
+  expect(paths()).toEqual(["/profile", list, changesPath]);
+});
+
+it("keeps an open review inert through focus revalidation and discards a late result", async () => {
+  const owner = { ...context, role: "owner" as const };
+  const change = pendingChange();
+  offerManaged();
+  await act(async () => root.render(
+    <WorkspaceContextBoundary scope={owner}>
+      <WorkspacePageScope scope={owner}><HostedOwnerConnections context={owner} /></WorkspacePageScope>
+    </WorkspaceContextBoundary>,
+  ));
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [change] }));
+  await click("View requests");
+  let late!: (response: Response) => void;
+  fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { late = resolve; }));
+  await click("Apply setting");
+  const review = host.querySelector('[aria-label="Recent requests"]')!;
+  const checked = await regainFocus();
+  expect(review.closest("[inert]")).not.toBeNull();
+  let latest!: (response: Response) => void;
+  offerManaged();
+  fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { latest = resolve; }));
+  await checked({ ...sameUser, workspaces: [{ ...sameUser.workspaces[0], role: "owner" }] });
+  expect(paths().at(-1)).toBe(lookupPath(change));
+  expect(review.isConnected && review.hasAttribute("inert")).toBe(true);
+  await act(async () => { late(Response.json({ ...change, state: "verified" })); });
+  expect(host.textContent).not.toContain("Applied and verified");
+  expect(button("Apply setting")?.disabled).toBe(true);
+  await act(async () => { latest(Response.json({ changes: [{ ...change, state: "declined" }] })); });
+  expect(host.textContent).toContain("Declined");
+  expect(button("Apply setting")).toBeUndefined();
+  expect(paths().filter(path => path === "/changes/decision")).toHaveLength(1);
+});
+
+it("finds an older receipt on a revoked connection without offering another decision", async () => {
+  const receipt = { ...pendingChange(), state: "verified" };
+  offerManaged({ ...managed, state: "revoked" });
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [] }));
+  await click("View requests");
+  const input = host.querySelector<HTMLInputElement>('[aria-label="Your connections"] input')!;
+  const enter = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await enter(receipt.change_ref.slice(0, 8));
+  expect(button("Find request")?.disabled).toBe(true);
+  await enter(receipt.change_ref);
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [{ ...receipt, change_ref: crypto.randomUUID() }] }));
+  await click("Find request");
+  expect(host.textContent).toContain("Requests unavailable");
+  expect(host.textContent).not.toContain(receipt.target);
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [] }));
+  await click("Refresh requests");
+  expect(host.textContent).toContain("No matching request for this connection");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [receipt] }));
+  await click("Refresh requests");
+  expect(host.textContent).toContain("Applied and verified");
+  expect(host.textContent).toContain(receipt.change_ref);
+  expect(button("Apply setting")).toBeUndefined();
+  expect(button("Decline")).toBeUndefined();
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [] }));
+  await click("Show recent requests");
+  expect(paths().slice(2)).toEqual([changesPath, lookupPath(receipt), lookupPath(receipt), lookupPath(receipt), changesPath]);
+  expect(location.href).not.toContain(receipt.change_ref);
+  expect(sessionStorage.length).toBe(0);
+});
+
+it("keeps an interrupted decision pinned through empty, conflicting and withdrawn history reads", async () => {
+  const change = pendingChange();
+  offerManaged();
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [change] }));
+  await click("View requests");
+  fetcher.mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce(Response.json({ changes: [] }));
+  await click("Apply setting");
+  expect(host.textContent).toContain("Outcome unknown");
+  expect(host.textContent).toContain(change.change_ref);
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [{ ...change, after: "UTC", state: "verified" }] }));
+  await click("Refresh requests");
+  expect(host.textContent).toContain("Outcome unknown");
+  expect(host.textContent).not.toContain("Applied and verified");
+  fetcher.mockResolvedValueOnce(Response.json({ connections: [{ ...managed, state: "revoked" }], next_cursor: null }))
+    .mockResolvedValueOnce(Response.json({ changes: [{ ...change, state: "verified" }] }));
+  await click("Refresh");
+  expect(host.textContent).toContain("Applied and verified");
+  expect(host.textContent).not.toContain("Outcome unknown");
+  expect(paths().slice(2)).toEqual([
+    changesPath, "/changes/decision", lookupPath(change), lookupPath(change), list, lookupPath(change),
+  ]);
+  expect(sessionStorage.length).toBe(0);
+});

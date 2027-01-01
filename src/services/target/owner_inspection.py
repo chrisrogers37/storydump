@@ -4,13 +4,14 @@ Read the transition into the current state, never a provider payload. A person
 can settle an ambiguous API attempt as posted and dry runs also enter posted.
 """
 
+import hashlib
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.services.target import audit, readers, vocabulary
+from src.services.target import audit, owner_access, readers, vocabulary
 
 
 class Closed(BaseModel):
@@ -104,13 +105,24 @@ def utc_slot(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
-async def recent(session, workspace_id, *, offset, limit):
+REVIEW_PAGE = owner_access.WEB_ORIGIN + "/dashboard/story-review#"
+
+
+def review_link(workspace_ref, story_id):
+    # A locator, never authorization. The two clients get distinct links.
+    # No account, intent, connection or tenant ID is disclosed.
+    prefix = hashlib.sha256(workspace_ref.encode()).hexdigest()[:32]
+    story = hashlib.sha256(f"{workspace_ref}|{story_id}".encode()).hexdigest()[:32]
+    return REVIEW_PAGE + prefix + story
+
+
+async def recent(session, workspace_id, *, workspace_ref, offset, limit):
     # Limit before looking up audit evidence. The most recent actual movement
     # is authoritative. A later note or same-state edit is not a transition.
     rows = await readers.rows(
         session,
         f"""
-        SELECT i.state, i.origin, i.schedule_slot_at, i.entered_state_at,
+        SELECT i.id, i.state, i.origin, i.schedule_slot_at, i.entered_state_at,
                i.published_via, i.publish_step, a.from_state, a.actor_kind
           FROM (
             SELECT id, workspace_id, state, origin, schedule_slot_at,
@@ -141,6 +153,7 @@ async def recent(session, workspace_id, *, offset, limit):
             scheduled_at=utc_slot(row["schedule_slot_at"]),
             state_since=utc_slot(row["entered_state_at"]),
             evidence=_evidence(row),
+            review_url=review_link(workspace_ref, row["id"]),
         )
         for row in rows[:limit]
     ], len(rows) > limit

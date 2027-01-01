@@ -569,3 +569,7 @@ REVOKE ALL ON FUNCTION public.fn_owner_read_exchange_route(text, text, text, tex
 GRANT EXECUTE ON FUNCTION public.fn_owner_read_exchange_route(text, text, text, text) TO svc_ingress;
 REVOKE ALL ON FUNCTION public.trg_owner_read_epoch_retire() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.fn_owner_read_prune() FROM PUBLIC;
+
+GRANT SELECT, INSERT (connection_id, user_id, workspace_id, generation, operation,
+    params, proposal, confirmation, expires_at), UPDATE (state, decided_at, decided_via)
+    ON public.owner_changes TO svc_ingress;

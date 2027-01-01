@@ -3,6 +3,8 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GET } from "./route";
 import { POST } from "../[action]/route";
 import { GET as list } from "../route";
+import { GET as changes } from "../changes/route";
+import { POST as decide } from "../changes/decision/route";
 
 vi.hoisted(() => { vi.stubEnv("TARGET_API_URL", "https://api.storydump.app"); });
 vi.mock("@/lib/session", async actual => ({
@@ -229,4 +231,111 @@ it("binds the hosted review to the session selection and accepts a registered MC
   expect((await post("decision", decision)).status).toBe(502);
   reply(callback(issuer));
   expect(await (await post("decision", decision)).json()).toEqual(callback(issuer));
+});
+
+it("permits only independently enabled extensions in the ordered management offer", async () => {
+  const offer = { ...profile, contract: "sd6" };
+  for (const middle of [[], ["sd4"], ["sd5"], ["sd4", "sd5"]]) {
+    const allowed = { ...offer, contracts: ["sd3", ...middle, "sd6"] };
+    reply(allowed);
+    expect(await (await get()).json()).toEqual(allowed);
+  }
+  for (const contracts of [null, ["sd6"], ["sd3"], ["sd3", "sd6", "sd4"], ["sd3", "sd5", "sd4", "sd6"],
+    ["sd3", "sd4", "sd4", "sd6"], ["sd3", "other", "sd6"]]) {
+    reply({ ...offer, contracts });
+    expect((await get()).status).toBe(502);
+  }
+});
+
+const selection = { workspace_id: workspace, connection_ref: crypto.randomUUID() };
+const change = {
+  change_ref: crypto.randomUUID(), operation: "preview_settings", state: "pending", target: "Posting frequency",
+  before: "2 per day", after: "1 per day", effects: "New plans use this default.",
+  publishing: false, confirmation: "browser", expires_at: "2027-02-01T14:44:59.123456Z",
+};
+const changePath = web + path + "/changes";
+const query = "?" + new URLSearchParams(selection);
+const decision = { ...selection, change_ref: change.change_ref, decision: "apply" };
+function readChanges(suffix = query, extra = {}) {
+  return changes(new NextRequest(changePath + suffix, { headers: { ...headers, ...extra } }));
+}
+function apply(body = JSON.stringify(decision), extra = {}) {
+  return decide(new NextRequest(changePath + "/decision", {
+    method: "POST", headers: { ...headers, "content-type": "application/json", origin: web, ...extra }, body,
+  }));
+}
+
+it("checks current actor, route, selection and exact fields before relaying a review or decision", async () => {
+  for (const extra of [{ origin: "https://other.invalid" }, { "sec-fetch-site": "same-site" },
+    { cookie: "storydump_workspace=" + crypto.randomUUID() }]) {
+    expect((await readChanges(query, extra)).status).toBe(403);
+    expect((await apply(undefined, extra)).status).toBe(403);
+  }
+  expect((await apply(undefined, { origin: "" })).status).toBe(403);
+  expect((await apply(undefined, { authorization: "Bearer ignored" })).status).toBe(401);
+  expect((await readChanges(query + "&workspace_id=" + workspace)).status).toBe(400);
+  expect((await readChanges(query + "&decision=apply")).status).toBe(400);
+  expect((await readChanges("?workspace_id=" + workspace)).status).toBe(400);
+  for (const altered of [{ change_ref: "bad" }, { decision: "allow" }, { connection_ref: "INVALID" },
+    { confirm: true }, { settings: {} }]) {
+    expect((await apply(JSON.stringify({ ...decision, ...altered }))).status).toBe(400);
+  }
+  expect((await apply(JSON.stringify(decision).replace("{", '{"decision":"decline",'))).status).toBe(400);
+  expect(upstream).not.toHaveBeenCalled();
+  upstream.mockResolvedValueOnce(Response.json({ user: { id: crypto.randomUUID() } }));
+  expect((await apply()).status).toBe(401);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
+
+it("returns only a bounded private list and the exact decision's terminal receipt", async () => {
+  reply({ changes: [change] });
+  const response = await readChanges();
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+  expect(await response.json()).toEqual({ changes: [change] });
+  expect(upstream.mock.calls[1][0]).toBe(base + "/owner-connections/changes" + query);
+  for (const state of ["verified", "declined", "expired", "stale", "refused"]) {
+    reply({ ...change, state });
+    const body = JSON.stringify({ ...decision, decision: state === "declined" ? "decline" : "apply" });
+    expect(await (await apply(body)).json()).toEqual({ ...change, state });
+    expect(upstream.mock.calls.at(-1)?.[0]).toBe(base + "/owner-connections/changes/decision");
+    expect(upstream.mock.calls.at(-1)?.[1]).toMatchObject({ method: "POST", body });
+  }
+  for (const malformed of [change, { ...change, state: "verified", change_ref: crypto.randomUUID() }]) {
+    reply(malformed);
+    expect((await apply()).status).toBe(502);
+  }
+  for (const changes of [
+    [change, change], Array.from({ length: 21 }, () => ({ ...change, change_ref: crypto.randomUUID() })),
+    ...[{ operation: "anything" }, { state: "success" }, { publishing: 1 }, { confirmation: "unknown" },
+      { expires_at: "2027-02-31T00:00:00Z" }, { target: "x".repeat(113) }, { before: "x".repeat(201) },
+      { after: "x".repeat(201) }, { effects: "x".repeat(501) }, { target: "Title\u202e" },
+      { private: "omitted" }].map(field => [{ ...change, ...field }]),
+  ]) {
+    reply({ changes });
+    expect(await (await readChanges()).json()).toEqual({ error: "malformed_response" });
+  }
+});
+
+it("binds exact request history to the workspace, connection and one opaque reference", async () => {
+  const exact = query + "&change_ref=" + change.change_ref;
+  for (const malformed of [query + "&change_ref=", query + "&change_ref=bad", exact + "&extra=1",
+    exact + "&change_ref=" + change.change_ref, "?workspace_id=" + workspace + "&change_ref=" + change.change_ref]) {
+    expect((await readChanges(malformed)).status).toBe(400);
+  }
+  expect((await readChanges(exact, { cookie: "storydump_workspace=" + crypto.randomUUID() })).status).toBe(403);
+  expect(upstream).not.toHaveBeenCalled();
+  for (const changes of [[], [change]]) {
+    reply({ changes });
+    const response = await readChanges(exact);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ changes });
+    expect(upstream.mock.calls.at(-1)?.[0]).toBe(base + "/owner-connections/changes" + exact);
+  }
+  const other = { ...change, change_ref: crypto.randomUUID() };
+  for (const changes of [[other], [change, other], [change, change]]) {
+    reply({ changes });
+    const response = await readChanges(exact);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: "malformed_response" });
+  }
 });

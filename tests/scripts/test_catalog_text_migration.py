@@ -41,6 +41,7 @@ _ERASURE_VERSION = 16
 _OWNER_READ_VERSION = 17
 _OWNER_OAUTH_VERSION = 18
 _INVITATION_LINK_VERSION = 19
+_OWNER_CHANGE_VERSION = 20
 
 
 def _definitions(sql):
@@ -628,6 +629,31 @@ def test_owner_issuer_probes_reject_role_and_policy_drift(world_db):
             conn.rollback()
 
 
+def test_owner_changes_probe_rejects_incomplete_storage(world_db):
+    changes = next(
+        m
+        for m in discover_migrations(MIGRATIONS_DIR)
+        if m.version == _OWNER_CHANGE_VERSION
+    )
+    with txn(world_db) as conn, conn.cursor() as cur:
+        migration_runner._run_postconditions(cur, changes)
+        for mutation in (
+            "DROP POLICY p_owner_change_decide ON owner_changes",
+            "ALTER POLICY p_owner_change_bound ON owner_changes USING (true)",
+            "GRANT UPDATE (params) ON owner_changes TO svc_ingress",
+            "GRANT SELECT ON owner_changes TO svc_worker",
+            "ALTER TABLE owner_changes DISABLE ROW LEVEL SECURITY",
+            "ALTER TABLE owner_changes ALTER COLUMN proposal DROP NOT NULL",
+            "DROP INDEX ix_owner_changes_latest",
+        ):
+            cur.execute(mutation)
+            with pytest.raises(
+                MigrationRunnerError, match="020 .*postcondition returned"
+            ):
+                migration_runner._run_postconditions(cur, changes)
+            conn.rollback()
+
+
 @pytest.fixture
 def before_review(base_world):
     _through_002(base_world)
@@ -772,6 +798,7 @@ def test_the_rename_carries_stored_jobs_to_the_new_kinds(base_world):
         _OWNER_READ_VERSION,
         _OWNER_OAUTH_VERSION,
         _INVITATION_LINK_VERSION,
+        _OWNER_CHANGE_VERSION,
     ]
 
     assert fetch_all(
@@ -812,6 +839,7 @@ def test_base_with_catalog_refresh_equals_current_code(
         _OWNER_READ_VERSION,
         _OWNER_OAUTH_VERSION,
         _INVITATION_LINK_VERSION,
+        _OWNER_CHANGE_VERSION,
     ]
     lifecycle = _scratch(admin_conn, owner=owner_actor)
     database = next(lifecycle)

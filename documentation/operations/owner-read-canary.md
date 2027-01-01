@@ -1,4 +1,4 @@
-# Workspace read connections
+# Workspace connections
 
 ## Eligibility
 
@@ -6,8 +6,9 @@ An eligible current member can connect the installed CLI and Codex separately
 to one workspace, at any time. Each requires its own explicit approval in
 Settings › Connections. Read access covers pause and dry-run flags and bounded
 planned Story times and states. A separately approved owner connection can
-also read aggregate account and source readiness, workspace defaults or recent Story outcomes. Neither client can view media or captions,
-schedule, approve or publish. Other people and workspaces remain ineligible.
+also read aggregate account and source readiness, workspace defaults or recent Story outcomes. Read connections cannot view media or captions,
+schedule, approve or publish. A fresh owner management grant can also move
+a Story or change settings. Changes can enable automatic publishing. Other people and workspaces remain ineligible.
 Revocation and personal stop remain available when enrollment is off.
 
 ## Private release selection
@@ -41,9 +42,9 @@ shell history, analytics, logs or public evidence.
    digest offers no clients to the member. Never broaden eligibility to debug.
 4. Preserve the selection across compatible releases. The contract fingerprint
    covers the sorted-key JSON of that catalog's tools for `ws_selected`.
-   On an sd3 seat, owners can authorize separate sd4 and sd5 registrations.
+   On an sd3 seat, owners can authorize separate sd4, sd5 and sd6 registrations.
    Settings or history selects sd5. Readiness without either selects sd4.
-   Preserve the existing selection and generation. Never set an sd4 or sd5
+   Preserve the existing selection and generation. Never set an sd4, sd5 or sd6
    selection. No release expands an existing grant. Serve compatible Settings
    first and verify that all API instances understand the new registrations
    before starting fresh approvals. An extension pin mismatch disables that
@@ -54,7 +55,7 @@ shell history, analytics, logs or public evidence.
 ### Disable or replace
 
 Keep API and dashboard builds that understand every reviewed version, including
-sd4 and sd5, even when enrollment is closed. A pending, expired or revoked row can
+sd4, sd5 and sd6, even when enrollment is closed. A pending, expired or revoked row can
 prevent older builds from showing the entire page of connections.
 If an older build is unavoidable, keep reads closed and restore a compatible
 management build before relying on individual revoke controls. Personal stop
@@ -83,7 +84,8 @@ Run from the repository root. Keep the worker off.
 ```sh
 python -m tests.owner_reads.demo proof
 REQUIRE_TEST_DATABASE=1 python -m pytest --noconftest -o addopts= \
-  tests/owner_reads/postgres.py tests/owner_reads/test_owner_oauth_http.py \
+  tests/owner_reads/postgres.py tests/owner_reads/actions_postgres.py \
+  tests/owner_reads/test_owner_proposals.py tests/owner_reads/test_owner_oauth_http.py \
   tests/owner_reads/test_owner_release.py tests/owner_reads/test_owner_reads.py \
   tests/owner_reads/test_owner_readiness.py tests/owner_reads/test_owner_inspection.py tests/test_agent_docs.py
 ```
@@ -189,6 +191,17 @@ new Codex entry using the exact scopes and tools shown in Settings. Each
 client needs a separate review. Only the owner initiates and approves.
 Check that discovery lists one, one or nine reads respectively. See the
 [examples and outcome limits](../guides/owner-planning.md#check-settings-and-recent-outcomes).
+
+### Approve reviewed changes separately
+
+On an eligible seat the owner chooses each client's settings and Story
+move permissions independently. Read the [confirmation choices and
+recovery steps](../guides/owner-planning.md#review-a-change). Verify CLI
+and MCP discovery against the exact permissions. Only a fully opted-in
+client has all fifteen tools. Confirmations in the browser remain available
+without granting chat confirmation. Verify actual changes and withdrawal
+with the fictional fixture only. A deployment or approval alone grants no
+permission to test a live write.
 
 ### Check the client registration
 

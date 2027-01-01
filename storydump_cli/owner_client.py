@@ -50,7 +50,7 @@ _SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
 _WAIT_SECONDS = 180
 _HTTP_SECONDS = 10
 _MAX_RESPONSE = 16384
-_MAX_DISCOVERY = 32768
+_MAX_DISCOVERY = 65536
 _PLANNING = "planning"
 _WITH_READINESS = "planning-and-readiness"
 _INSPECTION_ACCESS = {
@@ -58,6 +58,37 @@ _INSPECTION_ACCESS = {
     "history": HISTORY_SCOPE,
     "all-reads": " ".join(sorted(INSPECTION_SCOPES)),
 }
+
+
+_CHANGE_SCOPES = {
+    "settings": "settings:change",
+    "reschedule": "stories:reschedule",
+    "publishing": "publishing:control",
+}
+
+
+def _management_scope(allowed, confirm_in):
+    if len(set(allowed)) != len(allowed) or not set(allowed) & {
+        "settings",
+        "reschedule",
+    }:
+        raise click.UsageError("Choose each requested permission once.")
+    scopes = INSPECTION_SCOPES | {
+        "changes:review",
+        *(_CHANGE_SCOPES[key] for key in allowed),
+    }
+    if confirm_in == "chat":
+        scopes |= {"changes:confirm"}
+    return " ".join(sorted(scopes))
+
+
+def _known_scopes(profile):
+    yield from profile.access_options.values()
+    if isinstance(profile, HostedOwnerProfile):
+        for kinds in (["settings"], ["reschedule"], ["settings", "reschedule"]):
+            for mode in ("browser", "chat"):
+                yield _management_scope(kinds, mode)
+                yield _management_scope([*kinds, "publishing"], mode)
 
 
 def _issuer_unavailable(*, uncertain: bool) -> Failure:
@@ -512,10 +543,18 @@ class _Connections:
         self._save(store, pair["workspace_ref"], [issued, pair])
         return pair
 
-    def connect(self, alias, access):
+    def connect(self, alias, access, allowed=(), confirm_in=()):
         if not _ALIAS.fullmatch(alias):
             raise click.UsageError("Invalid alias.")
         scope = self.profile.access_options.get(access)
+        if access == "manage" and isinstance(self.profile, HostedOwnerProfile):
+            if len(confirm_in) > 1:
+                raise click.UsageError("Choose one confirmation method.")
+            scope = _management_scope(
+                allowed, confirm_in[0] if confirm_in else "browser"
+            )
+        elif allowed or confirm_in:
+            raise click.UsageError("Permissions require a new management connection.")
         if scope is None:
             raise _denied()
         with self.locked() as (store, aliases):
@@ -545,7 +584,7 @@ class _Connections:
             issued, pair = json.loads(
                 store.get_password(self.service, ref), object_pairs_hook=_unique
             )
-            _check_pair(pair, allowed_scopes=self.profile.access_options.values())
+            _check_pair(pair, allowed_scopes=_known_scopes(self.profile))
             # A damaged issue time cannot establish either access freshness
             # or that a single-use refresh should be spent.
             now = self.runtime.now_fn().timestamp()
@@ -596,11 +635,24 @@ def installed_owner() -> click.Group:
     )
     @click.option(
         "--access",
-        type=click.Choice([_PLANNING, _WITH_READINESS, *_INSPECTION_ACCESS]),
+        type=click.Choice([_PLANNING, _WITH_READINESS, *_INSPECTION_ACCESS, "manage"]),
         multiple=True,
         default=(_PLANNING,),
         show_default=True,
-        help="Choose planning, planning with setup summaries, settings only, recent Story outcomes only or all reads.",
+        help="Choose a read set or manage for all reads and reviewed changes.",
+    )
+    @click.option(
+        "--allow",
+        "allowed",
+        multiple=True,
+        type=click.Choice(list(_CHANGE_SCOPES)),
+        help="With manage, choose settings, reschedule or both. Add publishing to allow changes that can start automatic posting.",
+    )
+    @click.option(
+        "--confirm-in",
+        multiple=True,
+        type=click.Choice(["browser", "chat"]),
+        help="With manage, require a decision in Settings (default) or trust this client to relay each explicit decision.",
     )
     @click.option(
         "--json",
@@ -609,8 +661,8 @@ def installed_owner() -> click.Group:
         help="Print the versioned response envelope.",
     )
     @click.pass_context
-    def connect(ctx, alias, access, json_mode):
-        """Authorize one read-only workspace in Settings. User only.
+    def connect(ctx, alias, access, allowed, confirm_in, json_mode):
+        """Authorize one workspace in Settings. User only.
 
         Only workspace owners can approve readiness, settings or history.
         Choose a new alias for separate approval. Existing connections keep
@@ -621,6 +673,7 @@ def installed_owner() -> click.Group:
           storydump owner connect --alias studio
           storydump owner connect --alias studio-ready --access planning-and-readiness
           storydump owner connect --alias studio-all --access all-reads
+          storydump owner connect --alias studio-manage --access manage --allow settings
         """
         runtime = begin(ctx, "owner")
         runtime.json_mode |= json_mode
@@ -628,7 +681,7 @@ def installed_owner() -> click.Group:
             raise click.UsageError("Select one alias.")
         if len(access) != 1:
             raise click.UsageError("Select one access level.")
-        ref = _Connections().connect(alias[0], access[0])
+        ref = _Connections().connect(alias[0], access[0], allowed, confirm_in)
         emit(
             vocabulary.envelope(runtime.kind, {"workspace_ref": ref}),
             json_mode=runtime.json_mode,

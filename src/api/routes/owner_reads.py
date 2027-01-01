@@ -15,11 +15,11 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Router
 
 from src.exceptions.tenancy import TenantResolutionError
-from src.services.target import owner_reads as reads
+from src.services.target import owner_actions, owner_reads as reads
 
 BODY_BYTES = 8192
 WIRE_BYTES = 16384
-DISCOVERY_BYTES = 32768
+DISCOVERY_BYTES = 65536
 BODY_SECONDS = 3
 # Bound owner reads, including pool wait and all destinations. Leave
 # time within the CLI's ten seconds for resolution and locked delivery.
@@ -180,10 +180,45 @@ async def _body(request):
     return decode_json(raw)
 
 
+async def _change(access, grant, audience, spec, arguments):
+    # No token, membership, command kind or authority ever comes from the
+    # arguments. Resolve an exact operation, then recheck inside its transaction.
+    if (
+        grant.contract != "sd6"
+        or not spec.visible(grant.scopes)
+        or grant.client.audience != audience
+        or audience not in spec.transports
+    ):
+        return reads.failure("not_authorized", spec.name)
+    try:
+        request = spec.inputs.model_validate(arguments)
+    except ValueError:
+        return reads.failure("invalid_args", spec.name)
+    if request.workspace != grant.workspace_ref:
+        return reads.failure("not_found", spec.name)
+    try:
+        value = await owner_actions.perform(
+            access,
+            grant,
+            spec.name,
+            request.model_dump(exclude={"workspace"}, exclude_unset=True),
+        )
+    except PermissionError:
+        return reads.failure("not_authorized", spec.name)
+    except LookupError:
+        return reads.failure("not_found", spec.name)
+    except ValueError:
+        return reads.failure("invalid_args", spec.name)
+    return reads.result(spec, value)
+
+
 async def _call(access, grant, audience, name, arguments, operations):
     spec = operations.get(name)
     budget = READINESS_SECONDS if spec and spec.floor == "owner" else None
     try:
+        if spec and spec.read is None:
+            async with asyncio.timeout(budget):
+                return await _change(access, grant, audience, spec, arguments)
         async with asyncio.timeout(budget), access.tenant(grant) as session:
             answer = await reads.execute(
                 session,
@@ -239,17 +274,27 @@ async def _dispatch(access, grant, audience, name, arguments, request_id=None):
                 "isError": error is not None,
             },
         )
+    # The command transaction can already have committed. Never leak the
+    # withheld result, and never advise a retry as if this were just a read.
+    operation = operations.get(name)
+
+    def withheld(status, reason="not_authorized"):
+        if operation and operation.mutation:
+            return _json(reads.failure("api_unreachable", name), status)
+        return _refuse(status, reason)
+
     try:
         decision = await access.finish(grant, answer["kind"], outcome)
         if not decision:
-            return _refuse(401)
+            return withheld(401)
         if isinstance(decision, reads.Handoff):
             response.handoff = decision
     except TenantResolutionError:
-        return _refuse(404, "not_found")
+        return withheld(404, "not_found")
+    except Exception:
+        return withheld(503, "api_unreachable")
     # A withdrawn connection above gets a fresh 401. Only a *current*
     # connection gets a scope challenge, with the original normalized error.
-    operation = operations.get(name)
     if (
         outcome == "not_authorized"
         and operation

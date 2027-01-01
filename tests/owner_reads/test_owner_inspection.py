@@ -168,6 +168,11 @@ async def test_history_page_limits_and_minimal_projection(
     assert value.next_offset == end
     assert value.truncated is (more and end is None)
     assert len(value.stories) == count
+    link = value.stories[0].review_url
+    assert link.startswith("https://storydump.app/dashboard/story-review#")
+    assert link == inspect.review_link("ws_selected", row["id"])
+    assert link != inspect.review_link("ws_selected", "other-story")
+    assert link != inspect.review_link("ws_other", row["id"])
     assert value.stories[0].state_since == "2027-01-01T22:01:02.345678Z"
     payload = json.dumps(
         reads.vocabulary.envelope(op.name, value.model_dump(mode="json"))

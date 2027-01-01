@@ -1,4 +1,4 @@
-# Check Story plans, outcomes and workspace settings from the CLI or Codex
+# Review Stories and manage a workspace from the CLI or Codex
 
 Start in **Settings → Connections** for the workspace you want. The member
 connects the [CLI and Codex separately](../operations/owner-read-canary.md#client-setup).
@@ -19,13 +19,13 @@ it unchanged. Expand **What can I read?** on an active connection for details.
 | --- | --- | --- | --- |
 | Is the workspace paused or in dry run? | `workspace_status` | `workspace:status` | Hosted and local |
 | When are the next planned Stories and which await approval? | `planned_stories` | `stories:planned` | Hosted and local |
-| How many are scheduled or waiting on each UTC day? | `planning_calendar` | `stories:planned` | sd3, sd4, sd5 or local demo |
-| Which planned slots need a decision? | `planned_reviews` | `stories:planned` | sd3, sd4, sd5 or local demo |
-| How many accounts need attention? | `account_summary` | `workspace:readiness` | Owner with sd4 or sd5 approval |
-| How many sources are enabled, stale or missing observations? | `source_summary` | `workspace:readiness` | Owner with sd4 or sd5 approval |
-| Is setup complete and what can I do next? | `workspace_readiness` | `workspace:readiness` | Owner with sd4 or sd5 approval |
-| What posting and approval defaults does the workspace use? | `workspace_settings` | `workspace:settings` | Owner with sd5 approval |
-| What happened to recent Stories? | `story_history` | `stories:history` | Owner with sd5 approval |
+| How many are scheduled or waiting on each UTC day? | `planning_calendar` | `stories:planned` | sd3, sd4, sd5, sd6 or local demo |
+| Which planned slots need a decision? | `planned_reviews` | `stories:planned` | sd3, sd4, sd5, sd6 or local demo |
+| How many accounts need attention? | `account_summary` | `workspace:readiness` | Owner with sd4, sd5 or sd6 approval |
+| How many sources are enabled, stale or missing observations? | `source_summary` | `workspace:readiness` | Owner with sd4, sd5 or sd6 approval |
+| Is setup complete and what can I do next? | `workspace_readiness` | `workspace:readiness` | Owner with sd4, sd5 or sd6 approval |
+| What posting and approval defaults does the workspace use? | `workspace_settings` | `workspace:settings` | Owner with sd5 or sd6 approval |
+| What happened to recent Stories? | `story_history` | `stories:history` | Owner with sd5 or sd6 approval |
 
 **Existing sd2, sd3 and sd4 connections keep their two, four and seven reads respectively.** Installing the client,
 refreshing credentials or editing a tool allowlist cannot upgrade consent.
@@ -91,8 +91,75 @@ Check the evidence alongside the state. A recorded Instagram confirmation
 can come from publishing or later reconciliation. A member may instead have
 reported a manual post or settled an uncertain API attempt. A dry run posts
 nothing. Missing proof, a failure or giving up on an attempt does not rule
-out a post. This view includes no media, captions, identifiers or live check
-of Instagram visibility. It cannot identify a unique target for a change.
+out a post. This view includes no media, captions or live check
+of Instagram visibility.
+
+Open the Story’s `review_url` to check its latest outcome in the browser.
+Sign in as the same owner and select the same workspace. Each link is
+specific to its client, so withdrawing one connection leaves the other
+client’s link alone. The original connection needs current history access
+and the Story must still be within the last 199 results. The link cannot
+authorize access or a change. A library file can change after posting.
+The review never substitutes that file for the published copy.
+
+## Review a change
+
+In **Settings → Connections → How to connect**, open permissions for one
+client. Choose settings, Story moves or both. A management connection
+includes all nine reads above. It can see account handles and references
+for the targets you allow. Each client needs fresh approval. Keep old
+connections if you still need their read access.
+
+- **Browser confirmation** is the default. Open the request under the
+  matching connection in Settings to apply or decline it.
+- **Chat confirmation** lets that client relay your decision. Only enable
+  this for a client you trust to show the exact preview, stop and wait for
+  your explicit reply. The server checks the connection and the request.
+  It cannot tell who typed a chat message.
+- **Publishing controls** cover changes that can start or accelerate
+  automatic posting. Examples include resuming, changing scheduling hours,
+  shortening the approval window and moving an automatically approved
+  Story. Review these carefully. An in-flight post may finish after a pause.
+
+For example, an owner can start a new CLI connection for settings and
+Story moves with browser confirmation.
+
+```sh
+storydump owner connect --alias studio-manage --access manage --allow settings --allow reschedule
+storydump owner list --workspace studio-manage --json
+storydump owner change_targets --workspace studio-manage --kind stories
+```
+
+Add `--allow publishing` to the connection request only for publishing
+controls. Add `--confirm-in chat` only for client-relayed approval. Use
+the separate Codex setup shown in Settings to choose permissions for MCP.
+A client cannot increase its own permissions. Revoke an old grant to
+stop its access. Approving a narrower client leaves older grants intact.
+
+| Ask the client | Tool | What to check |
+| --- | --- | --- |
+| Which account or Story can I change? | `change_targets` | Use the returned reference from this client. Page with `next_offset`. Two Stories can share a time. |
+| Show what changing the approval window to 1,500 minutes would do. | `preview_settings` | Read the old and proposed values, inherited defaults and effect on waiting Stories. |
+| Show the effect of moving this Story to Friday at 3 pm. | `preview_reschedule` | Agree on the date, target, local time, zone and UTC instant. Repeating Stories and ambiguous clock times are excluded. |
+| Did the change go through? | `change_status` | Use the original request reference. Only `verified` confirms the setting or slot changed. It does not establish publication. |
+| Discard that request. | `decline_change` | This ends the exact pending request. |
+| Apply the change I just reviewed. | `apply_change` | Requires prior chat permission and a new explicit reply about that specific preview. Otherwise decide in Settings. |
+
+A setting uses one key and a text value. Set `tz`, `posts_per_day`,
+`posting_hours_start` or `posting_hours_end` on the workspace or supply an
+account reference to change its override. Use `inherit` to remove an
+override. Workspace-only options are `approval_mode`, `approval_ttl_minutes`,
+`skip_ttl_days`, `repost_ttl_days`, `is_paused`, `dry_run_mode` and
+`api_publishing_enabled`. Use decimal integers, lower-case `true` or
+`false`, or the named mode or time zone. Moving one Story requires the
+reference and a local time in `YYYY-MM-DD HH:MM` form.
+
+A preview lasts at most ten minutes. Read the expiry shown. A changed
+target, role or credential can invalidate it sooner. Review a fresh proposal
+for a stale or expired request. After a lost response, stop and use
+`change_status` or find the original request in Settings, even after
+withdrawal. Never assume a timeout rolled the action back. Revoking access
+does not reverse a committed change.
 
 ## Add readiness to one client
 
@@ -187,56 +254,26 @@ and API retain their existing permissions. The owner catalog in
 | Connections, `owner connect`, `owner list`, MCP discovery, consent and withdrawal | Supported | Each member manages their own clients. Approval and withdrawal stay with the member. |
 | General settings and workspace detail | Supported | Pause and dry-run flags via `workspace_status`, plus the owner defaults in `workspace_settings`. |
 | Calendar, Queue, `planned`, intent list | Supported | Only the bounded Story views above, including page limits and explanations. The shared intent reader projects state and slot only. |
-| Destinations, `account`, accounts resource | Supported | Owner-only aggregate connection and setup counts with next steps. No handles or identifiers. |
+| Destinations, `account`, accounts resource | Supported | Read-only setup totals omit handles. Management target selection can include account handles and connection-specific references. |
 | Sources, Drive status, posting mix and past-post coverage | Supported | Owner-only aggregate health and coverage. No folder or provider references. Current generation observations only. |
 | Workspace-local calendar, account filters, cadence queue, upcoming estimates, stats and runway | Needs a separate decision | These need extra fields, a different population or a wider time range. Predicted slots need an explicit uncertainty model. |
-| Recent Story states and recorded outcomes | Supported | Bounded owner history without content or identifiers. |
+| Recent Story states and recorded outcomes | Supported | Bounded owner history with signed-in, client-specific links and no media or captions. |
 | Full timeline, missed-slot explanations, recovery and `floating` | Needs a separate decision | Limit raw errors and private item details. |
 | Other settings, source policy, library eligibility and selection explanations | Needs a separate decision | Agree on a minimal projection and who may see it. |
-| Media, captions, links, library search, thumbnails, Drive browsing and provider calls | Excluded | Keep content and provider access outside these reads. |
+| Media, captions, provider links, library search, thumbnails, Drive browsing and provider calls | Excluded | Keep content and provider access outside these reads. |
 | Workspace enumeration, identity, member and invitation records, bindings, Telegram cards, tokens and credentials | Excluded | No broad identity lookup, messaging or delegated credential management. |
 | Jobs, outbox, burst, posture, health, deployments, doctor, webhook, waitlist, admission and enrollment | Excluded | Operational and administrative surfaces stay separate. |
-| All command-port writes and resource mutations | Excluded | No scheduling, approval, publishing, synchronization, settings changes, membership or account management through this catalog. |
+| Workspace and account settings, pause, resume and moving one non-repeating planned Story | Supported | A fresh management connection, explicit review and confirmation. Changes that enable automatic posting need publishing controls. |
+| Scheduling new Stories, repeat edits, publication, moderation, retries and other command or resource changes | Needs a separate decision | These need separate reviewed actions with content, delivery and recovery checks. |
 
 ## Release and future changes
 
-The API pins four contracts independently. A new sd4 or sd5 approval uses the
-existing sd3 eligibility record and a separate registration. Only a change
-of eligibility generation needs the
+The API pins five contracts independently. New sd4, sd5 and sd6 approvals
+use the existing sd3 eligibility record and separate registrations.
+Only a change of eligibility generation needs the
 [withdrawal and replacement procedure](../operations/owner-read-canary.md#disable-or-replace).
 
-### Next increment for both clients
-
-The first planned write is rescheduling one planned Story. It is outside
-all four read contracts. An assistant must never treat a chat reply, a
-read grant or a tool argument such as `confirm=true` as execution authority.
-
-1. Start with a preview of one scheduled, non-repeating Story. Provide a
-   scoped opaque selector for the exact Story since UTC slots may tie.
-   Leave ambiguous choices, series and overrides with the dashboard. Show
-   the exact workspace, target, current and proposed time, zone, repeat
-   consequences, conflicts and effects on review or publishing. A preview
-   grants no authority to execute.
-2. Require a separate per-client write grant and one explicit confirmation
-   for each move. The signed-in owner sets permissions separately for each
-   client. The owner may allow an explicit decision in the conversation or
-   require confirmation in the signed-in browser. Bind the decision to the
-   member, client, workspace, target revision, exact change and expiry.
-   Recheck the role, current grant, scope and target before invoking the
-   existing reschedule command. Consume the confirmation once and refuse
-   stale, changed or withdrawn decisions. Neither CLI nor MCP can approve
-   its own preview.
-3. Use the command's idempotency and audit guarantees. Return the same
-   receipt on replay. Distinguish acceptance from completion. Reconcile a
-   lost answer through a status read before considering another attempt.
-4. Prove replay, revocation, conflicting edits, uncertain outcomes and
-   recovery in fictional workspaces across web, CLI and MCP. Leave publishing,
-   destructive actions and retry decisions with the person unless separately
-   authorized. Removing a capability must preserve recovery for accepted work.
-
-Future publishing and review will need separate permissions. Return timing,
-outcomes and a link to the signed-in browser by default. Only attempt to
+Future publishing and inline review will need separate permissions. Only attempt to
 deliver posted media or captions in chat when the owner enables that access
 for this client. Keep the link available if the client cannot display the
-content. Report unavailable or deleted content honestly. These read grants
-do not authorize either action.
+content. Report unavailable or deleted content honestly.

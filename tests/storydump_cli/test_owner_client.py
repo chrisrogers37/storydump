@@ -79,7 +79,7 @@ class Client:
         self.request = dict(parse_qsl(urlsplit(url).query))
         assert self.request["response_type"] == "code"
         assert self.request["code_challenge_method"] == "S256"
-        assert self.request["scope"] in self.profile.access_options.values()
+        assert self.request["scope"] in owner_client._known_scopes(self.profile)
         assert self.request["resource"] == self.profile.origin + "/owner"
         assert self.request["client_id"] == self.profile.client_id
         assert "workspace" not in self.request
@@ -587,7 +587,7 @@ def test_installed_readiness_envelopes_and_human_setup_guidance(hosted, capsys):
 
 @pytest.mark.parametrize(
     "verb,size,code",
-    [("list", 32768, 0), ("list", 32769, 4), ("workspace_status", 16385, 4)],
+    [("list", 65536, 0), ("list", 65537, 4), ("workspace_status", 16385, 4)],
 )
 def test_only_discovery_has_a_larger_response_budget(hosted, capsys, verb, size, code):
     hosted.connect(capsys, access="planning-and-readiness")
@@ -932,7 +932,8 @@ def test_installed_owner_choices_and_no_silent_widening(hosted, capsys, access, 
     assert hosted.requests == ["/oauth/token", "/oauth/token"]
 
 
-def test_installed_owner_history_and_settings_in_terminal(hosted, capsys):
+@pytest.mark.parametrize("with_link", [False, True])
+def test_installed_owner_history_and_settings_in_terminal(hosted, capsys, with_link):
     hosted.connect(capsys, access="all-reads")
 
     def read(request):
@@ -962,11 +963,15 @@ def test_installed_owner_history_and_settings_in_terminal(hosted, capsys):
                         scheduled_at="2026-12-27T12:00:00Z",
                         state_since="2026-12-27T12:01:00Z",
                         evidence="Dry run only",
+                        review_url="https://storydump.app/dashboard/story-review#"
+                        + "a" * 64,
                     )
                 ],
                 next_offset=1,
                 truncated=False,
             )
+            if not with_link:
+                del data["stories"][0]["review_url"]
         return httpx.Response(200, json=vocabulary.envelope(op, data))
 
     hosted.wire.side_effect = lambda **_: httpx.MockTransport(read)
@@ -979,4 +984,141 @@ def test_installed_owner_history_and_settings_in_terminal(hosted, capsys):
     )
     output = capsys.readouterr().out
     assert "Dry run only" in output and "--offset 1" in output
+    assert ("/dashboard/story-review#" in output) == with_link
     assert "12:00:00Z" in output and "12:01:00Z" in output
+
+
+@pytest.mark.parametrize(
+    "flags,added",
+    [
+        (("--allow", "settings"), {"settings:change"}),
+        (("--allow", "reschedule", "--confirm-in", "browser"), {"stories:reschedule"}),
+        (
+            (
+                "--allow",
+                "settings",
+                "--allow",
+                "reschedule",
+                "--allow",
+                "publishing",
+                "--confirm-in",
+                "chat",
+            ),
+            {
+                "settings:change",
+                "stories:reschedule",
+                "publishing:control",
+                "changes:confirm",
+            },
+        ),
+    ],
+)
+def test_installed_change_permissions_are_explicit(hosted, capsys, flags, added):
+    hosted.run(
+        capsys, "owner", "connect", "--alias", "studio", "--access", "manage", *flags
+    )
+    assert hosted.request["scope"] == " ".join(
+        sorted(INSPECTION_SCOPES | {"changes:review"} | added)
+    )
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ("--access", "manage"),
+        ("--access", "manage", "--allow", "publishing"),
+        ("--access", "manage", "--allow", "settings", "--allow", "settings"),
+        (
+            "--access",
+            "manage",
+            "--allow",
+            "settings",
+            "--confirm-in",
+            "chat",
+            "--confirm-in",
+            "browser",
+        ),
+        ("--access", "all-reads", "--allow", "settings"),
+        ("--confirm-in", "chat"),
+    ],
+)
+def test_ambiguous_authority_stops_before_consent(hosted, capsys, flags):
+    hosted.run(capsys, "owner", "connect", "--alias", "studio", *flags, code=64)
+    hosted.browser.assert_not_called()
+    hosted.wire.assert_not_called()
+    assert not hosted.store.entries
+
+
+@pytest.mark.parametrize(
+    "fault", ["another_review", "wrong_kind", "malformed", "lost", "none"]
+)
+def test_change_receipt_requires_the_requested_reference(hosted, capsys, fault):
+    from uuid import uuid4
+
+    hosted.run(
+        capsys,
+        "owner",
+        "connect",
+        "--alias",
+        "studio",
+        "--access",
+        "manage",
+        "--allow",
+        "settings",
+        "--confirm-in",
+        "chat",
+    )
+    ref = str(uuid4())
+    original = ("owner", "apply_change", "--workspace", "studio", "--change-ref", ref)
+    hosted.run(capsys, *original, "--change-ref", str(uuid4()), code=64)
+    hosted.run(
+        capsys,
+        "owner",
+        "preview_settings",
+        "--workspace",
+        "studio",
+        "--setting",
+        "is_paused",
+        "--value",
+        "true",
+        "--value",
+        "false",
+        code=64,
+    )
+    assert hosted.requests == ["/oauth/token"]
+
+    def response(request):
+        assert json.loads(request.content) == {
+            "name": "apply_change",
+            "arguments": {"workspace": PROFILES["studio"], "change_ref": ref},
+        }
+        if fault == "lost":
+            raise httpx.ReadTimeout("fixture")
+        receipt = dict(
+            change_ref=str(uuid4()) if fault == "another_review" else ref,
+            operation="preview_settings",
+            state="verified",
+            before="old",
+            after="new",
+            effects="Applies to future reviews.",
+            target="Workspace",
+            confirmation="chat",
+            publishing=False,
+            expires_at="2027-01-15T10:00:00Z",
+        )
+        if fault == "malformed":
+            receipt.pop("effects")
+        return httpx.Response(
+            200,
+            json=vocabulary.envelope(
+                "owner" if fault == "wrong_kind" else "apply_change", receipt
+            ),
+        )
+
+    hosted.wire.side_effect = lambda **_: httpx.MockTransport(response)
+    result = hosted.run(capsys, *original, code=0 if fault == "none" else 4)
+    if fault == "none":
+        assert result["data"]["state"] == "verified"
+    else:
+        assert "unknown" in result["error"]["detail"]
+        assert "change_status" in result["error"]["fix"]

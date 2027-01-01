@@ -3,11 +3,13 @@
 import json
 from pathlib import Path
 
+from src.services.target.owner_change_contract import Review
 from src.services.target.owner_reads import (
     CATALOG,
     PLANNING_CATALOG,
     READINESS_CATALOG,
     INSPECTION_CATALOG,
+    MANAGEMENT_CATALOG,
     HISTORY_SCOPE,
     SETTINGS_SCOPE,
 )
@@ -18,7 +20,7 @@ SETTINGS = ROOT / "landing" / "src" / "lib" / "owner-read-tools.ts"
 
 
 def render() -> str:
-    operations = [op for op in INSPECTION_CATALOG if "cli" in op.transports]
+    operations = [op for op in MANAGEMENT_CATALOG if "cli" in op.transports]
     scopes = sorted({op.scope for op in CATALOG if "cli" in op.transports})
     readiness_scopes = sorted(
         {op.scope for op in READINESS_CATALOG if "cli" in op.transports}
@@ -40,7 +42,12 @@ def render() -> str:
         f'SETTINGS_SCOPE = "{SETTINGS_SCOPE}"\n'
         f'HISTORY_SCOPE = "{HISTORY_SCOPE}"\n'
         "INSPECTION_SCOPES = READINESS_SCOPES | {HISTORY_SCOPE, SETTINGS_SCOPE}\n"
-        'TOOLS = json.loads(\n    r"""\n' + json.dumps(tools, indent=2) + '\n"""\n)\n'
+        'REVIEW_FIELDS = json.loads(\n    r"""\n'
+        + json.dumps(Review.model_json_schema()["properties"], indent=2)
+        + '\n"""\n)\n'
+        + 'TOOLS = json.loads(\n    r"""\n'
+        + json.dumps(tools, indent=2)
+        + '\n"""\n)\n'
     )
 
 
@@ -65,6 +72,8 @@ def render_settings() -> str:
         + rows(op for op in READINESS_CATALOG if op not in PLANNING_CATALOG)
         + "] as const;\n\nexport const inspectionReads = [\n  ...readinessReads,\n"
         + rows(op for op in INSPECTION_CATALOG if op not in READINESS_CATALOG)
+        + "] as const;\n\nexport const managementTools = [\n  ...inspectionReads,\n"
+        + rows(op for op in MANAGEMENT_CATALOG if op not in INSPECTION_CATALOG)
         + "] as const;\n"
     )
 

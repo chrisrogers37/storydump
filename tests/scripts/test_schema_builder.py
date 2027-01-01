@@ -89,7 +89,7 @@ def test_build_targets_public_and_restores_the_callers_search_path(
                 conn.execute(
                     text("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
                 ).scalar_one()
-                == 54
+                == 55
             )
             assert (
                 conn.execute(

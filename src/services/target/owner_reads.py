@@ -1,4 +1,4 @@
-"""One closed, read-only projection for delegated clients. No credential resolver here."""
+"""Delegated catalog and read-only execution. Changes use a separate transaction."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.exceptions.tenancy import TenantResolutionError
 from src.services.target import (
+    owner_change_contract as changes,
     owner_inspection,
     owner_readiness,
     tenant_resolution,
@@ -149,10 +150,45 @@ class Operation:
     scope: str
     inputs: type[Selection]
     output: type[Closed]
-    read: Callable[..., Awaitable[Closed]]
+    read: Callable[..., Awaitable[Closed]] | None
     floor: str = "member"
     version: int = VERSION
     transports: tuple[str, ...] = ("cli", "mcp")
+
+    @property
+    def mutation(self):
+        return self.read is None and self.name not in (
+            "change_status",
+            "change_targets",
+        )
+
+    def visible(self, scopes):
+        return self.scope in scopes and (self.read is not None or can_manage(scopes))
+
+    def granted_tool(self, grant: Grant) -> dict:
+        tool = self.tool(grant.workspace_ref)
+        if self.read is None:
+            permissions = grant.scopes & changes.PERMISSIONS
+            meta = tool["_meta"]["storydump.app/contract"]
+            meta["permissions"] = sorted(permissions)
+            if self.name == "change_targets":
+                kinds = []
+                if changes.SETTINGS in permissions:
+                    kinds.append("accounts")
+                if changes.RESCHEDULE in permissions:
+                    kinds.append("stories")
+                tool["inputSchema"]["properties"]["kind"]["enum"] = kinds
+            if self.name.startswith("preview_"):
+                tool["description"] += (
+                    " This client may relay a decision in chat."
+                    if changes.CONFIRM in permissions
+                    else " Confirm only in Settings."
+                )
+                if changes.PUBLISHING not in permissions:
+                    tool["description"] += (
+                        " Changes that could start or accelerate publishing are unavailable."
+                    )
+        return tool
 
     def tool(self, workspace_ref: str) -> dict:
         schema = self.inputs.model_json_schema()
@@ -169,7 +205,16 @@ class Operation:
             "description": self.description,
             "inputSchema": schema,
             "outputSchema": result,
-            "annotations": {"readOnlyHint": True, "openWorldHint": False},
+            "annotations": (
+                {
+                    "readOnlyHint": False,
+                    "destructiveHint": self.name == "apply_change",
+                    "idempotentHint": self.name in {"apply_change", "decline_change"},
+                    "openWorldHint": self.name == "apply_change",
+                }
+                if self.mutation
+                else {"readOnlyHint": True, "openWorldHint": False}
+            ),
             "_meta": {
                 "storydump.app/contract": {
                     "version": self.version,
@@ -350,6 +395,9 @@ class RecentStory(Closed):
     scheduled_at: Slot
     state_since: Slot
     evidence: owner_inspection.Evidence
+    review_url: str = Field(
+        pattern=r"^https://storydump[.]app/dashboard/story-review#[0-9a-f]{64}$"
+    )
 
 
 class History(Closed):
@@ -361,7 +409,11 @@ class History(Closed):
 async def _history(session, workspace, args: Window) -> History:
     end = min(args.offset + args.limit, HORIZON)
     stories, more = await owner_inspection.recent(
-        session, workspace["id"], offset=args.offset, limit=end - args.offset
+        session,
+        workspace["id"],
+        workspace_ref=args.workspace,
+        offset=args.offset,
+        limit=end - args.offset,
     )
     return History(
         stories=stories,
@@ -387,7 +439,7 @@ INSPECTION_CATALOG = (
         "story_history",
         f"Read the latest state of up to {HORIZON} planned and automatic Stories, "
         "newest state change first. Times are UTC. Check the evidence before reporting "
-        "a post. No media, captions or live Instagram check.",
+        "a post. Open the signed-in review link for the current outcome. No media, captions or live Instagram check.",
         HISTORY_SCOPE,
         Window,
         History,
@@ -399,12 +451,35 @@ INSPECTION_CATALOG = (
 INSPECTION_BY_NAME = {op.name: op for op in INSPECTION_CATALOG}
 
 
+# A change cannot enter the reader call path. The adapter dispatches only
+# these typed operations to the transaction which rechecks the original grant.
+MANAGEMENT_CATALOG = (
+    *INSPECTION_CATALOG,
+    *(
+        Operation(
+            name, description, scope, inputs, output, None, floor="owner", version=5
+        )
+        for name, description, scope, inputs, output in changes.OPERATIONS
+    ),
+)
+MANAGEMENT_BY_NAME = {op.name: op for op in MANAGEMENT_CATALOG}
+MANAGEMENT_BASE = frozenset(op.scope for op in INSPECTION_CATALOG) | {changes.REVIEW}
+
+
+def can_manage(scopes):
+    return MANAGEMENT_BASE <= scopes and bool(
+        scopes & {changes.SETTINGS, changes.RESCHEDULE}
+    )
+
+
 def catalog_for_contract(version: str):
     """Validate and serve the same operations for each sealed contract."""
     if version == "sd2":
         return CATALOG, BY_NAME
     if version == "sd3":
         return PLANNING_CATALOG, PLANNING_BY_NAME
+    if version == "sd6":
+        return MANAGEMENT_CATALOG, MANAGEMENT_BY_NAME
     if version == "sd5":
         return INSPECTION_CATALOG, INSPECTION_BY_NAME
     if version == "sd4":
@@ -444,6 +519,18 @@ _FAILURES = {
 
 def failure(reason: str, kind: str = "owner") -> dict:
     code, detail, fix = _FAILURES[reason]
+    op = MANAGEMENT_BY_NAME.get(kind)
+    if op and op.read is None:
+        if reason == "api_unreachable" and op.mutation:
+            detail = "The outcome is unknown. Do not repeat the change."
+            fix = "Check change_status with the original reference or review requests in Settings."
+        elif reason == "not_found":
+            detail = "Workspace, target or change unavailable."
+        elif reason == "not_authorized":
+            detail = "This connection cannot perform that action."
+        elif reason == "invalid_args":
+            detail = "Invalid or outdated change request."
+            fix = "Check the selected target, values and local time."
     return vocabulary.error_envelope(
         kind, code=code, reason=reason, detail=detail, fix=fix
     )
@@ -491,12 +578,14 @@ async def execute(
     if args.workspace != grant.workspace_ref:
         return failure("not_found", name)
     if not listing and (
-        operation.scope not in grant.scopes or audience not in operation.transports
+        operation.read is None
+        or not operation.visible(grant.scopes)
+        or audience not in operation.transports
     ):
         return failure("not_authorized", name)
     floor = "member" if listing else operation.floor
     # An owner registration remains owner-bound even after narrowing.
-    if getattr(grant, "contract", None) == "sd5":
+    if getattr(grant, "contract", None) in {"sd5", "sd6"}:
         floor = "owner"
     workspace = await active_workspace(session, grant, floor)
     if listing:
@@ -504,15 +593,18 @@ async def execute(
             name,
             {
                 "tools": [
-                    op.tool(grant.workspace_ref)
+                    op.granted_tool(grant)
                     for op in operations.values()
-                    if audience in op.transports and op.scope in grant.scopes
+                    if audience in op.transports and op.visible(grant.scopes)
                 ]
             },
         )
-    result = await operation.read(session, workspace, args)
-    data = operation.output.model_validate(result).model_dump(mode="json")
-    answer = vocabulary.envelope(name, data)
+    return result(operation, await operation.read(session, workspace, args))
+
+
+def result(operation: Operation, value) -> dict:
+    data = operation.output.model_validate(value).model_dump(mode="json")
+    answer = vocabulary.envelope(operation.name, data)
     if len(json.dumps(answer).encode()) > MAX_RESULT_BYTES:
-        return failure("api_unreachable", name)
+        return failure("api_unreachable", operation.name)
     return answer

@@ -218,7 +218,7 @@ Everything goes over HTTP — the storydump API, and for `deploys`, `doctor` and
 `webhook` your own Railway login and Telegram's Bot API; the CLI never opens a
 database.
 
-### Read one workspace with a connection
+### Connect one workspace to the CLI or Codex
 
 `storydump owner --help` works offline. If you’re eligible for the workspace,
 run `storydump owner connect --alias studio` and approve read-only access in
@@ -249,6 +249,13 @@ Use a new CLI alias with `--access settings`, `--access history` or
 `--access all-reads`. For Codex, use the matching separate entry shown
 in Settings. [Learn how to interpret posting evidence](documentation/guides/owner-planning.md#check-settings-and-recent-outcomes).
 These approvals grant no access to media, captions or writes.
+
+For [reviewed changes](documentation/guides/owner-planning.md#review-a-change),
+choose permissions for each client in Settings. A new management connection
+can propose one setting change or move one non-repeating Story at a time.
+You confirm in Settings by default. You can separately trust a client to
+relay your explicit reply in chat. Changes that could start or accelerate
+automatic posting need additional permission. Always read the impact first.
 
 Revoke one connection to end its access. **Stop all my connections** covers
 your active and pending connections across all workspaces and leaves teammates

@@ -73,6 +73,7 @@ from src.models.target.instagram_catalog import (
 )
 
 from src.models.target.owner_connections import (
+    OwnerChange,
     OwnerReadCall,
     OwnerReadConnection,
     OwnerReadIssued,
@@ -85,6 +86,7 @@ from src.models.target.owner_oauth import (
 )
 
 __all__ = [
+    "OwnerChange",
     "OwnerReadCall",
     "OwnerReadConnection",
     "OwnerReadExchange",

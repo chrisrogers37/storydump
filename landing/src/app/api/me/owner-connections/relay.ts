@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { privateHeaders } from "@/lib/browser-auth";
 import { isOwnerId, isSyntheticIssuer, OWNER_ISSUER, OWNER_WEB } from "@/lib/owner-connections";
+import { readJsonObject } from "@/lib/route-guards";
 import { resolveSessionToken } from "@/lib/session";
 import { targetFetch, TARGET_API_URL } from "@/lib/target-api";
 import { isSelectedWorkspace } from "@/lib/workspace-selection";
@@ -52,5 +53,45 @@ export async function relay(
     return NextResponse.json(result.data, { headers: privateHeaders });
   } catch {
     return refusal(503, "unavailable");
+  }
+}
+
+// Limit actual streamed bytes before parsing, even without Content-Length.
+export async function boundedObject(request: NextRequest) {
+  const invalid = () => refusal(400, "malformed_body");
+  const type = request.headers.get("content-type") ?? "";
+  if (!request.body || request.nextUrl.search || request.headers.has("content-encoding")
+    || !/^application\/json(?:\s*;\s*charset=(?:utf-8|"utf-8"))?$/i.test(type)) return invalid();
+  if (Number(request.headers.get("content-length")) > bodyBytes) return refusal(413);
+  const reader = request.body.getReader();
+  const bytes = new Uint8Array(bodyBytes);
+  let length = 0;
+  const deadline = AbortSignal.timeout(3000);
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  deadline.addEventListener("abort", cancel);
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (deadline.aborted) return refusal(408);
+      if (done) break;
+      if (length + value.length > bodyBytes) {
+        cancel();
+        return refusal(413);
+      }
+      bytes.set(value, length);
+      length += value.length;
+    }
+    const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length));
+    const parsed = await readJsonObject(new NextRequest(request.url, {
+      method: "POST", headers: { "content-type": type }, body: raw,
+    }));
+    // Accept the dashboard's postJson encoding only. Re-serialization must
+    // never silently drop a duplicate field before the issuer sees the body.
+    return parsed instanceof NextResponse || JSON.stringify(parsed) !== raw ? invalid() : parsed;
+  } catch {
+    return invalid();
+  } finally {
+    deadline.removeEventListener("abort", cancel);
+    reader.releaseLock();
   }
 }

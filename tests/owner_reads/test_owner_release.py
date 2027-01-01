@@ -74,6 +74,7 @@ def test_no_fallback_for_missing_or_different_deployment(selected, monkeypatch, 
         (0, "sd1"),
         (0, "sd4"),
         (0, "sd5"),
+        (0, "sd6"),
         (1, "g" * 36),
         (2, "-" * 36),
         (1, "0" * 36),
@@ -187,7 +188,7 @@ def test_sd3_has_an_independent_catalog_and_selection(selected, sd3, monkeypatch
     env, member, workspace = selected
     seat = member, workspace, "storydump-codex"
     enrollment = owner_release.selection(sd3)
-    assert enrollment.contracts == ("sd3", "sd4", "sd5")
+    assert enrollment.contracts == ("sd3", "sd4", "sd5", "sd6")
     assert owner_release.selection(env).contracts == ("sd2",)
     assert seat in enrollment.seats
     assert owner_release.selection(env).contract == "sd2"
@@ -212,10 +213,14 @@ def test_sd3_has_an_independent_catalog_and_selection(selected, sd3, monkeypatch
 @pytest.mark.parametrize(
     "disabled,expected",
     [
-        ((), ("sd3", "sd4", "sd5")),
-        (("sd4",), ("sd3", "sd5")),
-        (("sd5",), ("sd3", "sd4")),
-        (("sd4", "sd5"), ("sd3",)),
+        ((), ("sd3", "sd4", "sd5", "sd6")),
+        (("sd4",), ("sd3", "sd5", "sd6")),
+        (("sd5",), ("sd3", "sd4", "sd6")),
+        (("sd6",), ("sd3", "sd4", "sd5")),
+        (("sd4", "sd5"), ("sd3", "sd6")),
+        (("sd4", "sd6"), ("sd3", "sd5")),
+        (("sd5", "sd6"), ("sd3", "sd4")),
+        (("sd4", "sd5", "sd6"), ("sd3",)),
     ],
 )
 def test_only_exact_pinned_consent_is_offered(sd3, monkeypatch, disabled, expected):
@@ -230,6 +235,7 @@ def test_only_exact_pinned_consent_is_offered(sd3, monkeypatch, disabled, expect
     issuer = Issuer(access, profile)
     planning = {"stories:planned", "workspace:status"}
     readiness = {"workspace:readiness"}
+    base = {op.scope for op in owner_reads.INSPECTION_CATALOG} | {"changes:review"}
     for registration in profile.clients:
         client = registration.client(profile.origin)
         assert profile.initial_scopes(client.audience) == planning
@@ -242,6 +248,14 @@ def test_only_exact_pinned_consent_is_offered(sd3, monkeypatch, disabled, expect
             ({"stories:history"}, "sd5"),
             (planning | readiness | {"stories:history"}, "sd5"),
             ({"workspace:settings", "unknown"}, None),
+            (base | {"settings:change"}, "sd6"),
+            (
+                base | {"stories:reschedule", "publishing:control", "changes:confirm"},
+                "sd6",
+            ),
+            (base | {"publishing:control"}, None),
+            (planning | {"changes:review", "settings:change"}, None),
+            (base - {"changes:review"} | {"settings:change"}, None),
         ):
             params = {
                 "response_type": "code",
@@ -265,9 +279,10 @@ def test_only_exact_pinned_consent_is_offered(sd3, monkeypatch, disabled, expect
 @pytest.mark.parametrize(
     "lookup,name,expected",
     [
-        ("READINESS_BY_NAME", "source_summary", ("sd3", "sd5")),
-        ("INSPECTION_BY_NAME", "source_summary", ("sd3", "sd4")),
-        ("INSPECTION_BY_NAME", "story_history", ("sd3", "sd4")),
+        ("READINESS_BY_NAME", "source_summary", ("sd3", "sd5", "sd6")),
+        ("INSPECTION_BY_NAME", "source_summary", ("sd3", "sd4", "sd6")),
+        ("INSPECTION_BY_NAME", "story_history", ("sd3", "sd4", "sd6")),
+        ("MANAGEMENT_BY_NAME", "apply_change", ("sd3", "sd4", "sd5")),
     ],
 )
 def test_only_the_drifted_lookup_closes(sd3, monkeypatch, lookup, name, expected):
@@ -285,7 +300,7 @@ def test_only_the_drifted_lookup_closes(sd3, monkeypatch, lookup, name, expected
 )
 def test_reader_drift_closes_every_affected_pin(sd3, monkeypatch, name, expected):
     # Both lookup and tuple still agree, and the public schema is identical.
-    for prefix in ("READINESS", "INSPECTION"):
+    for prefix in ("READINESS", "INSPECTION", "MANAGEMENT"):
         catalog = tuple(
             replace(op, read=owner_reads._status) if op.name == name else op
             for op in getattr(owner_reads, prefix + "_CATALOG")
@@ -324,3 +339,89 @@ async def test_history_alone_requires_active_audit_row_security(monkeypatch):
     with pytest.raises(PermissionError, match="restricted ingress"):
         async with access.tenant(grant):
             pytest.fail("A history query must never run without audit row security")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("audience", ["mcp", "cli"])
+@pytest.mark.parametrize("fault,status", [("drop", 503), ("withdraw", 401)])
+async def test_committed_change_withheld_on_delivery_failure(
+    monkeypatch, audience, fault, status
+):
+    from src.api.routes import owner_reads as routes
+
+    grant = SimpleNamespace(
+        contract="sd6",
+        scopes=owner_reads.MANAGEMENT_BASE | {"settings:change", "changes:confirm"},
+        client=SimpleNamespace(audience=audience),
+        workspace_ref="ws_selected",
+    )
+    change_ref = str(uuid4())
+    committed = []
+
+    async def perform(access, selection, name, params):
+        assert selection == grant and params == {"change_ref": change_ref}
+        committed.append(name)
+        return dict(
+            change_ref=change_ref,
+            operation="preview_settings",
+            state="verified",
+            before="old",
+            after="new",
+            effects="private",
+            target="Workspace",
+            confirmation="chat",
+            publishing=False,
+            expires_at="2027-01-15T10:00:00Z",
+        )
+
+    async def finish(selection, name, outcome):
+        if fault == "drop":
+            raise RuntimeError("fixture")
+        return False
+
+    monkeypatch.setattr(routes.owner_actions, "perform", perform)
+    access = SimpleNamespace(
+        operations_for=lambda _: owner_reads.MANAGEMENT_BY_NAME, finish=finish
+    )
+    response = await routes._dispatch(
+        access,
+        grant,
+        audience,
+        "apply_change",
+        {"workspace": grant.workspace_ref, "change_ref": change_ref},
+        1,
+    )
+    assert committed == ["apply_change"] and response.status_code == status
+    assert routes.decode_json(response.body) == owner_reads.failure(
+        "api_unreachable", "apply_change"
+    )
+    assert (
+        b"change_status" in response.body
+        and b"private" not in response.body
+        and b"Try again" not in response.body
+    )
+
+
+def test_grant_discovery_exposes_only_available_targets_and_automation():
+    operation = owner_reads.MANAGEMENT_BY_NAME["change_targets"]
+    for scope, kind in [
+        ("settings:change", "accounts"),
+        ("stories:reschedule", "stories"),
+    ]:
+        permissions = {"changes:review", scope}
+        grant = SimpleNamespace(
+            scopes=owner_reads.MANAGEMENT_BASE | permissions,
+            workspace_ref="ws_selected",
+        )
+        tool = operation.granted_tool(grant)
+        assert tool["inputSchema"]["properties"]["kind"]["enum"] == [kind]
+        assert tool["_meta"]["storydump.app/contract"]["permissions"] == sorted(
+            permissions
+        )
+        grant.scopes |= {"publishing:control"}
+        assert (
+            "publishing:control"
+            in operation.granted_tool(grant)["_meta"]["storydump.app/contract"][
+                "permissions"
+            ]
+        )
