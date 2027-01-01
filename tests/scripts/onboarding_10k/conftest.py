@@ -1,10 +1,10 @@
-"""The 10,000-post onboarding fixture is opt-in (`RUN_ONBOARDING_10K=1`).
+"""The 2,000 and 10,000-post onboarding fixtures are opt-in (`RUN_ONBOARDING_10K=1`).
 
-It takes about eleven hundred job turns, each landing atomically and
+The larger takes about eleven hundred job turns, each landing atomically and
 re-reading the whole index, so minutes rather than seconds. Without the variable
-its tests are DESELECTED at collection, not skipped: the suite's skip ceiling
+their tests are DESELECTED at collection, not skipped: the suite's skip ceiling
 (`tests/conftest.py`, `MAX_EXPECTED_SKIPS`) exists to catch a swallowed
-database, and two silently skipped tests on every CI run would read as exactly
+database, and silently skipped tests on every CI run would read as exactly
 that. The same pattern as the load harness (`tests/scripts/load/conftest.py`).
 """
 
