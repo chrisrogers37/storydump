@@ -1009,7 +1009,7 @@ async def test_a_routine_refresh_keeps_its_generation_and_epoch(
     audited = await audit_reasons(worker, origin, sid)
 
     async def door(token):
-        return "tok-NEW", datetime(2027, 1, 1, tzinfo=timezone.utc)
+        return "tok-NEW", datetime.now(timezone.utc) + timedelta(days=60)
 
     assert await refresh(worker, origin, door) == "refreshed"
     assert await lifecycles(worker, origin) == {source["generation_id"]: "active"}
@@ -1457,7 +1457,7 @@ async def test_publish_rung_survives_routine_refresh(
 
     async def door(token):
         assert token == "tok-OLD"
-        return "tok-NEW", datetime(2027, 1, 1, tzinfo=timezone.utc)
+        return "tok-NEW", datetime.now(timezone.utc) + timedelta(days=60)
 
     assert await refresh(worker, origin, door) == "refreshed"
     assert await lifecycles(worker, origin) == generations
