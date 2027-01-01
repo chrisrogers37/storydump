@@ -358,7 +358,7 @@ class TestRefreshExecutorOnTheRealMachinery:
     async def test_success_swaps_in_place_and_the_job_finalizes(
         self, world_db, sync_conn
     ):
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
 
         from src.services.target import ig_login_oauth as oauth, past_posts_lifecycle
 
@@ -372,7 +372,7 @@ class TestRefreshExecutorOnTheRealMachinery:
 
         async def stub(token):
             seen_tokens.append(token)
-            return "tok-NEW", datetime(2027, 1, 1, tzinfo=timezone.utc)
+            return "tok-NEW", datetime.now(timezone.utc) + timedelta(days=60)
 
         wl, claimed = await _refresh_cycle(world_db, stub)
         assert claimed is True and wl.processed == 1
