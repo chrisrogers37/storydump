@@ -1222,14 +1222,14 @@ async def test_existing_signout_retires_all_sessions_atomically(access):
     pending = await store.begin_setup(other, p.studio, CLI, SCOPES)
     peer, value = await connect(store, p.peer, p.gallery)
     async with store.engine.connect() as tx:
-        assert await connections.sign_out_everywhere(tx, token_hash=digest) == 2
+        assert (await connections.sign_out_counts(tx, token_hash=digest)).revoked == 2
         await tx.rollback()
     after_rollback = await store.begin_setup(other, p.studio, CLI, SCOPES)
     assert after_rollback.epoch == pending.epoch
     for grant, handle in clients:
         assert (await request(store, grant, handle)).status_code == 200
     async with store.engine.begin() as tx:
-        assert await connections.sign_out_everywhere(tx, token_hash=digest) == 2
+        assert (await connections.sign_out_counts(tx, token_hash=digest)).revoked == 2
     for grant, handle in clients:
         assert (await request(store, grant, handle)).status_code == 401
     with pytest.raises(TenantResolutionError):
@@ -1310,14 +1310,14 @@ async def test_signout_fences_setup_from_a_session_outside_its_snapshot(
 
     monkeypatch.setattr(sessions, "retire_sessions", signout_then_select)
     async with store.engine.begin() as tx:
-        assert await connections.sign_out_everywhere(tx, token_hash=digest) == 2
+        assert (await connections.sign_out_counts(tx, token_hash=digest)).revoked == 2
     fresh, pending = started.pop()
     assert pending.epoch == initial.epoch
     stale = await store.bind(fresh, pending, digest=handle_hash(uuid4().hex))
     if stale is not None:
         pytest.fail("Pre-commit selection survived sign-out everywhere")
     async with store.engine.begin() as tx:
-        assert await connections.sign_out_everywhere(tx, token_hash=digest) == 0
+        assert (await connections.sign_out_counts(tx, token_hash=digest)).revoked == 0
     renewed = await store.begin_setup(fresh, p.gallery, CLI, SCOPES)
     assert renewed.epoch == initial.epoch + 1
     assert await store.bind(p.peer, peer, digest=handle_hash(uuid4().hex))
@@ -2826,7 +2826,8 @@ async def test_hosted_discovery_and_independent_connections(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("web", ["storydump-codex"], indirect=True)
 @pytest.mark.parametrize("channel", ["mcp", "cli", "token"])
-async def test_stalled_server_send_crosses_cutoff(web, monkeypatch, channel):
+@pytest.mark.parametrize("late", [False, True], ids=["in-time", "late"])
+async def test_stalled_server_send_crosses_cutoff(web, monkeypatch, channel, late):
     profile, p = web.profile, web.p
     store = PostgresAccess(
         web.store.engine, clients=profile.read_clients, enrollment=profile.enrollment
@@ -2836,20 +2837,25 @@ async def test_stalled_server_send_crosses_cutoff(web, monkeypatch, channel):
     ref, form = await approved_code(issuer, p.actor, p.studio, client)
     if channel != "token":
         pair = await issuer.exchange(form)
-    # Exercise the actual outermost server send, past every response middleware.
-    cutoff = datetime.now(timezone.utc) + timedelta(milliseconds=400)
-    monkeypatch.setattr(
-        owner_release,
-        "selection",
-        lambda _: replace(
+    monkeypatch.setattr(owner_release, "selection", lambda _: profile.enrollment)
+    app = create_app(engine=store.engine, env=PRODUCTION)
+    check = PostgresAccess.check_window
+
+    async def check_with_cutoff(access, *args, **kwargs):
+        """The cutoff counts from the check itself. The reply carries the
+        deadline of the last one, so only its own send can cross it."""
+        cutoff = datetime.now(timezone.utc) + timedelta(milliseconds=400)
+        access.enrollment = replace(
             profile.enrollment,
             issue_until=cutoff,
             read_until=profile.enrollment.read_until if channel == "token" else cutoff,
-        ),
-    )
-    app = create_app(engine=store.engine, env=PRODUCTION)
+        )
+        return await check(access, *args, **kwargs)
+
+    monkeypatch.setattr(PostgresAccess, "check_window", check_with_cutoff)
     stalled = released = False
 
+    # Exercise the actual outermost server send, past every response middleware.
     async def transport(scope, receive, send):
         async def blocked(message):
             nonlocal stalled, released
@@ -2857,7 +2863,7 @@ async def test_stalled_server_send_crosses_cutoff(web, monkeypatch, channel):
                 assert message["status"] == 200
             if message["type"] == "http.response.body" and message.get("body"):
                 stalled = True
-                await asyncio.sleep(0.45)
+                await asyncio.sleep(0.45 if late else 0)
                 released = True
             await send(message)
 
@@ -2869,13 +2875,17 @@ async def test_stalled_server_send_crosses_cutoff(web, monkeypatch, channel):
     ) as http:
         try:
             if channel == "token":
-                await http.post("/oauth/token", data=form)
+                reply = await http.post("/oauth/token", data=form)
             else:
-                await api_read(SimpleNamespace(http=http), client, pair)
+                reply = await api_read(SimpleNamespace(http=http), client, pair)
         except TimeoutError:
-            pass
+            reply = None
     status = await store.describe(p.actor, p.studio, ref)
-    assert stalled and not released and status["last_read_at"] is None
+    assert stalled and released is not late
+    if not late:
+        assert reply.status_code == 200
+    # Only a read that left in time marks the connection as read.
+    assert (status["last_read_at"] is None) is (late or channel == "token")
 
 
 @pytest.mark.asyncio

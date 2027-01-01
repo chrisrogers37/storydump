@@ -738,11 +738,11 @@ class TestTheSessionWriter:
 
         revoked = user_plane(
             world,
-            lambda c: sessions.revoke_all_for_user(
+            lambda c: sessions.retire_sessions(
                 c, token_hash=sessions.session_hash(here)
             ),
         )
-        assert revoked == 2, "here and the laptop; the phone was already out"
+        assert revoked == (2, me), "here and the laptop; the phone was already out"
         for value in (here, laptop, phone):
             with pytest.raises(TenantResolutionError) as err:
                 self._resolve(world, value)
@@ -762,15 +762,12 @@ class TestTheSessionWriter:
 
         # Their own dead session (revoked above) cannot reach a new sibling.
         fresh = self._issue(world, me)
-        assert (
-            user_plane(
-                world,
-                lambda c: sessions.revoke_all_for_user(
-                    c, token_hash=sessions.session_hash(here)
-                ),
-            )
-            == 0
-        )
+        assert user_plane(
+            world,
+            lambda c: sessions.retire_sessions(
+                c, token_hash=sessions.session_hash(here)
+            ),
+        ) == (0, None)
         assert self._resolve(world, fresh).user_id == me
 
     def test_a_disabled_user_is_refused_at_the_one_ingress_gate(self, world):

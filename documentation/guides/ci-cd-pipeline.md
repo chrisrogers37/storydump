@@ -87,6 +87,11 @@ shards while each test file stays, with a few exceptions at chunk edges, in one
 shard. A test missing from `.test_durations` gets the average time: stale
 timings only make the shards uneven, they never skip a test.
 
+Shard 1 also runs `tests/owner_reads/postgres.py`, the database tests of the
+workspace read connections. They start a PostgreSQL of their own, so the shard
+installs the PostgreSQL 17 server programs first.
+[`owner-read-issuer.md`](../operations/owner-read-issuer.md) has the command.
+
 When the shards drift apart (the slowest more than about 25% over the
 fastest), refresh the file from a green `main` run: every such run's `Test`
 job publishes the merged times as the `test-durations` artifact.
