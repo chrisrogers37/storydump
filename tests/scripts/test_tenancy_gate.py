@@ -6,7 +6,7 @@ applies. It also holds the workspace-keyed tables to one owner-bypass posture,
 so a mixed estate is a violation. The invariant and the posture are each
 checked on a hand-built signature and on a real database, and each check is
 paired with a proof that it can fail: a comparator that cannot fail proves
-nothing.
+nothing. `test_catalog_text_migration.py` runs the gate on the built schema.
 
 Foreign keys are the other half. The models emit them, so `schema_parity`
 compares them rather than this gate, and a missing one is a diff there.
