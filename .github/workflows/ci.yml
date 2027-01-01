@@ -234,6 +234,27 @@ jobs:
             --store-durations --clean-durations
           mv .coverage ".coverage.shard-${{ matrix.group }}"
 
+      # tests/owner_reads/postgres.py starts a PostgreSQL of its own on a
+      # socket, so it needs the server programs rather than this leg's service:
+      # PostgreSQL's own packages, in the service's version. One leg runs the
+      # file, by name, and `Test` requires every leg.
+      - name: Install the PostgreSQL 17 server programs
+        if: matrix.group == 1
+        timeout-minutes: 5
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-17
+
+      - name: Run the database tests of the workspace read connections
+        if: matrix.group == 1
+        env:
+          REQUIRE_TEST_DATABASE: "1"
+        timeout-minutes: 10
+        run: |
+          export PATH="/usr/lib/postgresql/17/bin:$PATH"
+          timeout --kill-after=1m 8m \
+            python -m pytest --noconftest --no-cov tests/owner_reads/postgres.py
+
       # Uploaded only after a green run: a failed leg publishes no times.
       - name: Upload the collection fingerprint
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

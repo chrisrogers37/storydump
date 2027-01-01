@@ -26,7 +26,7 @@ def test_the_real_draw_is_256_bits_url_safe():
 
 class _Recorder:
     """Records each statement and its parameters; answers one row (or none)
-    and a list of rows — the shapes `resolve` and `revoke_all_for_user` read —
+    and a list of rows, the shapes `resolve` and `retire_sessions` read,
     and a rowcount for `oauth_states.retire_live_states`."""
 
     def __init__(self, row=None, rows=()):
@@ -79,11 +79,11 @@ class TestTheAbsoluteLifetime:
         assert default == sessions.SESSION_TTL_SECONDS == 30 * 24 * 3600
 
 
-class TestRevokeAllForUser:
+class TestRetireSessions:
     async def test_it_keys_on_the_presented_live_session_and_counts(self):
         ex = _Recorder(rows=[("user-1",)] * 3)
-        assert await sessions.revoke_all_for_user(ex, token_hash="h") == 3
-        (sql, params), (link_sql, link_params), (token_sql, token_params) = ex.calls
+        assert await sessions.retire_sessions(ex, token_hash="h") == (3, "user-1")
+        (sql, params), (link_sql, link_params) = ex.calls
         # The person's pending Telegram link states are retired with them.
         assert "UPDATE oauth_states SET consumed_at = now()" in link_sql
         assert link_params == {
@@ -91,9 +91,6 @@ class TestRevokeAllForUser:
             "purpose": "link",
             "uid": "user-1",
         }
-        # And so are the API tokens that act as them.
-        assert "UPDATE service_tokens SET revoked_at = clock_timestamp()" in token_sql
-        assert token_params == {"u": "user-1"}
         assert params == {"h": "h", "max_age": settings.SESSION_MAX_AGE_SECONDS}
         # The user is named only through a LIVE presented session, and rows
         # already revoked keep their first instant.
@@ -113,5 +110,5 @@ class TestRevokeAllForUser:
 
     async def test_a_dead_presented_session_revokes_and_retires_nothing(self):
         ex = _Recorder(rows=[])
-        assert await sessions.revoke_all_for_user(ex, token_hash="h") == 0
-        assert len(ex.calls) == 1, "no link states or tokens are touched for nobody"
+        assert await sessions.retire_sessions(ex, token_hash="h") == (0, None)
+        assert len(ex.calls) == 1, "no link states are touched for nobody"

@@ -31,7 +31,7 @@ from sqlalchemy import text
 from src.config.defaults import SESSION_TTL_SECONDS
 from src.config.settings import settings
 from src.exceptions.tenancy import TenantResolutionError
-from src.services.target import oauth_states, service_tokens, vocabulary
+from src.services.target import oauth_states, vocabulary
 
 #: Sliding renewal writes at most once per this interval. Renewal on every
 #: authenticated request would turn each page load into an UPDATE; the slide
@@ -210,18 +210,6 @@ async def revoke(executor, *, token_hash: str) -> bool:
         {"h": token_hash},
     )
     return result.rowcount == 1
-
-
-async def revoke_all_for_user(
-    executor, *, token_hash: str, max_age_seconds: int | None = None
-) -> int:
-    """Withdraw browser sessions and personal tokens, returning the session count."""
-    count, user_id = await retire_sessions(
-        executor, token_hash=token_hash, max_age_seconds=max_age_seconds
-    )
-    if user_id is not None:
-        await service_tokens.revoke_all_for_user(executor, user_id=user_id)
-    return count
 
 
 async def retire_sessions(

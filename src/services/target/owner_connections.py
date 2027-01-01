@@ -245,11 +245,6 @@ async def sign_out_counts(tx, *, token_hash: str) -> SignOutCounts:
     return SignOutCounts(count, removed)
 
 
-async def sign_out_everywhere(tx, *, token_hash: str) -> int:
-    """Retain the session count interface for callers outside the web route."""
-    return (await sign_out_counts(tx, token_hash=token_hash)).revoked
-
-
 async def _check_time(tx, actor):
     expires = await tx.scalar(
         text(

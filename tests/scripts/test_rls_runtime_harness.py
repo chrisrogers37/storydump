@@ -2925,19 +2925,17 @@ class TestOwnerReadPolicies:
                 ),
                 {"id": actor.id},
             )
+            nobody = (0, None)
             assert (
-                await sessions.revoke_all_for_user(conn, token_hash=actor.token_hash)
-                == 0
+                await sessions.retire_sessions(conn, token_hash=actor.token_hash)
+                == nobody
             )
             await conn.rollback()
             for rollback in (True, False):
                 if everywhere:
-                    assert (
-                        await sessions.revoke_all_for_user(
-                            conn, token_hash=actor.token_hash
-                        )
-                        == 2
-                    )
+                    assert await sessions.retire_sessions(
+                        conn, token_hash=actor.token_hash
+                    ) == (2, str(actor.user))
                 else:
                     assert (
                         await sessions.revoke(conn, token_hash=actor.token_hash) is True
@@ -2945,10 +2943,8 @@ class TestOwnerReadPolicies:
                 # A dead session cannot revoke again or reach its live sibling.
                 assert await sessions.revoke(conn, token_hash=actor.token_hash) is False
                 assert (
-                    await sessions.revoke_all_for_user(
-                        conn, token_hash=actor.token_hash
-                    )
-                    == 0
+                    await sessions.retire_sessions(conn, token_hash=actor.token_hash)
+                    == nobody
                 )
                 if rollback:
                     await conn.rollback()
