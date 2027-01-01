@@ -1,0 +1,3 @@
+### Fixed
+
+- **A Story from a past Instagram post can be approved after a sync has read its post again.** Each time a sync reads a post, the check of its file starts over, and Approve refused a waiting Story whose file had been checked before. Approve now takes such a Story, on the web and in Telegram, and Storydump fetches and checks the file again before it posts it. A file that was never checked is refused as before, and so is every Story with a reason against it that isn't about this check. In a dry run Approve still waits for the check, since a dry run fetches no file. Google Drive Stories are not affected.
