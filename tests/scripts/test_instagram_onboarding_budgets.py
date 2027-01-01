@@ -38,8 +38,9 @@ that is open for it alone. What is NOT measured: the first verified-ready item
 and the card itself. They need the bytes validated (Linux's validator) and the
 card rendered, which is the full-composition gate's; the report says so.
 
-The 10,000-post past-posts source lives in ``tests/scripts/onboarding_10k/`` and is
-deselected unless ``RUN_ONBOARDING_10K=1``.
+The 2,000 and 10,000-post past-posts sources live in
+``tests/scripts/onboarding_10k/`` and are deselected unless
+``RUN_ONBOARDING_10K=1``.
 """
 
 from __future__ import annotations
@@ -88,7 +89,7 @@ TOKEN = "synthetic-access-token"
 #: as a media owner, and the reason ownership needs a proof.
 APP_SCOPED_ID = "17841499999999999"
 REPORT_ENV = "INSTAGRAM_ONBOARDING_REPORT"
-SIZES = (100, 500, 2000)
+SIZES = (100, 500)
 #: ``account``: the rows name the account's own id (no proof needed). ``recorded``
 #: and ``unrecorded``: they name the app-scoped id, with and without the verified
 #: id recorded for the source's current authorization.

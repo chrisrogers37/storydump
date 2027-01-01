@@ -1,11 +1,13 @@
-"""The 10,000-post past-posts sources through the real sync composition (opt-in).
+"""The 2,000 and 10,000-post past-posts sources through the real sync composition (opt-in).
 
-`RUN_ONBOARDING_10K=1` selects it; see `conftest.py`. The same drive, spies and
+`RUN_ONBOARDING_10K=1` selects them; see `conftest.py`. The same drive, spies and
 checks as the default sizes (`tests/scripts/test_instagram_onboarding_budgets.py`),
-against the manifest's 10,000 rows. What is particular to this size is the
-listing ceiling: the scan stops at 10,000 posts exactly, so `partial_coverage`
-is true although nothing was skipped (the manifest predeclares it, with its
-reasons), and the destination's state still reads `ready` or `zero_eligible`.
+against the manifest's rows for each size. The 2,000 posts give the same
+ceilings a longer run (`-k two_thousand` selects them alone). What is particular
+to 10,000 is the listing ceiling: the scan stops at 10,000 posts exactly, so
+`partial_coverage` is true although nothing was skipped (the manifest predeclares
+it, with its reasons), and the destination's state still reads `ready` or
+`zero_eligible`.
 """
 
 import pytest
@@ -16,6 +18,21 @@ pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
 origin = budgets.origin
 worker = budgets.worker
+
+
+@pytest.mark.parametrize("kind", ["useful", "excluded", "carousel"])
+async def test_the_two_thousand_post_past_posts_stays_within_the_budgets(
+    kind, worker, origin, sync_conn, monkeypatch
+):
+    await budgets.measure(
+        kind,
+        2_000,
+        "account",
+        worker=worker,
+        origin=origin,
+        sync_conn=sync_conn,
+        monkeypatch=monkeypatch,
+    )
 
 
 @pytest.mark.parametrize("kind", ["useful", "excluded", "carousel"])
