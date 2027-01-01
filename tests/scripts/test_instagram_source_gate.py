@@ -1606,8 +1606,8 @@ async def test_two_accounts_and_two_workspaces_never_see_each_others_past_posts(
             in {candidate_of(arch_a).parent["id"], candidate_of(arch_b).parent["id"]}
         }
         assert details == {
-            (REF_A, f"/v21.0/{candidate_of(arch_a).parent['id']}"),
-            (REF_B, f"/v21.0/{candidate_of(arch_b).parent['id']}"),
+            (REF_A, f"/v25.0/{candidate_of(arch_a).parent['id']}"),
+            (REF_B, f"/v25.0/{candidate_of(arch_b).parent['id']}"),
         }
 
         # Approving one account's story posts through that account alone.
