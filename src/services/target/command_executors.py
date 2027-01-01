@@ -2624,16 +2624,34 @@ async def offboard_workspace(session, command: Command) -> CommandResult:
 
 async def _admit_media(session, command, intent, *, require_validation, at=None):
     """Refuse a story whose media can't be used now or, for a planned story
-    with *at*, its time, whose item has a Not before date after it."""
+    with *at*, its time, whose item has a Not before date after it.
+
+    Each sync that reads a past post again ends the check of its file. A story
+    whose own file was checked before is admitted without a new check, because
+    the publish fetches and checks the file again before it uploads it. A dry
+    run fetches nothing, so there the check must still stand."""
     from src.services.target import source_policy
 
-    verdict = await source_policy.intent_suitability(
-        session,
-        workspace_id=command.workspace_id,
-        intent_id=str(intent["id"]),
-        require_validation=require_validation,
-        context=intent["_suitability_context"],
-    )
+    async def ask(checked: bool):
+        return await source_policy.intent_suitability(
+            session,
+            workspace_id=command.workspace_id,
+            intent_id=str(intent["id"]),
+            require_validation=checked,
+            context=intent["_suitability_context"],
+        )
+
+    verdict = await ask(require_validation)
+    if (
+        require_validation
+        and verdict
+        and verdict["reason"] == "validation_pending"
+        and not intent.get("dry_run_mode")
+        and await source_policy.file_checked_before(
+            session, workspace_id=command.workspace_id, intent_id=str(intent["id"])
+        )
+    ):
+        verdict = await ask(False)
     override = command.args.get("override_locks", False)
     if type(override) is not bool:
         raise CommandRefused("invalid_args", "override_locks is true or false")

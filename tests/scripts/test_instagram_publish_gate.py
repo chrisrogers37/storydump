@@ -1,6 +1,7 @@
 """Past-posts source durable stage/permit ownership under real tenant roles."""
 
 import asyncio
+from dataclasses import replace
 from functools import partial
 import importlib.util
 import json
@@ -11,6 +12,7 @@ import pytest
 from sqlalchemy import text
 
 from src.services.target import (
+    commands,
     jobs,
     media_validation,
     prompts,
@@ -24,7 +26,7 @@ from src.services.target.transit import (
     PastPostsUploadEvidence,
     PastPostsUploadUncertain,
 )
-from src.services.target.unit_of_work import in_transaction
+from src.services.target.unit_of_work import in_transaction, unit_of_work
 from tests.fixtures import fake_providers, validation_proofs
 from tests.scripts import test_instagram_preparation_gate as preparation
 from tests.scripts import test_instagram_observations_gate as observations
@@ -89,6 +91,19 @@ class Transit:
         return self._created(preallocated_ref, media_kind)
 
 
+async def put_to_approval(conn, chain, intent):
+    """The story waits for approval, in a workspace Storydump posts for."""
+    await conn.execute(
+        text("UPDATE workspaces SET api_publishing_enabled=true WHERE id=:ws"),
+        dict(ws=str(chain["ws"])),
+    )
+    for state in ("prompt_pending", "awaiting_approval"):
+        await conn.execute(
+            text("UPDATE post_intents SET state=:state WHERE id=:id"),
+            dict(state=state, id=intent),
+        )
+
+
 async def ready(engine, chain):
     src, item, intent = await preparation.selected(engine, chain)
     selected, calls = preparation.service(engine, chain)
@@ -96,15 +111,7 @@ async def ready(engine, chain):
         engine=engine, workspace_id=str(chain["ws"]), intent_id=intent
     )
     async with observations.uow(engine, chain) as conn:
-        await conn.execute(
-            text("UPDATE workspaces SET api_publishing_enabled=true WHERE id=:ws"),
-            dict(ws=str(chain["ws"])),
-        )
-        for state in ("prompt_pending", "awaiting_approval"):
-            await conn.execute(
-                text("UPDATE post_intents SET state=:state WHERE id=:id"),
-                dict(state=state, id=intent),
-            )
+        await put_to_approval(conn, chain, intent)
         from src.services.target.unit_of_work import apply_gucs
 
         await apply_gucs(
@@ -1140,6 +1147,202 @@ async def test_post_again_posts_a_story_whose_upload_was_never_confirmed(
     }
     assert sorted(transit.destroyed) == sorted((old, new))
     assert len(meta.create_calls) == len(meta.publish_calls) == 1
+
+
+async def waiting(engine, chain):
+    """A past-posts story whose file was checked and that waits for approval."""
+    src, _, intent = await preparation.selected(engine, chain)
+    selected, calls = preparation.service(engine, chain)
+    await selected.selected_prepare(
+        engine=engine, workspace_id=str(chain["ws"]), intent_id=intent
+    )
+    async with observations.uow(engine, chain) as conn:
+        await put_to_approval(conn, chain, intent)
+    coordinator = module().PastPostsPipeline(
+        capability=foundation.capability(), fetch_selected=selected.fetch_selected
+    )
+    return src, intent, coordinator, calls
+
+
+class TakenBack(Exception):
+    """Ends the unit of work of an approval that is not to stay."""
+
+
+async def approve(engine, chain, intent, *, channel="web", keep=True):
+    """Approve through the command port, as its buttons on the web and on the
+    Telegram card do: None, or why it is refused. Without *keep* an approval is
+    rolled back."""
+    command = commands.Command(
+        kind="approve",
+        workspace_id=str(chain["ws"]),
+        actor_user_id=str(chain["user"]),
+        channel=channel,
+        args={"intent_id": str(intent)},
+    )
+    try:
+        async with unit_of_work(
+            engine,
+            str(chain["ws"]),
+            actor_kind="user",
+            actor_user_id=str(chain["user"]),
+            channel=channel,
+        ).begin() as conn:
+            conn.info["past_posts_capability"] = foundation.capability()
+            result = await commands.execute(conn, command)
+            assert result.outcome == "enqueued"
+            if not keep:
+                raise TakenBack
+    except TakenBack:
+        return None
+    except commands.CommandRefused as refused:
+        assert refused.reason == "media_unsuitable"
+        return refused.facts["source_reason"]
+
+
+async def read_again(engine, chain, src, parent="123"):
+    """A sync reads the post once more, with nothing changed in it."""
+    await observations.observe(
+        engine, chain, src, observations.bundle(parent, attribution="not_detected")
+    )
+
+
+@pytest.mark.parametrize(
+    "how,channel", [("read_again", "telegram"), ("reconnected", "web")]
+)
+async def test_a_waiting_story_is_approved_and_posted_after_its_post_is_read_again(
+    past_posts_engine, origin, how, channel
+):
+    """The read ends the check of the story's file, and so does the first read
+    after a reconnect. The story was checked before, so Approve still takes it,
+    and the publish fetches and checks the file before the story is posted."""
+    src, intent, coordinator, calls = await waiting(past_posts_engine, origin)
+    if how == "reconnected":
+        src = await foundation.ensure(
+            past_posts_engine, origin, foundation.authorization()
+        )
+        assert (
+            await approve(past_posts_engine, origin, intent) == "awaiting_reobservation"
+        )
+    await read_again(past_posts_engine, origin, src)
+    before = await preparation.proof(past_posts_engine, origin, intent)
+    assert before["validation_state"] == "pending"
+    fetched = len(calls)
+
+    assert await approve(past_posts_engine, origin, intent, channel=channel) is None
+
+    assert len(calls) == fetched
+    async with observations.uow(past_posts_engine, origin) as conn:
+        job = dict(
+            (
+                await conn.execute(
+                    text(
+                        "UPDATE jobs SET state='leased',lease_token=gen_random_uuid(),"
+                        "locked_by='past-posts-gate',attempts=1,"
+                        "locked_until=clock_timestamp()+interval '5 minutes'"
+                        " WHERE kind='publish_pipeline' AND payload->>'intent_id'=:id"
+                        " RETURNING *"
+                    ),
+                    dict(id=intent),
+                )
+            )
+            .mappings()
+            .one()
+        )
+    transit = Transit()
+    assert await run_and_tell(
+        past_posts_engine, job, past_posts=coordinator, transit=transit
+    ) == (publish_pipeline.POSTED, [])
+    assert len(calls) > fetched and len(transit.calls) == 1
+    after = await preparation.proof(past_posts_engine, origin, intent)
+    assert after["validation_state"] == "supported"
+
+
+#: Examples of what still keeps a story whose file was checked before from being
+#: approved: the reason Approve gives, the edit that causes it, and the edit that
+#: takes it back.
+STILL_REFUSED = {
+    "too_recent": (
+        "UPDATE instagram_source_policies SET minimum_age_days=36500",
+        "UPDATE instagram_source_policies SET minimum_age_days=90",
+    ),
+    "source_off": (
+        "UPDATE category_post_case_mix SET ratio=0 WHERE category='Instagram past posts'",
+        "UPDATE category_post_case_mix SET ratio=1 WHERE category='Instagram past posts'",
+    ),
+    "unavailable": (
+        "UPDATE instagram_media_index SET availability='unavailable'",
+        "UPDATE instagram_media_index SET availability='available'",
+    ),
+    "selected_asset_changed": (
+        "UPDATE instagram_media_assets SET asset_media_id='777'",
+        "UPDATE instagram_media_assets SET asset_media_id='123'",
+    ),
+    # A dry run fetches nothing, so nothing would check the file again.
+    "validation_pending": (
+        "UPDATE workspaces SET dry_run_mode=true",
+        "UPDATE workspaces SET dry_run_mode=false",
+    ),
+}
+
+
+async def test_a_file_checked_before_opens_nothing_else(
+    past_posts_engine, origin, sync_conn
+):
+    """The reasons in `STILL_REFUSED` still stand, each by its own name, and a
+    file that was never checked is never admitted."""
+    src, intent, _, _ = await waiting(past_posts_engine, origin)
+    await read_again(past_posts_engine, origin, src)
+
+    def edit(sql, *params):
+        with sync_conn.cursor() as cur:
+            cur.execute(sql, params)
+            assert cur.rowcount
+        sync_conn.commit()
+
+    for reason, (change, back) in STILL_REFUSED.items():
+        edit(change)
+        assert await approve(past_posts_engine, origin, intent) == reason
+        edit(back)
+    assert await approve(past_posts_engine, origin, intent, keep=False) is None
+    edit(
+        "UPDATE instagram_intent_provenance SET validation_fingerprint=NULL"
+        " WHERE intent_id=%s",
+        intent,
+    )
+    assert await approve(past_posts_engine, origin, intent) == "validation_pending"
+
+
+async def test_a_sign_in_that_does_not_show_the_post_opens_nothing(
+    past_posts_engine, origin
+):
+    """Another Instagram account lists other posts. The check of a file the
+    earlier sign-in showed admits nothing under the new one."""
+    _, intent, _, _ = await waiting(past_posts_engine, origin)
+    src = await foundation.ensure(
+        past_posts_engine,
+        origin,
+        replace(foundation.authorization(), subject_id="another-subject"),
+    )
+    await read_again(past_posts_engine, origin, src, parent="999")
+    assert await approve(past_posts_engine, origin, intent) == "awaiting_reobservation"
+
+
+async def test_a_drive_story_is_approved_for_a_working_account_alone(
+    past_posts_engine, origin, sync_conn
+):
+    """A Drive story has no such check to lose, so Approve asks for it as ever:
+    an account whose login must be renewed is refused."""
+    intent = str(origin["intent"])
+    async with observations.uow(past_posts_engine, origin) as conn:
+        await put_to_approval(conn, origin, intent)
+    assert await approve(past_posts_engine, origin, intent, keep=False) is None
+    with sync_conn.cursor() as cur:
+        cur.execute(
+            "UPDATE ig_accounts SET state='reauth_required' WHERE id=%s",
+            (str(origin["iga"]),),
+        )
+    sync_conn.commit()
+    assert await approve(past_posts_engine, origin, intent) == "destination_not_allowed"
 
 
 async def test_an_approved_past_post_this_worker_cannot_read_is_told_too(

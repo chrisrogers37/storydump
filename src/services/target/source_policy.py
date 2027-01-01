@@ -463,6 +463,21 @@ async def intent_suitability(
     return result[0] if result else None
 
 
+async def file_checked_before(executor, *, workspace_id, intent_id) -> bool:
+    """Whether the file this past-posts story is bound to has a finished check
+    on record, for whichever reading of its post. A later try that ends without
+    an answer clears it. Another file in its place is the relation's to refuse
+    (`selected_asset_changed`)."""
+    row = await readers.row(
+        executor,
+        "SELECT validation_fingerprint IS NOT NULL AS checked"
+        " FROM instagram_intent_provenance WHERE workspace_id=:ws AND intent_id=:id",
+        ws=str(workspace_id),
+        id=str(intent_id),
+    )
+    return bool(row and row["checked"])
+
+
 class MediaAdmissionPending(StorydumpError):
     """A selected live card waits; it must not be silently superseded.
 
