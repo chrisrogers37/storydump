@@ -815,6 +815,8 @@ _INTENT_COLUMNS = (
     " i.approval_mode, i.published_via, i.publish_step, i.cancel_requested,"
     f" {intent_ledger.STOPPED_BY_SWITCH_SQL} AS stopped_by_switch,"
     f" {intent_ledger.NOT_POSTED_SQL} AS not_posted_error,"
+    # the item left the library, so nothing of it is posted again
+    f" {intent_ledger.ITEM_REMOVED_SQL} AS item_removed,"
     " i.ig_permalink, i.entered_state_at, i.created_at,"
     # when a story that waits for a decision expires, NULL for any other
     f" CASE WHEN i.state = 'awaiting_approval' THEN {WAITS_UNTIL_SQL} END"

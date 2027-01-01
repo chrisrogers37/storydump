@@ -202,7 +202,7 @@ export function QueueList({
         setNotice(uncertain
           ? { intentId: intent.id, place, text: UNCERTAIN_APPROVAL, tone: "alert" }
           // A refusal about the row outlives it. One about the request does not: the tap may have gone through.
-          : { intentId: intent.id, text: refusalCopy(result.error, action, facts), tone: "alert",
+          : { intentId: intent.id, text: refusalCopy(result.error, action, facts, intent), tone: "alert",
               ...(decision && aboutRow && { place }) });
         // A refusal about the ROW (already moved on, no longer here) means the
         // list is stale; a refusal about the request or the session does not.

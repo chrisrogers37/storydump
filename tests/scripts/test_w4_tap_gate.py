@@ -267,6 +267,15 @@ def _link(world, intent, link):
     )
 
 
+def _item_state(world, intent, state):
+    """The item's state, as a folder removed or picked again leaves it."""
+    _write(
+        world,
+        "UPDATE media_items SET state = %s WHERE id = %s",
+        (state, intent["media"]),
+    )
+
+
 def _buttons(result: TapResult) -> list[str]:
     """The actions of the card a menu tap leaves, Instagram's link aside."""
     return [
@@ -1531,6 +1540,51 @@ class TestTheReviewCardIsTheTenantsToResolve:
         _link(world, i, None)
         assert tap(world, action, i["id"]).outcome == "executed"
         assert _state(world, i["id"]) == "approved"
+
+    @pytest.mark.parametrize(
+        "op, action", [(None, "again"), ("failed", "again"), ("ambiguous", "notposted")]
+    )
+    def test_an_item_out_of_the_library_is_not_posted_again(self, world, op, action):
+        """Its card offers no Post again, and a card drawn before is refused
+        whatever its call came to. Both other answers stay."""
+        i = _parked(world, f"review-removed-{op}", op=op)
+        _item_state(world, i, "removed")
+        refused = tap(world, action, i["id"])
+        assert refused.outcome == "locked"
+        assert refused.answer_text == "This item can't post again."
+        assert _state(world, i["id"]) == "review_required"
+        assert op is None or _op_state(world, i["id"])[0] == op, "the call stays"
+        assert _day_count(world) == 1 and _audit(world, i["id"]) == []
+        _line, offered, row = asyncio.run(_review_as_read(world, i["id"]))
+        assert offered == ["itposted", "giveup"] and row["item_removed"] is True
+        # Back in the library, the same button posts it again.
+        _item_state(world, i, "available")
+        _line, offered, row = asyncio.run(_review_as_read(world, i["id"]))
+        assert row["item_removed"] is False
+        assert tap(world, action, i["id"]).outcome == "executed"
+        assert _state(world, i["id"]) == "approved"
+
+    @pytest.mark.parametrize("state", ["available", "missing", "unsupported"])
+    def test_nor_is_one_whose_folder_was_removed_in_any_other_state(self, world, state):
+        """Removing a folder leaves an item that was not available as it is."""
+        i = _parked(world, f"review-folder-{state}", op="failed")
+        ((source,),) = _write(
+            world,
+            "INSERT INTO media_sources (workspace_id, provider, config, state)"
+            " VALUES (%s, 'gdrive', '{\"v\": 1, \"removed\": true}', 'paused')"
+            " RETURNING id",
+            (world["ws"],),
+            fetch=True,
+        )
+        _write(
+            world,
+            "UPDATE media_items SET source_id = %s, state = %s WHERE id = %s",
+            (source, state, i["media"]),
+        )
+        assert tap(world, "again", i["id"]).outcome == "locked"
+        assert _state(world, i["id"]) == "review_required"
+        _line, _offered, row = asyncio.run(_review_as_read(world, i["id"]))
+        assert row["item_removed"] is True
 
     def test_retry_reapproves_debit_neutral_mints_the_publish_and_restates_both_cards(
         self, world

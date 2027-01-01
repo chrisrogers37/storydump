@@ -528,6 +528,30 @@ def test_a_lost_publish_answer_names_the_resolve_verb(tmp_path):
     assert "storydump resolve" in result.stderr and "--not-posted" in result.stderr
 
 
+def test_a_retry_of_an_item_out_of_the_library_says_so_and_both_ways_on(tmp_path):
+    api = write_api(
+        {
+            route(WS, "resolve_review"): (
+                409,
+                {
+                    "reason": "locked",
+                    "detail": "x",
+                    "facts": {"in_the_way": ["item_removed"], "overridable": False},
+                },
+            ),
+            **story_route(WS, INTENT),
+        }
+    )
+    result = run(
+        write_runtime(tmp_path, api), "resolve", INTENT, "retry", "--workspace", WS
+    )
+    assert result.exit_code == EXIT_REFUSED
+    assert "was removed from the library" in result.stderr
+    assert "scheduled" not in result.stderr
+    assert "resolve <story> posted" in result.stderr
+    assert "resolve <story> cancel" in result.stderr
+
+
 def test_a_refusal_in_json_is_an_error_envelope_under_the_verb(tmp_path):
     api = write_api(
         {route(WS, "skip"): (409, {"reason": "illegal_transition", "detail": "x"})}

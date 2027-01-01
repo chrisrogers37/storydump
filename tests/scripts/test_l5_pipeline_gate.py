@@ -49,6 +49,7 @@ from src.services.target.publish_pipeline import (
     NOT_ABOUT_THE_FILE,
     PARKED_AMBIGUOUS,
     PARKED_MANUAL,
+    PARKED_REMOVED,
     PARKED_STALE,
     POISONED,
     POSTED,
@@ -1080,6 +1081,286 @@ class TestTheReadinessPoll:
         assert meta.publish_calls == [], "a missed checkpoint must not reach Meta"
         assert "left 'publishing' mid-ladder" in str(raised.value)
         assert [op for op in _ops(pipe_db, intent) if op["op_kind"] == "publish"] == []
+
+
+class TestAStoryWhoseFolderWasRemoved:
+    """Removing a Drive folder takes its items out of the library, and no story
+    of one goes out after that: an approved one is handed back right before it
+    would start. Its folder is its own here, removed by the command's own
+    function, and gone again after the test, since `_new_intent` draws on the
+    workspace's first."""
+
+    @pytest.fixture
+    def folder(self, pipe_db):
+        ws, made = pipe_db["ws"], []
+        ((first,),) = _exec(
+            pipe_db,
+            "SELECT id FROM media_sources WHERE workspace_id = %s",
+            (ws,),
+            fetch=True,
+        )
+
+        def make(intent):
+            """A connected folder that has *intent*'s item."""
+            ((source,),) = _exec(
+                pipe_db,
+                "INSERT INTO media_sources (workspace_id, provider, config)"
+                " VALUES (%s, 'gdrive', '{\"v\": 1}') RETURNING id",
+                (ws,),
+                fetch=True,
+            )
+            made.append(source)
+            self._move(pipe_db, intent, source)
+            return source
+
+        yield make
+        for source in made:
+            _exec(
+                pipe_db,
+                "UPDATE media_items SET source_id = %s WHERE source_id = %s",
+                (first, source),
+            )
+            _exec(pipe_db, "DELETE FROM media_sources WHERE id = %s", (source,))
+
+    def _move(self, pipe_db, intent, source):
+        """The item under *source* and available, as a sync leaves one that
+        folder lists."""
+        _exec(
+            pipe_db,
+            "UPDATE media_items SET source_id = %s, state = 'available'"
+            " WHERE id = (SELECT media_item_id FROM post_intents WHERE id = %s)",
+            (source, intent),
+        )
+
+    async def _remove(self, pipe_db, source):
+        from src.services.target import provisioning
+        from src.services.target.unit_of_work import unit_of_work
+
+        ws = str(pipe_db["ws"])
+        async with unit_of_work(
+            pipe_db["engine"], ws, actor_kind="system"
+        ).begin() as session:
+            assert await provisioning.pause_media_source(
+                session, workspace_id=ws, source_id=str(source)
+            )
+
+    def _pause(self, pipe_db, paused):
+        _exec(
+            pipe_db,
+            "UPDATE workspaces SET is_paused = %s WHERE id = %s",
+            (paused, pipe_db["ws"]),
+        )
+
+    @pytest.mark.parametrize("rule", [None, "auto"])
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_an_approval_held_by_a_pause_is_not_posted_after_it(
+        self, pipe_db, folder, rule, dry_run
+    ):
+        from src.services.target import prompts
+        from src.services.target.publish_pipeline import DEFERRED_PAUSED
+        from src.services.target.unit_of_work import unit_of_work
+
+        intent, ref = _new_intent(pipe_db, approval_rule=rule)
+        source = folder(intent)
+        binding = _seed_card(pipe_db, intent)
+        job = _leased_job(pipe_db, intent, ref=ref, dry_run=dry_run)
+        meta, transit = StubMetaAdapter(), FakeTransit()
+        deps = _deps(pipe_db, meta, transit, approved_ttl_seconds=72 * 3600)
+        self._pause(pipe_db, True)
+        _run(self._remove(pipe_db, source))
+        # The pause keeps it waiting as before: the folder may be back by its end.
+        assert _run(run_publish_pipeline(job, **deps)) == DEFERRED_PAUSED
+        assert _intent_row(pipe_db, intent)["state"] == "approved"
+        self._pause(pipe_db, False)
+
+        job = _reclaim(pipe_db, job["id"])
+        assert _run(run_publish_pipeline(job, **deps)) == PARKED_REMOVED
+        _says_why(pipe_db, intent, binding, "item_removed")
+        (notice,) = _notices(pipe_db, intent, binding)
+        assert "removed from the library" in notice and "Give up" in notice
+        assert _job_row(pipe_db, job["id"])["state"] == "review_required"
+        assert _bucket(pipe_db, _today_utc()) in (None, 0)
+        assert _ops(pipe_db, intent) == []
+        assert transit.upload_calls == meta.create_calls == meta.publish_calls == []
+
+        async def surfaces():
+            from src.services.target import workspaces
+
+            ws = str(pipe_db["ws"])
+            async with unit_of_work(
+                pipe_db["engine"], ws, actor_kind="system"
+            ).begin() as session:
+                keyboard = await prompts.card_keyboard_for(
+                    session, workspace_id=ws, intent_id=intent
+                )
+                row = await workspaces.get_intent(
+                    session, workspace_id=ws, intent_id=intent
+                )
+            buttons = [b["text"] for r in keyboard["inline_keyboard"] for b in r]
+            return buttons, row["item_removed"]
+
+        assert _run(surfaces()) == (["✅ I posted it myself", "🚫 Give up"], True)
+
+    @pytest.mark.parametrize("state", ["missing", "unsupported"])
+    def test_an_item_its_folder_no_longer_offered_is_a_removed_one_as_well(
+        self, pipe_db, folder, state
+    ):
+        """Removing the folder retires what is available and leaves the rest as
+        it is. The folder is gone for those too."""
+        intent, ref = _new_intent(pipe_db)
+        source = folder(intent)
+        _exec(
+            pipe_db,
+            "UPDATE media_items SET state = %s WHERE source_id = %s",
+            (state, source),
+        )
+        _run(self._remove(pipe_db, source))
+        job = _leased_job(pipe_db, intent, ref=ref)
+        outcome = _run(run_publish_pipeline(job, **_deps(pipe_db, StubMetaAdapter())))
+        assert outcome == PARKED_REMOVED
+
+    def test_it_is_told_as_removed_when_the_switch_is_off_or_its_time_is_over(
+        self, pipe_db, folder
+    ):
+        """Turning publishing on or approving it again would not bring the item
+        back, so neither is what its card says."""
+        intent, ref = _new_intent(pipe_db, age_s=4 * 86400)
+        source = folder(intent)
+        binding = _seed_card(pipe_db, intent)
+        _run(self._remove(pipe_db, source))
+        _exec(
+            pipe_db,
+            "UPDATE workspaces SET api_publishing_enabled = false WHERE id = %s",
+            (pipe_db["ws"],),
+        )
+        job = _leased_job(pipe_db, intent, ref=ref)
+        deps = _deps(pipe_db, StubMetaAdapter(), approved_ttl_seconds=72 * 3600)
+        assert _run(run_publish_pipeline(job, **deps)) == PARKED_REMOVED
+        _says_why(pipe_db, intent, binding, "item_removed")
+
+    def test_a_folder_that_is_only_disconnected_is_tried_again(self, pipe_db, folder):
+        """Its login is gone, not the folder: the story waits for a reconnect on
+        the ladder, as before."""
+        from src.services.target.media_adapters import MediaCredentialDead
+
+        intent, ref = _new_intent(pipe_db)
+        source = folder(intent)
+        _exec(
+            pipe_db,
+            "UPDATE media_sources SET state = 'paused' WHERE id = %s",
+            (source,),
+        )
+
+        async def no_login(_intent):
+            raise MediaCredentialDead("no active credential")
+
+        job = _leased_job(pipe_db, intent, ref=ref)
+        deps = _deps(pipe_db, StubMetaAdapter(), media_fetch=no_login)
+        assert _run(run_publish_pipeline(job, **deps)) == RETRY_SCHEDULED
+        assert _intent_row(pipe_db, intent)["state"] == "approved"
+        # Connected again, the next try posts it.
+        _exec(
+            pipe_db,
+            "UPDATE media_sources SET state = 'active' WHERE id = %s",
+            (source,),
+        )
+        job = _reclaim(pipe_db, job["id"])
+        deps = _deps(pipe_db, StubMetaAdapter())
+        assert _run(run_publish_pipeline(job, **deps)) == POSTED
+
+    def test_an_item_another_connected_folder_has_by_now_is_posted(
+        self, pipe_db, folder
+    ):
+        intent, ref = _new_intent(pipe_db)
+        removed = folder(intent)
+        other = folder(intent)
+        self._move(pipe_db, intent, removed)
+        _run(self._remove(pipe_db, removed))
+        self._move(pipe_db, intent, other)
+        job = _leased_job(pipe_db, intent, ref=ref)
+        deps = _deps(pipe_db, StubMetaAdapter())
+        assert _run(run_publish_pipeline(job, **deps)) == POSTED
+
+    def test_a_folder_picked_again_in_time_posts_its_story(self, pipe_db, folder):
+        from src.services.target import media_sync
+        from src.services.target.unit_of_work import unit_of_work
+
+        intent, ref = _new_intent(pipe_db)
+        source = folder(intent)
+        _run(self._remove(pipe_db, source))
+
+        async def pick_again():
+            ws = str(pipe_db["ws"])
+            async with unit_of_work(
+                pipe_db["engine"], ws, actor_kind="system"
+            ).begin() as session:
+                await media_sync.rearm_after_connect(
+                    session, workspace_id=ws, source_id=str(source)
+                )
+
+        _run(pick_again())
+        job = _leased_job(pipe_db, intent, ref=ref)
+        deps = _deps(pipe_db, StubMetaAdapter())
+        assert _run(run_publish_pipeline(job, **deps)) == POSTED
+
+    @pytest.mark.parametrize("cancel", [False, True])
+    def test_removed_during_the_quota_read_it_does_not_start(
+        self, pipe_db, folder, cancel
+    ):
+        """The last look is in the transaction that starts the story. A cancel
+        that came as well ends it as a cancel does."""
+        intent, ref = _new_intent(pipe_db)
+        source = folder(intent)
+        gate = self
+
+        class Removed:
+            async def check(_, *args, **kwargs):
+                await gate._remove(pipe_db, source)
+                if cancel:
+                    _exec(
+                        pipe_db,
+                        "UPDATE post_intents SET cancel_requested = true WHERE id = %s",
+                        (intent,),
+                    )
+                return "proceed"
+
+        job = _leased_job(pipe_db, intent, ref=ref)
+        meta, transit = StubMetaAdapter(), FakeTransit()
+        deps = _deps(pipe_db, meta, transit, precheck=Removed())
+        outcome = _run(run_publish_pipeline(job, **deps))
+        assert outcome == (CANCELLED if cancel else PARKED_REMOVED)
+        assert _bucket(pipe_db, _today_utc()) in (None, 0)
+        assert transit.upload_calls == meta.create_calls == meta.publish_calls == []
+
+    def test_removed_while_the_story_is_posted_it_goes_out(self, pipe_db, folder):
+        """A call to Instagram cannot be taken back. One that waits for its next
+        try has stepped back, so it is asked again and stops."""
+        intent, ref = _new_intent(pipe_db)
+        source = folder(intent)
+        gate = self
+
+        class RemovedAtTheContainer(StubMetaAdapter):
+            async def container_status(self, container_id, **kw):
+                await gate._remove(pipe_db, source)
+                return await super().container_status(container_id, **kw)
+
+        job = _leased_job(pipe_db, intent, ref=ref)
+        meta = RemovedAtTheContainer()
+        assert _run(run_publish_pipeline(job, **_deps(pipe_db, meta))) == POSTED
+        assert len(meta.publish_calls) == 1
+
+    def test_removed_between_two_tries_it_stops_with_its_debit(self, pipe_db, folder):
+        intent, ref = _new_intent(pipe_db)
+        source = folder(intent)
+        job = _leased_job(pipe_db, intent, ref=ref)
+        meta = StubMetaAdapter()
+        deps = _deps(pipe_db, meta, FakeTransit(ready_script=[500]))
+        assert _run(run_publish_pipeline(job, **deps)) == RETRY_SCHEDULED
+        _run(self._remove(pipe_db, source))
+        job = _reclaim(pipe_db, job["id"])
+        assert _run(run_publish_pipeline(job, **deps)) == PARKED_REMOVED
+        assert meta.create_calls == meta.publish_calls == []
+        assert _bucket(pipe_db, _today_utc()) == 1, "as every review keeps it"
 
 
 #: What a chat reads of an approval that was not carried out in three days.

@@ -342,8 +342,8 @@ PUBLISH_TRYING_TO = "post this story"
 #: the route counted: its container never reported ready, Instagram's answer
 #: to preparing its media was lost, its job's budget is spent, its publish was
 #: never confirmed, it waited too long after its approval, direct publishing
-#: was off when it was ready, or its item had a link to add. A spent
-#: budget says what its job was trying to do (`trying_to`).
+#: was off when it was ready, its item had a link to add, or its item had left
+#: the library. A spent budget says what its job was trying to do (`trying_to`).
 _REVIEW = {
     "container_pending": lambda r: (
         "Instagram did not report this story's media as ready on the last of"
@@ -369,6 +369,7 @@ _REVIEW = {
         "direct publishing was off when this Story was ready"
     ),
     "link_to_add": lambda r: "it had a link to add, and Storydump can't add links",
+    "item_removed": lambda r: "the item was removed from the library",
     "publish_unclear": lambda r: (
         "Instagram's answer did not say whether it posted this story"
     ),

@@ -104,6 +104,17 @@ LIVE_ACCOUNT = (
     "a.state IN (" + ", ".join(f"'{s}'" for s in vocabulary.LIVE_ACCOUNT_STATES) + ")"
 )
 
+#: Whether an item is out of the library, as SQL on the item's alias ``m``: it was
+#: removed, or the folder it belongs to was (`config.removed`, which a folder
+#: that is only disconnected does not carry). No story of one is posted, not by
+#: the worker and not by Post again, until the folder is picked again or another
+#: connected folder lists the item.
+ITEM_REMOVED_SQL = (
+    "(m.state = 'removed' OR EXISTS (SELECT 1 FROM media_sources own"
+    " WHERE own.workspace_id = m.workspace_id AND own.id = m.source_id"
+    " AND COALESCE((own.config->>'removed')::boolean, false)))"
+)
+
 # A definitively refused publish can still be at publish_called. Both review
 # surfaces need the reason the retry stopped, without exposing provider errors.
 STOPPED_BY_SWITCH_SQL = (

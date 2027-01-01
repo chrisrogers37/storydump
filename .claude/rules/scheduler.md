@@ -285,6 +285,14 @@ be written. Only the empty library's notice, where nothing was minted, parks a
   and the admission asks it again right before the start (`_park_if_by_hand`), so
   a switch turned off or a link added since the approval parks the story for
   review. Once a story is `publishing`, neither stops it.
+- **No story of an item out of the library is posted**
+  (`intent_ledger.ITEM_REMOVED_SQL`: the item was removed, or its folder was).
+  The admission asks right before the start, after any pause (`_park_if_removed`),
+  and parks the story for review; a review's retry asks the same rule. The item
+  as it is then decides, so a folder picked again, or another connected folder
+  that lists the item, still posts it. A folder that is only disconnected is not
+  a removed one: its story stays on the ladder. Once a story is `publishing`, a
+  removal doesn't stop it either.
 - **An approval is carried out within `WorkerConfig.approved_ttl_seconds` (72 h)
   or asks again.** The reaper parks an older one for review. So does the
   admission (`_park_if_stale`), because after a long pause the job can meet the

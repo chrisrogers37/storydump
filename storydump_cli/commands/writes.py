@@ -445,6 +445,18 @@ def resolve(
         idempotency_key=idempotency_key,
         args=args,
         key_for=key_for,
+        refused=_resolve_refused,
+    )
+
+
+def _resolve_refused(exc: ApiError) -> Optional[tuple[str, str]]:
+    """Of the locks only an item out of the library refuses a review's retry."""
+    if exc.reason != "locked":
+        return None
+    return (
+        "this story's item was removed from the library, so it cannot be posted again",
+        "record it with `resolve <story> posted` once it is on Instagram, or give up"
+        " with `resolve <story> cancel`",
     )
 
 
