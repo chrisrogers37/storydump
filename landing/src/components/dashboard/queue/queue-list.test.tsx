@@ -353,6 +353,16 @@ describe("QueueList: the wiring", () => {
     expect(hoisted.setters[1]).toHaveBeenLastCalledWith({ intentId: INTENT_ID, text, tone: "alert" });
   });
 
+  it("names the row's own buttons when Post again is refused for a removed item", async () => {
+    stubFetch({ error: "locked", facts: { in_the_way: ["item_removed"], overridable: false } }, 409);
+    list(true).props.onAction(
+      intent({ state: "review_required", not_posted_line: "Not posted: its file could not be handed to Instagram." }), "retry");
+
+    await vi.waitFor(() => expect(hoisted.refresh).toHaveBeenCalledTimes(1));
+    expect(hoisted.setters[1].mock.lastCall![0]).toMatchObject({ intentId: INTENT_ID, tone: "alert", text:
+      "This item was removed from the library, so Storydump can't post it again. Check Instagram first, then choose I posted it myself or Give up." });
+  });
+
   it.each([
     [false, "Approval recorded. Publishing was on hold because this workspace was paused."],
     [true, "Approval recorded. Simulation was on hold because this workspace was paused."],

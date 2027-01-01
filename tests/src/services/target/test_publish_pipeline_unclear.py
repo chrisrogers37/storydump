@@ -22,6 +22,7 @@ from src.services.target.meta_adapter import (
 from src.services.target.publish_pipeline import (
     CANCELLED,
     PARKED_MANUAL,
+    PARKED_REMOVED,
     PARKED_STALE,
     POISONED,
     POSTED,
@@ -269,6 +270,23 @@ async def test_what_leaves_it_to_a_person_meanwhile_asks_as_well(story, meanwhil
     assert await story.run(1) == RETRY_SCHEDULED
     outcome = await story.run(2, state="approved", **meanwhile)
     assert outcome == PARKED_MANUAL
+    assert story.records == ["ambiguous"]
+    assert story.reason["refusal"]["kind"] == "publish_unclear"
+    assert story.notice == publish_pipeline.UNCLEAR_NOTICE
+
+
+async def test_an_item_removed_meanwhile_asks_as_well(story, monkeypatch):
+    """Of an item that left the library its chats hear that it wasn't posted. Of
+    this one nobody knows."""
+    story.meta = _Meta(publish_outcomes=["unclear"])
+    assert await story.run(1) == RETRY_SCHEDULED
+
+    async def removed(statement, params=None):
+        return "media" in (params or {})
+
+    monkeypatch.setattr(story, "scalar", removed)
+    outcome = await story.run(2, state="approved", api_publishing_enabled=True)
+    assert outcome == PARKED_REMOVED
     assert story.records == ["ambiguous"]
     assert story.reason["refusal"]["kind"] == "publish_unclear"
     assert story.notice == publish_pipeline.UNCLEAR_NOTICE

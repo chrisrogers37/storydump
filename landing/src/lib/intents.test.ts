@@ -69,6 +69,16 @@ describe("which actions an intent offers", () => {
     expect(actionsFor({ ...never, link_url: null }, true)).toContain("retry");
   });
 
+  it("offers no Post again for an item out of the library, and keeps both other answers", () => {
+    const never = { state: "review_required", not_posted_line: "Not posted: the item was removed from the library." } as const;
+    const lost = { state: "review_required", publish_step: "publish_called" } as const;
+    for (const row of [never, lost]) {
+      expect(actionsFor({ ...row, item_removed: true }, true)).toEqual(["resolve_posted", "resolve_cancel"]);
+      expect(actionsFor({ ...row, item_removed: false }, true)).toEqual(["resolve_posted", "retry", "resolve_cancel"]);
+    }
+    expect(actionsFor({ ...lost, stopped_by_switch: true, item_removed: true }, true)).toEqual(["resolve_cancel"]);
+  });
+
   it("offers nothing on a card whose cancellation is requested — its destination may be gone", () => {
     expect(actionsFor({ state: "awaiting_approval", cancel_requested: true }, true)).toEqual([]);
     expect(actionsFor({ state: "awaiting_approval", cancel_requested: true }, false)).toEqual([]);
@@ -311,6 +321,17 @@ describe("refusal copy", () => {
     for (const facts of [undefined, { source_reason: "something_new" }]) {
       expect(refusalCopy("media_unsuitable", "approve", facts)).toBe("This item can't be posted. Skip this Story.");
     }
+  });
+
+  it.each([
+    [{ not_posted_line: "Not posted: its file could not be handed to Instagram." }, "I posted it myself or Give up"],
+    [{ publish_step: "publish_called" }, "It posted or Give up"],
+    [{ publish_step: "publish_called", stopped_by_switch: true }, "Give up"],
+    [{ publish_step: "publish_called", repeat: { unit: "day", every: 1, days: null, at: "09:00" } }, "It posted or Give up"],
+  ] as const)("says that a removed item isn't posted again, and names the buttons its row has: %j", (story, buttons) => {
+    const row = { state: "review_required" as const, ...story };
+    expect(refusalCopy("locked", "retry", { in_the_way: ["item_removed"], overridable: false }, row)).toBe(
+      `This item was removed from the library, so Storydump can't post it again. Check Instagram first, then choose ${buttons}.`);
   });
 
   it("separates the person's session from the router being down", () => {

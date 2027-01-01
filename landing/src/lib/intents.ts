@@ -99,6 +99,8 @@ export type Intent = {
    * review asks first.
    */
   not_posted_line?: string | null;
+  /** The item left the library, itself or with its folder, so it can't be posted again. */
+  item_removed?: boolean;
   cancel_requested: boolean;
   ig_permalink: string | null;
   entered_state_at: string;
@@ -339,7 +341,7 @@ export function isQueueCommand(value: unknown): value is QueueCommand {
 
 /** What `actionsFor` reads of a row: its state, and whatever else the caller knows of it. */
 export type ActionsInput = Pick<Intent, "state"> &
-  Partial<Pick<Intent, "cancel_requested" | "publish_step" | "stopped_by_switch" | "not_posted_line" | "origin" | "link_url" | "repeat">>;
+  Partial<Pick<Intent, "cancel_requested" | "publish_step" | "stopped_by_switch" | "not_posted_line" | "item_removed" | "origin" | "link_url" | "repeat">>;
 
 /**
  * The buttons a row gets. `awaiting_approval` has the matrix's four user
@@ -347,7 +349,7 @@ export type ActionsInput = Pick<Intent, "state"> &
  * Approve. `review_required` has the three resolutions: It posted once a publish
  * call was made that may have posted the story, or, as I posted it myself, where
  * none can have; not for a retry the switch stopped. Post again needs the API to
- * publish.
+ * publish, and an item that is still in the library.
  * Give up is offered even while a cancel is pending, because it IS the
  * cancel. A planned story still in `scheduled` can be rescheduled or
  * cancelled — the port allows the move nowhere else. A story whose
@@ -377,7 +379,7 @@ function storyLevers(intent: ActionsInput, apiPublishingEnabled: boolean): RowAc
     if (intent.not_posted_line || (intent.publish_step === "publish_called" && !intent.stopped_by_switch)) {
       actions.push("resolve_posted");
     }
-    if (apiPublishingEnabled && !intent.link_url) actions.push("retry");
+    if (apiPublishingEnabled && !intent.link_url && !intent.item_removed) actions.push("retry");
     actions.push("resolve_cancel");
     return actions;
   }
@@ -405,9 +407,12 @@ function storyLevers(intent: ActionsInput, apiPublishingEnabled: boolean): RowAc
  * errors: "this post already moved on" and "this workspace posts by hand" send
  * a person to different next moves, and neither is theirs to apologise for.
  * A retry comes from a review, where the approval card's Posted myself
- * action is unavailable. `facts` name why an item can't be used.
+ * action is unavailable. `facts` name why an item can't be used, and `row` is
+ * the Story that was tapped.
  */
-export function refusalCopy(reason: unknown, action?: TapAction, facts?: RefusalFacts): string {
+export function refusalCopy(
+  reason: unknown, action?: TapAction, facts?: RefusalFacts, row?: ActionsInput,
+): string {
   if (action === "retry" && (reason === "manual_mode" || reason === "not_connected")) {
     const cause = reason === "manual_mode"
       ? "Direct publishing is off."
@@ -416,6 +421,12 @@ export function refusalCopy(reason: unknown, action?: TapAction, facts?: Refusal
   }
   if (action === "retry" && reason === "has_link") {
     return "This Story has a link to add, so Storydump can't post it. Check Instagram first, then post it there yourself with the link.";
+  }
+  if (action === "retry" && reason === "locked") {
+    // The one lock on a retry: its item is out of the library. The ways on are the row's own answers.
+    const ways = storyLevers({ state: "review_required", ...row, item_removed: true }, true)
+      .map((button) => actionLabel(button, { not_posted_line: row?.not_posted_line }));
+    return `This item was removed from the library, so Storydump can't post it again. Check Instagram first, then choose ${ways.join(" or ")}.`;
   }
   switch (reason) {
     case "illegal_transition":

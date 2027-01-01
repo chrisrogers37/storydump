@@ -145,7 +145,8 @@ async def _intent_row(session, command: Command) -> dict[str, Any]:
         + ig_credentials.usable_login_sql(
             workspace="i.workspace_id", account="i.ig_account_id"
         )
-        + " AS has_ig_credential"
+        + " AS has_ig_credential,"
+        f"       {intent_ledger.ITEM_REMOVED_SQL} AS item_removed"
         "  FROM post_intents i"
         "  JOIN workspaces w ON w.id = i.workspace_id"
         "  JOIN ig_accounts a ON a.id = i.ig_account_id"
@@ -694,7 +695,9 @@ async def resolve_review(session, command: Command) -> CommandResult:
       a second call beside an unresolved one — the permit rail's one
       forbidden thing — so it is refused (`may_have_posted`) unless the
       member's verdict `not_posted` rides the command (the card's "🔁 Not
-      there — post again"; the web's confirm), which first ends the op.
+      there — post again"; the web's confirm), which first ends the op. An
+      item out of the library is refused before either: no answer about the
+      last call lets Storydump post it again.
     - `posted`: it is on Instagram, and the ledger knows whose post it is. When
       a publish call may have made it (the latest publish op exists and is not
       `failed`; `publish_step` alone stays `publish_called` after a definitive
@@ -758,6 +761,8 @@ async def resolve_review(session, command: Command) -> CommandResult:
             await _destroy_copy(session, intent, command)
         await _restate_outcome(session, intent, command, "posted")
         return _result(intent, "posted", published_via="manual" if by_hand else "api")
+    if intent.get("item_removed"):
+        raise _item_removed(str(intent["media_item_id"]))
     # retry: first whether it may have posted, then approve's gate again (the
     # flag or the token may have gone since the card was approved, or a link
     # come).

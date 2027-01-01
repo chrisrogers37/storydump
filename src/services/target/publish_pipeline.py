@@ -210,6 +210,8 @@ CONTAINER_GONE_RETRY_SECONDS = (10, 30, 60)
 DEFERRED_META_CAP = "deferred_meta_cap"
 PARKED_AMBIGUOUS = "parked_ambiguous"
 PARKED_MANUAL = "parked_manual"
+#: Its item left the library after the approval (`_park_if_removed`).
+PARKED_REMOVED = "parked_removed"
 #: Approved longer ago than the TTL, so it asks again (`_park_if_stale`).
 PARKED_STALE = "parked_stale"
 RETRY_SCHEDULED = "retry_scheduled"
@@ -747,6 +749,13 @@ def _by_hand(ctx: _Ctx, facts) -> Optional[str]:
     )
 
 
+#: What the chats of a story whose item left the library hear.
+ITEM_REMOVED_NOTICE = (
+    "This Story's item was removed from the library, so it wasn't posted."
+    " Choose Give up to end it. If you post it in Instagram yourself, choose"
+    " I posted it myself."
+)
+
 #: How a story :func:`_by_hand` stops goes to review: its chats' notice, and the
 #: error it records (type, message, and the kind its card's reason is told by).
 _BY_HAND_REVIEWS = {
@@ -789,13 +798,22 @@ async def _park_if_by_hand(session, ctx: _Ctx) -> bool:
         block = _by_hand(ctx, now)
     if block is None:
         return False
+    notice, error = _BY_HAND_REVIEWS[block]
+    await _park_unstarted(session, ctx, notice=notice, error=error)
+    return True
+
+
+async def _park_unstarted(session, ctx: _Ctx, *, notice: str, error: tuple) -> None:
+    """Hand back an approved story that is not started, with *error* (type,
+    message, and the kind its card's reason is told by) and *notice*, and end
+    its job. A cancel that was asked for comes first."""
     if await session.scalar(
         text("SELECT cancel_requested FROM post_intents WHERE id = :intent"),
         {"intent": ctx.intent_id},
     ):
         # Use the flip's existing late-cancel path, including refund and cleanup.
         raise IntentNotApproved("cancel requested before manual review")
-    notice, (error_type, message, kind) = _BY_HAND_REVIEWS[block]
+    error_type, message, kind = error
     # A story the switch stopped is offered no "It posted"
     # (`intent_ledger.STOPPED_BY_SWITCH_SQL`). One with an unclear call may be
     # out, so it parks with that question instead.
@@ -815,6 +833,33 @@ async def _park_if_by_hand(session, ctx: _Ctx) -> bool:
         raise IntentNotApproved("story moved before manual review")
     await finalize_job(
         session, ctx.job["id"], ctx.job["lease_token"], "review_required"
+    )
+
+
+async def _park_if_removed(session, ctx: _Ctx) -> bool:
+    """Hand back a story whose item left the library after its approval, with the
+    folder it came from (`intent_ledger.ITEM_REMOVED_SQL`), a dry run's too.
+
+    Read in the transaction that would start the story, and after a pause, so
+    the item it has now decides: a folder that was picked again, or another
+    connected one that lists the item, still posts it. Like the switch and the
+    link, a removal stops nothing once the story is `publishing`: a call to
+    Instagram cannot be taken back, and a story that waits between two tries has
+    stepped back and is asked again here.
+    """
+    if not await session.scalar(
+        text(
+            f"SELECT {intent_ledger.ITEM_REMOVED_SQL} AS removed FROM media_items m"
+            " WHERE m.id = :media AND m.workspace_id = :ws"
+        ),
+        {"media": str(ctx.intent["media_item_id"]), "ws": ctx.workspace_id},
+    ):
+        return False
+    await _park_unstarted(
+        session,
+        ctx,
+        notice=ITEM_REMOVED_NOTICE,
+        error=("ItemRemoved", "the item was removed from the library", "item_removed"),
     )
     return True
 
@@ -852,14 +897,18 @@ async def _park_if_stale(session, ctx: _Ctx) -> bool:
 async def _commit_admission(
     uow, ctx: _Ctx, backoff_seconds, now_fn, transit
 ) -> Optional[str]:
-    """Return a manual or a stale story to review, or flip `approved →
-    publishing` with the cap debit and account lock. Only a successful flip
-    returns None. A late cancel takes precedence over review. A busy account or
-    spent cap reschedules the job. On a race, roll back and follow the intent's
-    state.
+    """Return a removed item's story, a manual or a stale one to review, or flip
+    `approved → publishing` with the cap debit and account lock. Only a
+    successful flip returns None. A late cancel takes precedence over review. A
+    busy account or spent cap reschedules the job. On a race, roll back and
+    follow the intent's state.
     """
     try:
         async with _leased_tx(uow, ctx.job) as session:
+            # First: no switch turned on and no link taken away brings the item
+            # back.
+            if await _park_if_removed(session, ctx):
+                return PARKED_REMOVED
             if await _park_if_by_hand(session, ctx):
                 return PARKED_MANUAL
             if await _park_if_stale(session, ctx):

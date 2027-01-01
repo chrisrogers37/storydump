@@ -1306,6 +1306,11 @@ REVIEW_SENTENCES = [
         id="link-to-add",
     ),
     pytest.param(
+        refusal_evidence.evidence("item_removed"),
+        "the item was removed from the library",
+        id="item-removed",
+    ),
+    pytest.param(
         refusal_evidence.evidence("publish_unclear"),
         "Instagram's answer did not say whether it posted this story",
         id="publish-unclear",
