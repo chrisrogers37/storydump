@@ -98,7 +98,7 @@ def test_build_targets_public_and_restores_the_callers_search_path(
                         " ON n.oid = p.pronamespace WHERE n.nspname = 'public'"
                     )
                 ).scalar_one()
-                == 103
+                == 106
             )
             assert (
                 conn.execute(

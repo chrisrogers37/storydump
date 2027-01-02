@@ -42,6 +42,7 @@ _OWNER_READ_VERSION = 17
 _OWNER_OAUTH_VERSION = 18
 _INVITATION_LINK_VERSION = 19
 _OWNER_CHANGE_VERSION = 20
+_OWNER_PUBLICATION_VERSION = 21
 
 
 def _definitions(sql):
@@ -799,6 +800,7 @@ def test_the_rename_carries_stored_jobs_to_the_new_kinds(base_world):
         _OWNER_OAUTH_VERSION,
         _INVITATION_LINK_VERSION,
         _OWNER_CHANGE_VERSION,
+        _OWNER_PUBLICATION_VERSION,
     ]
 
     assert fetch_all(
@@ -840,6 +842,7 @@ def test_base_with_catalog_refresh_equals_current_code(
         _OWNER_OAUTH_VERSION,
         _INVITATION_LINK_VERSION,
         _OWNER_CHANGE_VERSION,
+        _OWNER_PUBLICATION_VERSION,
     ]
     lifecycle = _scratch(admin_conn, owner=owner_actor)
     database = next(lifecycle)

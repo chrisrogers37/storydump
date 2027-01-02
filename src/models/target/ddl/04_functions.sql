@@ -1742,6 +1742,8 @@ BEGIN
  RETURN NULL;
 END $$;
 
+-- Legacy workers cannot enforce a reviewed file or destination. Skip
+-- that Story, including any replacement job, without leasing it.
 CREATE FUNCTION fn_claim_job(p_lane text,p_worker text,p_lease interval,p_ws_lane_cap int,p_past_posts_enabled boolean,p_publication_protocol integer)
 RETURNS SETOF jobs LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 DECLARE candidate record; selected jobs; refusal text; source_prefix_applied boolean;
@@ -1767,8 +1769,6 @@ BEGIN
      AND w.workspace_id=j.workspace_id)<p_ws_lane_cap)
     FOR UPDATE OF j SKIP LOCKED;
    IF NOT FOUND THEN RAISE SQLSTATE 'P0002'; END IF;
-   -- Legacy workers cannot enforce a reviewed file or destination. Skip
-   -- that Story, including any replacement job, without leasing it.
    IF selected.kind='publish_pipeline' AND p_publication_protocol IS DISTINCT FROM 1
      AND selected.payload ? 'publication_protocol' THEN
     RAISE SQLSTATE 'P0002';

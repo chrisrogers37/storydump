@@ -44,7 +44,7 @@ The owner chooses permissions at consent. A renewal can only narrow them.
 Losing a required permission hides management tools. Every rotation
 invalidates pending requests. No earlier registration can gain these scopes.
 
-Migration 020 stores immutable previews and terminal decisions. Row
+`owner_changes` stores immutable previews and terminal decisions. Row
 security binds the tenant, user and connection. The active session,
 membership, scope, generation and reviewed state are rechecked under lock.
 The command, audit event, readback and decision share one transaction.
@@ -83,14 +83,15 @@ The preview and review operations fetch from Drive outside database
 transactions. Source authority, client access and request freshness are
 checked around each request and at delivery.
 
-Migration 021 binds the exact bytes, destination, policy and upload
-checkpoints to the approved Story. Initial admission and later retry jobs
-carry the publication protocol version. Workers using the older claim
-signatures leave those jobs unclaimed. When rolling back, retain both
-migrations and restore a compatible worker before expecting those jobs
-to progress. Withdrawal cannot cancel them. A changed upload or
-destination needs review. An unresolved provider response still takes
-precedence over another attempt. Terminal Stories discard the binding.
+`post_intents.owner_publication` binds the exact bytes, destination,
+policy and upload checkpoints to the approved Story. Initial admission
+and later retry jobs carry the publication protocol version. Workers
+using the older claim signatures leave those jobs unclaimed. When
+rolling back, retain both migrations and restore a compatible worker
+before expecting those jobs to progress. Withdrawal cannot cancel them.
+A changed upload or destination needs review. An unresolved provider
+response still takes precedence over another attempt. Terminal Stories
+discard the binding.
 
 ## Local contract
 
