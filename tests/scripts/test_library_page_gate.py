@@ -146,8 +146,10 @@ async def test_filters_reach_both_photos_and_preserve_legacy_read(
             assert item["created_at"].startswith("2026-12-04T04:29:59")
             assert item["file_name"] == "Instagram post"
             assert item["has_thumbnail"] and item["thumbnail_version"]
+            assert item["library_code"] == workspaces.library_code(early)
             assert set(item) == {
                 "id",
+                "library_code",
                 "source_id",
                 "file_name",
                 "media_kind",

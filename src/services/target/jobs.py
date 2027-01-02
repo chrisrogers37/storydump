@@ -195,15 +195,15 @@ async def claim_job(
             result = await conn.execute(
                 text(
                     "SELECT * FROM fn_claim_job("
-                    ":lane, :worker, make_interval(secs => :lease), :cap"
-                    + (", CAST(:activated AS boolean))" if activated else ")")
+                    ":lane, :worker, make_interval(secs => :lease), :cap,"
+                    " CAST(:activated AS boolean), 1)"
                 ),
                 {
                     "lane": lane,
                     "worker": worker,
                     "lease": lease_seconds,
                     "cap": ws_lane_cap,
-                    **({"activated": True} if activated else {}),
+                    "activated": activated,
                 },
             )
             row = result.mappings().first()

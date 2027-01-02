@@ -11,7 +11,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 
 from src.models.target.base import TargetBase
 from src.models.target.columns import TZ, fk, pk
@@ -127,4 +127,58 @@ class OwnerReadIssued(TargetBase):
     digest = Column(Text, primary_key=True)
     __table_args__ = (
         CheckConstraint("digest ~ '^[0-9a-f]{64}$'", name="ck_owner_read_digest"),
+    )
+
+
+class OwnerChange(TargetBase):
+    """Immutable review and one decision. Erasure follows its exact connection."""
+
+    __tablename__ = "owner_changes"
+
+    id = pk()
+    connection_id = Column(UUID, nullable=False)
+    user_id = Column(UUID, nullable=False)
+    workspace_id = Column(UUID, nullable=False)
+    generation = Column(BigInteger, nullable=False)
+    operation = Column(Text, nullable=False)
+    params = Column(JSONB, nullable=False)
+    proposal = Column(JSONB, nullable=False)
+    confirmation = Column(Text, nullable=False)
+    created_at = Column(
+        TZ, nullable=False, server_default=text("statement_timestamp()")
+    )
+    expires_at = Column(TZ, nullable=False)
+    state = Column(Text, nullable=False, server_default=text("'pending'"))
+    decided_at = Column(TZ)
+    decided_via = Column(Text)
+    review_ref = Column(Text)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["connection_id", "user_id", "workspace_id"],
+            [
+                "owner_read_connections.id",
+                "owner_read_connections.user_id",
+                "owner_read_connections.workspace_id",
+            ],
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "generation > 0 AND operation IN ('preview_settings','preview_reschedule','preview_publish','preview_plan','preview_story','preview_item','preview_source','preview_workspace','preview_mix','preview_team','preview_destination')"
+            " AND confirmation IN ('browser','chat')"
+            " AND expires_at > created_at AND expires_at <= created_at + interval '10 minutes'",
+            name="ck_owner_change_review",
+        ),
+        CheckConstraint(
+            "((state='verified' AND operation='preview_publish') = (review_ref IS NOT NULL))"
+            " AND (review_ref IS NULL OR review_ref ~ '^[a-f0-9]{64}$') AND ("
+            "(state = 'pending' AND decided_at IS NULL AND decided_via IS NULL)"
+            " OR (state IN ('verified','declined','stale','refused','expired')"
+            " AND decided_at IS NOT NULL AND decided_via IS NOT NULL"
+            " AND decided_via IN ('browser','chat')"
+            " AND (state <> 'verified' OR (decided_at < expires_at"
+            " AND (decided_via = 'browser' OR confirmation = 'chat')))))",
+            name="ck_owner_change_decision",
+        ),
+        Index("ix_owner_changes_latest", "connection_id", created_at.desc(), id.desc()),
     )

@@ -5,7 +5,7 @@ login confined, the schema gate structurally blind, tenant context leaks
 across connection reuse). This module is the other half: the DECLARED RUNTIME
 LOGINS against the schema built from code under its non-superuser owner.
 
-EXERCISED, not asserted-present: the policy census below includes all 131 rows of
+EXERCISED, not asserted-present: the policy census below includes all 133 rows of
 `pg_policies`, asserted equal to the live catalog at (table, cmd, roles)
 grain — so a smuggled permissive policy on an already-covered table is a red
 test — and every census row carries a DISPOSITION naming how this module
@@ -380,6 +380,8 @@ POLICY_CENSUS = {
     ("p_owner_read_self", "owner_read_people", "ALL", ("svc_ingress",)): "auth",
     ("p_owner_read_bound", "owner_read_connections", "ALL", ("svc_ingress",)): "auth",
     ("p_owner_read_bound", "owner_read_calls", "ALL", ("svc_ingress",)): "auth",
+    ("p_owner_change_bound", "owner_changes", "ALL", ("svc_ingress",)): "auth",
+    ("p_owner_change_decide", "owner_changes", "UPDATE", ("svc_ingress",)): "auth",
     ("p_owner_read_reserve", "owner_read_issued", "INSERT", ("svc_ingress",)): "auth",
     (
         "p_owner_read_internal",
@@ -1372,7 +1374,7 @@ class TestRuntimeTenantIsolationMatrix:
         # `fn_source_asset_suitability` adds two selected-proof maintenance reads; OAuth past-posts choice the API's
         # connection results; `meta_identity_mappings` has' three, the receipt tables have'
         # nine, the redaction function has five, and `instagram_media_assets` has two.
-        assert len(POLICY_CENSUS) == 131
+        assert len(POLICY_CENSUS) == 133
 
     def test_every_census_row_has_a_disposition_and_the_split_is_honest(self):
         by_kind = {}
@@ -1405,7 +1407,7 @@ class TestRuntimeTenantIsolationMatrix:
         assert len(by_kind["maintenance"]) == 5
         assert len(by_kind["trigger-only"]) == 1
         assert len(by_kind["unevaluated"]) == 1
-        assert len(by_kind["auth"]) == 12
+        assert len(by_kind["auth"]) == 14
         # every door named in a disposition exists in the DOORS registry
         for row, disp in POLICY_CENSUS.items():
             if disp.startswith(("door:", "door-read:")):
@@ -2117,6 +2119,7 @@ _READ_TABLES = (
     "owner_read_exchanges",
     "owner_read_refreshes",
     "owner_read_retirements",
+    "owner_changes",
 )
 _ADD_PERSON = "INSERT INTO owner_read_people(user_id) VALUES (%s)"
 _ADD_CONNECTION = (
@@ -2129,6 +2132,11 @@ _ADD_CALL = (
     "INSERT INTO owner_read_calls"
     " (connection_id,user_id,workspace_id,generation,operation,version,outcome)"
     " VALUES (%s,%s,%s,1,'workspace_status',1,'ok')"
+)
+_ADD_CHANGE = (
+    "INSERT INTO owner_changes"
+    " (connection_id,user_id,workspace_id,generation,operation,params,proposal,confirmation,expires_at)"
+    " VALUES (%s,%s,%s,1,'preview_settings','{}','{}','browser',now()+interval '5 minutes')"
 )
 _RESERVE = "INSERT INTO owner_read_issued(digest) VALUES (%s)"
 _ROUTE = "SELECT * FROM fn_owner_read_route(%s,%s,%s)"
@@ -2219,6 +2227,9 @@ def _seed_read_pair(cur, member, ws):
     refresh = member.refreshes[ws] = _random_digest()
     cur.execute(_ADD_REFRESH, (ref, member.user, ws, refresh, 1))
     cur.execute(_ADD_CALL, (ref, member.user, ws))
+    cur.execute("SET LOCAL app.owner_connection_id = %s", (ref,))
+    cur.execute(_ADD_CHANGE, (ref, member.user, ws))
+    cur.execute("SET LOCAL app.owner_connection_id = ''")
 
 
 def _prune(cur):
@@ -2382,6 +2393,53 @@ class TestOwnerReadPolicies:
                         (actor.approved[ws], actor.user, ws),
                         match="row-level security",
                     )
+
+    def test_only_one_decision_on_the_exact_subject(self, target, members):
+        actor, sibling, peer = members
+        ws = target["a"]["ws"]
+        ref = actor.approved[ws]
+        for user, tenant, connection in (
+            (actor.user, ws, ""),
+            (actor.user, ws, sibling.approved[ws]),
+            (actor.user, target["b"]["ws"], ref),
+            (peer.user, ws, ref),
+            (actor.user, ws, ref),
+        ):
+            with txn(target["ingress"], "svc_ingress") as conn, conn.cursor() as cur:
+                _read_context(cur, user, tenant)
+                cur.execute("SET LOCAL app.owner_connection_id = %s", (connection,))
+                bound = user == actor.user and tenant == ws and connection == ref
+                cur.execute(
+                    "SELECT state FROM owner_changes WHERE connection_id=%s", (ref,)
+                )
+                assert cur.fetchall() == ([("pending",)] if bound else [])
+                if not bound:
+                    _refused(
+                        cur,
+                        _ADD_CHANGE,
+                        (ref, actor.user, ws),
+                        match="row-level security",
+                    )
+                else:
+                    _refused(cur, "UPDATE owner_changes SET proposal='{}'")
+                    _refused(cur, "UPDATE owner_changes SET generation=2")
+                    _refused(cur, "DELETE FROM owner_changes")
+                    _refused(
+                        cur,
+                        "UPDATE owner_changes SET state='verified',decided_at=now(),decided_via='chat'",
+                        error=psycopg2.errors.CheckViolation,
+                    )
+                cur.execute(
+                    "UPDATE owner_changes SET state='declined',decided_at=now(),decided_via='browser'"
+                    " WHERE connection_id=%s",
+                    (ref,),
+                )
+                assert cur.rowcount == int(bound)
+                cur.execute(
+                    "UPDATE owner_changes SET state='verified' WHERE connection_id=%s",
+                    (ref,),
+                )
+                assert cur.rowcount == 0
 
     def test_column_grants_and_receipt_subject(self, target, members):
         actor, _, peer = members
@@ -2632,6 +2690,7 @@ class TestOwnerReadPolicies:
             assert {row[0] for row in cur} == {retained, recent}
             for table in (
                 "owner_read_calls",
+                "owner_changes",
                 "owner_read_exchanges",
                 "owner_read_refreshes",
             ):
@@ -2783,6 +2842,7 @@ class TestOwnerReadPolicies:
                 ("owner_read_exchanges", "connection_id"),
                 ("owner_read_refreshes", "connection_id"),
                 ("owner_read_calls", "connection_id"),
+                ("owner_changes", "connection_id"),
             ):
                 cur.execute(
                     f"SELECT {key} FROM {table} WHERE {key} IN (%s,%s,%s)",

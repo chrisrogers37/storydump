@@ -1152,6 +1152,16 @@ def _read_library_cursor(
     return as_of, boundary
 
 
+def source_code(source_id) -> str:
+    """Match Settings' Drive and posting mix cards. Never an action selector."""
+    return hashlib.sha256(f"storydump.source:{source_id}".encode()).hexdigest()[:8]
+
+
+def library_code(item_id) -> str:
+    """Display the same item label in Library and owner reviews. Never a selector."""
+    return hashlib.sha256(f"storydump.library:{item_id}".encode()).hexdigest()[:12]
+
+
 async def library_page(
     executor,
     *,
@@ -1304,6 +1314,7 @@ async def library_page(
         next_cursor = _library_cursor(scope, as_of, (last["created_at"], last["id"]))
     for row in rows:
         row.pop("has_next")
+        row["library_code"] = library_code(row["id"])
         # Legacy reads preserve a stored slide label while provenance is absent.
         # The archive only labels slides whose current observation supports it.
         if row["source_provider"] == "instagram_past_posts":

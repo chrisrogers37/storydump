@@ -569,3 +569,14 @@ REVOKE ALL ON FUNCTION public.fn_owner_read_exchange_route(text, text, text, tex
 GRANT EXECUTE ON FUNCTION public.fn_owner_read_exchange_route(text, text, text, text) TO svc_ingress;
 REVOKE ALL ON FUNCTION public.trg_owner_read_epoch_retire() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.fn_owner_read_prune() FROM PUBLIC;
+
+GRANT SELECT, INSERT (connection_id, user_id, workspace_id, generation, operation,
+    params, proposal, confirmation, expires_at), UPDATE (state, decided_at, decided_via, review_ref)
+    ON public.owner_changes TO svc_ingress;
+
+REVOKE ALL ON FUNCTION trg_owner_publication() FROM PUBLIC;
+
+REVOKE ALL ON FUNCTION fn_claim_job(text,text,interval,integer,boolean,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION fn_claim_job(text,text,interval,integer,boolean,integer) TO svc_worker;
+
+REVOKE ALL ON FUNCTION trg_reviewed_job() FROM PUBLIC;

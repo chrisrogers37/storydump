@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import time
@@ -15,13 +16,23 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Router
 
 from src.exceptions.tenancy import TenantResolutionError
-from src.services.target import owner_reads as reads
+from src.services.target import (
+    owner_actions,
+    owner_media,
+    owner_publish_review,
+    owner_reads as reads,
+)
+from src.services.target.instagram_past_posts_adapter import (
+    PREVIEW_BUDGET_S,
+    PREVIEW_MAX_BYTES,
+)
 
 BODY_BYTES = 8192
 WIRE_BYTES = 16384
-DISCOVERY_BYTES = 32768
+DISCOVERY_BYTES = 131072
+IMAGE_WIRE_BYTES = WIRE_BYTES + 4 * ((PREVIEW_MAX_BYTES + 2) // 3)
 BODY_SECONDS = 3
-# Bound the entire snapshot, including pool wait and all destinations. Leave
+# Bound owner reads, including pool wait and all destinations. Leave
 # time within the CLI's ten seconds for resolution and locked delivery.
 READINESS_SECONDS = 5
 VERSION = "2025-11-25"
@@ -48,7 +59,14 @@ class Access(Protocol):
     ) -> reads.Grant | None: ...
     def tenant(self, grant: reads.Grant) -> AbstractAsyncContextManager: ...
     async def finish(
-        self, grant: reads.Grant, operation: str, outcome: str
+        self,
+        grant: reads.Grant,
+        operation: str,
+        outcome: str,
+        *,
+        preview: owner_media.PostedPreview
+        | owner_publish_review.ProposedImage
+        | None = None,
     ) -> bool | reads.Handoff: ...
 
 
@@ -122,9 +140,12 @@ def decode_json(raw):
     )
 
 
-def _json(data, status=200, *, discovery=False):
+def _json(data, status=200, *, discovery=False, attached=False):
     response = _ReadResponse(data, status, headers=HEADERS)
-    if len(response.body) > (DISCOVERY_BYTES if discovery else WIRE_BYTES):
+    limit = (
+        IMAGE_WIRE_BYTES if attached else DISCOVERY_BYTES if discovery else WIRE_BYTES
+    )
+    if len(response.body) > limit:
         raise ValueError("response too large")
     return response
 
@@ -136,9 +157,11 @@ def _rpc_error(code, message, request_id=None, status=200, data=None):
     return _json({"jsonrpc": "2.0", "id": request_id, "error": error}, status)
 
 
-def _reply(request_id, result, *, discovery=False):
+def _reply(request_id, result, *, discovery=False, attached=False):
     return _json(
-        {"jsonrpc": "2.0", "id": request_id, "result": result}, discovery=discovery
+        {"jsonrpc": "2.0", "id": request_id, "result": result},
+        discovery=discovery,
+        attached=attached,
     )
 
 
@@ -180,10 +203,47 @@ async def _body(request):
     return decode_json(raw)
 
 
+async def _change(access, grant, audience, spec, arguments):
+    # No token, membership, command kind or authority ever comes from the
+    # arguments. Resolve an exact operation, then recheck inside its transaction.
+    if (
+        grant.contract != "sd6"
+        or not spec.visible(grant.scopes)
+        or grant.client.audience != audience
+        or audience not in spec.transports
+    ):
+        return reads.failure("not_authorized", spec.name)
+    try:
+        request = spec.inputs.model_validate(arguments)
+    except ValueError:
+        return reads.failure("invalid_args", spec.name)
+    if request.workspace != grant.workspace_ref:
+        return reads.failure("not_found", spec.name)
+    try:
+        value = await owner_actions.perform(
+            access,
+            grant,
+            spec.name,
+            request.model_dump(exclude={"workspace"}, exclude_unset=True),
+        )
+    except PermissionError:
+        return reads.failure("not_authorized", spec.name)
+    except LookupError:
+        return reads.failure("not_found", spec.name)
+    except ValueError:
+        return reads.failure("invalid_args", spec.name)
+    return reads.result(spec, value)
+
+
 async def _call(access, grant, audience, name, arguments, operations):
     spec = operations.get(name)
-    budget = READINESS_SECONDS if spec and spec.scope == reads.READINESS_SCOPE else None
+    budget = READINESS_SECONDS if spec and spec.floor == "owner" else None
+    if name == "preview_publish":
+        budget = PREVIEW_BUDGET_S
     try:
+        if spec and spec.read is None:
+            async with asyncio.timeout(budget):
+                return await _change(access, grant, audience, spec, arguments)
         async with asyncio.timeout(budget), access.tenant(grant) as session:
             answer = await reads.execute(
                 session,
@@ -201,12 +261,67 @@ async def _call(access, grant, audience, name, arguments, operations):
     return answer
 
 
-async def _dispatch(access, grant, audience, name, arguments, request_id=None):
-    operations = access.operations_for(grant)
-    if name not in operations and name != "tools/list":
-        answer = reads.failure("unknown_command")
+async def _preview(access, grant, audience, operation, arguments):
+    # Only an explicit preview operation can produce an attachment. A history read
+    # never requests an asset. The locator is data, never a URL to fetch.
+    name = operation.name
+    if (
+        grant.contract not in ("sd5", "sd6")
+        or grant.client.audience != audience
+        or audience not in operation.transports
+        or not operation.visible(grant.scopes)
+    ):
+        return reads.failure("not_authorized", name), None
+    try:
+        params = operation.inputs.model_validate(arguments)
+    except ValueError:
+        return reads.failure("invalid_args", name), None
+    if params.workspace != grant.workspace_ref:
+        return reads.failure("not_found", name), None
+    try:
+        async with asyncio.timeout(PREVIEW_BUDGET_S):
+            if name == "review_image":
+                image = await owner_publish_review.image(
+                    access, grant, params.change_ref
+                )
+            else:
+                image = await owner_media.preview(access, grant, params.review_url)
+    except (PermissionError, TenantResolutionError):
+        return reads.failure("not_authorized", name), None
+    except LookupError:
+        return reads.failure("not_found", name), None
+    except TimeoutError:
+        image = None
+    except Exception:
+        return reads.failure("api_unreachable", name), None
+    if image and not 0 < len(image.data) <= PREVIEW_MAX_BYTES:
+        image = None
+    if name == "review_image":
+        if image and image.change_ref != params.change_ref:
+            image = None
+        fields = {
+            "change_ref": params.change_ref,
+            "review_code": image.review_code if image else None,
+        }
     else:
-        answer = await _call(access, grant, audience, name, arguments, operations)
+        if image and image.review_url != params.review_url:
+            image = None
+        fields = {"review_url": params.review_url, "caption": "not_sent"}
+    answer = reads.result(
+        operation, fields | {"status": "attached" if image else "unavailable"}
+    )
+    return answer, image
+
+
+def jpeg_content(data):
+    return {
+        "type": "image",
+        "mimeType": "image/jpeg",
+        "data": base64.b64encode(data).decode("ascii"),
+    }
+
+
+def _render(answer, audience, name, request_id, attachment):
     error = answer["error"]
     outcome = error["reason"] if error else "ok"
     if audience == "cli":
@@ -217,7 +332,14 @@ async def _dispatch(access, grant, audience, name, arguments, request_id=None):
             "invalid_args": 400,
             "api_unreachable": 503,
         }.get(outcome, 200)
-        response = _json(answer, status, discovery=name == "tools/list" and not error)
+        if attachment:
+            answer = answer | {"data": answer["data"] | {"image": attachment}}
+        response = _json(
+            answer,
+            status,
+            discovery=name == "tools/list" and not error,
+            attached=bool(attachment),
+        )
     elif outcome in {"unknown_command", "invalid_args"}:
         response = _rpc_error(
             -32602, "Unknown tool or invalid arguments", request_id, data=answer
@@ -233,31 +355,69 @@ async def _dispatch(access, grant, audience, name, arguments, request_id=None):
             request_id,
             {
                 "content": [
-                    {"type": "text", "text": json.dumps(answer, separators=(",", ":"))}
+                    {"type": "text", "text": json.dumps(answer, separators=(",", ":"))},
+                    *([attachment] if attachment else []),
                 ],
                 "structuredContent": answer,
                 "isError": error is not None,
             },
+            attached=bool(attachment),
         )
+
+    return response
+
+
+async def _dispatch(access, grant, audience, name, arguments, request_id=None):
+    operations = access.operations_for(grant)
+    operation = operations.get(name)
+    preview = attachment = None
+    if name not in operations and name != "tools/list":
+        answer = reads.failure("unknown_command")
+    elif operation and operation.attachment:
+        answer, preview = await _preview(access, grant, audience, operation, arguments)
+        if preview:
+            attachment = jpeg_content(preview.data)
+    else:
+        answer = await _call(access, grant, audience, name, arguments, operations)
+    error = answer["error"]
+    outcome = error["reason"] if error else "ok"
+    response = _render(answer, audience, name, request_id, attachment)
+
+    # The command transaction can already have committed. Never leak the
+    # withheld result, and never advise a retry as if this were just a read.
+    def withheld(status, reason="not_authorized"):
+        if operation and operation.mutation:
+            return _json(reads.failure("api_unreachable", name), status)
+        return _refuse(status, reason)
+
     try:
-        decision = await access.finish(grant, answer["kind"], outcome)
+        extra = {"preview": preview} if preview else {}
+        decision = await access.finish(grant, answer["kind"], outcome, **extra)
         if not decision:
-            return _refuse(401)
+            return withheld(401)
+        if preview and not (
+            isinstance(decision, reads.Handoff) and decision.allow_attachment
+        ):
+            answer["data"]["status"] = "unavailable"
+            if name == "review_image":
+                answer["data"]["review_code"] = None
+            response = _render(answer, audience, name, request_id, None)
         if isinstance(decision, reads.Handoff):
             response.handoff = decision
     except TenantResolutionError:
-        return _refuse(404, "not_found")
+        return withheld(404, "not_found")
+    except Exception:
+        return withheld(503, "api_unreachable")
     # A withdrawn connection above gets a fresh 401. Only a *current*
     # connection gets a scope challenge, with the original normalized error.
-    operation = operations.get(name)
     if (
         outcome == "not_authorized"
         and operation
-        and operation.scope not in grant.scopes
+        and not set(operation.required_scopes) <= grant.scopes
     ):
         response.status_code = 403
         response.headers["WWW-Authenticate"] = (
-            f'Bearer error="insufficient_scope", scope="{operation.scope}"'
+            f'Bearer error="insufficient_scope", scope="{" ".join(operation.required_scopes)}"'
         )
     return response
 

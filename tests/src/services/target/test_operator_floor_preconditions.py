@@ -214,14 +214,33 @@ def test_the_publish_pipeline_has_exactly_one_producer_and_it_is_manual_mode_gat
     without a deploy. It is pinned because it is the first door and its removal
     is worth knowing about; the structural gate is the test above.
     """
-    # The FILE, never the line: a line number pins where the producer sits,
-    # which every neighbouring edit moves, and says nothing about the
-    # property. The property is that the job kind is spelled in one place.
-    mints = re.compile(r'kind\s*=\s*["\']publish_pipeline["\']')
+
+    # Check Python job arguments and assignments. A SQL WHERE clause
+    # filtering existing jobs by kind cannot mint a new job.
+    def specifies_pipeline(node):
+        def is_kind(target):
+            return (isinstance(target, ast.Name) and target.id == "kind") or (
+                isinstance(target, ast.Attribute) and target.attr == "kind"
+            )
+
+        if not isinstance(node, (ast.keyword, ast.Assign, ast.AnnAssign)):
+            return False
+        if (
+            not isinstance(node.value, ast.Constant)
+            or node.value.value != "publish_pipeline"
+        ):
+            return False
+        if isinstance(node, ast.keyword):
+            return node.arg == "kind"
+        if isinstance(node, ast.AnnAssign):
+            return is_kind(node.target)
+        return any(is_kind(target) for target in node.targets)
+
     minters = sorted(
         str(p.relative_to(SERVICES))
         for p in _service_sources()
-        if mints.search(p.read_text())
+        for node in ast.walk(ast.parse(p.read_text()))
+        if specifies_pipeline(node)
     )
     assert minters == ["target/jobs.py"], (
         f"the set of publish_pipeline job producers is now {minters} —"
@@ -233,11 +252,9 @@ def test_the_publish_pipeline_has_exactly_one_producer_and_it_is_manual_mode_gat
         node.name
         for node in ast.parse(jobs_source).body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and mints.search(ast.get_source_segment(jobs_source, node) or "")
+        and any(specifies_pipeline(child) for child in ast.walk(node))
     )
-    assert len(mints.findall(jobs_source)) == 1 and spells_the_kind == [
-        "mint_publish_job"
-    ], (
+    assert spells_the_kind == ["mint_publish_job"], (
         f"the publish_pipeline job kind is spelled by {spells_the_kind} —"
         " it is meant to be minted in exactly one place. See above."
     )

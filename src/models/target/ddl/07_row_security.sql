@@ -457,3 +457,14 @@ CREATE POLICY p_owner_read_retire ON public.owner_read_retirements FOR INSERT TO
 CREATE POLICY p_owner_read_prune ON public.owner_read_connections TO svc_maintenance USING (true);
 CREATE POLICY p_owner_read_prune ON public.owner_read_retirements TO svc_maintenance USING (true);
 CREATE POLICY p_owner_read_prune ON public.owner_read_exchanges FOR SELECT TO svc_maintenance USING (true);
+
+ALTER TABLE public.owner_changes ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY p_owner_change_bound ON public.owner_changes TO svc_ingress USING (
+    user_id = nullif(current_setting('app.actor_user_id', true), '')::uuid
+    AND workspace_id = nullif(current_setting('app.tenant_id', true), '')::uuid
+    AND connection_id = nullif(current_setting('app.owner_connection_id', true), '')::uuid
+);
+
+CREATE POLICY p_owner_change_decide ON public.owner_changes AS RESTRICTIVE
+    FOR UPDATE TO svc_ingress USING (state = 'pending') WITH CHECK (state <> 'pending');

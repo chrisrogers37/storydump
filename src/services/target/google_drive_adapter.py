@@ -387,6 +387,7 @@ class GoogleDriveAdapter:
         client: Optional[httpx.AsyncClient] = None,
         policy: Optional[egress.EgressPolicy] = None,
         page_size: int = DEFAULT_PAGE_SIZE,
+        admission: egress.RequestAdmission | None = None,
     ) -> None:
         # `client` optional and per-call by default, following
         # `credential_lifecycle.ig_refresh` rather than inventing a
@@ -398,6 +399,7 @@ class GoogleDriveAdapter:
         self._token_provider = token_provider
         self._policy = policy
         self._page_size = page_size
+        self._admission = admission
 
     checkpoint_incomplete = staticmethod(checkpoint_incomplete)
     checkpoint_whole = staticmethod(walk_saw_whole_tree)
@@ -1088,6 +1090,8 @@ class GoogleDriveAdapter:
             "policy": policy or self._policy,
             "headers": {"Authorization": f"Bearer {token}"},
         }
+        if self._admission is not None:
+            kwargs["admission"] = self._admission
         if self._client is not None:
             return await egress.request(self._client, "GET", url, **kwargs)
         async with httpx.AsyncClient(verify=_tls_context()) as own:

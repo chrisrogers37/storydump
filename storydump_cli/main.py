@@ -354,7 +354,8 @@ def dispatch(
 #: The help's sections, in order: every verb belongs to exactly one.
 SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Auth", tuple(c.name for c in auth.COMMANDS)),
-    ("Reads", tuple(c.name for c in reads.COMMANDS) + ("owner",)),
+    ("Owner connection", ("owner",)),
+    ("Reads", tuple(c.name for c in reads.COMMANDS)),
     ("Writes", tuple(c.name for c in writes.COMMANDS)),
     ("Environment", tuple(c.name for c in env.COMMANDS)),
 )
@@ -415,8 +416,8 @@ def cli() -> None:
       storydump deploys --watch
       storydump doctor
 
-    Owner reads always require one --workspace and a separate read-only
-    connection. Other reads answer for every workspace the token can see
+    Owner tools require one --workspace and a separate connection.
+    Changes require fresh permission and review. Other reads answer for every workspace the token can see
     unless --workspace names one. --watch re-reads on an interval and prints only what changed:
     it ends 0 on the verb's terminal condition (floating drained, a burst
     with nothing mid-flight, both deploys SUCCESS) or on Ctrl-C, and 6 when

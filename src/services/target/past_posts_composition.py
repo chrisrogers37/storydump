@@ -334,7 +334,9 @@ def build_api(
     return ApiPastPosts(
         capability=capability,
         preview=past_posts_preview.PastPostsPreview(
-            past_posts_preview.PastPostsPreviewPorts(capability, prepare_preview)
+            past_posts_preview.PastPostsPreviewPorts(
+                capability, prepare_preview, tombstone_keys=activation.keys
+            )
         ),
         client=client,
     )

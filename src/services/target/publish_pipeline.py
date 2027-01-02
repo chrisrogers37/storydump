@@ -123,6 +123,7 @@ from src.services.target import (
     jobs,
     media_validation,
     outbox,
+    owner_publication,
     prompts,
     provider_ops,
     publish_cap,
@@ -214,6 +215,7 @@ PARKED_MANUAL = "parked_manual"
 PARKED_REMOVED = "parked_removed"
 #: Approved longer ago than the TTL, so it asks again (`_park_if_stale`).
 PARKED_STALE = "parked_stale"
+PARKED_CHANGED = "parked_changed"
 RETRY_SCHEDULED = "retry_scheduled"
 POISONED = "poisoned"
 FAILED = "failed"
@@ -234,6 +236,8 @@ class _Ctx:
     def __init__(self, job: dict, intent: dict, ops: list[dict]):
         self.job = job
         self.intent = intent
+        # Never pass the private review hashes to media_fetch.
+        self.publication = intent.pop("owner_publication", None)
         self.ops = ops
         raw = intent.get("attempts_by_step")
         if isinstance(raw, str):
@@ -287,6 +291,20 @@ class _Ctx:
     def next_generation(self, op_kind: str) -> int:
         gens = [op["generation"] for op in self.ops if op["op_kind"] == op_kind]
         return (max(gens) + 1) if gens else 1
+
+    async def verify_publication(self, session) -> None:
+        if self.publication is not None:
+            await owner_publication.verify_publication(
+                session, job=self.job, intent=self.intent, pin=self.publication
+            )
+
+    def checkpoint(self, stage: str, ref: str) -> Optional[str]:
+        if self.publication is None:
+            return None
+        self.publication = owner_publication.checkpoint(
+            self.publication, stage, ref, self.intent["provider_account_ref"]
+        )
+        return json.dumps(self.publication)
 
     def latest(self, op_kind: str) -> Optional[dict]:
         rows = [op for op in self.ops if op["op_kind"] == op_kind]
@@ -366,6 +384,77 @@ async def run_publish_pipeline(
         return FAILED
     ctx.approved_ttl_seconds = approved_ttl_seconds
 
+    try:
+        return await _run_claim(
+            uow,
+            ctx,
+            engine=engine,
+            meta=meta,
+            transit=transit,
+            media_fetch=media_fetch,
+            precheck=precheck,
+            past_posts=past_posts,
+            ops_notice=ops_notice,
+            backoff_seconds=backoff_seconds,
+            now_fn=now_fn,
+            sleep=sleep,
+        )
+    except owner_publication.PublicationChanged:
+        # A different file cannot become authorized by another retry. End the
+        # job but retain the original decision for any human-requested retry.
+        async with _leased_tx(uow, ctx.job) as session:
+            row = await readers.row(
+                session,
+                "SELECT state, cancel_requested FROM post_intents WHERE id=:i",
+                i=ctx.intent_id,
+            )
+            if row["state"] == "approved" and row["cancel_requested"]:
+                await _cancel_in(session, ctx)
+            else:
+                notice = "The reviewed Story could not be verified. Check the file and destination before trying again."
+                if row["state"] not in (
+                    "approved",
+                    "publishing",
+                ) or not await park_for_review(
+                    session,
+                    workspace_id=ctx.workspace_id,
+                    intent_id=ctx.intent_id,
+                    from_state=row["state"],
+                    tz=ctx.tz,
+                    notice=UNCLEAR_NOTICE if ctx.unclear else notice,
+                    error=_review_error(
+                        "PublicationChanged",
+                        notice,
+                        "publish_unclear" if ctx.unclear else "not_admitted",
+                        reason="reviewed Story could not be verified",
+                    ),
+                ):
+                    raise
+                await finalize_job(
+                    session, job["id"], job["lease_token"], "review_required"
+                )
+                return PARKED_CHANGED
+        await _destroy_transit_best_effort(ctx, transit)
+        return CANCELLED
+
+
+async def _run_claim(
+    uow,
+    ctx,
+    *,
+    engine,
+    meta,
+    transit,
+    media_fetch,
+    precheck,
+    past_posts,
+    ops_notice,
+    backoff_seconds,
+    now_fn,
+    sleep,
+) -> str:
+    job = ctx.job
+
     async def refused(exc) -> str:
         """The wait or the end a past post's refusal brings, told if it is the
         end."""
@@ -405,6 +494,26 @@ async def run_publish_pipeline(
     if state not in ("approved", "publishing"):
         raise ValueError(f"intent {ctx.intent_id} in unexpected state {state!r}")
 
+    if ctx.publication is not None:
+        # A lost answer and a status poll take precedence over new content
+        # checks. A changed setting must not turn reconciliation into a dry run.
+        if (
+            ctx.unresolved("publish") is not None
+            or ctx.intent["publish_step"] == "publish_called"
+        ):
+            ctx.dry_run = False
+        elif not ctx.intent["cancel_requested"] and not ctx.intent.get("is_paused"):
+            try:
+                async with _leased_tx(uow, ctx.job) as session:
+                    if state == "approved":
+                        if await _park_if_removed(session, ctx):
+                            return PARKED_REMOVED
+                        if await _park_if_by_hand(session, ctx):
+                            return PARKED_MANUAL
+                    await ctx.verify_publication(session)
+            except IntentNotApproved as changed:
+                return await _after_admission_race(uow, ctx, transit, changed)
+
     if state == "approved":
         if ctx.intent["cancel_requested"]:
             return await _honour_cancel(uow, ctx, transit)
@@ -415,7 +524,11 @@ async def run_publish_pipeline(
             return await _commit_admission(uow, ctx, backoff_seconds, now_fn, transit)
         # Preparing a past post can let go of its container, which an unclear
         # publish call still needs.
-        if ctx.intent.get("provider") == "instagram_past_posts" and not ctx.unclear:
+        if (
+            ctx.publication is None
+            and ctx.intent.get("provider") == "instagram_past_posts"
+            and not ctx.unclear
+        ):
             from src.services.target import instagram_publish
 
             if past_posts is None:
@@ -501,7 +614,10 @@ async def run_publish_pipeline(
     from src.services.target import instagram_publish
 
     try:
-        if ctx.intent.get("provider") == "instagram_past_posts":
+        if (
+            ctx.publication is None
+            and ctx.intent.get("provider") == "instagram_past_posts"
+        ):
             if past_posts is None:
                 raise instagram_publish.PastPostsEffectRefused(
                     "past_posts_pipeline_not_configured"
@@ -551,7 +667,9 @@ async def _load(uow, job: dict) -> Optional[_Ctx]:
                         "SELECT i.id, i.state, i.publish_step, i.cancel_requested,"
                         "       i.media_item_id, i.ig_account_id, i.ig_container_id,"
                         "       i.transit_asset_ref, i.cap_consumed_on, i.attempts_by_step,"
-                        "       a.provider_account_ref, i.workspace_id,"
+                        "       CASE WHEN i.owner_publication IS NULL THEN a.provider_account_ref"
+                        "            ELSE i.provider_account_ref END AS provider_account_ref,"
+                        "       i.owner_publication, i.workspace_id,"
                         "       w.is_paused, w.api_publishing_enabled,"
                         "       m.source_id, m.mime_type,"
                         "       m.link_url IS NOT NULL AS has_link,"
@@ -913,6 +1031,11 @@ async def _commit_admission(
                 return PARKED_MANUAL
             if await _park_if_stale(session, ctx):
                 return PARKED_STALE
+            if (
+                ctx.publication is not None
+                and ctx.intent["publish_step"] != "publish_called"
+            ):
+                await ctx.verify_publication(session)
             flip = await publish_cap.flip_to_publishing(
                 session,
                 intent_id=ctx.intent_id,
@@ -965,37 +1088,41 @@ async def _commit_admission(
                     # the line promises tomorrow.
                     await _say_waiting(session, ctx, next_run_at=slot, day_spent=True)
                 deferred = DEFERRED_BUSY if busy else DEFERRED_CAP
-    except IntentNotApproved:
-        # (1,0): a race moved the intent while we held the job. The UoW
-        # rolled back (debit included). Route on what it became.
-        async with _leased_tx(uow, ctx.job) as session:
-            row = (
-                await session.execute(
-                    text(
-                        "SELECT state, cancel_requested FROM post_intents"
-                        " WHERE id = :intent"
-                    ),
-                    {"intent": ctx.intent_id},
-                )
-            ).one()
-            if row.state in intent_ledger.TERMINAL_STATES:
-                await finalize_job(
-                    session, ctx.job["id"], ctx.job["lease_token"], "cancelled"
-                )
-            elif row.state == "approved" and row.cancel_requested:
-                # The cancel landed inside the flip's window: the flip's own
-                # WHERE refused it and the debit rolled back. The route is the
-                # cancel's — the refund and the destroy a stepped-back story carries
-                # — never a crash rung.
-                await _cancel_in(session, ctx)
-            else:
-                raise
-        # Either way the story is terminal now: its transit copy goes.
-        await _destroy_transit_best_effort(ctx, transit)
-        return CANCELLED
+    except IntentNotApproved as changed:
+        return await _after_admission_race(uow, ctx, transit, changed)
     if deferred == CANCELLED:
         await _destroy_transit_best_effort(ctx, transit)
     return deferred
+
+
+async def _after_admission_race(uow, ctx, transit, changed):
+    # (1,0): a race moved the intent while we held the job. The UoW
+    # rolled back (debit included). Route on what it became.
+    async with _leased_tx(uow, ctx.job) as session:
+        row = (
+            await session.execute(
+                text(
+                    "SELECT state, cancel_requested FROM post_intents"
+                    " WHERE id = :intent"
+                ),
+                {"intent": ctx.intent_id},
+            )
+        ).one()
+        if row.state in intent_ledger.TERMINAL_STATES:
+            await finalize_job(
+                session, ctx.job["id"], ctx.job["lease_token"], "cancelled"
+            )
+        elif row.state == "approved" and row.cancel_requested:
+            # The cancel landed inside the flip's window: the flip's own
+            # WHERE refused it and the debit rolled back. The route is the
+            # cancel's — the refund and the destroy a stepped-back story carries
+            # — never a crash rung.
+            await _cancel_in(session, ctx)
+        else:
+            raise changed
+    # Either way the story is terminal now: its transit copy goes.
+    await _destroy_transit_best_effort(ctx, transit)
+    return CANCELLED
 
 
 async def _cancel_in(session, ctx: _Ctx) -> None:
@@ -1418,6 +1545,17 @@ async def _permit(engine, ctx: _Ctx, *, op_kind: str, generation: int) -> dict:
     and `acquire_permit` commits the connection it is handed."""
     async with engine.connect() as conn:
         await apply_gucs(conn, tenant_id=ctx.workspace_id, actor_kind="system")
+        if ctx.publication is not None:
+            from src.services.target import instagram_publish
+
+            # Keep the source lock through the permit commit and its lease CAS.
+            await instagram_publish.lock_pipeline(
+                conn,
+                workspace_id=ctx.workspace_id,
+                intent_id=ctx.intent_id,
+                capability=getattr(ctx.past_posts, "capability", None),
+            )
+            await ctx.verify_publication(conn)
         return await provider_ops.acquire_permit(
             conn,
             workspace_id=ctx.workspace_id,
@@ -1517,6 +1655,21 @@ async def _route_readiness(
     return None
 
 
+async def _reviewed_media(uow, ctx: _Ctx, media_fetch) -> bytes:
+    """Verify the download outside a transaction and recheck its authority
+    before uploading or reusing an earlier transit copy."""
+    async with _leased_tx(uow, ctx.job) as session:
+        await ctx.verify_publication(session)
+    try:
+        media = await media_fetch(dict(ctx.intent))
+    except (MediaError, MediaLostResponse, StorydumpError, httpx.HTTPError):
+        raise owner_publication.PublicationChanged from None
+    owner_publication.verify_media(ctx.publication, media)
+    async with _leased_tx(uow, ctx.job) as session:
+        await ctx.verify_publication(session)
+    return media
+
+
 async def _ladder(
     uow,
     ctx: _Ctx,
@@ -1533,6 +1686,10 @@ async def _ladder(
     ``publish_step`` and driven forward one checkpoint at a time."""
     step = ctx.intent["publish_step"]
 
+    if ctx.publication is not None and step not in ("none", "publish_called"):
+        # A resumed upload or container is usable only for the same file.
+        await _reviewed_media(uow, ctx, media_fetch)
+
     if step == "none":
         # The fetch and the upload are provider calls too (Drive, Cloudinary),
         # and a typed failure out of this rung would otherwise reach the
@@ -1544,7 +1701,11 @@ async def _ladder(
         # transport's) rides the ladder and, exhausted, lands on a human. An
         # untyped exception still propagates: a crash must look like a crash.
         try:
-            media = await media_fetch(dict(ctx.intent))
+            media = (
+                await _reviewed_media(uow, ctx, media_fetch)
+                if ctx.publication is not None
+                else await media_fetch(dict(ctx.intent))
+            )
             ref = await transit.upload(
                 media,
                 workspace_id=ctx.workspace_id,
@@ -1573,10 +1734,15 @@ async def _ladder(
                 await session.execute(
                     text(
                         "UPDATE post_intents SET transit_asset_ref = :ref,"
+                        " owner_publication = CAST(:pin AS jsonb),"
                         " publish_step = 'transit_uploaded'"
                         " WHERE id = :intent AND state = 'publishing' RETURNING id"
                     ),
-                    {"ref": ref, "intent": ctx.intent_id},
+                    {
+                        "ref": ref,
+                        "intent": ctx.intent_id,
+                        "pin": ctx.checkpoint("transit", ref),
+                    },
                 )
             ).fetchone()
         if advanced is None:
@@ -1598,6 +1764,8 @@ async def _ladder(
         )
         fresh_this_run = 0
         while True:
+            if ctx.publication is not None and fresh_this_run:
+                await _reviewed_media(uow, ctx, media_fetch)
             variant = ctx.count("fetch_refusals") if fresh_budget else 0
             # The frame must SERVE before Meta is told to fetch it (Meta's
             # fetch arrives within a second of the container call, and a frame
@@ -1864,10 +2032,15 @@ async def _ladder(
                     await session.execute(
                         text(
                             "UPDATE post_intents SET ig_container_id = :cid,"
+                            " owner_publication = CAST(:pin AS jsonb),"
                             " publish_step = 'container_created'"
                             " WHERE id = :intent AND state = 'publishing' RETURNING id"
                         ),
-                        {"cid": container_id, "intent": ctx.intent_id},
+                        {
+                            "cid": container_id,
+                            "intent": ctx.intent_id,
+                            "pin": ctx.checkpoint("container", container_id),
+                        },
                     )
                 ).fetchone()
             if advanced is None:
@@ -1911,11 +2084,19 @@ async def _ladder(
                 f"intent {ctx.intent_id}: publish permit succeeded but step "
                 "is still publish_called — the terminal tx writes both"
             )
+        if ctx.publication is not None:
+            if latest is None:
+                raise owner_publication.PublicationChanged
+            owner_publication.verify_checkpoints(ctx.publication, ctx.intent)
         stop = await _route_readiness(
             uow, ctx, meta, sleep, backoff_seconds, now_fn, transit=transit
         )
         if stop is not None:
             return stop
+        # Instagram has now answered the previous call. Never issue a fresh
+        # permit from that answer alone.
+        if ctx.publication is not None:
+            await _reviewed_media(uow, ctx, media_fetch)
         step = "container_ready"
 
     if step == "container_ready":
@@ -2272,7 +2453,11 @@ async def _confirm_dry_run(uow, ctx: _Ctx, *, now_fn) -> str:
     same rotation effects a real post has (`times_posted`, the recent lock,
     `last_posted_at`), the card restated with the dry-run line, the job
     finalized — one transaction, nothing spoken to any provider."""
-    async with uow.begin() as session:
+    transaction = (
+        _leased_tx(uow, ctx.job) if ctx.publication is not None else uow.begin()
+    )
+    async with transaction as session:
+        await ctx.verify_publication(session)
         moved = (
             await session.execute(
                 text(

@@ -218,7 +218,7 @@ Everything goes over HTTP — the storydump API, and for `deploys`, `doctor` and
 `webhook` your own Railway login and Telegram's Bot API; the CLI never opens a
 database.
 
-### Read one workspace with a connection
+### Connect one workspace to the CLI or Codex
 
 `storydump owner --help` works offline. If you’re eligible for the workspace,
 run `storydump owner connect --alias studio` and approve read-only access in
@@ -242,6 +242,42 @@ add account and source readiness with a separate approval for each client.
 Use a fresh CLI alias with `storydump owner connect --alias studio-ready --access planning-and-readiness`
 or the separate Codex entry in Settings. Check the seven tool names before
 approving. Installing the CLI leaves consent unchanged.
+
+Under **Settings → Connections → How to connect**, owners can also choose
+**Workspace settings only**, **Story history only**, **Forecast, content supply and activity**,
+**Private Settings guidance** or **All reads**. Start a fresh CLI alias with
+`--access settings`, `--access history`, `--access insights`, `--access controls`
+or `--access all-reads`. The last option includes thirteen reads.
+Use `storydump owner profiles` to find your local aliases offline. For Codex, use the matching separate entry shown
+in Settings. [Learn how to interpret posting evidence](documentation/guides/owner-planning.md#check-settings-and-recent-outcomes).
+History gives you signed-in review links without media or captions. All these choices are read-only.
+To [request a posted Story preview](documentation/guides/owner-planning.md#request-a-posted-story-preview),
+select **Allow posted Story previews in chat** for a new connection with history.
+That client may keep a copy after you withdraw access.
+
+For [reviewed changes](documentation/guides/owner-planning.md#review-a-change),
+choose permissions for each client in Settings. A new management connection
+can propose settings, workspace names, scheduled Stories and repeat rules,
+queue decisions, library edits, Drive syncs, approval rules and posting weights.
+[Match an item or source and check the result](documentation/guides/owner-planning.md#plan-and-manage-stories).
+You confirm in Settings by default. You can separately trust a client to
+relay your explicit reply in chat. Changes that could start or accelerate
+automatic posting need additional permission. Always read the impact first.
+
+With separate destination permission you can add a handle without connecting
+Instagram. Leave it unscheduled or review the first slot and inherited pace.
+Starting the schedule also requires publishing controls.
+
+A separate [Team permission](documentation/guides/owner-planning.md#manage-team-access)
+allows an exact email lookup and reviewed member invitations, withdrawals
+and removals. The address can stay in chat or shell history. Role changes,
+ownership and credentials stay private.
+
+To [review and queue a Story](documentation/guides/owner-planning.md#review-and-queue-a-story),
+allow publication for a new connection. Confirm the exact Drive photo and
+destination in Settings. For a conversation-only review, also allow proposed
+photos and trusted chat confirmation. A queued Story still needs a provider
+outcome. Check the signed-in link before deciding what to do next.
 
 Revoke one connection to end its access. **Stop all my connections** covers
 your active and pending connections across all workspaces and leaves teammates

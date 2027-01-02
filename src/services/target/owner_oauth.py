@@ -228,9 +228,11 @@ class Issuer:
             )
         ):
             raise OAuthError("invalid_request")
-        return registered.client(self.profile.origin), _scopes(
-            params["scope"], registered.scopes
-        )
+        client = registered.client(self.profile.origin)
+        scopes = _scopes(params["scope"], registered.scopes)
+        if self.access.review_contract(client, scopes) is None:
+            raise OAuthError("invalid_scope")
+        return client, scopes
 
     def authorize(self, params):
         self._request(params)

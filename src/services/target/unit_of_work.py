@@ -609,7 +609,7 @@ _RLS_RELATIONS = """
     meta_deletion_receipt_capabilities instagram_media_assets enrollment_policy
     enrollment_decisions meta_deletion_decisions owner_read_issued owner_read_people
     owner_read_connections owner_read_calls owner_read_exchanges owner_read_refreshes
-    owner_read_retirements
+    owner_read_retirements owner_changes
 """.split()
 
 # Also list a name here one release BEFORE a drop or rename. Check it normally

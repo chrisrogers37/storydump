@@ -1302,11 +1302,23 @@ async def schedule_item(session, command: Command) -> CommandResult:
     A `repeat` rule rides on the story (repeat rules). Nothing is computed
     here: the first occurrence is the chosen time, and each one's ending
     makes the next (`tg_intent_repeat`)."""
+    return await _plan_item(session, command, immediate=False)
+
+
+async def _plan_item(session, command: Command, *, immediate: bool) -> CommandResult:
+    """Share planning with a reviewed, one-off owner publication.
+
+    Only the private admission service supplies immediate=True. No command
+    argument can replace the future-time check or ask for an approval.
+    """
     account_id = _id_arg(command, "ig_account_id")
     media_id = _id_arg(command, "media_item_id")
-    local_at = _local_at(command)
-    override = _flag_arg(command, "override_locks")
-    rule = _repeat_arg(command, wall=datetime.fromisoformat(local_at)) or _NO_REPEAT
+    if immediate:
+        override, rule = False, _NO_REPEAT
+    else:
+        local_at = _local_at(command)
+        override = _flag_arg(command, "override_locks")
+        rule = _repeat_arg(command, wall=datetime.fromisoformat(local_at)) or _NO_REPEAT
     from src.services.target import source_policy
 
     context = await source_policy.suitability_context(
@@ -1336,7 +1348,11 @@ async def schedule_item(session, command: Command) -> CommandResult:
     if item is None:
         raise CommandRefused("not_found", f"item {media_id}", facts={"missing": "item"})
     tz = _tz(account)
-    at = await _planned_instant(session, local_at=local_at, tz=tz)
+    if immediate:
+        at = await session.scalar(text("SELECT clock_timestamp()"))
+        local_at = (await _local_wall(session, at=at, tz=tz)).isoformat(sep=" ")
+    else:
+        at = await _planned_instant(session, local_at=local_at, tz=tz)
     verdicts = await source_policy.suitability(
         session,
         workspace_id=command.workspace_id,

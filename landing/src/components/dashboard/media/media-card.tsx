@@ -245,6 +245,9 @@ export function MediaCard({
         <p className={`truncate text-sm ${reason ? "text-muted-foreground" : "font-medium"}`} title={item.file_name}>
           {item.file_name}
         </p>
+        {item.library_code && <p className="text-xs text-muted-foreground">
+          Item code <code className="select-all">{item.library_code}</code>
+        </p>}
         {rejected && <MarkLine
           button={allow}
           text="Rejected"

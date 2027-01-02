@@ -1,5 +1,6 @@
 "use client";
 
+import { SourceCode } from "./source-code";
 import { useId, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -474,7 +475,7 @@ function SourceRowItem({
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 basis-48">
           <p className="break-words text-sm font-medium">{sourceTitle(row)}</p>
-          <p className="break-words text-xs text-muted-foreground">{sourceSubtitle(row)}</p>
+          <p className="break-words text-xs text-muted-foreground">{sourceSubtitle(row)}<SourceCode id={row.sourceId} /></p>
           {counts && <p className="break-words text-xs text-muted-foreground">{counts}</p>}
           {isInstagram(row) && <p className="text-xs text-muted-foreground">Each carousel slide is its own item.</p>}
           {zero && <p className="break-words text-xs text-muted-foreground">{zero}</p>}
@@ -645,7 +646,7 @@ function PreviewShares({ preview }: { preview: SourceMix }) {
       <ul className="space-y-1">
         {preview.rows.map((row, i) => (
           <li key={row.sourceId} className="break-words">
-            {sourceTitle(row)} <span className="text-muted-foreground">({sourceSubtitle(row)})</span>:{" "}
+            {sourceTitle(row)} <span className="text-muted-foreground">({sourceSubtitle(row)}<SourceCode id={row.sourceId} />)</span>:{" "}
             <span className="font-medium tabular-nums">
               {targetLabel(row, percents[i])}
             </span>

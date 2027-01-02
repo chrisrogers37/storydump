@@ -13,7 +13,7 @@ from src.services.target.vocabulary import EXIT_OK
 from storydump_cli.main import SECTIONS, cli
 from tests.storydump_cli.test_main import Api, run, runtime
 
-SECTION_TITLES = ("Auth", "Reads", "Writes", "Environment")
+SECTION_TITLES = ("Auth", "Owner connection", "Reads", "Writes", "Environment")
 
 
 def _verbs() -> list[tuple[str, click.Command]]:
@@ -74,6 +74,32 @@ def test_every_verbs_help_carries_an_example(tmp_path, name):
                 "account_summary",
                 "source_summary",
                 "workspace_readiness",
+                "workspace_settings",
+                "story_history",
+                "story_preview",
+                "change_targets",
+                "preview_settings",
+                "preview_reschedule",
+                "profiles",
+                "forget",
+                "preview_plan",
+                "preview_story",
+                "preview_workspace",
+                "preview_destination",
+                "preview_team",
+                "team_status",
+                "preview_mix",
+                "forecast",
+                "activity",
+                "runway",
+                "workspace_controls",
+                "preview_source",
+                "preview_item",
+                "preview_publish",
+                "review_image",
+                "change_status",
+                "decline_change",
+                "apply_change",
             },
         ),
     ],

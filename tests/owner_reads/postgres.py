@@ -145,11 +145,19 @@ def cluster():
             ready = seed_readiness(admin)
             busy = seed(admin)
             seed_planned(admin, busy.studio, scheduled=199)
+            outcomes = seed(admin, owner=True)
+            seed_planned(admin, outcomes.studio)
+            seed_history(admin, outcomes.studio)
             with admin.connect() as conn:
                 baseline = product_rows(conn)
-                assert len(baseline["post_intents"]) == 2 + 200
+                assert len(baseline["post_intents"]) == 2 + 200 + 2 + 4
             yield SimpleNamespace(
-                root=root, admin=admin, people=people, busy=busy, ready=ready
+                root=root,
+                admin=admin,
+                people=people,
+                busy=busy,
+                ready=ready,
+                outcomes=outcomes,
             )
             with admin.connect() as conn:
                 assert product_rows(conn) == baseline
@@ -274,6 +282,55 @@ def seed_planned(admin, workspace, *, scheduled=1):
                 ),
                 {**params, "item": item, "state": state, "slot": slot},
             )
+
+
+def seed_history(admin, workspace):
+    """Historical rows and audit movements only. Never run a command or worker."""
+    with admin.begin() as db:
+        db.execute(text("SET LOCAL app.actor_kind = 'migration'"))
+        for index, (via, actor, previous) in enumerate(
+            [
+                ("api", "system", "publishing_ambiguous"),
+                ("api", "user", "review_required"),
+                ("api", None, None),
+                ("dry_run", None, None),
+            ]
+        ):
+            intent = db.scalar(
+                text(
+                    "INSERT INTO post_intents (workspace_id,ig_account_id,media_item_id,"
+                    "provider_account_ref,approval_mode,origin,state,schedule_slot_at,"
+                    "entered_state_at,cap_consumed_on,published_via,publish_step,ig_container_id) "
+                    "SELECT workspace_id,ig_account_id,media_item_id,provider_account_ref,"
+                    "'manual','cadence','posted',:at,:at,current_date,:via,'effect_confirmed',"
+                    "'erased' FROM post_intents WHERE workspace_id=:ws AND origin='planned' LIMIT 1 RETURNING id"
+                ),
+                dict(
+                    ws=workspace,
+                    via=via,
+                    at=datetime(2026, 1, 1, index, tzinfo=timezone.utc),
+                ),
+            )
+            if actor:
+                # A prior unsuccessful attempt and a later note must be ignored.
+                for kind, source, target in [
+                    ("system", "publishing", "publishing_ambiguous"),
+                    (actor, previous, "posted"),
+                    ("system", "posted", "posted"),
+                ]:
+                    db.execute(
+                        text(
+                            "INSERT INTO audit_events (workspace_id,entity_kind,entity_id,actor_kind,from_state,to_state)"
+                            " VALUES (:ws,'post_intent',:id,:kind,:source,:target)"
+                        ),
+                        dict(
+                            ws=workspace,
+                            id=intent,
+                            kind=kind,
+                            source=source,
+                            target=target,
+                        ),
+                    )
 
 
 def seed_readiness(admin):
@@ -546,6 +603,8 @@ async def store(cluster):
 def access(store, cluster, request):
     if getattr(request, "param", None) == "owner":
         return store, seed(cluster.admin, owner=True)
+    if getattr(request, "param", None) == "outcomes":
+        return store, cluster.outcomes
     if getattr(request, "param", None) == "ready":
         return store, cluster.ready
     if getattr(request, "param", None) == "busy":
@@ -3416,15 +3475,23 @@ async def approve_mcp(web, consent, scopes):
 @pytest.mark.parametrize("access", ["ready"], indirect=True)
 @pytest.mark.parametrize("web", ["sd3"], indirect=True)
 @pytest.mark.parametrize("alias", ["studio", "gallery"])
-async def test_sd4_independent_approvals_and_seven_reads(
-    web, tmp_path, monkeypatch, alias
+@pytest.mark.parametrize(
+    "access_level,contract,count",
+    [("planning-and-readiness", "sd4", 7), ("all-reads", "sd5", 13)],
+)
+async def test_independent_owner_approvals_and_read_parity(
+    web, tmp_path, monkeypatch, alias, access_level, contract, count
 ):
-    from storydump_cli.owner_catalog import READINESS_SCOPES, TOOLS
+    from storydump_cli.owner_catalog import ALL_READ_SCOPES, READINESS_SCOPES, TOOLS
+
+    scopes = ALL_READ_SCOPES if contract == "sd5" else READINESS_SCOPES
+    specs = [tool for tool in TOOLS if tool["scope"] in scopes]
 
     ws = getattr(web.p, alias)
     query = {"workspace_id": ws}
     profile = await web.http.get(MANAGE + "/profile", headers=web.actor, params=query)
-    assert profile.json()["contract"] == "sd4"
+    assert profile.json()["contract"] == "sd6"
+    assert profile.json()["contracts"] == ["sd3", "sd4", "sd5", "sd6"]
     invoke, consent, receipts = installed_clients(web, tmp_path, monkeypatch, alias)
     old = ("--workspace", alias)
     await invoke("connect", "--alias", alias)
@@ -3434,10 +3501,8 @@ async def test_sd4_independent_approvals_and_seven_reads(
 
     new_alias = alias + "-ready"
     current = ("--workspace", new_alias)
-    linked = await invoke(
-        "connect", "--alias", new_alias, "--access", "planning-and-readiness"
-    )
-    assert receipts["cli"]["contract"] == "sd4"
+    linked = await invoke("connect", "--alias", new_alias, "--access", access_level)
+    assert receipts["cli"]["contract"] == contract
     assert len((await invoke("list", *old))["data"]["tools"]) == 4
     denied = await invoke("source_summary", *old, expected=64)
     assert denied["error"]["reason"] == "unknown_command"
@@ -3449,12 +3514,12 @@ async def test_sd4_independent_approvals_and_seven_reads(
     previous = renewed.json()
     assert set(previous["scope"].split()) == SCOPES
 
-    pair = await approve_mcp(web, consent, READINESS_SCOPES)
-    assert {r["contract"] for r in receipts.values()} == {"sd4"}
+    pair = await approve_mcp(web, consent, scopes)
+    assert {r["contract"] for r in receipts.values()} == {contract}
     assert len(old_refs | {r["connection_ref"] for r in receipts.values()}) == 4
     listing = (await invoke("list", *current))["data"]["tools"]
     response = await api_read(web, web.mcp, pair, "tools/list")
-    assert 16384 < len(response.content) <= 32768
+    assert 16384 < len(response.content) <= 131072
     discovered = response.json()["result"]["tools"]
     assert linked["data"]["workspace_ref"] != pair["workspace_ref"]
     for catalog, ref in (
@@ -3464,15 +3529,15 @@ async def test_sd4_independent_approvals_and_seven_reads(
         for tool in catalog:
             assert tool["inputSchema"]["properties"]["workspace"].pop("const") == ref
     assert listing == discovered
-    assert len(discovered) == len(TOOLS) == 7
+    assert len(discovered) == len(specs) == count
     results = {}
-    for spec, tool in zip(TOOLS, discovered, strict=True):
+    for spec, tool in zip(specs, discovered, strict=True):
         name = spec["name"]
         meta = tool["_meta"]["storydump.app/contract"]
         assert spec == {
             key: tool[key] for key in ("name", "inputSchema", "description")
         } | {"scope": meta["scope"]}
-        if spec["scope"] == "workspace:readiness":
+        if spec["scope"] not in SCOPES:
             assert meta["minimumRole"] == "owner"
         printed = await invoke(name, *current)
         assert len(json.dumps(printed).encode()) <= 4096
@@ -3485,6 +3550,22 @@ async def test_sd4_independent_approvals_and_seven_reads(
             == json.loads(result["content"][0]["text"])
         )
         results[name] = printed["data"]
+
+    if contract == "sd5":
+        settings = results["workspace_settings"]
+        assert settings["paused"] == (alias == "gallery")
+        assert settings["approval_ttl_minutes"]["inherited"] is True
+        assert results["story_history"] == {
+            "stories": [],
+            "next_offset": None,
+            "truncated": False,
+        }
+    else:
+        for name in ("workspace_settings", "story_history"):
+            denied = await invoke(name, *current, expected=64)
+            assert (await api_read(web, web.mcp, pair, name)).json()["error"][
+                "data"
+            ] == denied
 
     setup = results["workspace_readiness"]
     accounts, sources = results["account_summary"], results["source_summary"]
@@ -3526,10 +3607,19 @@ async def test_sd4_independent_approvals_and_seven_reads(
 @pytest.mark.parametrize("access", ["owner"], indirect=True)
 @pytest.mark.parametrize("web", ["sd3"], indirect=True)
 @pytest.mark.parametrize("alias", ["studio"])
-async def test_sd4_review_narrowing_and_owner_handoff(
-    web, tmp_path, monkeypatch, alias, cluster
+@pytest.mark.parametrize(
+    "contract,scope,tool",
+    [
+        ("sd4", "workspace:readiness", "workspace_readiness"),
+        ("sd5", "stories:history", "story_history"),
+    ],
+)
+async def test_owner_review_narrowing_and_handoff(
+    web, tmp_path, monkeypatch, alias, cluster, contract, scope, tool
 ):
-    from storydump_cli.owner_catalog import READINESS_SCOPES
+    from storydump_cli.owner_catalog import READINESS_SCOPES, ALL_READ_SCOPES
+
+    scopes = ALL_READ_SCOPES if contract == "sd5" else READINESS_SCOPES
 
     invoke, consent, receipts = installed_clients(web, tmp_path, monkeypatch, alias)
     await invoke("connect", "--alias", alias)
@@ -3538,7 +3628,7 @@ async def test_sd4_review_narrowing_and_owner_handoff(
 
     async def review(*, workspace=web.p.studio):
         params, _ = authorization(web.mcp)
-        params["scope"] = "workspace:readiness"
+        params["scope"] = scope
         reply = await web.http.post(
             MANAGE + "/review",
             headers=web.actor,
@@ -3561,25 +3651,25 @@ async def test_sd4_review_narrowing_and_owner_handoff(
     # Same actor owns a second workspace outside the selected pair.
     assert (await review(workspace=web.p.gallery))[0].status_code == 404
     pending, state = await review()
-    assert pending.json()["contract"] == "sd4"
+    assert pending.json()["contract"] == contract
     denied = await decide(pending, state, "deny")
     assert "error=access_denied" in denied.json()["redirect_uri"]
     abandoned, pending_state = await review()
     assert (await api_read(web, web.mcp, old, "planning_calendar")).status_code == 200
     await invoke("workspace_status", "--workspace", alias)
-    only = await approve_mcp(web, consent, {"workspace:readiness"})
+    only = await approve_mcp(web, consent, {scope})
     listing = (await api_read(web, web.mcp, only, "tools/list")).json()["result"][
         "tools"
     ]
-    assert [t["name"] for t in listing] == [
-        "account_summary",
-        "source_summary",
-        "workspace_readiness",
-    ]
+    assert [t["name"] for t in listing] == (
+        ["account_summary", "source_summary", "workspace_readiness"]
+        if contract == "sd4"
+        else [tool]
+    )
     for op in ("workspace_status", "planning_calendar"):
         assert (await api_read(web, web.mcp, only, op)).status_code == 403
 
-    full = await approve_mcp(web, consent, READINESS_SCOPES)
+    full = await approve_mcp(web, consent, scopes)
     narrowed_ref = receipts["mcp"]["connection_ref"]
 
     async def refresh(pair, **extra):
@@ -3589,22 +3679,29 @@ async def test_sd4_review_narrowing_and_owner_handoff(
 
     narrow = (await refresh(full, scope="stories:planned")).json()
     assert narrow["scope"] == "stories:planned"
-    assert (await refresh(narrow, scope="workspace:readiness")).json() == {
-        "error": "invalid_scope"
-    }
-    assert (await refresh(old, scope="workspace:readiness")).json() == {
-        "error": "invalid_scope"
-    }
+    assert (await refresh(narrow, scope=scope)).json() == {"error": "invalid_scope"}
+    assert (await refresh(old, scope=scope)).json() == {"error": "invalid_scope"}
     narrow = (await refresh(narrow)).json()
     assert narrow["scope"] == "stories:planned"
+    narrowed_tools = (await api_read(web, web.mcp, narrow, "tools/list")).json()[
+        "result"
+    ]["tools"]
+    assert [t["name"] for t in narrowed_tools] == [
+        "planned_stories",
+        "planning_calendar",
+        "planned_reviews",
+    ]
+    if contract == "sd5":
+        for operation in ("workspace_settings", "story_history"):
+            assert (await api_read(web, web.mcp, narrow, operation)).status_code == 403
     assert (await api_read(web, web.mcp, narrow, "account_summary")).status_code == 403
     assert (await api_read(web, web.mcp, narrow, "planned_reviews")).status_code == 200
-    current = await approve_mcp(web, consent, READINESS_SCOPES)
+    current = await approve_mcp(web, consent, scopes)
     current_ref = receipts["mcp"]["connection_ref"]
     current = (await refresh(current)).json()
-    assert set(current["scope"].split()) == READINESS_SCOPES
+    assert set(current["scope"].split()) == scopes
     params, verifier = authorization(web.mcp)
-    params["scope"] = "workspace:readiness"
+    params["scope"] = scope
     url = web.http.build_request("GET", "/oauth/authorize", params=params).url
     code = exchange_form(params, verifier, {"redirect_uri": await consent(url)})
 
@@ -3612,7 +3709,7 @@ async def test_sd4_review_narrowing_and_owner_handoff(
     original = PostgresAccess.finish
 
     async def demote(self, grant, operation, outcome):
-        assert operation == "workspace_readiness" and outcome == "ok"
+        assert operation == tool and outcome == "ok"
         with cluster.admin.begin() as conn:
             conn.execute(text("SET LOCAL app.actor_kind = 'migration'"))
             for user, role in (
@@ -3629,8 +3726,12 @@ async def test_sd4_review_narrowing_and_owner_handoff(
 
     with monkeypatch.context() as patch:
         patch.setattr(PostgresAccess, "finish", demote)
-        lost = await api_read(web, web.mcp, current, "workspace_readiness")
-        assert lost.status_code in (401, 404) and "remedies" not in lost.text
+        lost = await api_read(web, web.mcp, current, tool)
+        assert (
+            lost.status_code in (401, 404)
+            and "remedies" not in lost.text
+            and "stories" not in lost.text
+        )
     assert (await api_read(web, web.mcp, current, "tools/list")).status_code == 401
     assert (
         await api_read(web, web.mcp, current, "workspace_status")
@@ -3645,14 +3746,16 @@ async def test_sd4_review_narrowing_and_owner_handoff(
         await web.http.get(MANAGE + "/profile", headers=web.actor, params=query)
     ).json()["contract"] == "sd3"
     assert (await api_read(web, web.mcp, old, "planned_reviews")).status_code == 200
-    assert (await api_read(web, web.mcp, narrow, "planned_reviews")).status_code == 200
+    assert (await api_read(web, web.mcp, narrow, "planned_reviews")).status_code == (
+        200 if contract == "sd4" else 401
+    )
     await invoke("workspace_status", "--workspace", alias)
     history = (await web.http.get(MANAGE, headers=web.actor, params=query)).json()[
         "connections"
     ]
     indexed = {row["connection_ref"]: row for row in history}
     assert indexed[current_ref]["state"] == "blocked"
-    assert indexed[narrowed_ref]["contract"] == "sd4" and indexed[narrowed_ref][
+    assert indexed[narrowed_ref]["contract"] == contract and indexed[narrowed_ref][
         "scopes"
     ] == ["stories:planned"]
     revoke = await web.http.post(
@@ -3667,15 +3770,24 @@ async def test_sd4_review_narrowing_and_owner_handoff(
 @pytest.mark.parametrize("access", ["owner"], indirect=True)
 @pytest.mark.parametrize("web", ["sd3"], indirect=True)
 @pytest.mark.parametrize("alias", ["studio"])
-async def test_sd4_slow_snapshot_is_released_without_verification(
-    web, tmp_path, monkeypatch, alias
+@pytest.mark.parametrize(
+    "level,contract,name",
+    [
+        ("planning-and-readiness", "sd4", "source_summary"),
+        ("history", "sd5", "story_history"),
+    ],
+)
+async def test_slow_snapshot_is_released_without_verification(
+    web, tmp_path, monkeypatch, alias, level, contract, name
 ):
     from src.api.routes import owner_reads as adapter_reads
     from src.services.target import owner_reads as reads
 
     invoke, consent, _ = installed_clients(web, tmp_path, monkeypatch, alias)
-    await invoke("connect", "--alias", alias, "--access", "planning-and-readiness")
-    pair = await approve_mcp(web, consent, {"workspace:readiness"})
+    _, operations = reads.catalog_for_contract(contract)
+    op = operations[name]
+    await invoke("connect", "--alias", alias, "--access", level)
+    pair = await approve_mcp(web, consent, {op.scope})
     cancelled = []
 
     async def delayed(tx, workspace, args):
@@ -3687,8 +3799,7 @@ async def test_sd4_slow_snapshot_is_released_without_verification(
             cancelled.append(True)
             raise
 
-    op = reads.READINESS_BY_NAME["source_summary"]
-    monkeypatch.setitem(reads.READINESS_BY_NAME, op.name, replace(op, read=delayed))
+    monkeypatch.setitem(operations, op.name, replace(op, read=delayed))
     monkeypatch.setattr(adapter_reads, "READINESS_SECONDS", 0.25)
     printed = await invoke(op.name, "--workspace", alias, expected=4)
     failed = (await api_read(web, web.mcp, pair, op.name)).json()["result"]
@@ -3709,15 +3820,23 @@ async def test_sd4_slow_snapshot_is_released_without_verification(
 @pytest.mark.parametrize("access", ["owner"], indirect=True)
 @pytest.mark.parametrize("web", ["sd3"], indirect=True)
 @pytest.mark.parametrize("alias", ["studio"])
-async def test_sd4_pin_failure_keeps_planning_and_mixed_history_withdrawal(
-    web, tmp_path, monkeypatch, alias
+@pytest.mark.parametrize(
+    "version,scope", [("sd4", "workspace:readiness"), ("sd5", "stories:history")]
+)
+async def test_pin_failure_keeps_planning_and_mixed_history_withdrawal(
+    web, tmp_path, monkeypatch, alias, version, scope
 ):
     _, consent, receipts = installed_clients(web, tmp_path, monkeypatch, alias)
     plan = await approve_mcp(web, consent, SCOPES)
-    upgrade = await approve_mcp(web, consent, {"workspace:readiness"})
+    other = await approve_mcp(
+        web,
+        consent,
+        {"workspace:readiness" if version == "sd5" else "workspace:settings"},
+    )
+    upgrade = await approve_mcp(web, consent, {scope})
     ref = receipts["mcp"]["connection_ref"]
     query = {"workspace_id": web.p.studio}
-    monkeypatch.setitem(owner_release._CONTRACTS, "sd4", "0" * 64)
+    monkeypatch.setitem(owner_release._CONTRACTS, version, "0" * 64)
     app = create_app(engine=web.store.engine, env=web.env)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=web.profile.origin
@@ -3732,12 +3851,15 @@ async def test_sd4_pin_failure_keeps_planning_and_mixed_history_withdrawal(
         assert (
             await http.post("/oauth/token", data=refresh_form(web.mcp, upgrade))
         ).json() == {"error": "invalid_grant"}
+        operation = "workspace_readiness" if version == "sd5" else "workspace_settings"
+        assert (await api_read(restarted, web.mcp, other, operation)).status_code == 200
         history = (await http.get(MANAGE, params=query, headers=web.actor)).json()[
             "connections"
         ]
         assert {r["contract"]: r["state"] for r in history} == {
             "sd3": "verified",
-            "sd4": "blocked",
+            version: "blocked",
+            ("sd4" if version == "sd5" else "sd5"): "verified",
         }
         revoke = await http.post(
             MANAGE + "/revoke", json={**query, "connection_ref": ref}, headers=web.actor
@@ -3745,3 +3867,508 @@ async def test_sd4_pin_failure_keeps_planning_and_mixed_history_withdrawal(
         assert revoke.status_code == 200
     assert (await api_read(web, web.mcp, upgrade, "tools/list")).status_code == 401
     assert (await api_read(web, web.mcp, plan, "planning_calendar")).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access", ["outcomes"], indirect=True)
+@pytest.mark.parametrize("web", ["sd3"], indirect=True)
+@pytest.mark.parametrize("alias", ["studio", "gallery"])
+async def test_individual_inspection_permissions_and_history_evidence(
+    web, tmp_path, monkeypatch, alias
+):
+    invoke, consent, receipts = installed_clients(web, tmp_path, monkeypatch, alias)
+    for task, scope, op, refused in [
+        ("settings", "workspace:settings", "workspace_settings", "story_history"),
+        ("history", "stories:history", "story_history", "workspace_settings"),
+    ]:
+        name = alias + "-" + task
+        await invoke("connect", "--alias", name, "--access", task)
+        pair = await approve_mcp(web, consent, {scope})
+        assert all(
+            r["contract"] == "sd5" and r["scopes"] == [scope] for r in receipts.values()
+        )
+        options = ("--workspace", name)
+        assert [
+            t["name"] for t in (await invoke("list", *options))["data"]["tools"]
+        ] == [op]
+        assert [
+            t["name"]
+            for t in (await api_read(web, web.mcp, pair, "tools/list")).json()[
+                "result"
+            ]["tools"]
+        ] == [op]
+        denial = await api_read(web, web.mcp, pair, refused)
+        assert denial.status_code == 403
+        error = denial.json()["result"]
+        printed = await invoke(refused, *options, expected=3)
+        assert error["isError"] and printed["error"]["reason"] == "not_authorized"
+        assert (
+            printed
+            == error["structuredContent"]
+            == json.loads(error["content"][0]["text"])
+        )
+        assert (await api_read(web, web.cli, pair, op)).status_code == 401
+        wrong = (
+            await api_read(web, web.mcp, pair, op, workspace="ws_unrelated")
+        ).json()["result"]
+        assert (
+            wrong["isError"]
+            and wrong["structuredContent"]["error"]["reason"] == "not_found"
+        )
+
+        async def matching_page(offset):
+            reply = await invoke(
+                op, *options, *(("--offset", str(offset)) if offset else ())
+            )
+            args = {"offset": offset} if offset else {}
+            other = (await api_read(web, web.mcp, pair, op, **args)).json()["result"][
+                "structuredContent"
+            ]
+            links = []
+            if task == "history":
+                for cli_row, mcp_row in zip(
+                    reply["data"]["stories"], other["data"]["stories"], strict=True
+                ):
+                    left, right = cli_row.pop("review_url"), mcp_row.pop("review_url")
+                    assert left != right
+                    links.append((left, right))
+            assert reply == other
+            return reply, links
+
+        reply, links = await matching_page(0)
+        if task == "history":
+            rows = reply["data"]["stories"]
+            if alias == "gallery":
+                assert rows == []
+                continue
+            assert reply["data"]["next_offset"] == 5
+            last, final_links = await matching_page(5)
+            rows += last["data"]["stories"]
+            links += final_links
+            assert len(set(itertools.chain.from_iterable(links))) == 2 * len(rows)
+
+            async def inspect(url, actor=web.actor, workspace=web.p.studio):
+                base, ref = url.split("#")
+                assert (
+                    base == "https://storydump.app/dashboard/story-review"
+                    and len(ref) == 64
+                )
+                return await web.http.post(
+                    MANAGE + "/story-review",
+                    headers=actor,
+                    json={"workspace_id": workspace, "review_ref": ref},
+                )
+
+            cli_link, mcp_link = links[-1]
+            for link in (cli_link, mcp_link):
+                assert (await inspect(link)).json() == rows[-1] | {"review_url": link}
+            assert (await inspect(cli_link, actor=web.peer)).status_code == 404
+            assert (await inspect(cli_link, workspace=web.p.gallery)).status_code == 404
+            assert (await inspect(cli_link[:-32] + mcp_link[-32:])).status_code == 404
+            revoke = await web.http.post(
+                MANAGE + "/revoke",
+                headers=web.actor,
+                json={
+                    "workspace_id": web.p.studio,
+                    "connection_ref": receipts["cli"]["connection_ref"],
+                },
+            )
+            assert revoke.status_code == 200
+            assert (await inspect(cli_link)).status_code == 404
+            assert (await inspect(mcp_link)).status_code == 200
+            assert [r["evidence"] for r in rows] == [
+                "Pending",
+                "Pending",
+                "Dry run only",
+                "No confirmed outcome",
+                "API post reported by a member",
+                "Instagram confirmation recorded",
+            ]
+            assert "fixture" not in json.dumps(rows) and "erased" not in json.dumps(
+                rows
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access", ["owner"], indirect=True)
+async def test_setup_omits_registration_missing_an_offered_scope(access):
+    store, people = access
+    selection = owner_release.selection(
+        private_enrollment(people.actor.user_id, people.studio, "sd3")
+    )
+    clients = IssuerProfile.hosted(selection).read_clients
+    cli = next(c for c in clients if c.audience == "cli")
+    mcp = next(c for c in clients if c.audience == "mcp")
+    clients[cli] = SCOPES
+    restricted = PostgresAccess(store.engine, clients=clients, enrollment=selection)
+    assert await restricted.eligible_clients(people.actor, people.studio) == (
+        {mcp.client_id},
+        ("sd3", "sd4", "sd5", "sd6"),
+    )
+    assert restricted.review_contract(cli, SCOPES) == "sd3"
+    assert restricted.review_contract(cli, {"stories:history"}) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access", ["owner"], indirect=True)
+@pytest.mark.parametrize("web", ["sd3"], indirect=True)
+@pytest.mark.parametrize("alias,chat", [("studio", True), ("gallery", False)])
+async def test_reviewed_changes_across_both_installed_clients(
+    web, tmp_path, monkeypatch, alias, chat
+):
+    from storydump_cli.owner_catalog import INSPECTION_SCOPES
+
+    invoke, consent, receipts = installed_clients(web, tmp_path, monkeypatch, alias)
+    previous = await approve_mcp(web, consent, INSPECTION_SCOPES)
+    scopes = INSPECTION_SCOPES | {
+        "changes:review",
+        "settings:change",
+        "stories:reschedule",
+    }
+    config = ["--access", "manage", "--allow", "settings", "--allow", "reschedule"]
+    if chat:
+        config.extend(("--confirm-in", "chat"))
+        scopes |= {"changes:confirm"}
+    linked = await invoke("connect", "--alias", alias, *config)
+    pair = await approve_mcp(web, consent, scopes)
+    assert {r["contract"] for r in receipts.values()} == {"sd6"}
+    assert linked["data"]["workspace_ref"] != pair["workspace_ref"]
+    current = ("--workspace", alias)
+    listed = (await invoke("list", *current))["data"]["tools"]
+    response = await api_read(web, web.mcp, pair, "tools/list")
+    assert 32768 < len(response.content) <= 65536
+    advertised = response.json()["result"]["tools"]
+    for catalog, ref in (
+        (listed, linked["data"]["workspace_ref"]),
+        (advertised, pair["workspace_ref"]),
+    ):
+        for tool in catalog:
+            assert tool["inputSchema"]["properties"]["workspace"].pop("const") == ref
+    assert listed == advertised and len(listed) == 14 + int(chat)
+    writes = {t["name"] for t in listed if not t["annotations"]["readOnlyHint"]}
+    assert writes == {"preview_settings", "preview_reschedule", "decline_change"} | (
+        {"apply_change"} if chat else set()
+    )
+
+    async def mcp(name, **params):
+        result = (await api_read(web, web.mcp, pair, name, **params)).json()["result"]
+        assert result["structuredContent"] == json.loads(result["content"][0]["text"])
+        return result["structuredContent"]
+
+    assert await invoke("change_targets", *current, "--kind", "stories") == await mcp(
+        "change_targets", kind="stories"
+    )
+    params = {"setting": "approval_ttl_minutes", "value": "1500"}
+    left = (
+        await invoke(
+            "preview_settings",
+            *current,
+            "--setting",
+            params["setting"],
+            "--value",
+            params["value"],
+        )
+    )["data"]
+    right = (await mcp("preview_settings", **params))["data"]
+    assert left["change_ref"] != right["change_ref"]
+    for preview in (left, right):
+        assert preview["state"] == "pending"
+        assert preview["confirmation"] == ("chat" if chat else "browser")
+        assert (
+            preview["after"] == "approval_ttl_minutes = 1500"
+            and not preview["publishing"]
+        )
+    assert (await mcp("change_status", change_ref=left["change_ref"]))["error"][
+        "reason"
+    ] == "not_found"
+    decision = {"change_ref": right["change_ref"]}
+    assert (await api_read(web, web.mcp, previous, "apply_change", **decision)).json()[
+        "error"
+    ]["data"]["error"]["reason"] == "unknown_command"
+    invalid = await api_read(
+        web, web.mcp, pair, "preview_settings", target=None, **params
+    )
+    assert invalid.json()["error"]["data"]["error"]["reason"] == "invalid_args"
+    if chat:
+        forged = await api_read(
+            web, web.mcp, pair, "apply_change", confirm=True, **decision
+        )
+        assert forged.json()["error"]["data"]["error"]["reason"] == "invalid_args"
+    else:
+        assert (await mcp("apply_change", **decision))["error"][
+            "reason"
+        ] == "not_authorized"
+    query = {
+        "workspace_id": getattr(web.p, alias),
+        "connection_ref": receipts["mcp"]["connection_ref"],
+    }
+    path = MANAGE + "/changes"
+    assert (await web.http.get(path, params=query, headers=web.actor)).json()[
+        "changes"
+    ] == [right]
+    assert (await web.http.get(path, params=query, headers=web.peer)).status_code == 404
+    result = await web.http.post(
+        path + "/decision",
+        headers=web.actor,
+        json=query | decision | {"decision": "decline"},
+    )
+    assert result.json() == right | {"state": "declined"}
+    assert (await mcp("change_status", **decision))["data"] == result.json()
+    if chat:
+        assert (await mcp("apply_change", **decision))["data"] == result.json()
+    args = (*current, "--change-ref", left["change_ref"])
+    assert (await invoke("decline_change", *args))["data"] == left | {
+        "state": "declined"
+    }
+    assert (await invoke("change_status", *args))["data"]["state"] == "declined"
+    denied = await mcp("preview_settings", setting="dry_run_mode", value="false")
+    assert denied["error"]["reason"] == "not_authorized"
+    refresh = refresh_form(web.mcp, pair) | {
+        "scope": " ".join(sorted(INSPECTION_SCOPES))
+    }
+    narrowed = (await web.http.post("/oauth/token", data=refresh)).json()
+    assert (
+        len(
+            (await api_read(web, web.mcp, narrowed, "tools/list")).json()["result"][
+                "tools"
+            ]
+        )
+        == 9
+    )
+    assert (
+        await api_read(web, web.mcp, narrowed, "preview_settings", **params)
+    ).status_code == 403
+    assert len((await invoke("list", *current))["data"]["tools"]) == len(listed)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access", ["owner"], indirect=True)
+@pytest.mark.parametrize("web", ["sd3"], indirect=True)
+@pytest.mark.parametrize("alias,chat", [("studio", True), ("gallery", False)])
+async def test_exact_owner_decision_and_verified_readback_both_clients(
+    cluster, web, tmp_path, monkeypatch, alias, chat
+):
+    """One isolated fixture. Browser and chat follow identical command admission."""
+    from storydump_cli.owner_catalog import INSPECTION_SCOPES
+
+    ws = getattr(web.p, alias)
+    invoke, consent, receipts = installed_clients(web, tmp_path, monkeypatch, alias)
+    scope = INSPECTION_SCOPES | {"changes:review", "settings:change"}
+    flags = []
+    if chat:
+        scope |= {"changes:confirm"}
+        flags = ["--confirm-in", "chat"]
+    await invoke(
+        "connect", "--alias", alias, "--access", "manage", "--allow", "settings", *flags
+    )
+    pair = await approve_mcp(web, consent, scope)
+
+    async def call(audience, name, **options):
+        if audience == "cli":
+            args = [
+                part
+                for key, value in options.items()
+                for part in ("--" + key.replace("_", "-"), value)
+            ]
+            answer = await invoke(name, "--workspace", alias, *args)
+        else:
+            wire = (await api_read(web, web.mcp, pair, name, **options)).json()[
+                "result"
+            ]
+            answer = wire["structuredContent"]
+            assert not wire["isError"] and answer == json.loads(
+                wire["content"][0]["text"]
+            )
+        return answer["data"]
+
+    try:
+        for audience, minutes in [("cli", 6000), ("mcp", 6100)]:
+            pending = await call(
+                audience,
+                "preview_settings",
+                setting="approval_ttl_minutes",
+                value=str(minutes),
+            )
+            assert pending["state"] == "pending" and not pending["publishing"]
+            ref = {"change_ref": pending["change_ref"]}
+            assert await call(audience, "change_status", **ref) == pending
+            assert (await call(audience, "workspace_settings"))["approval_ttl_minutes"][
+                "value"
+            ] != minutes
+            receipt = pending | {"state": "verified"}
+            for _ in range(2):
+                if chat:
+                    answer = await call(audience, "apply_change", **ref)
+                else:
+                    payload = dict(
+                        workspace_id=ws,
+                        connection_ref=receipts[audience]["connection_ref"],
+                        decision="apply",
+                        **ref,
+                    )
+                    answer = (
+                        await web.http.post(
+                            MANAGE + "/changes/decision",
+                            json=payload,
+                            headers=web.actor,
+                        )
+                    ).json()
+                assert answer == receipt
+            assert await call(audience, "change_status", **ref) == receipt
+            for client in ("cli", "mcp"):
+                settings = await call(client, "workspace_settings")
+                assert settings["approval_ttl_minutes"] == {
+                    "value": minutes,
+                    "inherited": False,
+                }
+            with cluster.admin.connect() as db:
+                assert (
+                    db.scalar(
+                        text(
+                            "SELECT count(*) FROM command_dedup WHERE principal=:p AND external_ref=:ref"
+                        ),
+                        {
+                            "p": f"owner:{audience}:{receipts[audience]['connection_ref']}",
+                            "ref": ref["change_ref"],
+                        },
+                    )
+                    == 1
+                )
+    finally:
+        with cluster.admin.begin() as db:
+            db.execute(
+                text(
+                    "DELETE FROM command_dedup d USING owner_read_connections c WHERE c.workspace_id=:ws AND d.principal='owner:'||c.audience||':'||c.id::text"
+                ),
+                {"ws": ws},
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access", ["outcomes"], indirect=True)
+@pytest.mark.parametrize("web", ["sd3"], indirect=True)
+@pytest.mark.parametrize("alias", ["studio"])
+async def test_preview_opt_in_link_scope_and_delivery(
+    web, tmp_path, monkeypatch, alias
+):
+    from PIL import Image
+    from src.api.routes import owner_reads as route
+
+    invoke, consent, receipts = installed_clients(web, tmp_path, monkeypatch, alias)
+    await invoke("connect", "--alias", alias, "--access", "history", "--allow", "media")
+    pair = await approve_mcp(web, consent, {"stories:history", "stories:media"})
+    assert web.store.review_contract(web.cli, {"stories:media"}) is None
+    assert all(row["contract"] == "sd5" for row in receipts.values())
+
+    async def mcp(name, **kwargs):
+        return (await api_read(web, web.mcp, pair, name, **kwargs)).json()["result"]
+
+    options = ("--workspace", alias)
+    tools = ["story_history", "story_preview"]
+    assert [
+        t["name"] for t in (await invoke("list", *options))["data"]["tools"]
+    ] == tools
+    assert [t["name"] for t in (await mcp("tools/list"))["tools"]] == tools
+    cli_url = (await invoke("story_history", *options, "--offset", "5"))["data"][
+        "stories"
+    ][0]["review_url"]
+    mcp_url = (await mcp("story_history", offset=5))["structuredContent"]["data"][
+        "stories"
+    ][0]["review_url"]
+    assert cli_url != mcp_url
+    assert (await mcp("story_preview", review_url=cli_url))["structuredContent"][
+        "error"
+    ]["reason"] == "not_found"
+    out = tmp_path / "result.jpg"
+    args = ("story_preview", *options, "--review-url", cli_url, "--output", str(out))
+    first = await invoke(*args)
+    other = await mcp("story_preview", review_url=mcp_url)
+    assert first["data"] == {
+        "status": "unavailable",
+        "review_url": cli_url,
+        "caption": "not_sent",
+    }
+    assert other["structuredContent"]["data"] == first["data"] | {"review_url": mcp_url}
+    assert len(other["content"]) == 1 and not out.exists()
+
+    # Substitute the content service only after exercising link resolution and
+    # the missing-source path. Both transports still use their real grants.
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(buf, format="JPEG")
+    data = buf.getvalue()
+
+    async def synthetic(access, grant, url):
+        assert access.engine is web.store.engine
+        assert grant.workspace_id == web.p.studio
+        assert url == {"mcp": mcp_url, "cli": cli_url}[grant.client.audience]
+        return route.owner_media.PostedPreview(data, url, (None, "123"))
+
+    async def current(self, tx, grant, service):
+        return (
+            self.review_url == {"mcp": mcp_url, "cli": cli_url}[grant.client.audience]
+        )
+
+    monkeypatch.setattr(route.owner_media.PostedPreview, "current", current)
+    monkeypatch.setattr(route.owner_media, "preview", synthetic)
+    printed = await invoke(*args)
+    attached = await mcp("story_preview", review_url=mcp_url)
+    assert json.loads(attached["content"][0]["text"]) == attached["structuredContent"]
+    assert printed["data"] == first["data"] | {"status": "attached"}
+    assert attached["structuredContent"]["data"] == printed["data"] | {
+        "review_url": mcp_url
+    }
+    assert attached["content"][1] == {
+        "type": "image",
+        "mimeType": "image/jpeg",
+        "data": base64.b64encode(data).decode(),
+    }
+    assert out.read_bytes() == data and out.stat().st_mode & 0o777 == 0o600
+    narrowed = (
+        await web.http.post(
+            "/oauth/token",
+            data=refresh_form(web.mcp, pair) | {"scope": "stories:history"},
+        )
+    ).json()
+    assert [
+        t["name"]
+        for t in (await api_read(web, web.mcp, narrowed, "tools/list")).json()[
+            "result"
+        ]["tools"]
+    ] == ["story_history"]
+    denied = await api_read(web, web.mcp, narrowed, "story_preview", review_url=mcp_url)
+    assert denied.status_code == 403 and b"image/jpeg" not in denied.content
+    assert 'scope="stories:history stories:media"' in denied.headers["www-authenticate"]
+    media_only = await approve_mcp(web, consent, {"stories:history", "stories:media"})
+    media_only = (
+        await web.http.post(
+            "/oauth/token",
+            data=refresh_form(web.mcp, media_only) | {"scope": "stories:media"},
+        )
+    ).json()
+    denied = await api_read(
+        web, web.mcp, media_only, "story_preview", review_url=mcp_url
+    )
+    assert denied.status_code == 403 and b"image/jpeg" not in denied.content
+    assert 'scope="stories:history stories:media"' in denied.headers["www-authenticate"]
+
+    pair = await approve_mcp(web, consent, {"stories:history", "stories:media"})
+    mcp_url = (await mcp("story_history", offset=5))["structuredContent"]["data"][
+        "stories"
+    ][0]["review_url"]
+
+    async def withdrawn(access, grant, url):
+        image = await synthetic(access, grant, url)
+        revoke = await web.http.post(
+            MANAGE + "/revoke",
+            headers=web.actor,
+            json={
+                "workspace_id": web.p.studio,
+                "connection_ref": receipts["mcp"]["connection_ref"],
+            },
+        )
+        assert revoke.status_code == 200
+        return image
+
+    monkeypatch.setattr(route.owner_media, "preview", withdrawn)
+    stopped = await api_read(web, web.mcp, pair, "story_preview", review_url=mcp_url)
+    assert stopped.status_code == 401 and b"image/jpeg" not in stopped.content
