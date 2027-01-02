@@ -71,7 +71,8 @@ it("accepts only one canonical workspace and a 64-character lowercase hex refere
       .map(review_ref => ({ review_ref }))]) {
     expect((await post(JSON.stringify({ ...body, ...edit }))).status).toBe(400);
   }
-  expect((await post(JSON.stringify(body).replace("{", '{"review_ref":"other",'))).status).toBe(400);
+  const duplicateRef = '{"review_ref":"' + "b".repeat(64) + '",' + JSON.stringify(body).slice(1);
+  expect((await post(duplicateRef)).status).toBe(400);
   expect((await post(undefined, {}, endpoint + "?ref=extra")).status).toBe(400);
   expect((await post("a".repeat(8193))).status).toBe(413);
   expect(upstream).not.toHaveBeenCalled();

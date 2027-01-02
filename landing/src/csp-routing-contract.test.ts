@@ -39,6 +39,7 @@ const PER_REQUEST = [
   "/dashboard/media/calendar",
   "/dashboard/queue",
   "/dashboard/settings",
+  "/dashboard/story-review",
   "/dashboard/sample/sample",
   "/join/sample",
   "/ops",

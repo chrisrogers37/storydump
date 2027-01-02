@@ -290,7 +290,8 @@ it("checks current actor, route, selection and exact fields before relaying a re
     { confirm: true }, { settings: {} }]) {
     expect((await apply(JSON.stringify({ ...decision, ...altered }))).status).toBe(400);
   }
-  expect((await apply(JSON.stringify(decision).replace("{", '{"decision":"decline",'))).status).toBe(400);
+  const duplicateDecision = '{"decision":"decline",' + JSON.stringify(decision).slice(1);
+  expect((await apply(duplicateDecision)).status).toBe(400);
   expect(upstream).not.toHaveBeenCalled();
   upstream.mockResolvedValueOnce(Response.json({ user: { id: crypto.randomUUID() } }));
   expect((await apply()).status).toBe(401);

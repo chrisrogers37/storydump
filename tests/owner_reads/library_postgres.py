@@ -83,7 +83,7 @@ async def test_exact_public_link_prior_link_private_and_replay(
     )
     pending = await _preview(access, grant, "set_link", value=link)
     assert "hidden" not in str(pending) and "audit" in pending["effects"]
-    assert "example.org" in pending["after"] and "/Launch/July-4" in pending["after"]
+    assert pending["after"] == "HTTPS host example.org, path /Launch/July-4"
     assert item(get_link).endswith("/hidden") and not pending["publishing"]
     await _apply(access, grant, pending)
     await _apply(access, grant, pending)
