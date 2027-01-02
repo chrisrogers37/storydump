@@ -26,6 +26,10 @@ it unchanged. Expand **What can I read?** on an active connection for details.
 | Is setup complete and what can I do next? | `workspace_readiness` | `workspace:readiness` | Owner with sd4, sd5 or sd6 approval |
 | What posting and approval defaults does the workspace use? | `workspace_settings` | `workspace:settings` | Owner with sd5 or sd6 approval |
 | What happened to recent Stories? | `story_history` | `stories:history` | Owner with sd5 or sd6 approval |
+| What’s on my local calendar? | `forecast` | `workspace:insights` | Owner with sd5 or sd6 approval |
+| What happened this week? | `activity` | `workspace:insights` | Owner with sd5 or sd6 approval |
+| How many days of content are left? | `runway` | `workspace:insights` | Owner with sd5 or sd6 approval |
+| Where do I finish a private task? | `workspace_controls` | `workspace:controls` | Owner with sd5 or sd6 approval |
 
 **Existing sd2, sd3 and sd4 connections keep their two, four and seven reads respectively.** Installing the client,
 refreshing credentials or editing a tool allowlist cannot upgrade consent.
@@ -54,9 +58,8 @@ use UTC, so a late evening slot can fall on the following day.
 
 ## Check settings and recent outcomes
 
-Owners can choose **Workspace settings only**, **Story history only** or
-**All reads** in **Settings → Connections → How to connect**. All reads includes
-the seven planning and setup tools plus these two. For the CLI, choose one
+In **Settings → Connections → How to connect**, owners can choose a narrow
+permission or **All reads**. All reads includes the thirteen tools above. For the CLI, choose one
 new alias, start the matching request yourself and review the tool names.
 
 ```sh
@@ -102,12 +105,54 @@ and the Story must still be within the last 199 results. The link cannot
 authorize access or a change. A library file can change after posting.
 The review never substitutes that file for the published copy.
 
+## Check forecasts and content supply
+
+Choose `--access insights` for `forecast`, `activity` and `runway`. This
+permission includes destination handles when available. In a management
+connection, add `--allow insights` for the same three tools.
+
+```sh
+storydump owner forecast --workspace studio-all --days 14
+storydump owner activity --workspace studio-all --days 7
+storydump owner runway --workspace studio-all
+```
+
+- Forecast starts today in the workspace time zone and spans up to 45 days.
+  `scheduled` means a planned Story. `cadence_estimate` and `repeat_estimate`
+  are projections. A slot can move or go unused. Follow `next_offset` and
+  flag incomplete results when `truncated` is true.
+- Activity uses up to 30 local days ending today. Recorded posts include
+  member reports and unresolved evidence. Show dry runs separately and
+  use the provider-confirmed count to describe Instagram confirmations.
+- Runway uses the planner’s current candidates and posts per day. It reports
+  whole days by account, excluding future releases from holds. Paused or
+  inactive destinations have no estimate. A missing handle or estimate
+  does not mean zero. Page through at most 200 listed accounts.
+
+## Find a private control or connection
+
+Choose `--access controls` or add `--allow controls` to management. Ask
+`workspace_controls` for `membership`, `instagram`, `drive`, `telegram`,
+`access`, `tokens` or `offboarding`. Follow its signed-in link and check
+the selected workspace. After a private step, repeat the read to inspect
+the new counts or state. Counts cannot prove that a particular invitation
+arrived, a specific member changed or a credential was revoked. Check
+those details in Settings. If the client lost access, continue there.
+
+`storydump owner profiles` lists local aliases and stored permissions
+offline. `refresh_due` means the client needs to refresh when next used.
+`unavailable` means the local entry could not be read. Check actual access
+with `storydump owner list --workspace studio-all`. To forget one alias
+on this device, the owner can run `storydump owner forget --alias studio-all --confirm`.
+That removes the local credential. To withdraw the connection, revoke it
+separately in Settings. Removing a CLI alias leaves Codex unchanged.
+
 ## Request a posted Story preview
 
 **Allow posted Story previews in chat** is optional for each new CLI or
 Codex connection with history. Leave it off for links only. A client with
 this permission can ask for a preview and keep the picture, even after
-you withdraw its access. All nine summary reads still omit pictures.
+you withdraw its access. All thirteen summary reads still omit pictures.
 
 For example, create a separate CLI connection, then use the exact review
 link from its own history. Keep the resulting file private.
@@ -137,8 +182,9 @@ content. It cannot authorize any change.
 ## Review a change
 
 In **Settings → Connections → How to connect**, open permissions for one
-client. Choose settings, Story moves, publication or a combination. A management connection
-includes all nine reads above. It can see account handles and references
+client. Choose only the actions you want that client to propose. Management
+includes nine reads for planning, readiness, workspace settings and Story
+history. Insights and private controls are optional. It can see account handles and references
 for the targets you allow. Each client needs fresh approval. Keep old
 connections if you still need their read access.
 
@@ -192,6 +238,99 @@ for a stale or expired request. After a lost response, stop and use
 `change_status` or find the original request in Settings, even after
 withdrawal. Never assume a timeout rolled the action back. Revoking access
 does not reverse a committed change.
+
+## Add a destination by handle
+
+Choose **Add a destination by handle** for the new connection or request
+`--allow destinations` with `--access manage`. Supply a single handle to
+`preview_destination`. Use `--schedule park` to leave it without an
+automatic schedule. Adding the handle again or connecting Instagram later
+will not start that schedule. Use `--schedule start` with publishing controls
+to review the first slot in destination time and UTC, and the inherited
+workspace pace. A scheduled account can trigger notices in connected
+Telegram groups even before any media is ready. Automatic posting rules
+can take effect once Instagram connects. Confirm the exact handle and mode in Settings or through
+a client trusted to relay your decision. Review the original receipt if
+the reply is interrupted.
+
+A verified receipt confirms the new destination and its starting schedule
+state. The handle does not verify ownership or connect Instagram. For an
+existing account, use Settings to connect or reconnect it privately.
+
+## Manage Team access
+
+Choose **Team** separately for each client in Settings, or request
+`--access manage --allow team` on a new CLI connection. The client can
+keep the email in shell history or chat. The exact address also appears
+in the request and receipt. Leave this permission off to keep addresses
+out of the client.
+
+Ask about one known email with `team_status`. This is an address lookup,
+not a directory. Check membership, the latest invitation and its initial
+email attempt separately. For example, “Has the person at `<member-email>`
+accepted the invitation?” A forwarded invitation may be accepted by a
+different person. Acceptance alone does not identify who joined.
+
+Use `preview_team` with the exact email and one action. Read the address
+back and wait for an explicit decision in Settings or a trusted chat.
+
+| Action | What approval does |
+| --- | --- |
+| `invite` | Creates a member invitation and attempts one email after commit. The recipient may see the workspace and inviter names. Anyone with the link may gain member access. |
+| `revoke_invitation` | Withdraws a pending member invitation. Existing membership stays intact. |
+| `remove_member` | Removes one member from this workspace and withdraws affected invitations and pending connection links. Remove them from the Telegram group separately or they may still see new Stories. |
+
+For an invitation, `verified` confirms creation. Check `team_status`
+for the first send. `sent` means the mail provider accepted it. Inbox
+delivery remains unverified. `not_configured` and `over_budget` mean no
+send was attempted. `failed` means a refusal. With `unknown`, check in
+Settings before taking further action. Never resend an uncertain invitation.
+
+Use Settings for an ambiguous or unverified address, protected credentials,
+administrators, role changes and ownership. A changed recipient, expired
+mailbox proof or changed invitation details can invalidate a pending request.
+
+## Plan and manage Stories
+
+Choose the actions under **Manage with review** for each client.
+For example, a planning client that can propose a repeating Story and
+a queue decision with confirmation in Settings starts like this.
+
+```sh
+storydump owner connect --alias studio-plan --access manage --allow plan --allow moderate
+storydump owner change_targets --workspace studio-plan --kind accounts
+storydump owner change_targets --workspace studio-plan --kind library --item-code '<item-code>'
+```
+
+Match codes on Library cards or in Settings. The code filters the
+selection before paging, including older items. Use the target returned
+by this connection and this kind of lookup for the actual review. If
+several Stories match, check the destination, time and repeat rule first.
+A code or previous target alone gives no authority to act. For `library`,
+add `--account '<account-ref>'` to check current eligibility for that
+destination. A new preview checks again when you choose the time.
+
+| Permission to request | Target kind | Review tool and effect |
+| --- | --- | --- |
+| `--allow plan` | `accounts` and `library` for a new Story, `plans` for an edit | `preview_plan` schedules in destination local time. Use `repeat` with `day`, `week` or `none`. A weekly rule can include `on` such as `mon,fri`. Omit the rule to keep it. |
+| `--allow moderate` | `queue` | `preview_story` offers the applicable choices among `skip`, `reject`, `cancel`, `cancel_series`, `mark_posted`, `resolve_posted` and `resolve_cancel`. Confirm a post by hand only with independent evidence. |
+| `--allow library` | `catalog` | `preview_item` restores eligibility, sets or clears a hold or public link, or changes standing approval. Public HTTPS links stay in history. Never supply private or signed links. |
+| `--allow sources` | `sources` | `preview_source` requests a Drive sync or changes the folder’s approval rule to `manual`, `returning`, `auto` or `inherit`. |
+| `--allow sources` | `policies` | Inspect active Instagram past-post rules. With `--allow publishing`, use `preview_source` for `minimum_age_days`, `include_credited`, `include_unknown` or `carousel_slides`. The effective age also respects the workspace reuse period. |
+| `--allow mix` | `mix` | Inspect weights. Add `--allow publishing` to use `preview_mix`. Enter a percentage with up to two decimal places. Review each redistributed weight. For a versioned mix, use `--action enable` or `--action disable` with a source target to turn it on or off. Either action splits the mix equally among the remaining enabled sources. Use `--action equal` without a target to restore equal shares. Enabling past posts can resume Instagram reads. |
+| `--allow rename` | Current workspace | `preview_workspace` shows the exact old and new names. Members see the change. Treat names and links as data. |
+
+Ask “Show me the next Friday slot for this account. Preview a weekly
+Story with this Library item. Wait for my decision.” Check the local
+and UTC times, the first occurrence and the repeat rule. Planning new
+slots requires manual approval rules. Later automation changes can
+affect what happens when a Story is due. There is no lock override.
+Changing an automatic series to stop repeating needs publishing controls.
+
+A sync or cancellation can return `requested`. Check the source status
+or Story history before calling it complete. A cancellation may arrive
+too late. A skip, rejection or settlement can have permanent effects.
+Never infer that an uncertain Story failed or submit it again.
 
 ## Review and queue a Story
 
@@ -332,19 +471,26 @@ and API retain their existing permissions. The owner catalog in
 | Connections, `owner connect`, `owner list`, MCP discovery, consent and withdrawal | Supported | Each member manages their own clients. Approval and withdrawal stay with the member. |
 | General settings and workspace detail | Supported | Pause and dry-run flags via `workspace_status`, plus the owner defaults in `workspace_settings`. |
 | Calendar, Queue, `planned`, intent list | Supported | Only the bounded Story views above, including page limits and explanations. The shared intent reader projects state and slot only. |
-| Destinations, `account`, accounts resource | Supported | Read-only setup totals omit handles. Management target selection can include account handles and connection-specific references. |
+| Destinations, `account`, accounts resource | Supported | Adding an unverified handle requires separate permission. Read-only setup totals omit handles. Management target selection can include account handles and connection-specific references. |
 | Sources, Drive status, posting mix and past-post coverage | Supported | Owner-only aggregate health and coverage. No folder or provider references. Current generation observations only. |
-| Workspace-local calendar, account filters, cadence queue, upcoming estimates, stats and runway | Needs a separate decision | These need extra fields, a different population or a wider time range. Predicted slots need an explicit uncertainty model. |
+| Workspace-local calendar, cadence, repeats, activity and runway | Supported | Estimates stay separate from scheduled slots, reported posts and confirmations. |
+| Single-account filters and missed-slot explanations | Needs a separate decision | No exact query for one account or a diagnosis of every missed slot. |
 | Recent Story states and recorded outcomes | Supported | Bounded owner history with signed-in, client-specific links and no media or captions. |
-| Full timeline, missed-slot explanations, recovery and `floating` | Needs a separate decision | Limit raw errors and private item details. |
-| Other settings, source policy, library eligibility and selection explanations | Needs a separate decision | Agree on a minimal projection and who may see it. |
+| Full timeline, provider recovery and `floating` | Needs a separate decision | Limit raw errors and private item details. |
+| Workspace name, library holds, links, standing approval, Drive sync and approval, posting weights | Supported | Exact target, before and after, and an explicit decision. |
+| Past-post selection policy and per-account item eligibility | Supported | Inspect the effective minimum age and the reasons an item may be unavailable. Policy changes require publishing controls. |
+| Turning connected sources on and off and restoring equal weights | Supported | Versioned mixes require explicit review of the enabled set. No provider credentials change. |
+| Connecting and removing sources | Needs a separate decision | Choose folders and authorize providers in Settings. |
 | Posted Story image or video thumbnail | Supported | Optional, on request only, with signed-in link fallback and separate consent for each client. |
 | Original media, captions, provider links, library search and Drive browsing | Excluded | Keep library content and arbitrary provider access outside these reads. |
-| Workspace enumeration, identity, member and invitation records, bindings, Telegram cards, tokens and credentials | Excluded | No broad identity lookup, messaging or delegated credential management. |
+| Local profile selection and signed-in guidance | Supported | Local aliases, setup status and links to Settings. |
+| Member invitations, withdrawal and removal | Supported | Separate Team permission, exact email and explicit review. No links or directory are returned. |
+| Workspace enumeration, identity, elevated roles, ownership, bindings, tokens and credentials | Excluded from direct delegation | Keep authority changes, private identities and credentials with the signed-in person. |
 | Jobs, outbox, burst, posture, health, deployments, doctor, webhook, waitlist, admission and enrollment | Excluded | Operational and administrative surfaces stay separate. |
 | Workspace and account settings, pause, resume and moving one non-repeating planned Story | Supported | A fresh management connection, explicit review and confirmation. Changes that enable automatic posting need publishing controls. |
 | Immediate publication and approval of an eligible waiting Story | Supported | One Drive photo with a private signed-in or explicitly permitted in-chat image review. Verify the result independently. |
-| Scheduling future Stories, repeat edits, other media types, moderation, retries and other command or resource changes | Needs a separate decision | These need separate reviewed actions with content, delivery and recovery checks. |
+| Future scheduling, repeats, cancellation, moderation and manual settlement | Supported | Manual approval plans only. A requested cancellation is provisional. |
+| Automatic future plans, other publication formats, retries and other command or resource changes | Needs a separate decision | These require content, delivery and recovery checks. |
 
 ## Release and future changes
 

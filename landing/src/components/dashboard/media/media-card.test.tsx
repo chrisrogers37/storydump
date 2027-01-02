@@ -190,6 +190,11 @@ beforeEach(() => {
   hoisted.transitions.length = 0;
 });
 
+it("shows the item code for matching a Library card to a client review", () => {
+  expect(text(card({ ...item(), library_code: "012345abcdef" }))).toContain("Item code 012345abcdef");
+  expect(text(card())).not.toContain("Item code");
+});
+
 describe("Auto-approve: the toggle sends the flag", () => {
   it("is a third action after Schedule…, named for its item, and not pressed while the flag is off", () => {
     const tree = card();
@@ -341,6 +346,11 @@ describe("a rejected item", () => {
   });
 });
 
+it("shows the item code for matching a Library card to a client review", () => {
+  expect(text(card({ ...item(), library_code: "012345abcdef" }))).toContain("Item code 012345abcdef");
+  expect(text(card())).not.toContain("Item code");
+});
+
 describe("Auto-approve: the badge follows the flag", () => {
   it("shows 🔁 beside the posting badge while the flag is on, and names it for a screen reader", () => {
     const tree = card(item({ auto_approve: true, times_posted: 1 }));
@@ -391,6 +401,11 @@ describe("Auto-approve: the badge follows the flag", () => {
     const keys = [...walk(grid)].filter((el) => el.type === MediaCard).map((el) => el.key);
     expect(keys).toEqual([ITEM_ID, "33333333-3333-4333-8333-333333333333"]);
   });
+});
+
+it("shows the item code for matching a Library card to a client review", () => {
+  expect(text(card({ ...item(), library_code: "012345abcdef" }))).toContain("Item code 012345abcdef");
+  expect(text(card())).not.toContain("Item code");
 });
 
 describe("Auto-approve: the tooltip says when it acts", () => {

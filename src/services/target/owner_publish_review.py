@@ -18,6 +18,7 @@ from src.services.target import (
     owner_connections as connections,
     owner_media,
     owner_targets,
+    workspaces,
     past_posts_preview as pictures,
     readers,
     source_state,
@@ -129,7 +130,7 @@ async def resolve(tx, grant, params):
         grant.workspace_id,
         dict(row),
         dict(who),
-        f"Photo {row['target'][:12]} for @{handle}",
+        f"Photo {workspaces.library_code(row['item_id'])} for @{handle}",
         revision,
     )
 

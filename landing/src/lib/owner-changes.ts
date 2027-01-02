@@ -3,9 +3,9 @@ import { isStoryReference, STORY_REVIEW_URL } from "./story-review";
 
 export type OwnerChange = {
   change_ref: string;
-  operation: "preview_settings" | "preview_reschedule" | "preview_publish";
+  operation: "preview_settings" | "preview_reschedule" | "preview_publish" | "preview_plan" | "preview_story" | "preview_item" | "preview_source" | "preview_mix" | "preview_workspace" | "preview_destination" | "preview_team";
   review_url?: string;
-  state: "pending" | "queued" | "verified" | "declined" | "expired" | "stale" | "refused";
+  state: "pending" | "queued" | "requested" | "verified" | "declined" | "expired" | "stale" | "refused";
   target: string;
   before: string;
   after: string;
@@ -27,12 +27,23 @@ export function isChange(value: unknown): value is OwnerChange {
     "publishing", "confirmation", "expires_at", ...(queued ? ["review_url"] : []))
     && isOwnerId(value.change_ref)
     && (value.operation === "preview_publish" ? value.publishing === true && value.state !== "verified"
-      : value.operation === "preview_settings" || value.operation === "preview_reschedule")
+      : value.operation === "preview_settings" || value.operation === "preview_reschedule"
+        || value.operation === "preview_plan" || value.operation === "preview_story"
+        || value.operation === "preview_item" || value.operation === "preview_source"
+        || (value.operation === "preview_team" && value.publishing === false)
+        || (value.operation === "preview_destination" && typeof value.target === "string"
+          && /^@[A-Za-z0-9_][A-Za-z0-9_.]{0,29}$/.test(value.target))
+        || value.operation === "preview_workspace" || (value.operation === "preview_mix" && value.publishing === true))
     && typeof value.state === "string"
     && (queued ? value.operation === "preview_publish" && typeof value.review_url === "string"
       && value.review_url.startsWith(STORY_REVIEW_URL) && isStoryReference(value.review_url.slice(STORY_REVIEW_URL.length))
+      : value.state === "requested" ? value.operation === "preview_story" || value.operation === "preview_source"
       : ["pending", "verified", "declined", "expired", "stale", "refused"].includes(value.state))
-    && display(value.target, 112) && display(value.before, 200) && display(value.after, 200)
+    && (value.operation === "preview_team"
+      ? typeof value.target === "string" && display(value.target, 254) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(value.target)
+      : display(value.target, 112))
+    && display(value.before, value.operation === "preview_mix" ? 2560 : 200)
+    && display(value.after, value.operation === "preview_mix" ? 2560 : 200)
     && display(value.effects, 500) && typeof value.publishing === "boolean"
     && (value.confirmation === "browser" || value.confirmation === "chat")
     && timestamp(value.expires_at) && value.expires_at.endsWith("Z");

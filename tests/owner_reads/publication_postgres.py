@@ -127,7 +127,17 @@ async def test_publication_review_and_receipt(
         web, tmp_path, monkeypatch, alias
     )
     scopes = owner_reads.MANAGEMENT_BASE | {"stories:publish", "changes:confirm"}
-    flags = ["--confirm-in", "chat", "--allow", "publish"]
+    scopes |= {"sources:change", "settings:change"}
+    flags = [
+        "--confirm-in",
+        "chat",
+        "--allow",
+        "publish",
+        "--allow",
+        "sources",
+        "--allow",
+        "settings",
+    ]
     if chat:
         flags += ["--allow", "review-media"]
         scopes |= {"stories:review-media"}
@@ -167,6 +177,16 @@ async def test_publication_review_and_receipt(
         if awaiting
         else {"account": await choose("accounts"), "item": await choose("items")}
     )
+    # The same raw approval rule is part of the photo the worker may publish.
+    source_review = await call(
+        "preview_source",
+        target=await choose("sources"),
+        action="approval",
+        value="manual",
+    )
+    disable = {"setting": "api_publishing_enabled", "value": "false"}
+    settings_review = await call("preview_settings", **disable)
+    assert "Reviewed photos affected" not in settings_review["effects"]
     review = await call("preview_publish", **params)
     assert review["confirmation"] == ("chat" if chat else "browser")
     assert (
@@ -261,6 +281,14 @@ async def test_publication_review_and_receipt(
             receipt = response.json()
         assert receipt["state"] == "queued", receipt
         assert await call("change_status", **ref) == receipt
+    assert (await call("apply_change", change_ref=source_review["change_ref"]))[
+        "state"
+    ] == "stale"
+    assert (await call("apply_change", change_ref=settings_review["change_ref"]))[
+        "state"
+    ] == "stale"
+    revised = await call("preview_settings", **disable)
+    assert "Reviewed photos affected (1)" in revised["effects"]
     history = await call("story_history")
     assert history["stories"][0]["review_url"] == receipt["review_url"]
     assert history["stories"][0]["evidence"] == "Pending"
@@ -297,6 +325,16 @@ async def test_full_discovery_and_withdrawal_between_drive_requests(
         for allow in (
             "settings",
             "reschedule",
+            "plan",
+            "moderate",
+            "mix",
+            "rename",
+            "team",
+            "destinations",
+            "insights",
+            "controls",
+            "library",
+            "sources",
             "publishing",
             "media",
             "publish",
@@ -317,12 +355,12 @@ async def test_full_discovery_and_withdrawal_between_drive_requests(
     scopes = (
         owner_reads.MANAGEMENT_BASE
         | owner_reads.changes.PERMISSIONS
-        | {"stories:media"}
+        | {"stories:media", "workspace:insights", "workspace:controls"}
     )
     pair = await postgres.approve_mcp(web, consent, scopes)
     listed = (await invoke("list", "--workspace", alias))["data"]["tools"]
     wire = await postgres.api_read(web, web.mcp, pair, "tools/list")
-    assert wire.status_code == 200 and len(wire.content) <= 65536
+    assert wire.status_code == 200 and len(wire.content) <= 131072
     tools = wire.json()["result"]["tools"]
     for catalog, ref in (
         (listed, linked["data"]["workspace_ref"]),
@@ -330,7 +368,7 @@ async def test_full_discovery_and_withdrawal_between_drive_requests(
     ):
         for tool in catalog:
             assert tool["inputSchema"]["properties"]["workspace"].pop("const") == ref
-    assert listed == tools and len(tools) == 18
+    assert listed == tools and len(tools) == 31
     assert {t["name"] for t in tools if t["annotations"].get("openWorldHint")} == {
         "apply_change",
         "preview_publish",
@@ -385,4 +423,4 @@ async def test_full_discovery_and_withdrawal_between_drive_requests(
         )
     assert calls == ["metadata"]
     assert result.status_code == 401 and b"change_ref" not in result.content
-    assert len((await invoke("list", "--workspace", alias))["data"]["tools"]) == 18
+    assert len((await invoke("list", "--workspace", alias))["data"]["tools"]) == 31

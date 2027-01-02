@@ -246,6 +246,8 @@ def test_only_exact_pinned_consent_is_offered(sd3, monkeypatch, disabled, expect
             (planning | readiness, "sd4"),
             ({"workspace:settings"}, "sd5"),
             ({"stories:history"}, "sd5"),
+            ({"workspace:insights"}, "sd5"),
+            ({"workspace:controls"}, "sd5"),
             ({"stories:history", "stories:media"}, "sd5"),
             ({"stories:media"}, None),
             ({"workspace:readiness", "stories:media"}, None),
@@ -411,6 +413,10 @@ def test_grant_discovery_exposes_only_available_targets_and_automation():
     for scope, kind in [
         ("settings:change", "accounts"),
         ("stories:reschedule", "stories"),
+        ("mix:change", "mix"),
+        ("stories:moderate", "queue"),
+        ("library:change", "catalog"),
+        ("sources:change", "sources"),
     ]:
         permissions = {"changes:review", scope}
         grant = SimpleNamespace(
@@ -418,7 +424,8 @@ def test_grant_discovery_exposes_only_available_targets_and_automation():
             workspace_ref="ws_selected",
         )
         tool = operation.granted_tool(grant)
-        assert tool["inputSchema"]["properties"]["kind"]["enum"] == [kind]
+        kinds = ["sources", "policies"] if kind == "sources" else [kind]
+        assert tool["inputSchema"]["properties"]["kind"]["enum"] == kinds
         assert tool["_meta"]["storydump.app/contract"]["permissions"] == sorted(
             permissions
         )
@@ -429,3 +436,23 @@ def test_grant_discovery_exposes_only_available_targets_and_automation():
                 "permissions"
             ]
         )
+
+
+def test_chat_confirmation_requires_an_eligible_action():
+    catalog = owner_reads.MANAGEMENT_BY_NAME
+    base = owner_reads.MANAGEMENT_BASE | {"changes:confirm"}
+    apply = catalog["apply_change"]
+    mix = catalog["preview_mix"]
+    assert mix.required_scopes == ("mix:change", "publishing:control")
+    for action, extra in [
+        ("mix:change", "publishing:control"),
+        ("stories:publish", "stories:review-media"),
+    ]:
+        partial = base | {action}
+        assert not apply.visible(partial)
+        assert catalog["change_targets"].visible(partial)
+        assert not mix.visible(partial)
+        assert apply.visible(partial | {extra})
+        assert apply.visible(partial | {"workspace:rename"})
+        assert not apply.visible((partial | {extra}) - {"changes:confirm"})
+    assert mix.visible(base | {"mix:change", "publishing:control"})

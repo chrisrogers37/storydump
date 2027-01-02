@@ -1,5 +1,6 @@
 "use client";
 
+import { SourceCode } from "./source-code";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -79,7 +80,7 @@ export function CategoryWeightsCard({ data, editable }: {
                       <p className="text-xs text-muted-foreground">
                         {row.mediaCount} {row.mediaCount === 1 ? "file" : "files"}
                         {row.state !== "active" ? " · sync paused" : ""}
-                        {!dirty ? ` · posts about ${row.effective}%` : ""}
+                        {!dirty ? ` · posts about ${row.effective}%` : ""}<SourceCode id={row.sourceId} />
                       </p>
                     </div>
                     <div className="flex items-center gap-2">

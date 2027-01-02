@@ -1,5 +1,6 @@
 "use client";
 
+import { SourceCode } from "./source-code";
 import { HardDrive } from "lucide-react";
 
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, useTransition } from "react";
@@ -383,7 +384,7 @@ export function DriveCard({
                       )}
                     </div>
                     <p className="text-sm text-muted-foreground">
-                      {syncedLine(source)}
+                      {syncedLine(source)}<SourceCode id={source.id} />
                       {source.folder_name === null && source.folder_ref
                         ? ` · folder ${source.folder_ref}`
                         : ""}

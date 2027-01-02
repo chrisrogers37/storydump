@@ -28,11 +28,26 @@ const outcomes = {
   pending: "Awaiting your decision",
   verified: "Applied and verified",
   queued: "Queued",
+  requested: "Request recorded",
   declined: "Declined",
   expired: "Expired",
   stale: "Out of date",
   refused: "Refused",
 };
+
+const actions = {
+  preview_settings: { scope: "settings:change", title: "Setting change", confirm: "Apply setting" },
+  preview_reschedule: { scope: "stories:reschedule", title: "Story move", confirm: "Move Story" },
+  preview_item: { scope: "library:change", title: "Library item", confirm: "Apply library change" },
+  preview_source: { scope: "sources:change", title: "Source change", confirm: "Apply source request" },
+  preview_mix: { scope: "mix:change", title: "Posting mix", confirm: "Apply posting mix" },
+  preview_team: { scope: "team:manage", title: "Team access", confirm: "Confirm Team change" },
+  preview_destination: { scope: "destinations:create", title: "Handle-only destination", confirm: "Add destination" },
+  preview_workspace: { scope: "workspace:rename", title: "Workspace name", confirm: "Rename workspace" },
+  preview_plan: { scope: "stories:plan", title: "Story schedule", confirm: "Apply Story plan" },
+  preview_story: { scope: "stories:moderate", title: "Queue decision", confirm: "Confirm queue decision" },
+  preview_publish: { scope: "stories:publish", title: "Publish a Story", confirm: "Approve and queue Story" },
+} as const;
 
 function authorized(connection: OwnerConnection, change: OwnerChange) {
   const { scopes, state } = connection;
@@ -42,7 +57,7 @@ function authorized(connection: OwnerConnection, change: OwnerChange) {
     return scopes.includes("stories:publish")
       && (chat && scopes.includes("stories:review-media")) === (change.confirmation === "chat");
   }
-  return scopes.includes(change.operation === "preview_settings" ? "settings:change" : "stories:reschedule")
+  return scopes.includes(actions[change.operation].scope)
     && (!change.publishing || scopes.includes("publishing:control"))
     && chat === (change.confirmation === "chat");
 }
@@ -90,7 +105,7 @@ function PhotoApproval({ context, connection, change, disabled, decide, call }: 
     <div className="flex flex-wrap gap-2">
       <Button type="button" disabled={disabled || !image || !current?.visible}
         onClick={() => { if (image && current?.visible) decide(change, "apply", image.review_code); }}>
-        Approve and queue Story
+        {actions.preview_publish.confirm}
       </Button>
       <Button type="button" variant="outline" disabled={disabled} onClick={() => decide(change, "decline")}>Decline</Button>
     </div>
@@ -112,19 +127,27 @@ function Review({ context, connection, change, disabled, decide, call }: ReviewP
   const status = pending && !canDecide ? elapsed ? "Deadline passed" : "Review unavailable" : outcomes[change.state];
   return <li className="space-y-3 rounded-xl border p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h4 className="font-semibold">{publish ? "Publish a Story" : change.operation === "preview_settings" ? "Setting change" : "Story move"}</h4>
+      <h4 className="font-semibold">{actions[change.operation].title}</h4>
       <Badge className={TONE_CLASS[tone]} role="status">{status}</Badge>
     </div>
     <p>{context.name} · {connection.client_id} · {change.confirmation === "chat" ? "Settings or chat" : "Settings only"}</p>
     <p className="text-muted-foreground">Request reference <code className="select-all break-all">{change.change_ref}</code></p>
-    <p className="font-semibold">{change.target}</p>
+    <p className="whitespace-pre-wrap font-semibold [overflow-wrap:anywhere]">{change.target}</p>
     <dl className="grid gap-2 rounded-lg bg-muted/60 p-3 sm:grid-cols-2">
-      <div><dt className="text-muted-foreground">Before</dt><dd>{change.before}</dd></div>
-      <div><dt className="text-muted-foreground">After</dt><dd className="font-medium">{change.after}</dd></div>
+      <div className="min-w-0"><dt className="text-muted-foreground">Before</dt><dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">{change.before}</dd></div>
+      <div className="min-w-0"><dt className="text-muted-foreground">After</dt><dd className="whitespace-pre-wrap font-medium [overflow-wrap:anywhere]">{change.after}</dd></div>
     </dl>
     {publish && canDecide && <p className="font-semibold text-alarm">
       Approval queues the action shown above. Revoking this connection won’t stop queued work.
     </p>}
+    {change.operation === "preview_team" && canDecide && <p className="font-semibold text-alarm">
+      Check the exact address and action. Removing a member withdraws their workspace access.
+    </p>}
+    {change.operation === "preview_team" && change.state === "verified" && <p>
+      For a new invitation, this confirms creation only. Check <code>team_status</code> for sending and acceptance.
+      A sent email does not prove delivery.
+    </p>}
+    {change.state === "requested" && <p>Check the final outcome separately. This receipt confirms the request only.</p>}
     {change.state === "queued" && <p>Posting is unconfirmed. Check the outcome before trying again.{" "}
       <a className="font-medium underline" href={change.review_url} referrerPolicy="no-referrer">Check Story outcome</a>
     </p>}
@@ -137,7 +160,7 @@ function Review({ context, connection, change, disabled, decide, call }: ReviewP
       disabled={disabled} decide={decide} call={call} />}
     {canDecide && !publish && <div className="flex flex-wrap gap-2">
       <Button type="button" disabled={disabled} onClick={() => decide(change, "apply")}>
-        {change.operation === "preview_settings" ? "Apply setting" : "Move Story"}
+        {actions[change.operation].confirm}
       </Button>
       <Button type="button" variant="outline" disabled={disabled} onClick={() => decide(change, "decline")}>Decline</Button>
     </div>}

@@ -25,6 +25,14 @@ from storydump_cli.owner_catalog import REVIEW_FIELDS
 _REVIEW = {
     "preview_settings",
     "preview_reschedule",
+    "preview_plan",
+    "preview_mix",
+    "preview_workspace",
+    "preview_team",
+    "preview_destination",
+    "preview_item",
+    "preview_source",
+    "preview_story",
     "preview_publish",
     "apply_change",
     "decline_change",
@@ -33,6 +41,7 @@ _REVIEW = {
 _IMAGES = {"story_preview", "review_image"}
 _JPEG_LIMIT = 2 * 1024 * 1024
 _HASH = re.compile("[0-9a-f]{64}")
+_TEAM_EMAIL = re.compile(r"[a-z0-9._%+'-]+@[a-z0-9-]+(?:[.][a-z0-9-]+)+")
 
 
 def _save_preview(path: Path, content: bytes):
@@ -110,12 +119,40 @@ def _preview(data, options, output):
         ) from None
 
 
+def _check_team_status(data):
+    allowed = {
+        "membership": {"member", "private", "none", "ambiguous"},
+        "invitation": {"pending", "expired", "accepted", "revoked", "none", "private"},
+        "email_delivery": {
+            "sent",
+            "not_configured",
+            "failed",
+            "over_budget",
+            "unknown",
+            "none",
+        },
+    }
+    if (
+        not isinstance(data, dict)
+        or data.keys() != allowed.keys()
+        or any(data[key] not in values for key, values in allowed.items())
+    ):
+        raise ValueError
+
+
 def _check_review(name, options, data):
     """Only render a receipt for the requested change and known wire shape."""
     if not isinstance(data, dict):
         raise ValueError
     queued = data.get("state") == "queued"
     publication = data.get("operation") == "preview_publish"
+    if data.get("state") == "requested" and data.get("operation") not in {
+        "preview_source",
+        "preview_story",
+    }:
+        raise ValueError
+    if data.get("operation") == "preview_mix" and data.get("publishing") is not True:
+        raise ValueError
     if (queued and not publication) or (
         publication
         and (data.get("state") == "verified" or data.get("publishing") is not True)
@@ -140,6 +177,31 @@ def _check_review(name, options, data):
             or ("pattern" in spec and not re.fullmatch(spec["pattern"], value))
         ):
             raise ValueError
+    if (
+        data["operation"] != "preview_mix"
+        and max(len(data["before"]), len(data["after"])) > 200
+    ):
+        raise ValueError
+    target = data["target"]
+    if data["operation"] == "preview_destination" and (
+        not re.fullmatch(r"@[A-Za-z0-9_][A-Za-z0-9_.]{0,29}", target)
+        or name == "preview_destination"
+        and (
+            target != "@" + options["handle"].removeprefix("@")
+            or data["publishing"] != (options["schedule"] == "start")
+        )
+    ):
+        raise ValueError
+    if data["operation"] == "preview_team":
+        if (
+            data["publishing"]
+            or len(target) > vocabulary.MAX_EMAIL_LENGTH
+            or not _TEAM_EMAIL.fullmatch(target)
+            or (name == "preview_team" and target != options["email"].strip().lower())
+        ):
+            raise ValueError
+    elif len(target) > 112:
+        raise ValueError
     datetime.fromisoformat(data["expires_at"])
     if "change_ref" in options and options["change_ref"] != data["change_ref"]:
         raise ValueError
@@ -196,6 +258,10 @@ def owner_command(
         review_image to inspect the proposed photo if allowed. A queued
         receipt requires checking the outcome in Story history.
 
+        With --allow team, check team_status by exact email or use
+        preview_team to review a Member invitation, withdrawal or removal.
+        The email address may remain in shell history and chat.
+
         Help describes this CLI. Use owner list to check which tools your
         connection supports. Use each read's own next_offset for later pages.
 
@@ -221,6 +287,24 @@ def owner_command(
                     else:
                         del options[key]
             runtime = begin(click.get_current_context(), name)
+            if scope == "team:manage":
+                email = options["email"]
+                if (
+                    len(email) > vocabulary.MAX_EMAIL_LENGTH
+                    or not email.isascii()
+                    or not email.isprintable()
+                    or not _TEAM_EMAIL.fullmatch(email.strip().lower())
+                ):
+                    raise click.UsageError("Supply one exact email address.")
+            if name == "preview_mix" and not (
+                options.keys() == {"target", "percentage"}
+                or options.keys() == {"target", "action"}
+                and options["action"] in ("enable", "disable")
+                or options == {"action": "equal"}
+            ):
+                raise click.UsageError(
+                    "Choose a source and percentage, a source and enable or disable, or equal alone."
+                )
             if name == "preview_publish" and options.keys() not in (
                 {"target"},
                 {"item", "account"},
@@ -275,6 +359,8 @@ def owner_command(
                             raise ValueError
                         if name in _REVIEW:
                             _check_review(name, options, answer["data"])
+                        if name == "team_status":
+                            _check_team_status(answer["data"])
                         if name in _IMAGES:
                             _preview(answer["data"], options, output)
                 except (ValueError, TypeError, httpx.HTTPError):
@@ -349,11 +435,22 @@ def owner_command(
             "workspace:readiness": "studio-ready",
             "workspace:settings": "studio-settings",
             "stories:history": "studio-history",
+            "workspace:controls": "studio-controls",
+            "workspace:insights": "studio-insights",
         }.get(scope, "studio")
         examples = {
             "change_targets": "--kind stories",
             "preview_settings": "--setting approval_ttl_minutes --value 60",
             "preview_reschedule": "--target <story-ref> --local-at 'YYYY-MM-DD HH:MM'",
+            "preview_plan": "--item <library-ref> --account <account-ref> --local-at 'YYYY-MM-DD HH:MM'",
+            "preview_story": "--target <queue-ref> --action skip",
+            "preview_item": "--target <catalog-ref> --action hold --value YYYY-MM-DD",
+            "preview_source": "--target <source-ref> --action approval --value manual",
+            "preview_mix": "--target <mix-ref> --percentage 35",
+            "preview_workspace": "--name 'New studio'",
+            "preview_destination": "--handle example --schedule park",
+            "preview_team": "--action invite --email '<member-email>'",
+            "team_status": "--email '<member-email>'",
             "preview_publish": "--item <item-ref> --account <account-ref>",
             "review_image": "--change-ref <reference> --output proposed.jpg",
             "change_status": "--change-ref <reference>",
@@ -362,7 +459,12 @@ def owner_command(
         }
         example = f"storydump owner {verb} --workspace {alias} --json"
         if verb in examples:
-            example = f"storydump owner {verb} --workspace studio-manage {examples[verb]} --json"
+            alias = "studio-team" if scope == "team:manage" else "studio-manage"
+            example = (
+                f"storydump owner {verb} --workspace {alias} {examples[verb]} --json"
+            )
+        if scope == "team:manage":
+            help_text += "\n\nThe email address may remain in shell history and chat."
         if verb == "story_preview":
             example = 'storydump owner story_preview --workspace studio-media --review-url "<review-url>" --output preview.jpg --json'
         owner.add_command(

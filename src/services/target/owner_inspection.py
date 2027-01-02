@@ -116,6 +116,18 @@ def review_link(workspace_ref, story_id):
     return REVIEW_PAGE + prefix + story
 
 
+EVIDENCE_JOIN_SQL = f"""
+          LEFT JOIN LATERAL (
+            SELECT e.from_state, e.actor_kind, e.to_state FROM audit_events e
+             WHERE i.state = 'posted' AND i.published_via = 'api'
+               AND e.workspace_id = i.workspace_id
+               AND e.entity_kind = 'post_intent' AND e.entity_id = i.id
+               AND {audit.moved("e")}
+             ORDER BY e.id DESC LIMIT 1
+          ) a ON a.to_state = i.state
+"""
+
+
 async def recent_rows(session, workspace_id, *, offset, limit):
     """Internal history with one lookahead row. Only recent projects a response."""
     # Limit before looking up audit evidence. The most recent actual movement
@@ -133,14 +145,7 @@ async def recent_rows(session, workspace_id, *, offset, limit):
              ORDER BY entered_state_at DESC, id DESC
              LIMIT :lim OFFSET :off
           ) i
-          LEFT JOIN LATERAL (
-            SELECT e.from_state, e.actor_kind, e.to_state FROM audit_events e
-             WHERE i.state = 'posted' AND i.published_via = 'api'
-               AND e.workspace_id = i.workspace_id
-               AND e.entity_kind = 'post_intent' AND e.entity_id = i.id
-               AND {audit.moved("e")}
-             ORDER BY e.id DESC LIMIT 1
-          ) a ON a.to_state = i.state
+          {EVIDENCE_JOIN_SQL}
          ORDER BY i.entered_state_at DESC, i.id DESC
         """,
         ws=str(workspace_id),

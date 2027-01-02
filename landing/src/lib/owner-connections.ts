@@ -6,9 +6,9 @@ export const SUMMARY_SCOPES = [
 ] as const;
 const CHANGE_SCOPES = [
   "changes:review", "settings:change", "stories:reschedule", "publishing:control", "changes:confirm",
-  "stories:publish", "stories:review-media",
+  "mix:change", "workspace:rename", "destinations:create", "team:manage", "stories:publish", "stories:review-media", "stories:plan", "stories:moderate", "library:change", "sources:change",
 ] as const;
-const OWNER_SCOPES = [...SUMMARY_SCOPES, "stories:media", ...CHANGE_SCOPES] as const;
+const OWNER_SCOPES = [...SUMMARY_SCOPES, "workspace:insights", "workspace:controls", "stories:media", ...CHANGE_SCOPES] as const;
 export type OwnerScope = (typeof OWNER_SCOPES)[number];
 export type OwnerDecision = "allow" | "deny";
 export type OwnerRequest = {
@@ -188,12 +188,16 @@ function accepts(client: Client, uri: string) {
 // permission, but the remaining bits alone cannot keep change tools active.
 export function canManage(requested: readonly OwnerScope[]) {
   return SUMMARY_SCOPES.every(scope => requested.includes(scope)) && requested.includes("changes:review")
-    && (requested.includes("settings:change") || requested.includes("stories:reschedule") || requested.includes("stories:publish"));
+    && (requested.includes("settings:change") || requested.includes("stories:reschedule") || requested.includes("stories:publish")
+      || requested.includes("stories:plan") || requested.includes("stories:moderate")
+      || requested.includes("library:change") || requested.includes("sources:change")
+      || requested.includes("mix:change") || requested.includes("workspace:rename") || requested.includes("destinations:create") || requested.includes("team:manage"));
 }
 
 // A rotation may retain individual scopes after dropping their prerequisites.
 export function usableScope(scope: OwnerScope, granted: readonly OwnerScope[]) {
   if (!granted.includes(scope)) return false;
+  if (scope === "workspace:insights" || scope === "workspace:controls") return true;
   if (scope === "stories:media") return granted.includes("stories:history");
   if (scope === "stories:review-media") return canManage(granted) && granted.includes("stories:publish");
   return SUMMARY_SCOPES.some(summary => summary === scope) || canManage(granted);
@@ -206,6 +210,7 @@ function requestScopes(value: unknown): value is OwnerScope[] {
 // Even a narrowed media scope belongs to the inspection registration or later.
 function extension(requested: readonly string[]) {
   if (CHANGE_SCOPES.some(scope => requested.includes(scope))) return "sd6";
+  if (requested.includes("workspace:insights") || requested.includes("workspace:controls")) return "sd5";
   if (requested.includes("workspace:settings") || requested.includes("stories:history") || requested.includes("stories:media")) return "sd5";
   if (requested.includes("workspace:readiness")) return "sd4";
 }

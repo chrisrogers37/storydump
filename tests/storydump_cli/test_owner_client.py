@@ -25,6 +25,7 @@ from storydump_cli.config import DEFAULT_API_URL
 from storydump_cli.main import Runtime, build_runtime, cli, main
 from storydump_cli.owner_catalog import (
     INSPECTION_SCOPES,
+    ALL_READ_SCOPES,
     MEDIA_SCOPE,
     READINESS_SCOPES,
     SCOPES,
@@ -59,6 +60,9 @@ class Store:
     def get_password(self, service, key):
         assert service.startswith("storydump.owner.v1:")
         return self.entries.get((service, key))
+
+    def delete_password(self, service, key):
+        del self.entries[service, key]
 
     def set_password(self, service, key, value):
         self.entries[service, key] = value
@@ -96,7 +100,7 @@ class Client:
         self.request = dict(parse_qsl(urlsplit(url).query))
         assert self.request["response_type"] == "code"
         assert self.request["code_challenge_method"] == "S256"
-        assert self.request["scope"] in owner_client._known_scopes(self.profile)
+        assert owner_client._known_scope(self.profile, self.request["scope"])
         assert self.request["resource"] == self.profile.origin + "/owner"
         assert self.request["client_id"] == self.profile.client_id
         assert "workspace" not in self.request
@@ -469,6 +473,13 @@ def test_ordinary_release_offline_help_and_fixed_host(installed, monkeypatch, ca
     help_text = capsys.readouterr().out
     assert "--alias studio-ready --access planning-and-readiness" in help_text
     assert "--access history --allow media" in help_text
+    assert "--access manage --allow team" in help_text
+    assert "shell history" in " ".join(help_text.split())
+    for command in ("team_status", "preview_team"):
+        assert main(["owner", command, "--help"]) == 0
+        help_text = " ".join(capsys.readouterr().out.split())
+        assert "--workspace studio-team" in help_text
+        assert "--email" in help_text and "shell history" in help_text
     assert main(["owner", "story_preview", "--help"]) == 0
     help_text = capsys.readouterr().out
     assert "--output NEW_LOCAL_FILE" in help_text
@@ -617,7 +628,7 @@ def test_installed_readiness_envelopes_and_human_setup_guidance(hosted, capsys):
 
 @pytest.mark.parametrize(
     "verb,size,code",
-    [("list", 65536, 0), ("list", 65537, 4), ("workspace_status", 16385, 4)],
+    [("list", 131072, 0), ("list", 131073, 4), ("workspace_status", 16385, 4)],
 )
 def test_discovery_and_regular_read_response_budgets(hosted, capsys, verb, size, code):
     hosted.connect(capsys, access="planning-and-readiness")
@@ -950,7 +961,9 @@ def test_desktop_handoff_ignores_shell_browser_and_legacy_credentials(
     [
         ("settings", "workspace:settings"),
         ("history", "stories:history"),
-        ("all-reads", " ".join(sorted(INSPECTION_SCOPES))),
+        ("insights", "workspace:insights"),
+        ("controls", "workspace:controls"),
+        ("all-reads", " ".join(sorted(ALL_READ_SCOPES))),
     ],
 )
 def test_installed_owner_choices_and_no_silent_widening(hosted, capsys, access, scope):
@@ -1131,7 +1144,15 @@ def test_ambiguous_authority_stops_before_consent(hosted, capsys, flags):
 
 
 @pytest.mark.parametrize(
-    "fault", ["another_review", "wrong_kind", "malformed", "lost", "none"]
+    "fault",
+    [
+        "another_review",
+        "wrong_kind",
+        "malformed",
+        "mix_without_publishing",
+        "lost",
+        "none",
+    ],
 )
 def test_change_receipt_requires_the_requested_reference(hosted, capsys, fault):
     hosted.run(
@@ -1187,6 +1208,8 @@ def test_change_receipt_requires_the_requested_reference(hosted, capsys, fault):
         )
         if fault == "malformed":
             receipt.pop("effects")
+        if fault == "mix_without_publishing":
+            receipt["operation"] = "preview_mix"
         return httpx.Response(
             200,
             json=vocabulary.envelope(
@@ -1375,9 +1398,7 @@ def test_preview_only_accepts_bounded_wire_and_image(hosted, capsys, tmp_path):
         "--allow",
         "media",
     )
-    assert hosted.request["scope"] == " ".join(
-        sorted(INSPECTION_SCOPES | {MEDIA_SCOPE})
-    )
+    assert hosted.request["scope"] == " ".join(sorted(ALL_READ_SCOPES | {MEDIA_SCOPE}))
     jpeg = JPEG[:-2].ljust(2 * 1024 * 1024 - 2, b"x") + JPEG[-2:]
     data = {
         "review_url": REVIEW_LINK,
@@ -1445,6 +1466,112 @@ def _reply_for(hosted, operation, data, **args):
         return httpx.Response(200, json=vocabulary.envelope(operation, data))
 
     hosted.wire.side_effect = lambda **_: httpx.MockTransport(response)
+
+
+def test_team_requires_one_address_and_own_permission_before_contact(hosted, capsys):
+    hosted.connect(capsys, access="all-reads")
+    hosted.wire.reset_mock()
+    email = "member@example.test"
+    for command, flags in (
+        ("team_status", []),
+        ("preview_team", ["--action", "invite"]),
+    ):
+        args = ["owner", command, "--workspace", "studio", *flags]
+        hosted.run(capsys, *args, code=64)
+        for invalid in (
+            email + ",another@example.test",
+            "https://example.test/" + email,
+        ):
+            hosted.run(capsys, *args, "--email", invalid, code=64)
+        args.extend(["--email", email])
+        hosted.run(capsys, *args, "--email", email, code=64)
+        hosted.run(capsys, *args, "--role", "owner", code=64)
+        denied = hosted.run(capsys, *args, code=3)
+        assert email not in json.dumps(denied)
+    hosted.wire.assert_not_called()
+
+
+@pytest.fixture
+def team(hosted, capsys):
+    hosted.run(
+        capsys,
+        "owner",
+        "connect",
+        "--alias",
+        "studio",
+        "--access",
+        "manage",
+        "--allow",
+        "team",
+    )
+    return "member@example.test"
+
+
+def test_team_status_only_reports_initial_attempt_and_invitation(hosted, team, capsys):
+    args = ["owner", "team_status", "--workspace", "studio", "--email", team]
+    status = dict(membership="none", invitation="pending", email_delivery="sent")
+    _reply_for(hosted, "team_status", status, email=team)
+    assert hosted.run(capsys, *args)["data"] == status
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert "Latest invitation pending" in text and "Initial email attempt" in text
+    assert "Handed to the email provider" in text and team not in text
+    for update in (
+        dict(membership="private", invitation="private", email_delivery="none"),
+        dict(membership="ambiguous", invitation="expired", email_delivery="unknown"),
+        dict(membership="member", invitation="accepted", email_delivery="failed"),
+    ):
+        _reply_for(hosted, "team_status", update, email=team)
+        assert hosted.run(capsys, *args)["data"] == update
+    for invalid in (
+        {"join_url": PRIVATE},
+        {"membership": "owner"},
+        {"invitation": "delivered"},
+        {"email_delivery": PRIVATE},
+    ):
+        _reply_for(hosted, "team_status", status | invalid, email=team)
+        assert hosted.run(capsys, *args, code=4)["data"] is None
+
+
+def test_team_exact_member_preview_and_receipt_boundaries(hosted, team, capsys):
+    email = "m" * 64 + "@" + ("d" * 59 + ".") * 3 + "test.test"
+    assert len(email) == vocabulary.MAX_EMAIL_LENGTH
+    args = ["owner", "preview_team", "--workspace", "studio", "--email", email]
+    hosted.run(capsys, *args, "--action", "promote", code=64)
+    ref = str(uuid4())
+    receipt = dict(
+        change_ref=ref,
+        operation="preview_team",
+        state="pending",
+        before="Current Team access",
+        after="Updated Team access",
+        effects="Affects one Member.",
+        target=email,
+        confirmation="browser",
+        publishing=False,
+        expires_at="2027-01-15T10:00:00Z",
+    )
+    for action in ("invite", "revoke_invitation", "remove_member"):
+        _reply_for(hosted, "preview_team", receipt, email=email, action=action)
+        assert hosted.run(capsys, *args, "--action", action)["data"] == receipt
+    for invalid in ({"target": team}, {"publishing": True}, {"join_url": PRIVATE}):
+        _reply_for(
+            hosted, "preview_team", receipt | invalid, email=email, action="invite"
+        )
+        answer = hosted.run(capsys, *args, "--action", "invite", code=4)
+        assert "unknown" in answer["error"]["detail"]
+    status = ["owner", "change_status", "--workspace", "studio", "--change-ref", ref]
+    verified = receipt | {"state": "verified"}
+    _reply_for(hosted, "change_status", verified, change_ref=ref)
+    assert main(status) == 0
+    assert "Team action recorded. Use team_status" in capsys.readouterr().out
+    for invalid in (
+        {"target": email + "x"},
+        {"target": "Not an email"},
+        {"operation": "preview_workspace", "target": "x" * 113},
+    ):
+        _reply_for(hosted, "change_status", verified | invalid, change_ref=ref)
+        hosted.run(capsys, *status, code=4)
 
 
 def test_publication_selectors_and_hash_checked_before_access(hosted, capsys):

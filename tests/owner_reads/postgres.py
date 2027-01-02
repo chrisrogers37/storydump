@@ -3477,14 +3477,14 @@ async def approve_mcp(web, consent, scopes):
 @pytest.mark.parametrize("alias", ["studio", "gallery"])
 @pytest.mark.parametrize(
     "access_level,contract,count",
-    [("planning-and-readiness", "sd4", 7), ("all-reads", "sd5", 9)],
+    [("planning-and-readiness", "sd4", 7), ("all-reads", "sd5", 13)],
 )
 async def test_independent_owner_approvals_and_read_parity(
     web, tmp_path, monkeypatch, alias, access_level, contract, count
 ):
-    from storydump_cli.owner_catalog import INSPECTION_SCOPES, READINESS_SCOPES, TOOLS
+    from storydump_cli.owner_catalog import ALL_READ_SCOPES, READINESS_SCOPES, TOOLS
 
-    scopes = INSPECTION_SCOPES if contract == "sd5" else READINESS_SCOPES
+    scopes = ALL_READ_SCOPES if contract == "sd5" else READINESS_SCOPES
     specs = [tool for tool in TOOLS if tool["scope"] in scopes]
 
     ws = getattr(web.p, alias)
@@ -3519,7 +3519,7 @@ async def test_independent_owner_approvals_and_read_parity(
     assert len(old_refs | {r["connection_ref"] for r in receipts.values()}) == 4
     listing = (await invoke("list", *current))["data"]["tools"]
     response = await api_read(web, web.mcp, pair, "tools/list")
-    assert 16384 < len(response.content) <= 32768
+    assert 16384 < len(response.content) <= 131072
     discovered = response.json()["result"]["tools"]
     assert linked["data"]["workspace_ref"] != pair["workspace_ref"]
     for catalog, ref in (
@@ -3617,9 +3617,9 @@ async def test_independent_owner_approvals_and_read_parity(
 async def test_owner_review_narrowing_and_handoff(
     web, tmp_path, monkeypatch, alias, cluster, contract, scope, tool
 ):
-    from storydump_cli.owner_catalog import READINESS_SCOPES, INSPECTION_SCOPES
+    from storydump_cli.owner_catalog import READINESS_SCOPES, ALL_READ_SCOPES
 
-    scopes = INSPECTION_SCOPES if contract == "sd5" else READINESS_SCOPES
+    scopes = ALL_READ_SCOPES if contract == "sd5" else READINESS_SCOPES
 
     invoke, consent, receipts = installed_clients(web, tmp_path, monkeypatch, alias)
     await invoke("connect", "--alias", alias)

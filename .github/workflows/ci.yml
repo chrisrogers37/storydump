@@ -253,7 +253,8 @@ jobs:
         run: |
           export PATH="/usr/lib/postgresql/17/bin:$PATH"
           timeout --kill-after=1m 8m \
-            python -m pytest --noconftest --no-cov tests/owner_reads/postgres.py tests/owner_reads/actions_postgres.py tests/owner_reads/receipt_postgres.py tests/owner_reads/admission_postgres.py tests/owner_reads/publication_postgres.py tests/owner_reads/pipeline_postgres.py
+            python -m pytest --noconftest --no-cov tests/owner_reads/postgres.py \
+              tests/owner_reads/*_postgres.py
 
       # Uploaded only after a green run: a failed leg publishes no times.
       - name: Upload the collection fingerprint

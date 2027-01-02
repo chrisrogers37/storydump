@@ -14,11 +14,11 @@ Deploy the API guard first. Verify all serving revisions before relying on the s
 
 The original sd2 catalog exposes workspace status and planned Stories. The sd3 catalog adds UTC day counts and pending review times under the same planned Story scope. New sd3 approvals use a distinct immutable registration key in the existing client ID column. The public OAuth IDs, resource paths, callbacks and scopes stay the same. Pending review, code exchange, refresh, access and final delivery must match the selected contract even when generation dates overlap. Cross-version connections remain visible for withdrawal.
 
-On an eligible sd3 seat, the server chooses an immutable registration at review. Planning alone selects sd3. Adding `workspace:readiness` selects sd4. Requesting either `workspace:settings` or `stories:history` selects sd5, with optional planning and readiness. Both extensions require the owner at approval. An sd5 connection remains owner-only even after narrowing. The original sd2 wire format stays unchanged.
+On an eligible sd3 seat, the server chooses an immutable registration at review. Planning alone selects sd3. Adding `workspace:readiness` selects sd4. Requesting `workspace:settings`, `stories:history`, `workspace:insights` or `workspace:controls` selects sd5, with optional planning and readiness. Both extensions require the owner at approval. An sd5 connection remains owner-only even after narrowing. The original sd2 wire format stays unchanged.
 
-When sd5 or sd6 is available the profile lists the exact available contracts. Settings checks the requested scopes, client and registration before approval. Each extension has its own pin covering every included tool and an implementation check. If only sd4 fails, an owner can still request sd5 with a settings or history scope. If only sd5 fails, sd4 remains available. An unreachable contract remains manageable for withdrawal.
+When sd5 or sd6 is available the profile lists the exact available contracts. Settings checks the requested scopes, client and registration before approval. Each extension has its own pin covering every included tool and an implementation check. If only sd4 fails, an owner can still request sd5 with an inspection scope. If only sd5 fails, sd4 remains available. An unreachable contract remains manageable for withdrawal.
 
-An exchange or renewal must resolve to exactly one matching stored registration for the public client and resource. Scopes may narrow. A narrowed sd4 registration stays sd4 even when no readiness scope remains. A missing scope at refresh keeps the current grant. Readiness requires an owner at review, decision, exchange, resolution and final delivery for as long as the connection carries that permission. Readiness and history use restricted read-only repeatable-read transactions. History requires active row security on both intents and audit events. It queries the latest recorded state movement only for API posts in the selected page. A separate locked check withholds delivery after authority changes. Discovery allows 64 KiB. Each structured result stays within 4 KiB. An explicit `story_preview` request needs both `stories:history` and `stories:media`. It has an eight-second preparation budget. Only this operation can add a JPEG attachment (up to 2 MiB before base64 encoding). The owner, source, receipt and deletion checks run again under the final delivery locks. Neither the provider address nor the original metadata travels with the image. Each other owner-only read has a five-second budget including pool acquisition. A timeout, inconsistent mix or a set exceeding the limits of 200 listed accounts or 500 connected sources returns `api_unreachable` and leaves the connection’s last verified read unchanged.
+An exchange or renewal must resolve to exactly one matching stored registration for the public client and resource. Scopes may narrow. A narrowed sd4 registration stays sd4 even when no readiness scope remains. A missing scope at refresh keeps the current grant. Readiness requires an owner at review, decision, exchange, resolution and final delivery for as long as the connection carries that permission. Readiness and history use restricted read-only repeatable-read transactions. History requires active row security on both intents and audit events. It queries the latest recorded state movement only for API posts in the selected page. A separate locked check withholds delivery after authority changes. Discovery allows 128 KiB. Each structured result stays within 4 KiB. An explicit `story_preview` request needs both `stories:history` and `stories:media`. It has an eight-second preparation budget. Within sd5 only this operation can add a JPEG attachment (up to 2 MiB before base64 encoding). The owner, source, receipt and deletion checks run again under the final delivery locks. Neither the provider address nor the original metadata travels with the image. Each other owner-only read has a five-second budget including pool acquisition. A timeout, inconsistent mix or a set exceeding the limits of 200 listed accounts or 500 connected sources returns `api_unreachable` and leaves the connection’s last verified read unchanged.
 
 The session-only `GET /api/v1/me/owner-connections/profile` returns the pinned issuer and eligible public clients for the selected `workspace_id`. Omitting the workspace or closing enrollment returns no enrollment choices. Personal stop and receipt lookup remain available with just the session, including on Welcome after losing the last workspace. A browser that blocks session storage can still submit a confirmed stop and check its receipt. The current document retains the lookup by issuer and person across dashboard replacement and client-side navigation to account recovery. Keep that tab open until confirmation. A reload or full document navigation can lose the lookup when storage is blocked. Blocked connections retain their historical verification and a revoke control. The issuer independently checks seat, session, membership and scope. A successful read depends on a final check and audit in the delivery transaction.
 
@@ -28,9 +28,17 @@ The service starts a monotonic timer before sampling the database clock and chec
 
 ## Reviewed management
 
-An sd6 registration requires all five read scopes, `changes:review` and
-at least one of `settings:change`, `stories:reschedule` or `stories:publish`. Optional
-`publishing:control` permits changes affecting automatic posting.
+An sd6 registration requires the five base read scopes for nine tools,
+`changes:review` and at least one of `settings:change`, `stories:reschedule`,
+`stories:plan`, `stories:moderate`, `library:change`, `sources:change`,
+`mix:change`, `workspace:rename`, `destinations:create`, `team:manage` or `stories:publish`. Insights and private
+controls remain optional. `publishing:control` permits changes affecting
+automatic posting. Without it, posting weights can only be inspected.
+On a versioned mix, changing the enabled set resets enabled sources to
+equal weights. Turning on Instagram past posts also requires the existing
+past-posts capability. The source transition and mix commit together.
+The `requested` status records a sync or cancellation request. Verify its
+outcome separately. The `verified` status requires independent readback.
 `changes:confirm` allows that client to relay an explicit decision.
 The owner chooses permissions at consent. A renewal can only narrow them.
 Losing a required permission hides management tools. Every rotation
@@ -46,9 +54,27 @@ an exact request under its connection even after withdrawal, until removal
 of the connection also removes its requests. Discovery and mutations do
 not count as verified reads.
 
+## Handle-only destinations
+
+`destinations:create` permits reviewed creation by handle. Starting a
+schedule also needs `publishing:control`. Check that an existing account
+cannot be overwritten. A successful decision verifies the new row and
+its cursor without authorizing or verifying any provider account.
+
+## Member access
+
+`team:manage` adds exact email lookup and reviewed member actions. Team
+addresses are retained in the review and may remain in the client. The
+command creates the invitation atomically with its receipt. Only the
+winning decision can attempt its email, after commit, using the existing
+sender and budget. No link, provider reply or token goes to the client.
+`team_status` reports first dispatch separately from acceptance. Missing
+or ambiguous dispatch evidence stays unknown. Never replay a send.
+Check protected memberships and invitation actions in signed-in Settings.
+
 ## Confirmed publication
 
-The maximum catalog includes 18 tools. An owner can separately authorize
+The maximum catalog includes 31 tools. An owner can separately authorize
 `stories:publish` and `stories:review-media`. The latter allows a bounded
 photo review with a private per-request code. Only a connection with both
 and `changes:confirm` can relay a publication decision. Otherwise the
@@ -111,4 +137,4 @@ Session, user, workspace or membership deletion can cascade earlier. Otherwise c
 
 The [hourly session sweep](retention-policy.md) can remove dependent connections when a session has been revoked or expired for more than 720 hours. There is no separate scheduled connection pruning. Neither runtime login may invoke the maintenance function. In an isolated test database, use a new transaction for each batch, set local statement timeout to 10 seconds and lock timeout to 1 second, then assume `svc_maintenance` with `SET LOCAL ROLE` and call `public.fn_owner_read_prune()`. Commit only a successful batch of at most 100 combined connections and events. Roll back on error. The cap counts parents, not cascading rows.
 
-The service owner monitors storage and cost alerts in the database provider dashboard and investigates unexpected growth in rotations or connections. Two clients rotating every 15 minutes for 30 days would add 5,760 permanent reservations, plus initial issuance. Measure the heap and indexes on a disposable database before activation. Actual growth depends on usage. Under storage pressure [disable access](owner-read-canary.md#disable-or-replace), verify drain and management and have the owner review bounded maintenance. Never prune permanent reservations. Keep publishing, scheduling and provider actions outside this contract.
+The service owner monitors storage and cost alerts in the database provider dashboard and investigates unexpected growth in rotations or connections. Two clients rotating every 15 minutes for 30 days would add 5,760 permanent reservations, plus initial issuance. Measure the heap and indexes on a disposable database before activation. Actual growth depends on usage. Under storage pressure [disable access](owner-read-canary.md#disable-or-replace), verify drain and management and have the owner review bounded maintenance. Never prune permanent reservations. Never substitute an older read grant for a reviewed management decision.

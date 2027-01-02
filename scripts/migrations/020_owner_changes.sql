@@ -31,7 +31,7 @@ CREATE TABLE owner_changes (
     PRIMARY KEY (id),
     FOREIGN KEY(connection_id, user_id, workspace_id) REFERENCES owner_read_connections (id, user_id, workspace_id) ON DELETE CASCADE,
     CONSTRAINT ck_owner_change_review CHECK (
-        generation > 0 AND operation IN ('preview_settings','preview_reschedule','preview_publish')
+        generation > 0 AND operation IN ('preview_settings','preview_reschedule','preview_publish','preview_plan','preview_story','preview_item','preview_source','preview_workspace','preview_mix','preview_team','preview_destination')
         AND confirmation IN ('browser','chat')
         AND expires_at > created_at AND expires_at <= created_at + interval '10 minutes'
     ),

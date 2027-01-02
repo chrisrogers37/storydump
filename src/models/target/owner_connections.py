@@ -164,7 +164,7 @@ class OwnerChange(TargetBase):
             ondelete="CASCADE",
         ),
         CheckConstraint(
-            "generation > 0 AND operation IN ('preview_settings','preview_reschedule','preview_publish')"
+            "generation > 0 AND operation IN ('preview_settings','preview_reschedule','preview_publish','preview_plan','preview_story','preview_item','preview_source','preview_workspace','preview_mix','preview_team','preview_destination')"
             " AND confirmation IN ('browser','chat')"
             " AND expires_at > created_at AND expires_at <= created_at + interval '10 minutes'",
             name="ck_owner_change_review",

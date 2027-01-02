@@ -314,7 +314,9 @@ class PostgresAccess:
         enrollment: Enrollment | None = None,
         past_posts_capability=None,
         past_posts_preview=None,
+        email_sender=None,
     ):
+        self.email_sender = email_sender
         self.engine = engine
         self.enrollment = enrollment
         self.past_posts_capability = past_posts_capability
@@ -376,6 +378,8 @@ class PostgresAccess:
         if scopes & {
             reads.SETTINGS_SCOPE,
             reads.HISTORY_SCOPE,
+            reads.INSIGHTS_SCOPE,
+            reads.CONTROLS_SCOPE,
         }:
             return "sd5" if "sd5" in self.catalogs else None
         if "sd4" in self.catalogs and reads.READINESS_SCOPE in scopes:
@@ -401,14 +405,33 @@ class PostgresAccess:
     async def tenant(self, grant: Selection):
         actor = sessions.Session(grant.session_id, grant.user_id)
         readiness = reads.READINESS_SCOPE in grant.scopes
+        insights = reads.INSIGHTS_SCOPE in grant.scopes
+        controls = reads.CONTROLS_SCOPE in grant.scopes
         history = (
             grant.contract in {"sd5", "sd6"} and reads.HISTORY_SCOPE in grant.scopes
         )
         async with self._tenant(
-            actor, grant.workspace_id, snapshot=readiness or history
+            actor,
+            grant.workspace_id,
+            snapshot=readiness or history or insights or controls,
         ) as tx:
             await tx.execute(text("SET TRANSACTION READ ONLY"))
-            if readiness:
+            if insights and not await tx.scalar(
+                text("SELECT row_security_active('public.user_identities')")
+            ):
+                raise PermissionError("Insights require restricted ingress")
+            if controls and not await tx.scalar(
+                text(
+                    "SELECT row_security_active('public.workspace_members')"
+                    " AND row_security_active('public.workspace_invitations')"
+                    " AND row_security_active('public.channel_bindings')"
+                    " AND row_security_active('public.ig_accounts')"
+                    " AND row_security_active('public.oauth_credentials')"
+                    " AND row_security_active('public.users')"
+                )
+            ):
+                raise PermissionError("Private controls require restricted ingress")
+            if readiness or insights:
                 if not await tx.scalar(
                     text(
                         "SELECT row_security_active('public.ig_accounts')"

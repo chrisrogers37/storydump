@@ -32,9 +32,19 @@ const fields: Record<OwnerScope, string> = {
   "workspace:settings": "Workspace defaults and publishing settings",
   "stories:history": "Recent Story states and posting outcomes",
   "stories:media": "Allow posted Story previews in chat",
-  "changes:review": "Find targets, check requests and decline changes",
+  "changes:review": "Review requests, check outcomes and decline changes",
   "settings:change": "Change workspace and account settings",
   "stories:reschedule": "Move individual planned Stories",
+  "stories:plan": "Schedule Stories and manage repeats",
+  "workspace:insights": "Local forecast, content supply, account handles and activity",
+  "workspace:controls": "Setup status and private Settings links",
+  "workspace:rename": "Read and change the workspace name",
+  "destinations:create": "Add a destination by handle without connecting Instagram",
+  "team:manage": "Team · Check membership, manage invitations and remove members",
+  "mix:change": "Adjust posting weights and turn connected sources on or off",
+  "library:change": "Manage item eligibility, public links and automatic approval",
+  "sources:change": "Manage Drive sync, approval and Instagram past-post rules",
+  "stories:moderate": "Decide queue items and resolve reviews",
   "stories:publish": "Propose publishing a Story to Instagram",
   "stories:review-media": "Share proposed photos with this client",
   "publishing:control": "Allow changes that can start or speed up publishing",
@@ -203,10 +213,33 @@ function catalog(contract: OwnerProfile["contract"]) {
   return contract === "sd3" ? planningReads : hostedReads;
 }
 
+function canRelay(scopes: readonly OwnerScope[]) {
+  return scopes.includes("changes:confirm") && canManage(scopes) && (
+    canManage(scopes.filter(scope => scope !== "mix:change" && scope !== "stories:publish"))
+    || (scopes.includes("mix:change") && scopes.includes("publishing:control"))
+    || usableScope("stories:review-media", scopes));
+}
+
+function permissionName(scope: OwnerScope, scopes: readonly OwnerScope[]) {
+  if (scope === "mix:change" && !scopes.includes("publishing:control")) return "Inspect posting weights only";
+  if (scope === "changes:confirm" && !canRelay(scopes)) return "No eligible changes for chat confirmation";
+  return fields[scope];
+}
+
+function permittedTool(tool: { name: string; scope: OwnerScope }, scopes: readonly OwnerScope[]) {
+  if (!usableScope(tool.scope, scopes)) return false;
+  if (tool.name === "apply_change") return canRelay(scopes);
+  if (tool.name === "preview_mix") return scopes.includes("publishing:control");
+  if (tool.name === "change_targets") {
+    return canManage(scopes.filter(scope => scope !== "workspace:rename" && scope !== "team:manage" && scope !== "destinations:create"));
+  }
+  return true;
+}
+
 function connectionTools(grant: OwnerReview | OwnerConnection, scope?: OwnerScope) {
   // Synthetic fixtures have the four planning reads without a wire marker.
   const tools = grant.resource.startsWith(OWNER_ISSUER + "/") ? catalog(grant.contract) : planningReads;
-  return tools.filter(tool => (!scope || tool.scope === scope) && usableScope(tool.scope, grant.scopes));
+  return tools.filter(tool => (!scope || tool.scope === scope) && permittedTool(tool, grant.scopes));
 }
 
 type AccessChoice = {
@@ -221,7 +254,9 @@ const choices: readonly AccessChoice[] = [
   { title: "Planning and readiness", contract: "sd4", access: "planning-and-readiness", suffix: "ready" },
   { title: "Workspace settings only", contract: "sd5", access: "settings", suffix: "settings", permissions: ["workspace:settings"] },
   { title: "Story history only", contract: "sd5", access: "history", suffix: "history", permissions: ["stories:history"] },
-  { title: "All reads", contract: "sd5", access: "all-reads", suffix: "all", permissions: SUMMARY_SCOPES },
+  { title: "Forecast, content supply and activity", contract: "sd5", access: "insights", suffix: "insights", permissions: ["workspace:insights"] },
+  { title: "Private Settings guidance", contract: "sd5", access: "controls", suffix: "controls", permissions: ["workspace:controls"] },
+  { title: "All reads", contract: "sd5", access: "all-reads", suffix: "all", permissions: [...SUMMARY_SCOPES, "workspace:insights", "workspace:controls"] },
 ];
 
 function clientSetup(client: OwnerProfile["clients"][number], profile: OwnerProfile, choice?: AccessChoice) {
@@ -238,7 +273,7 @@ function clientSetup(client: OwnerProfile["clients"][number], profile: OwnerProf
   }
   const server = choice?.suffix ? "storydump_" + choice.suffix : "storydump";
   const tools = catalog(choice?.contract ?? profile.contract).filter(tool =>
-    choice?.permissions ? usableScope(tool.scope, choice.permissions) : tool.scope !== "stories:media");
+    choice?.permissions ? permittedTool(tool, choice.permissions) : tool.scope !== "stories:media");
   // Automatic publishing controls modify setting or move permissions.
   const scopes = [...new Set(choice?.permissions ?? tools.map(tool => tool.scope))].sort();
   return <>
@@ -300,6 +335,15 @@ function ClientInstructions({ profile, choice }: Pick<Props, "profile"> & { choi
   </>;
 }
 
+function TeamTerms() {
+  return <div className="space-y-1">
+    <p>For an exact email address, this client can check membership, the latest invitation and whether an email was sent.
+      It can propose inviting a member, withdrawing a pending invitation or removing a member’s workspace access.</p>
+    <p>Email addresses appear in the client and the review record. The client may keep them after you withdraw access.
+      Role upgrades, ownership and credentials stay private.</p>
+  </div>;
+}
+
 function PublishTerms({ scopes }: { scopes: readonly OwnerScope[] }) {
   const images = usableScope("stories:review-media", scopes);
   const chat = scopes.includes("changes:confirm") && images;
@@ -318,15 +362,19 @@ function PublishTerms({ scopes }: { scopes: readonly OwnerScope[] }) {
 function ManagementSetup({ profile, client }: { profile: OwnerProfile; client: OwnerProfile["clients"][number] }) {
   const [selected, setSelected] = useState<OwnerScope[]>([]);
   const permissions: OwnerScope[] = [...SUMMARY_SCOPES, "changes:review", ...selected];
-  const settings = selected.includes("settings:change");
-  const move = selected.includes("stories:reschedule");
+  const flags: Partial<Record<OwnerScope, string>> = {
+    "settings:change": "settings", "stories:reschedule": "reschedule", "stories:plan": "plan",
+    "stories:moderate": "moderate", "library:change": "library", "sources:change": "sources",
+    "mix:change": "mix", "workspace:rename": "rename", "destinations:create": "destinations", "team:manage": "team", "stories:publish": "publish",
+    "stories:review-media": "review-media", "publishing:control": "publishing",
+    "workspace:insights": "insights", "workspace:controls": "controls",
+  };
   const publish = selected.includes("stories:publish");
-  const images = selected.includes("stories:review-media");
   const publishing = selected.includes("publishing:control");
   const chat = selected.includes("changes:confirm");
-  const access = "manage" + (settings ? " --allow settings" : "") + (move ? " --allow reschedule" : "")
-    + (publish ? " --allow publish" : "") + (images ? " --allow review-media" : "")
-    + (publishing ? " --allow publishing" : "") + (chat ? " --confirm-in chat" : "");
+  const access = "manage" + (Object.keys(flags) as OwnerScope[])
+    .filter(scope => selected.includes(scope)).map(scope => " --allow " + flags[scope]).join("")
+    + (chat ? " --confirm-in chat" : "");
 
   function option(scope: OwnerScope) {
     return <PermissionOption scope={scope} checked={selected.includes(scope)}
@@ -340,7 +388,22 @@ function ManagementSetup({ profile, client }: { profile: OwnerProfile; client: O
       <legend className="font-medium">What can {client.label} propose?</legend>
       {option("settings:change")}
       {option("stories:reschedule")}
-      <p className="text-muted-foreground">Moves cover one scheduled Story at a time. Repeating Stories stay put.</p>
+      <p className="text-muted-foreground">This permission only moves non-repeating Stories.</p>
+      {option("stories:plan")}
+      <p className="text-muted-foreground">Choose library items and destinations, change timing and add or end a repeat rule.</p>
+      {option("stories:moderate")}
+      <p className="text-muted-foreground">Skip, reject, request cancellation or record the outcome of a Story. Some decisions are permanent.</p>
+      {option("library:change")}
+      <p className="text-muted-foreground">A public link you provide stays in the workspace history. Never use private links.</p>
+      {option("sources:change")}
+      <p className="text-muted-foreground">Syncing can add new items to rotation. Publishing controls also allow changes to Instagram past-post selection rules.</p>
+      {option("mix:change")}
+      {selected.includes("mix:change") && !publishing && <p className="text-muted-foreground">You can inspect weights. To change them or turn sources on or off, also allow publishing controls.</p>}
+      {option("workspace:rename")}
+      {option("destinations:create")}
+      {selected.includes("destinations:create") && <p className="text-muted-foreground">The handle is unverified. Starting a schedule also requires publishing controls.</p>}
+      {option("team:manage")}
+      {selected.includes("team:manage") && <div className="text-muted-foreground"><TeamTerms /></div>}
       {option("stories:publish")}
       {publish && <div className="rounded-lg bg-muted/60 px-3 pb-3">
         {option("stories:review-media")}
@@ -352,9 +415,12 @@ function ManagementSetup({ profile, client }: { profile: OwnerProfile; client: O
       {option("publishing:control")}
       <p className="text-muted-foreground">Includes changes like resuming automatic posting. A move alone never gives this permission.</p>
       {option("changes:confirm")}
-      <p className="text-muted-foreground">{chat
-        ? "Only trust a client that shows the exact change, stops and waits for your next explicit reply. Storydump relies on the client to check your answer."
+      <p className="text-muted-foreground">{chat && !canRelay(permissions)
+        ? "No selected action can be confirmed in chat."
+        : chat ? "Only trust a client that shows the exact change, stops and waits for your next explicit reply. Storydump relies on the client to check your answer."
         : "You’ll need to sign in and apply each change here in Settings."}</p>
+      {option("workspace:insights")}
+      {option("workspace:controls")}
       {option("stories:media")}
       <div className="text-muted-foreground">
         <p>Story history gives you a signed-in browser link by default.</p>
@@ -382,8 +448,10 @@ function ManagementChoices({ profile }: { profile: OwnerProfile }) {
 }
 
 function ManagementTerms({ scopes }: { scopes: OwnerScope[] }) {
-  const chat = scopes.includes("changes:confirm") && (scopes.includes("settings:change")
-    || scopes.includes("stories:reschedule") || usableScope("stories:review-media", scopes));
+  const chat = canRelay(scopes);
+  if (!canManage(scopes.filter(scope => scope !== "mix:change")) && !scopes.includes("publishing:control")) {
+    return <p>This client can inspect posting weights. It cannot propose changes.</p>;
+  }
   return <div className="space-y-2 rounded-lg border bg-background p-3">
     <p className="font-semibold">{chat ? "Settings or chat confirmation" : "Settings confirmation only"}</p>
     <p>{chat
@@ -392,6 +460,7 @@ function ManagementTerms({ scopes }: { scopes: OwnerScope[] }) {
     <p>{scopes.includes("publishing:control")
       ? "A change you approve can start or speed up automatic publishing."
       : "Changes that could start or speed up automatic publishing are excluded."}</p>
+    {usableScope("team:manage", scopes) && <TeamTerms />}
     {usableScope("stories:publish", scopes) && <PublishTerms scopes={scopes} />}
   </div>;
 }
@@ -487,7 +556,7 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh, id
         {choices.filter(choice => offers(profile, choice.contract)).map(choice =>
           <details key={choice.title} className="mt-2">
             <summary className="cursor-pointer py-2 font-medium pointer-coarse:min-h-11">{choice.title}</summary>
-            {choice.access === "all-reads" && <p>Includes nine summary reads covering planning, account and source readiness, workspace settings and Story history. This won’t let a client change settings or publish.</p>}
+            {choice.access === "all-reads" && <p>Includes thirteen reads covering planning, readiness, settings, Story history, setup, activity, content supply and local forecasts with account handles. This won’t let a client change settings or publish.</p>}
             <ClientInstructions profile={profile} choice={choice} />
           </details>)}
         {profile.contract === "sd6" && <ManagementChoices profile={profile} />}
@@ -511,10 +580,19 @@ function Consent({ context, profile, navigate, receiveRequest, call, refresh, id
         </p>}
         <ul className="space-y-2">
           {review.scopes.map(scope => <li key={scope}>
-            {fields[scope]} <code className="text-xs text-muted-foreground">{scope}</code>
+            {permissionName(scope, review.scopes)} <code className="text-xs text-muted-foreground">{scope}</code>
             {scope === "changes:review" && <p>Includes account handles, settings summaries and account and Story references specific to this connection.</p>}
             {scope === "settings:change" && <p>Includes posting defaults, approval policy, pause and account overrides. Publishing controls need separate permission.</p>}
             {scope === "stories:reschedule" && <p>Move one scheduled, non-repeating Story at a time.</p>}
+            {scope === "stories:plan" && <p>Choose library items and destinations. Schedule a Story, move it or change its repeat rule.</p>}
+            {scope === "stories:moderate" && <p>Skip, reject, request cancellation, stop a series or settle a review. Some outcomes are permanent. A cancellation request can arrive too late.</p>}
+            {scope === "library:change" && <p>Change holds, restore rejected items, set public links and change item approval. Public links are recorded in the workspace history.</p>}
+            {scope === "sources:change" && <p>Review Drive syncs and approval rules. With publishing controls, change minimum age, attribution or slides for Instagram past posts. New items may enter rotation.</p>}
+            {scope === "workspace:insights" && <p>Includes local schedules, estimates, content supply, destination handles and counts of recorded outcomes. Predicted slots can change.</p>}
+            {scope === "workspace:controls" && <p>Includes setup and membership counts. You complete sensitive account or access changes yourself after signing in.</p>}
+            {scope === "destinations:create" && <p>The client can add an unverified handle without Instagram login. Starting its schedule also requires publishing controls.</p>}
+            {scope === "workspace:rename" && <p>Workspace names will appear in this client and in the recorded decision.</p>}
+            {scope === "mix:change" && <p>Changing weights or turning connected sources on or off requires publishing controls. Turning on past posts can resume Instagram reads. The enabled sources can reset to equal shares.</p>}
             {scope === "stories:publish" && <p>Includes eligible photo, account and approval references. A queued Story still needs confirmation from Instagram before it’s marked posted.</p>}
             {scope === "stories:review-media" && <p>Includes photos for this connection’s pending publications. Viewing posted photos needs separate permission.</p>}
             {review.contract && scope === "stories:planned" && <p>
@@ -765,7 +843,7 @@ function Panel({ userId, context: selected, profile, navigate, receiveRequest, h
                   const enabled = managed && canManage(row.scopes);
                   const active = row.state === "verified" || row.state === "unverified";
                   const permissions = row.scopes.filter(s => !active || usableScope(s, row.scopes))
-                    .map(s => s === "stories:media" ? "Posted Story previews in chat" : fields[s]);
+                    .map(s => s === "stories:media" ? "Posted Story previews in chat" : permissionName(s, row.scopes));
                   return <li key={row.connection_ref} className="flex flex-wrap items-center justify-between gap-3 py-4">
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">

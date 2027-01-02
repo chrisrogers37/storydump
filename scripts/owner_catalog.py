@@ -13,6 +13,8 @@ from src.services.target.owner_reads import (
     HISTORY_SCOPE,
     MEDIA_SCOPE,
     SETTINGS_SCOPE,
+    INSIGHTS_SCOPE,
+    CONTROLS_SCOPE,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +45,10 @@ def render() -> str:
         f'SETTINGS_SCOPE = "{SETTINGS_SCOPE}"\n'
         f'HISTORY_SCOPE = "{HISTORY_SCOPE}"\n'
         f'MEDIA_SCOPE = "{MEDIA_SCOPE}"\n'
+        f'INSIGHTS_SCOPE = "{INSIGHTS_SCOPE}"\n'
+        f'CONTROLS_SCOPE = "{CONTROLS_SCOPE}"\n'
         "INSPECTION_SCOPES = READINESS_SCOPES | {HISTORY_SCOPE, SETTINGS_SCOPE}\n"
+        "ALL_READ_SCOPES = INSPECTION_SCOPES | {INSIGHTS_SCOPE, CONTROLS_SCOPE}\n"
         'REVIEW_FIELDS = json.loads(\n    r"""\n'
         + json.dumps(Review.model_json_schema()["properties"], indent=2)
         + '\n"""\n)\n'

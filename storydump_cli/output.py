@@ -1118,6 +1118,104 @@ def _owner_review_image(console: Console, data: Any) -> None:
         )
 
 
+def _owner_forecast(console: Console, data: Any) -> None:
+    console.print(
+        data["from_date"],
+        "through",
+        data["through_date"],
+        data["timezone"],
+        markup=False,
+    )
+    for slot in data["slots"]:
+        console.print(
+            slot["local_at"],
+            slot["account"] or "Account unavailable",
+            slot["kind"].replace("_", " "),
+            markup=False,
+        )
+    if not data["slots"]:
+        console.print("No slots on this page.")
+    if data["next_offset"] is not None:
+        console.print(f"Next page with --offset {data['next_offset']}")
+    if data["truncated"]:
+        console.print("Additional slots exist beyond the forecast limit.")
+
+
+def _owner_runway(console: Console, data: Any) -> None:
+    for row in data["accounts"]:
+        days = row["days_left"]
+        estimate = (
+            "No estimate while inactive or paused"
+            if days is None
+            else f"{days} whole days"
+        )
+        console.print(
+            row["account"] or "Account unavailable",
+            estimate + (" (low)" if row["low"] else ""),
+            f"at {row['posts_per_day']} per day. {row['candidates']} candidates, {row['verified_ready']} verified ready.",
+            markup=False,
+        )
+    if not data["accounts"]:
+        console.print("No accounts on this page.")
+    if data["next_offset"] is not None:
+        console.print(f"Next page with --offset {data['next_offset']}")
+    if data["truncated"]:
+        console.print("Additional accounts exist beyond the list limit.")
+
+
+def _owner_activity(console: Console, data: Any) -> None:
+    console.print("Daily records in", data["timezone"], markup=False)
+    for row in data["days"]:
+        console.print(
+            row["date"],
+            row["recorded_posts"],
+            "recorded posts,",
+            row["dry_runs"],
+            "dry runs",
+        )
+    for key in (
+        "provider_confirmed",
+        "member_reported",
+        "unverified",
+        "failed",
+        "skipped",
+        "rejected",
+    ):
+        console.print(key.replace("_", " ").capitalize(), data[key])
+
+
+def _owner_controls(console: Console, data: Any) -> None:
+    console.print(data["status"], markup=False)
+    console.print(data["next_step"], markup=False)
+    console.print(data["settings_url"], markup=False, soft_wrap=True)
+
+
+def _owner_profiles(console: Console, data: Any) -> None:
+    if not data["profiles"]:
+        console.print("No owner connections stored locally.")
+    for profile in data["profiles"]:
+        console.print(
+            profile["alias"], profile["status"].replace("_", " "), markup=False
+        )
+        if profile["permissions"]:
+            console.print(", ".join(profile["permissions"]), markup=False)
+    console.print(
+        "These are local records. For live access use storydump owner list --workspace ALIAS.",
+        soft_wrap=True,
+    )
+    console.print("Manage hosted access in", data["settings"], markup=False)
+
+
+def _owner_forget(console: Console, data: Any) -> None:
+    console.print(
+        "Forgot",
+        data["alias"],
+        "on this device. Hosted access is unchanged.",
+        markup=False,
+    )
+    console.print("To revoke access, visit", data["settings"], markup=False)
+
+
 def _owner_targets(console: Console, data: Any) -> None:
     if not data["items"]:
         console.print("No eligible targets on this page.")
@@ -1128,6 +1226,18 @@ def _owner_targets(console: Console, data: Any) -> None:
         console.print(f"Next page with --offset {data['next_offset']}")
     if data["truncated"]:
         console.print("Additional targets exist beyond the selection limit.")
+
+
+def _owner_team_status(console: Console, data: Any) -> None:
+    console.print("Membership", data["membership"], markup=False)
+    console.print("Latest invitation", data["invitation"], markup=False)
+    attempt = data["email_delivery"].replace("_", " ")
+    console.print("Initial email attempt for that invitation", attempt, markup=False)
+    if data["email_delivery"] == "sent":
+        console.print(
+            "Handed to the email provider. This does not confirm mailbox delivery "
+            "or acceptance of the invitation."
+        )
 
 
 def _owner_review(console: Console, data: Any) -> None:
@@ -1155,6 +1265,13 @@ def _owner_review(console: Console, data: Any) -> None:
             "Request queued. Publication remains unconfirmed. Check the outcome before taking further action."
         )
         console.print(data["review_url"], markup=False, soft_wrap=True)
+    elif data["state"] == "requested":
+        console.print("Request recorded. Check the final outcome separately.")
+    elif data["state"] == "verified" and data["operation"] == "preview_team":
+        console.print(
+            "Team action recorded. Use team_status to check membership, the latest "
+            "invitation and its initial email attempt."
+        )
     elif data["state"] != "verified":
         console.print("This proposal was not applied.")
 
@@ -1163,6 +1280,21 @@ RENDERERS: Mapping[str, Callable[[Console, Any], None]] = {
     "change_targets": _owner_targets,
     "preview_settings": _owner_review,
     "preview_reschedule": _owner_review,
+    "preview_plan": _owner_review,
+    "preview_workspace": _owner_review,
+    "preview_destination": _owner_review,
+    "preview_team": _owner_review,
+    "team_status": _owner_team_status,
+    "preview_mix": _owner_review,
+    "forecast": _owner_forecast,
+    "activity": _owner_activity,
+    "runway": _owner_runway,
+    "workspace_controls": _owner_controls,
+    "preview_item": _owner_review,
+    "preview_source": _owner_review,
+    "preview_story": _owner_review,
+    "owner_profiles": _owner_profiles,
+    "owner_forget": _owner_forget,
     "preview_publish": _owner_review,
     "review_image": _owner_review_image,
     "change_status": _owner_review,

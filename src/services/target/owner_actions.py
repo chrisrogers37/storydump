@@ -18,6 +18,7 @@ from src.exceptions.tenancy import TenantResolutionError
 from src.services.target import (
     audit,
     commands,
+    owner_change_contract as changes,
     owner_connections as connections,
     owner_inspection,
     owner_admission,
@@ -31,12 +32,23 @@ from src.services.target import (
 from src.services.target.owner_oauth import TimedReply
 
 _SCOPES = {
-    "preview_publish": "stories:publish",
-    "preview_settings": "settings:change",
-    "preview_reschedule": "stories:reschedule",
+    op.name: op.scope
+    for op in reads.MANAGEMENT_CATALOG
+    if op.name.startswith("preview_")
 }
 _KINDS = {
     "preview_publish": {"approve", "publish_now"},
+    "preview_workspace": {"rename_workspace"},
+    "preview_destination": {"create_destination"},
+    "preview_team": {"invite_member", "revoke_invitation", "remove_member"},
+    "preview_mix": {"mix_change"},
+    "preview_source": {"set_source_approval", "sync_now", "source_policy_change"},
+    "preview_item": {
+        "set_item_link",
+        "set_item_auto_approve",
+        "set_item_not_before",
+        "allow_item",
+    },
     "preview_settings": {
         "settings_change",
         "account_settings_change",
@@ -44,6 +56,8 @@ _KINDS = {
         "resume_workspace",
     },
     "preview_reschedule": {"reschedule_item"},
+    "preview_plan": {"schedule_item", "reschedule_item"},
+    "preview_story": {"skip", "reject", "cancel", "mark_posted", "resolve_review"},
 }
 _DISPLAY = {"target": 112, "before": 200, "after": 200, "effects": 500}
 
@@ -71,7 +85,11 @@ async def _bind(tx, ref):
     if not await tx.scalar(
         text(
             "SELECT row_security_active('public.owner_changes')"
+            " AND row_security_active('public.users')"
+            " AND row_security_active('public.workspace_invitations')"
+            " AND row_security_active('public.service_tokens')"
             " AND row_security_active('public.ig_accounts')"
+            " AND row_security_active('public.daily_post_counts')"
             " AND row_security_active('public.media_sources')"
             " AND row_security_active('public.media_items')"
             " AND row_security_active('public.audit_events')"
@@ -84,6 +102,7 @@ async def _bind(tx, ref):
             " AND row_security_active('public.category_post_case_mix')"
             " AND row_security_active('public.instagram_media_assets')"
             " AND row_security_active('public.instagram_media_index')"
+            " AND row_security_active('public.instagram_item_tombstones')"
             " AND row_security_active('public.instagram_intent_provenance')"
             " AND row_security_active('public.instagram_source_policies')"
             " AND row_security_active('public.instagram_past_posts_generations')"
@@ -184,16 +203,21 @@ def _state(row, grant, now, member_revision):
 def _review(row, grant, now, member_revision):
     proposal = row["proposal"]
     expires = row["expires_at"].astimezone(UTC)
-    queued = row["operation"] == "preview_publish" and row["state"] == "verified"
+    state = _state(row, grant, now, member_revision)
+    if state == "verified":
+        if row["operation"] == "preview_publish":
+            state = "queued"
+        elif proposal["kind"] == "sync_now" or proposal.get("cancel_request"):
+            state = "requested"
     return {
         **(
             {"review_url": owner_inspection.REVIEW_PAGE + row["review_ref"]}
-            if queued
+            if state == "queued"
             else {}
         ),
         "change_ref": str(row["id"]),
         "operation": row["operation"],
-        "state": "queued" if queued else _state(row, grant, now, member_revision),
+        "state": state,
         "confirmation": row["confirmation"],
         "expires_at": expires.isoformat().replace("+00:00", "Z"),
         "publishing": proposal["publishing"],
@@ -215,6 +239,11 @@ def _json(data):
 async def _preview(tx, grant, name, params, expires, member_revision):
     proposal = await proposals.prepare(tx, grant, name, params)
     _permission(grant, name, proposal)
+    limits = _DISPLAY
+    if name == "preview_team":
+        limits = limits | {"target": 254}
+    elif name == "preview_mix":
+        limits = limits | {"before": changes.MIX_DISPLAY, "after": changes.MIX_DISPLAY}
     if (
         proposal["kind"] not in _KINDS[name]
         or type(proposal["publishing"]) is not bool
@@ -223,7 +252,7 @@ async def _preview(tx, grant, name, params, expires, member_revision):
             not isinstance(proposal[k], str)
             or not 0 < len(proposal[k]) <= limit
             or not proposal[k].isprintable()
-            for k, limit in _DISPLAY.items()
+            for k, limit in limits.items()
         )
     ):
         raise ValueError
@@ -256,6 +285,25 @@ async def _ingest(tx, grant, row, via):
     await unit_of_work.apply_gucs(tx, tenant_id=grant.workspace_id, channel="cli")
     if row["operation"] == "preview_publish":
         result = await owner_admission.admit(tx, grant, row, via)
+    elif proposal["kind"] in {
+        "mix_change",
+        "source_policy_change",
+        "create_destination",
+    }:
+        from src.services.target import (
+            owner_destination,
+            owner_mix,
+            owner_source_policy,
+        )
+
+        resource = {
+            "mix_change": owner_mix,
+            "source_policy_change": owner_source_policy,
+            "create_destination": owner_destination,
+        }[proposal["kind"]]
+        result = await resource.apply(tx, grant, proposal)
+        if result.outcome != "executed" or result.after_commit is not None:
+            raise commands.CommandRefused("invalid_args")
     else:
         command = commands.Command(
             kind=proposal["kind"],
@@ -272,9 +320,16 @@ async def _ingest(tx, grant, row, via):
             payload=proposal,
         )
         if (
-            result.outcome != "executed"
-            or result.after_commit is not None
-            or not await proposals.verify(tx, grant, proposal)
+            (
+                result.outcome != "executed"
+                and not (
+                    proposal["kind"] == "sync_now" and result.outcome == "enqueued"
+                )
+            )
+            or (result.after_commit is not None and proposal["kind"] != "invite_member")
+            or not await proposals.verify_result(
+                tx, grant, row["operation"], proposal, result
+            )
         ):
             raise commands.CommandRefused("invalid_args")
     story = result.data.get("intent_id")
@@ -297,8 +352,12 @@ async def _ingest(tx, grant, row, via):
     )
 
     if row["operation"] == "preview_publish":
-        return owner_inspection.review_link(grant.workspace_ref, story).split("#")[1]
-    return None
+        return owner_inspection.review_link(grant.workspace_ref, story).split("#")[
+            1
+        ], None
+    if proposal["kind"] == "invite_member":
+        return None, (result.data["invitation_id"], result.after_commit)
+    return None, None
 
 
 async def _settle(tx, row, state, via, review_ref=None):
@@ -360,8 +419,11 @@ async def _decide(tx, grant, ref, decision, via, member_revision, review_code=No
         async with tx.begin_nested():
             if row["expires_at"] <= await tx.scalar(text("SELECT clock_timestamp()")):
                 raise _Expired
-            ref = await _ingest(tx, grant, row, via)
-            return await _settle(tx, row, "verified", via, ref)
+            ref, mail = await _ingest(tx, grant, row, via)
+            settled = await _settle(tx, row, "verified", via, ref)
+            if mail:
+                settled["_dispatch"] = mail
+            return settled
     except commands.CommandRefused:
         return await _settle(tx, row, "refused", via)
     except _Expired:
@@ -423,6 +485,10 @@ async def _write(
             )
         now = await tx.scalar(text("SELECT clock_timestamp()"))
         _, handoff = await _deadline(access, tx, locked, grant, browser=actor)
+    if dispatch := row.pop("_dispatch", None):
+        from src.services.target import owner_team
+
+        await owner_team.dispatch(access, actor, ws, *dispatch)
     connections.require_handoff(handoff)
     reply = _review(row, grant, now, revision)
     return TimedReply(reply, handoff) if via == "browser" else reply
@@ -441,7 +507,7 @@ async def perform(access, grant, name: str, params: dict) -> dict:
             return await _write(
                 access, actor, ws, ref, grant=grant, preview=name, params=params
             )
-        if name != "change_targets":
+        if name not in ("change_targets", "team_status"):
             if name not in ("apply_change", "decline_change", "change_status"):
                 raise ValueError
             if set(params) != {"change_ref"} and not (
@@ -468,6 +534,10 @@ async def perform(access, grant, name: str, params: dict) -> dict:
             await _bind(tx, ref)
             await reads.active_workspace_for(tx, ws, grant.user_id, "owner")
             await _deadline(access, tx, await _connection(tx, actor, ws, ref), grant)
+            if name == "team_status":
+                from src.services.target import owner_team
+
+                return await owner_team.status(tx, grant, params)
             if name == "change_targets":
                 return await proposals.targets(tx, grant, params)
             row = await _change(tx, grant, change_ref)

@@ -147,10 +147,12 @@ it.each([inspection, withoutReadiness])("offers matching CLI and Codex choices f
   for (const [title, alias, access, scopes, tools] of [
     ["Workspace settings only", "settings", "settings", ["workspace:settings"], ["workspace_settings"]],
     ["Story history only", "history", "history", ["stories:history"], ["story_history"]],
+    ["Forecast, content supply and activity", "insights", "insights", ["workspace:insights"], ["forecast", "activity", "runway"]],
+    ["Private Settings guidance", "controls", "controls", ["workspace:controls"], ["workspace_controls"]],
     ["All reads", "all", "all-reads",
-      ["stories:history", "stories:planned", "workspace:readiness", "workspace:settings", "workspace:status"],
+      ["stories:history", "stories:planned", "workspace:controls", "workspace:insights", "workspace:readiness", "workspace:settings", "workspace:status"],
       ["workspace_status", "planned_stories", "planning_calendar", "planned_reviews", "account_summary",
-        "source_summary", "workspace_readiness", "workspace_settings", "story_history"]],
+        "source_summary", "workspace_readiness", "workspace_settings", "forecast", "activity", "runway", "workspace_controls", "story_history"]],
   ] as const) {
     const choice = help(title)!;
     expect(choice.textContent).toContain(`storydump owner connect --alias studio-${alias} --access ${access}`);
@@ -164,7 +166,7 @@ it.each([inspection, withoutReadiness])("offers matching CLI and Codex choices f
     expect(JSON.parse(config.match(/^scopes = (.*)$/m)![1])).toEqual(scopes);
     expect(JSON.parse(config.match(/^enabled_tools = (.*)$/m)![1]).sort()).toEqual([...tools].sort());
     const options = choice.querySelectorAll("input");
-    if (access === "settings") {
+    if (access !== "history" && access !== "all-reads") {
       expect(options).toHaveLength(0);
       continue;
     }
@@ -1295,6 +1297,7 @@ it("separates photo review, posted previews and the right to propose a publicati
   expect(config()).not.toMatch(/apply_change|review_image|story_preview|preview_settings|preview_reschedule/);
   await toggleScope(codex, "changes:confirm");
   expect(codex.textContent).toContain("confirm in Settings");
+  expect(config()).not.toContain("apply_change");
   await toggleScope(codex, "stories:review-media");
   expect(codex.textContent).toContain("in chat or Settings");
   expect(config()).toContain("review_image");
@@ -1394,4 +1397,218 @@ it("discards a late proposed photo after the request list is refreshed", async (
   expect(host.querySelector("img")).toBeNull();
   expect(button("Approve and queue Story")?.disabled).toBe(true);
   expect(paths()).not.toContain("/changes/decision");
+});
+
+it("gives each client independent scheduling and queue permissions", async () => {
+  fetcher.mockResolvedValueOnce(Response.json(management));
+  await show("owner");
+  const [cli, codex] = [...host.querySelectorAll("details")].filter(item =>
+    ["CLI permissions", "Codex permissions"].includes(item.querySelector("summary")?.textContent ?? ""));
+  await toggleScope(cli, "stories:plan");
+  await toggleScope(codex, "stories:moderate");
+  expect(cli.textContent).toContain("--access manage --allow plan");
+  expect(cli.textContent).not.toContain("--allow moderate");
+  const config = codex.querySelector("pre")!.textContent!;
+  expect(config).toContain("preview_story");
+  expect(config).not.toMatch(/preview_plan|preview_publish|apply_change|publishing:control/);
+  expect(JSON.parse(config.match(/^scopes = (.*)$/m)![1])).toEqual([...readScopes, "changes:review", "stories:moderate"].sort());
+  await toggleScope(cli, "stories:moderate");
+  expect(cli.textContent).toContain("--allow plan --allow moderate");
+});
+
+it.each([
+  ["stories:plan", "preview_plan", "Apply Story plan", "preview_story", "Confirm queue decision"],
+  ["stories:moderate", "preview_story", "Confirm queue decision", "preview_plan", "Apply Story plan"],
+])("only admits a matching decision for %s", async (scope, operation, label, other, wrong) => {
+  const change = { ...pendingChange(), operation, target: "Story for the studio" };
+  offerManaged({ ...managed, scopes: [...readScopes, "changes:review", scope] });
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [change, { ...pendingChange(), operation: other }] }));
+  await click("View requests");
+  expect(button(wrong)).toBeUndefined();
+  expect(button(label)?.disabled).toBe(false);
+  fetcher.mockResolvedValueOnce(Response.json({ ...change, state: "verified" }));
+  await click(label);
+  expect(body(3)).toEqual({
+    workspace_id: context.workspaceId, connection_ref: managed.connection_ref, change_ref: change.change_ref, decision: "apply",
+  });
+  expect(host.textContent).toContain("Applied and verified");
+});
+
+it("shows the mix as inspectable until publishing control is present", async () => {
+  fetcher.mockResolvedValueOnce(Response.json(management));
+  await show("owner");
+  const codex = [...host.querySelectorAll("details")].find(item =>
+    item.querySelector("summary")?.textContent === "Codex permissions")!;
+  await toggleScope(codex, "mix:change");
+  await toggleScope(codex, "changes:confirm");
+  const tools = () => codex.querySelector("pre")!.textContent!;
+  expect(tools()).toContain("change_targets");
+  expect(tools()).not.toMatch(/preview_mix|apply_change/);
+  expect(codex.textContent).toContain("No selected action can be confirmed in chat");
+  await toggleScope(codex, "publishing:control");
+  expect(tools()).toContain("preview_mix");
+  expect(tools()).toContain("apply_change");
+});
+
+it("shows a requested sync separately from a verified change and preserves exact names", async () => {
+  offerManaged({ ...managed, scopes: [...readScopes, "changes:review", "sources:change", "workspace:rename"] });
+  await show("owner");
+  const sync = { ...pendingChange(), operation: "preview_source", state: "requested" };
+  const rename = { ...pendingChange(), operation: "preview_workspace", after: "Two  spaces" };
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [sync, rename] }));
+  await click("View requests");
+  expect(host.textContent).toContain("Request recorded");
+  expect(host.textContent).toContain("Check the final outcome separately");
+  expect(button("Apply source request")).toBeUndefined();
+  expect(host.textContent).not.toContain("Applied and verified");
+  const name = [...host.querySelectorAll("dd")].find(item => item.textContent === rename.after)!;
+  expect(name.classList.contains("whitespace-pre-wrap")).toBe(true);
+  expect(name.classList.contains("[overflow-wrap:anywhere]")).toBe(true);
+  expect(button("Rename workspace")?.disabled).toBe(false);
+});
+
+const teamScopes = [...readScopes, "changes:review", "team:manage"];
+const teamChange = () => ({
+  ...pendingChange(), operation: "preview_team", target: "member@example.test",
+  before: "No membership or pending invitation", after: "Create one member invitation",
+  effects: "The recipient can accept to join this workspace.",
+});
+
+it("offers Team separately for each client without a target directory", async () => {
+  fetcher.mockResolvedValueOnce(Response.json(management));
+  await show("owner");
+  const [cli, codex] = [...host.querySelectorAll("details")].filter(item =>
+    ["CLI permissions", "Codex permissions"].includes(item.querySelector("summary")?.textContent ?? ""));
+  await toggleScope(cli, "team:manage");
+  expect(cli.textContent).toContain("--access manage --allow team");
+  expect(cli.textContent).not.toMatch(/--confirm-in|--allow publishing/);
+  expect(codex.querySelector("pre")).toBeNull();
+  await toggleScope(codex, "team:manage");
+  const config = () => codex.querySelector("pre")!.textContent!;
+  expect(JSON.parse(config().match(/^scopes = (.*)$/m)![1])).toEqual([...teamScopes].sort());
+  expect(config()).toContain("preview_team");
+  expect(config()).toContain("team_status");
+  expect(config()).not.toMatch(/change_targets|apply_change|preview_workspace/);
+  await toggleScope(codex, "workspace:rename");
+  expect(config()).not.toContain("change_targets");
+  await toggleScope(codex, "changes:confirm");
+  expect(config()).toContain("apply_change");
+  await toggleScope(codex, "team:manage");
+  expect(config()).not.toMatch(/team:manage|preview_team|team_status|change_targets/);
+  await toggleScope(codex, "stories:plan");
+  expect(config()).toContain("change_targets");
+  expect(paths()).toEqual(["/profile", list]);
+});
+
+it("shows the exact Team grant and email retention warning before consent", async () => {
+  const request = { ...setup(), scope: teamScopes.join(" ") };
+  for (const missing of [...readScopes, "changes:review"]) {
+    expect(isOwnerRequest({ ...request, scope: teamScopes.filter(s => s !== missing).join(" ") })).toBe(false);
+  }
+  history.replaceState(null, "", settings + "#" + new URLSearchParams(request));
+  fetcher.mockResolvedValueOnce(Response.json(management));
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ ...reviewFor(request), contract: "sd6" }));
+  await click("Use this workspace");
+  for (const text of ["team:manage", "team_status", "preview_team", "Settings confirmation only",
+    "exact email address", "client may keep them", "Role upgrades, ownership and credentials stay private"]) {
+    expect(host.textContent).toContain(text);
+  }
+  expect(host.textContent).not.toMatch(/change_targets|apply_change/);
+  expect(button("Allow reviewed changes")).toBeDefined();
+  expect(paths()).toEqual(["/profile", list, "/review"]);
+});
+
+it.each(["browser", "chat"])("binds a Team decision to the exact email for %s approval", async confirmation => {
+  const scopes = confirmation === "chat" ? [...teamScopes, "changes:confirm"] : teamScopes;
+  const target = ["a".repeat(64) + "@" + "b".repeat(60), "c".repeat(60), "d".repeat(54), "example.test"].join(".");
+  expect(target).toHaveLength(254);
+  const change = { ...teamChange(), target, confirmation };
+  offerManaged({ ...managed, scopes });
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [change] }));
+  await click("View requests");
+  for (const text of [target, change.before, change.after, change.effects, "withdraws their workspace access"]) {
+    expect(host.textContent).toContain(text);
+  }
+  expect(button("Confirm Team change")?.disabled).toBe(false);
+  fetcher.mockResolvedValueOnce(Response.json({ ...change, state: "verified" }));
+  await click("Confirm Team change");
+  expect(body(3)).toEqual({
+    workspace_id: context.workspaceId, connection_ref: managed.connection_ref, change_ref: change.change_ref, decision: "apply",
+  });
+  expect(host.textContent).toContain("confirms creation only");
+  expect(host.textContent).toContain("A sent email does not prove delivery");
+  expect(button("Confirm Team change")).toBeUndefined();
+  expect(location.href).not.toContain(target);
+  expect(sessionStorage.length).toBe(0);
+});
+
+it("can decline a member removal and cannot apply it under another permission", async () => {
+  const change = { ...teamChange(), before: "Member", after: "Remove access", effects: "Withdraw workspace access." };
+  offerManaged({ ...managed, scopes: teamScopes });
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [change] }));
+  await click("View requests");
+  fetcher.mockResolvedValueOnce(Response.json({ ...change, state: "declined" }));
+  await click("Decline");
+  expect(body(3).decision).toBe("decline");
+  expect(host.textContent).toContain("Declined");
+  expect(host.textContent).not.toContain("A sent email does not prove delivery");
+  fetcher.mockResolvedValueOnce(Response.json({ connections: [managed], next_cursor: null }));
+  await click("Refresh");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [teamChange()] }));
+  await click("View requests");
+  expect(host.textContent).toContain("Review unavailable");
+  expect(button("Confirm Team change")).toBeUndefined();
+  expect(button("Decline")).toBeUndefined();
+});
+
+it.each([
+  { publishing: true },
+  { state: "requested" },
+  { target: "member name" },
+  { target: "a".repeat(243) + "@example.test" },
+  { operation: "preview_settings", target: "a".repeat(101) + "@example.test" },
+])("refuses a malformed Team review or widened target %#", async invalid => {
+  offerManaged({ ...managed, scopes: [...teamScopes, "settings:change"] });
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [{ ...teamChange(), ...invalid }] }));
+  await click("View requests");
+  expect(host.textContent).toContain("Requests unavailable");
+  expect(button("Confirm Team change")).toBeUndefined();
+  expect(button("Apply setting")).toBeUndefined();
+});
+
+it("shows every source in a large mix before the owner decides", async () => {
+  const codes = Array.from({ length: 24 }, (_, index) => index.toString(16).padStart(12, "0"));
+  const before = "Equal shares among " + codes.join(", ");
+  const after = "custom " + codes.map((code, i) => code + (i ? "=3%" : "=31%")).join(", ");
+  const change = { ...pendingChange(), operation: "preview_mix", publishing: true, before, after };
+  offerManaged({ ...managed, scopes: [...readScopes, "changes:review", "mix:change", "publishing:control"] });
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [change] }));
+  await click("View requests");
+  expect(host.textContent).toContain(before);
+  expect(host.textContent).toContain(after);
+  expect(button("Apply posting mix")?.disabled).toBe(false);
+});
+
+it("can approve an unscheduled destination without permitting a scheduled one", async () => {
+  const grant = { ...managed, scopes: [...readScopes, "changes:review", "destinations:create"] };
+  const parked = { ...pendingChange(), operation: "preview_destination", publishing: false,
+    target: "@Example", after: "Add a handle only. No automatic schedule." };
+  offerManaged(grant);
+  await show("owner");
+  fetcher.mockResolvedValueOnce(Response.json({ changes: [parked, {
+    ...parked, change_ref: "12345678-1234-4234-8234-123456789123", after: "Start scheduling.", publishing: true,
+  }] }));
+  await click("View requests");
+  expect(host.textContent).toContain(parked.after);
+  expect(host.textContent).toContain("Review unavailable");
+  expect([...host.querySelectorAll("button")].filter(b => b.textContent === "Add destination")).toHaveLength(1);
+  fetcher.mockResolvedValueOnce(Response.json({ ...parked, state: "verified" }));
+  await click("Add destination");
+  expect(body(3).change_ref).toBe(parked.change_ref);
 });

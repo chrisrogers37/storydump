@@ -324,7 +324,14 @@ async def _latch(session, workspace_id: str, ig_account_id: str, detail: dict):
     )
 
 
-async def runway(executor, *, workspace_id: str, below_days: int) -> dict:
+async def runway(
+    executor,
+    *,
+    workspace_id: str,
+    below_days: int,
+    account_page: tuple[int, int] | None = None,
+    context=None,
+) -> dict:
     """The Overview's read: per account, the eligible files, the posts per day
     they are spent at, and the whole days left.
 
@@ -336,6 +343,11 @@ async def runway(executor, *, workspace_id: str, below_days: int) -> dict:
     every account."""
     from src.services.target import source_policy
 
+    # The dashboard requests all accounts. Other clients can bound the
+    # account query before any per-account pool calculations.
+    page = (
+        {} if account_page is None else dict(lim=account_page[0], off=account_page[1])
+    )
     accounts = await readers.rows(
         executor,
         "SELECT a.id, a.handle, a.display_name, a.state,"
@@ -344,8 +356,10 @@ async def runway(executor, *, workspace_id: str, below_days: int) -> dict:
         "  FROM ig_accounts a JOIN workspaces w ON w.id = a.workspace_id"
         " WHERE a.workspace_id = :ws"
         f"   AND {workspaces.LISTED_ACCOUNT_SQL}"
-        f" {workspaces.LISTED_ACCOUNT_ORDER_SQL}",
+        f" {workspaces.LISTED_ACCOUNT_ORDER_SQL}"
+        + (" LIMIT :lim OFFSET :off" if page else ""),
         ws=str(workspace_id),
+        **page,
     )
     # The accounts are a plain read. An invisible workspace retains the
     # resource's empty RLS shape without constructing a policy context for it.
@@ -353,7 +367,10 @@ async def runway(executor, *, workspace_id: str, below_days: int) -> dict:
         return {"below_days": below_days, "accounts": []}
     # The Overview loads this for every workspace, and a decision on a story
     # waits for the locks a context can take.
-    context = await source_policy.display_context(executor, workspace_id=workspace_id)
+    if context is None:
+        context = await source_policy.display_context(
+            executor, workspace_id=workspace_id
+        )
     folders = await category_mix.pool_folders(executor, workspace_id=str(workspace_id))
     out = []
     for account in accounts:

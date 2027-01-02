@@ -29,7 +29,7 @@ from src.services.target.instagram_past_posts_adapter import (
 
 BODY_BYTES = 8192
 WIRE_BYTES = 16384
-DISCOVERY_BYTES = 65536
+DISCOVERY_BYTES = 131072
 IMAGE_WIRE_BYTES = WIRE_BYTES + 4 * ((PREVIEW_MAX_BYTES + 2) // 3)
 BODY_SECONDS = 3
 # Bound owner reads, including pool wait and all destinations. Leave

@@ -23,14 +23,78 @@ from src.services.target import (
     vocabulary,
     workspaces,
 )
-from src.services.target.owner_targets import targets as targets
+
+
+def _domain(operation):
+    # Keep the command-specific readback next to the proposal it validates.
+    if operation == "preview_destination":
+        from src.services.target import owner_destination
+
+        return owner_destination
+    if operation == "preview_team":
+        from src.services.target import owner_team
+
+        return owner_team
+    if operation == "preview_story":
+        from src.services.target import owner_moderation
+
+        return owner_moderation
+    if operation == "preview_plan":
+        from src.services.target import owner_planning
+
+        return owner_planning
+    if operation == "preview_source":
+        from src.services.target import owner_sources
+
+        return owner_sources
+    if operation == "preview_mix":
+        from src.services.target import owner_mix
+
+        return owner_mix
+    if operation == "preview_workspace":
+        from src.services.target import owner_workspace
+
+        return owner_workspace
+    if operation == "preview_item":
+        from src.services.target import owner_library
+
+        return owner_library
+    return None
+
+
+async def targets(tx, grant, params):
+    # Listing clients may materialize the schema's optional null defaults.
+    params = {
+        k: v
+        for k, v in params.items()
+        if v is not None or k not in {"account", "item_code"}
+    }
+    if params.get("kind") == "policies":
+        from src.services.target import owner_source_policy
+
+        return await owner_source_policy.targets(tx, grant, params)
+    operation = {
+        "library": "preview_plan",
+        "plans": "preview_plan",
+        "queue": "preview_story",
+        "catalog": "preview_item",
+        "sources": "preview_source",
+        "mix": "preview_mix",
+    }.get(params.get("kind"))
+    return await (_domain(operation) or owner_targets).targets(tx, grant, params)
+
+
+async def verify_result(tx, grant, operation, proposal, result):
+    if domain := _domain(operation):
+        return await domain.verify(tx, grant, proposal, result)
+    return await verify(tx, grant, proposal)
 
 
 async def lock_source(tx, grant, name, params):
     # This prefix itself takes the workspace UPDATE lock. Enter it before
     # membership's SHARE. A setting's publishing impact (including inherited
     # TTLs) isn't known until the current values are read under this lock.
-    if name in ("preview_reschedule", "preview_settings", "preview_publish"):
+    if name.startswith("preview_"):
         await source_state.lock_workspace_sources(tx, workspace_id=grant.workspace_id)
 
 
@@ -51,6 +115,11 @@ async def prepare(tx, grant, name, params):
         from src.services.target import owner_publish_review
 
         proposal = await owner_publish_review.proposal(tx, grant, params)
+    elif domain := _domain(name):
+        try:
+            proposal = await domain.prepare(tx, grant, params)
+        except commands.CommandRefused:
+            raise ValueError("Unavailable action") from None
     elif name == "preview_reschedule":
         if "stories:reschedule" not in grant.scopes:
             raise PermissionError
@@ -374,6 +443,37 @@ async def _settings(tx, grant, params):
             tx, grant.workspace_id, projected, context
         )
         effects += " " + summary
+    # These values are part of the worker's reviewed photo identity. Even
+    # tightening policy can interrupt a previously confirmed publication.
+    queued = []
+    if key in {
+        "approval_mode",
+        "api_publishing_enabled",
+        "dry_run_mode",
+        "tz",
+        "posts_per_day",
+        "repost_ttl_days",
+    }:
+        affected = ""
+        selection = {}
+        if account:
+            affected = " AND i.ig_account_id=:account"
+            selection["account"] = args["ig_account_id"]
+        elif key in {"tz", "posts_per_day"}:
+            affected = f" AND a.{key} IS NULL"
+        queued = await readers.rows(
+            tx,
+            """SELECT i.id FROM post_intents i JOIN ig_accounts a
+                 ON a.workspace_id=i.workspace_id AND a.id=i.ig_account_id
+                WHERE i.workspace_id=:ws AND i.owner_publication IS NOT NULL
+                  AND i.state IN ('approved','publishing')"""
+            + affected
+            + " ORDER BY i.id FOR SHARE OF i",
+            ws=grant.workspace_id,
+            **selection,
+        )
+        if queued:
+            effects += f" Reviewed photos affected ({len(queued)}) may stop for review. In-flight posts can finish."
     return dict(
         kind=kind,
         args=args,
@@ -383,6 +483,7 @@ async def _settings(tx, grant, params):
             default,
             params.get("target"),
             work_revision,
+            queued,
         ),
         publishing=publishing,
         target=target,
@@ -412,7 +513,7 @@ def _automation(facts):
     return True, note
 
 
-async def _estimates(tx, ws, account, at, day):
+async def _estimates(tx, ws, account, at, day, exclude=None):
     """One day of the calendar's two projections, with no media fields.
 
     The calendar uses workspace days, even for an account in another zone.
@@ -440,7 +541,11 @@ async def _estimates(tx, ws, account, at, day):
         return slot["ig_account_id"] == account and slot["schedule_slot_at"] == at
 
     hits = sum(map(overlaps, cadence))
-    repeats = sorted((str(s["intent_id"]), s["repeat"]) for s in series if overlaps(s))
+    repeats = sorted(
+        (str(s["intent_id"]), s["repeat"])
+        for s in series
+        if overlaps(s) and s["intent_id"] != exclude
+    )
     note = f"Estimated overlaps include {hits} cadence and {len(repeats)} repeat slots."
     return _revision(hits, repeats), note
 

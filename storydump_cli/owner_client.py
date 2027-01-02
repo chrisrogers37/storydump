@@ -23,7 +23,6 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from contextlib import aclosing, contextmanager
 from dataclasses import dataclass, field
-from itertools import combinations
 from threading import Thread
 from urllib.parse import parse_qsl, urlencode
 
@@ -34,15 +33,23 @@ from src.services.target import vocabulary
 from storydump_cli.commands import begin
 from storydump_cli.commands.owner import owner_command
 from storydump_cli.config import API_URL_ENV, DEFAULT_API_URL
-from storydump_cli.output import Failure, emit
+from storydump_cli.output import TOKEN_PATTERN, Failure, emit
 from storydump_cli.owner_catalog import (
     HISTORY_SCOPE,
     MEDIA_SCOPE,
     SETTINGS_SCOPE,
     INSPECTION_SCOPES,
+    ALL_READ_SCOPES,
+    INSIGHTS_SCOPE,
+    CONTROLS_SCOPE,
     READINESS_SCOPES,
     SCOPES,
     TOOLS,
+)
+from storydump_cli.owner_profiles import (
+    ACTION_SCOPES,
+    add_profile_commands,
+    permission_labels,
 )
 from storydump_cli.storage import resolve_os_keychain
 
@@ -52,20 +59,32 @@ _SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
 _WAIT_SECONDS = 180
 _HTTP_SECONDS = 10
 _MAX_RESPONSE = 16384
-_MAX_DISCOVERY = 65536
+_MAX_DISCOVERY = 128 * 1024
 _MAX_PREVIEW = 3 * 1024 * 1024
 _PLANNING = "planning"
 _WITH_READINESS = "planning-and-readiness"
 _INSPECTION_ACCESS = {
     "settings": SETTINGS_SCOPE,
     "history": HISTORY_SCOPE,
-    "all-reads": " ".join(sorted(INSPECTION_SCOPES)),
+    "insights": INSIGHTS_SCOPE,
+    "controls": CONTROLS_SCOPE,
+    "all-reads": " ".join(sorted(ALL_READ_SCOPES)),
 }
 
 
 _CHANGE_SCOPES = {
     "settings": "settings:change",
     "reschedule": "stories:reschedule",
+    "moderate": "stories:moderate",
+    "mix": "mix:change",
+    "rename": "workspace:rename",
+    "team": "team:manage",
+    "destinations": "destinations:create",
+    "insights": INSIGHTS_SCOPE,
+    "controls": CONTROLS_SCOPE,
+    "sources": "sources:change",
+    "library": "library:change",
+    "plan": "stories:plan",
     "publishing": "publishing:control",
     "publish": "stories:publish",
     "review-media": "stories:review-media",
@@ -73,10 +92,10 @@ _CHANGE_SCOPES = {
 
 
 def _management_scope(allowed, confirm_in):
-    if not set(allowed) & {"settings", "reschedule", "publish"}:
-        raise click.UsageError("Choose settings, reschedule or publish.")
+    if not any(_CHANGE_SCOPES.get(name) in ACTION_SCOPES for name in allowed):
+        return None
     if "review-media" in allowed and "publish" not in allowed:
-        raise click.UsageError("Reviewing proposed photos requires publish.")
+        return None
     scopes = INSPECTION_SCOPES | {
         "changes:review",
         *(_CHANGE_SCOPES[key] for key in allowed),
@@ -86,28 +105,36 @@ def _management_scope(allowed, confirm_in):
     return " ".join(sorted(scopes))
 
 
-def _base_scopes(profile):
-    yield from profile.access_options.values()
-    if isinstance(profile, HostedOwnerProfile):
-        powers = ("settings", "reschedule", "publish")
-        for count in range(1, len(powers) + 1):
-            for kinds in combinations(powers, count):
-                for mode in ("browser", "chat"):
-                    for group in (kinds, (*kinds, "publishing")):
-                        yield _management_scope(group, mode)
-                        if "publish" in group:
-                            yield _management_scope((*group, "review-media"), mode)
-
-
 def _with_media(scope):
     return " ".join(sorted([*scope.split(), MEDIA_SCOPE]))
 
 
-def _known_scopes(profile):
-    for scope in _base_scopes(profile):
-        yield scope
-        if HISTORY_SCOPE in scope.split():
-            yield _with_media(scope)
+def _known_scope(profile, scope):
+    """Rebuild this one request. Reject unknown, duplicate or reordered scopes."""
+    if not isinstance(scope, str):
+        return False
+    parts = set(scope.split())
+    if scope != " ".join(sorted(parts)):
+        return False
+    if MEDIA_SCOPE in parts:
+        if HISTORY_SCOPE not in parts:
+            return False
+        parts.remove(MEDIA_SCOPE)
+    base = " ".join(sorted(parts))
+    if base in profile.access_options.values():
+        return True
+    if not isinstance(profile, HostedOwnerProfile):
+        return False
+    # A stored nine-read profile stays on its original permission set.
+    if parts == INSPECTION_SCOPES:
+        return True
+    changes = {name for name, value in _CHANGE_SCOPES.items() if value in parts}
+    mode = "chat" if "changes:confirm" in parts else "browser"
+    return base == _management_scope(changes, mode)
+
+
+def _safe_alias(alias):
+    return _ALIAS.fullmatch(alias) and not TOKEN_PATTERN.search(alias)
 
 
 def _issuer_unavailable(*, uncertain: bool) -> Failure:
@@ -426,9 +453,10 @@ def installed_owner_profile() -> HostedOwnerProfile:
     return HostedOwnerProfile()
 
 
-def _check_pair(pair, *, allowed_scopes):
+def _check_pair(pair):
     if not (
-        pair.keys()
+        isinstance(pair, dict)
+        and pair.keys()
         == {
             "token_type",
             "scope",
@@ -438,7 +466,6 @@ def _check_pair(pair, *, allowed_scopes):
             "expires_in",
         }
         and pair["token_type"] == "Bearer"
-        and pair["scope"] in allowed_scopes
         and _REF.fullmatch(pair["workspace_ref"])
         and type(pair["expires_in"]) is int
         and 0 < pair["expires_in"] <= 900
@@ -477,7 +504,7 @@ class _Connections:
         )
 
     @contextmanager
-    def locked(self):
+    def locked(self, *, local=False):
         """Serialize the keychain namespace across processes, including rotation.
 
         Lock the directory itself. No credential or lock file is ever written.
@@ -507,17 +534,78 @@ class _Connections:
             raise
         except Exception:
             # Provider, browser and keychain exceptions can contain credentials.
+            if local:
+                raise Failure(
+                    code=vocabulary.EXIT_REFUSED,
+                    reason="storage_unavailable",
+                    detail="Could not verify the local profiles. Remote access is unchanged.",
+                    fix="Check your OS keychain and run storydump owner profiles again.",
+                ) from None
             raise _denied() from None
 
     def aliases(self):
         with self.locked() as (_, aliases):
             return aliases
 
+    def _stored(self, raw, ref):
+        """Validate the same binding and refresh deadline for offline and live use."""
+        issued, pair = json.loads(raw, object_pairs_hook=_unique)
+        _check_pair(pair)
+        # A damaged issue time cannot establish either access freshness
+        # or that a single-use refresh should be spent.
+        now = self.runtime.now_fn().timestamp()
+        if (
+            pair["workspace_ref"] != ref
+            or not _known_scope(self.profile, pair["scope"])
+            or type(issued) is not int
+            or not 0 < issued <= now
+        ):
+            raise ValueError
+        return pair, now >= issued + pair["expires_in"] - 5
+
+    def profiles(self):
+        rows = []
+        with self.locked(local=True) as (store, aliases):
+            for alias, ref in sorted(aliases.items()):
+                if not _safe_alias(alias):
+                    raise ValueError
+                raw = store.get_password(self.service, ref)
+                try:
+                    pair, due = self._stored(raw, ref)
+                except (TypeError, ValueError):
+                    # Missing, damaged or spent. Keep other aliases visible.
+                    status, permissions = "unavailable", []
+                else:
+                    status = "refresh_due" if due else "stored"
+                    permissions = permission_labels(pair["scope"])
+                rows.append(dict(alias=alias, status=status, permissions=permissions))
+        return rows
+
+    def forget(self, alias):
+        if not _safe_alias(alias):
+            raise click.UsageError("Invalid alias.")
+        with self.locked(local=True) as (store, aliases):
+            if alias not in aliases:
+                raise Failure(
+                    code=vocabulary.EXIT_NOT_FOUND,
+                    reason="not_found",
+                    detail="Local alias not found.",
+                    fix="Check the exact name with storydump owner profiles.",
+                )
+            # Delete first. If saving the index fails, the remaining alias
+            # is unavailable and can still be removed without a credential.
+            ref = aliases.pop(alias)
+            if store.get_password(self.service, ref) is not None:
+                store.delete_password(self.service, ref)
+                if store.get_password(self.service, ref) is not None:
+                    raise ValueError
+            self._save(store, "aliases", aliases)
+
     def _save(self, store, key, value):
         encoded = json.dumps(value)
         store.set_password(self.service, key, encoded)
         if store.get_password(self.service, key) != encoded:
-            raise _denied()
+            raise ValueError
 
     def exchange(self, store, params, *, aliases, scope, ref=None):
         issued = int(self.runtime.now_fn().timestamp())
@@ -547,7 +635,9 @@ class _Connections:
                 ):
                     raise _denied()
                 raise ValueError
-            _check_pair(pair, allowed_scopes=(scope,))
+            _check_pair(pair)
+            if pair["scope"] != scope:
+                raise ValueError
             if ref is None and pair["workspace_ref"] in aliases.values():
                 raise ValueError
             if ref is not None and (
@@ -565,7 +655,7 @@ class _Connections:
         return pair
 
     def connect(self, alias, access, allowed=(), confirm_in=()):
-        if not _ALIAS.fullmatch(alias):
+        if not _safe_alias(alias):
             raise click.UsageError("Invalid alias.")
         if len(set(allowed)) != len(allowed):
             raise click.UsageError("Choose each requested permission once.")
@@ -578,6 +668,8 @@ class _Connections:
             scope = _management_scope(
                 changes, confirm_in[0] if confirm_in else "browser"
             )
+            if scope is None:
+                raise click.UsageError("Choose valid management permissions.")
         elif changes or confirm_in:
             raise click.UsageError("Permissions require a new management connection.")
         if scope is None:
@@ -610,11 +702,16 @@ class _Connections:
         with self.locked() as (store, aliases):
             if ref not in aliases.values():
                 raise _denied()
-            issued, pair = json.loads(
-                store.get_password(self.service, ref), object_pairs_hook=_unique
-            )
-            _check_pair(pair, allowed_scopes=_known_scopes(self.profile))
+            pair, due = self._stored(store.get_password(self.service, ref), ref)
             scopes = set(pair["scope"].split())
+            if (
+                payload["name"] in {"team_status", "preview_team"}
+                and "team:manage" not in scopes
+            ):
+                raise _denied(
+                    "This connection cannot manage Team access.",
+                    "Use a connection approved with --access manage --allow team.",
+                )
             if (
                 payload["name"] == "story_preview"
                 and not {HISTORY_SCOPE, MEDIA_SCOPE} <= scopes
@@ -631,16 +728,7 @@ class _Connections:
                     "This connection cannot retrieve proposed photos.",
                     "Review the pending request in Settings instead.",
                 )
-            # A damaged issue time cannot establish either access freshness
-            # or that a single-use refresh should be spent.
-            now = self.runtime.now_fn().timestamp()
-            if (
-                pair["workspace_ref"] != ref
-                or type(issued) is not int
-                or not 0 < issued <= now
-            ):
-                raise _denied()
-            if now >= issued + pair["expires_in"] - 5:
+            if due:
                 # Burn the local copy BEFORE sending. A lost answer or failed
                 # replacement must never replay a single-use refresh token.
                 self._save(store, ref, None)
@@ -674,6 +762,7 @@ def installed_owner() -> click.Group:
         lambda: _Connections().aliases(),
         lambda ref, payload: _Connections().read(ref, payload),
     )
+    add_profile_commands(owner, _Connections)
 
     @owner.command()
     @click.option(
@@ -685,14 +774,14 @@ def installed_owner() -> click.Group:
         multiple=True,
         default=(_PLANNING,),
         show_default=True,
-        help="Choose a read set or manage for all reads and reviewed changes.",
+        help="Choose a read set or manage for nine summary reads and reviewed changes.",
     )
     @click.option(
         "--allow",
         "allowed",
         multiple=True,
         type=click.Choice([*_CHANGE_SCOPES, "media"]),
-        help="With history, all-reads or manage, add media for posted previews. With manage, choose settings, reschedule or publish. Add review-media to see proposed photos with publish. Add publishing to allow changes that can start automatic posting.",
+        help="With history, all-reads or manage, add media for posted previews. With manage, choose settings, reschedule, moderate, plan, library, sources, rename, team, destinations, mix or publish. Add insights for forecasts, content supply and activity or controls for private Settings steps. Mix and Instagram past-post policy changes need publishing. Repeat --allow to combine permissions. Add review-media to see proposed photos with publish. Add publishing to allow changes that can start automatic posting.",
     )
     @click.option(
         "--confirm-in",
@@ -710,10 +799,18 @@ def installed_owner() -> click.Group:
     def connect(ctx, alias, access, allowed, confirm_in, json_mode):
         """Authorize one workspace in Settings. User only.
 
-        Only workspace owners can approve readiness, settings or history.
+        Only workspace owners can approve readiness, settings, history, insights or controls. Insights include account handles.
         Choose a new alias for separate approval. Existing connections keep
         their permissions. History returns browser links without media or
         captions. Use --allow media to enable a separate preview request.
+
+        Use --allow destinations for a handle without login. Starting a
+        schedule also requires --allow publishing.
+
+        Use --allow team to check one email address, invite a Member,
+        withdraw an invitation or remove a Member after exact review.
+        Email addresses may remain in shell history, chat and reviews.
+        Role elevation, ownership and credentials stay private.
 
         Use --allow publish to propose an individual Story. Confirm in
         Settings by default. To confirm photos through a trusted client,
@@ -727,6 +824,9 @@ def installed_owner() -> click.Group:
           storydump owner connect --alias studio-all --access all-reads
           storydump owner connect --alias studio-media --access history --allow media
           storydump owner connect --alias studio-manage --access manage --allow settings
+          storydump owner connect --alias studio-review --access manage --allow moderate
+          storydump owner connect --alias studio-plan --access manage --allow plan
+          storydump owner connect --alias studio-team --access manage --allow team
           storydump owner connect --alias studio-post --access manage --allow publish
         """
         runtime = begin(ctx, "owner")

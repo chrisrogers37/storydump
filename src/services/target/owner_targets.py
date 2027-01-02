@@ -10,7 +10,7 @@ import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from src.config.defaults import DEFAULT_APPROVAL_TTL_MINUTES
-from src.services.target import intent_ledger, owner_reads, readers
+from src.services.target import intent_ledger, owner_reads, readers, workspaces
 from src.services.target.owner_inspection import utc_slot
 
 
@@ -102,7 +102,7 @@ _TARGETS = {
         _ACCOUNT_REF,
         "a.id",
         "a",
-        {"settings:change", "stories:publish"},
+        {"settings:change", "stories:publish", "stories:plan"},
     ),
     "stories": (
         _STORY,
@@ -122,10 +122,10 @@ _TARGETS = {
 }
 
 
-def _binds(grant, kind):
-    if kind not in _TARGETS:
+def _binds(grant, kind, registry=_TARGETS):
+    if kind not in registry:
         raise ValueError("Unknown target kind")
-    if "changes:review" not in grant.scopes or not _TARGETS[kind][-1] & grant.scopes:
+    if "changes:review" not in grant.scopes or not registry[kind][-1] & grant.scopes:
         raise PermissionError
     key = f"{grant.ref}|{grant.generation}|{grant.workspace_id}|{grant.user_id}|{kind}"
     return dict(
@@ -148,7 +148,7 @@ def zone(value):
 
 def label(row):
     if "item_id" in row and "intent_id" not in row:
-        return f"Drive photo {row['target'][:12]}"
+        return f"Drive photo {workspaces.library_code(row['item_id'])}"
     handle = row["handle"] or ""
     account = (
         f"@{handle}"
@@ -157,7 +157,9 @@ def label(row):
     )
     short = row["target"][:12]
     if "schedule_slot_at" in row:
-        return f"Story {short} for {account}"
+        item = row.get("media_item_id") or row.get("item_id")
+        suffix = f", item {workspaces.library_code(item)}" if item else ""
+        return f"Story {short} for {account}{suffix}"
     return f"{account} ({short})"
 
 
@@ -186,13 +188,13 @@ def _summary(row):
     )
 
 
-async def targets(tx, grant, params):
+async def target_rows(tx, grant, params, *, registry=_TARGETS):
     """One bounded page. No row locks in the read-only discovery transaction."""
     kind = params.get("kind")
-    binds = _binds(grant, kind)
+    binds = _binds(grant, kind, registry)
     offset, limit = params.get("offset", 0), params.get("limit", 5)
     if (
-        params.keys() - {"kind", "offset", "limit"}
+        params.keys() - {"kind", "offset", "limit", "item_code"}
         or type(offset) is not int
         or not 0 <= offset < owner_reads.HORIZON
         or type(limit) is not int
@@ -200,29 +202,69 @@ async def targets(tx, grant, params):
     ):
         raise ValueError("Invalid window")
     count = min(limit, owner_reads.HORIZON - offset)
-    base, _, order, _, _ = _TARGETS[kind]
+    base, _, order, _, _ = registry[kind]
+    if params.get("item_code") is not None:
+        code = params["item_code"]
+        if (
+            kind
+            not in {
+                "items",
+                "approvals",
+                "catalog",
+                "library",
+                "stories",
+                "plans",
+                "queue",
+            }
+            or not isinstance(code, str)
+            or not re.fullmatch("[a-f0-9]{12}", code)
+        ):
+            raise ValueError("Expected a Library code for an item or Story")
+        # Apply after the original tenant and eligibility predicates, before
+        # pagination. A display code never replaces the versioned target.
+        base += " AND left(encode(sha256(convert_to('storydump.library:' || m.id::text,'UTF8')),'hex'),12) = :item_code"
+        binds["item_code"] = code
     query = base + " ORDER BY " + order
     rows = await readers.rows(
         tx, query + " LIMIT :lim OFFSET :off", **binds, lim=count + 1, off=offset
     )
-    items = [
-        dict(target=row["target"], label=label(row), summary=_summary(row))
-        for row in rows[:count]
-    ]
-    end, more = offset + len(items), len(rows) > count
-    return dict(
-        items=items,
+    end, more = offset + count, len(rows) > count
+    return rows[:count], dict(
         next_offset=end if more and end < owner_reads.HORIZON else None,
         truncated=more and end == owner_reads.HORIZON,
     )
 
 
-async def resolve(tx, grant, kind, target):
+async def targets(tx, grant, params, *, registry=_TARGETS, describe=None):
+    rows, page = await target_rows(tx, grant, params, registry=registry)
+    return dict(
+        items=[
+            describe(row)
+            if describe
+            else dict(target=row["target"], label=label(row), summary=_summary(row))
+            for row in rows
+        ],
+        **page,
+    )
+
+
+async def account_for_display(tx, grant, target):
+    """Keep read-only selection separate from locked resolution for a change."""
+    binds = _binds(grant, "accounts")
+    account = await readers.row(
+        tx, _ACCOUNT + f" AND {_ACCOUNT_REF}=:ref", **binds, ref=target
+    )
+    if not account:
+        raise ValueError("Unknown or stale account")
+    return account
+
+
+async def resolve(tx, grant, kind, target, *, registry=_TARGETS):
     """After the workspace lock and, for Stories, the suitability prefix."""
-    binds = _binds(grant, kind)
+    binds = _binds(grant, kind, registry)
     if not isinstance(target, str) or not re.fullmatch("[a-f0-9]{64}", target):
         raise ValueError("Invalid target")
-    base, selector, _, lock, _ = _TARGETS[kind]
+    base, selector, _, lock, _ = registry[kind]
     query = base + f" AND {selector} = :ref FOR UPDATE OF {lock}"
     row = await readers.row(tx, query, **binds, ref=target)
     if row is None or row["target"] != target:

@@ -8,8 +8,9 @@ Settings › Connections. Read access covers pause and dry-run flags and bounded
 planned Story times and states. A separately approved owner connection can
 also read aggregate account and source readiness, workspace defaults or recent Story outcomes. History includes signed-in review links. An owner can
 separately allow a particular client to request posted Story previews.
-These reads cannot send captions, schedule, approve or publish. A fresh owner management grant can also move
-a Story or change settings. Changes can enable automatic publishing. Other people and workspaces remain ineligible.
+These reads cannot send captions, schedule, approve or publish. A fresh owner management grant can propose
+settings, scheduling, library, source and queue actions. Publication needs
+a separate permission and a decision about the exact photo. Changes can enable automatic publishing. Other people and workspaces remain ineligible.
 Revocation and personal stop remain available when enrollment is off.
 
 ## Private release selection
@@ -190,18 +191,26 @@ only** or **All reads**. The CLI choices are `--access settings`, `--access
 history` and `--access all-reads` respectively. Start a fresh CLI alias or a
 new Codex entry using the exact scopes and tools shown in Settings. Each
 client needs a separate review. Only the owner initiates and approves.
-Check that discovery lists one, one or nine reads respectively. See the
+Check that discovery lists one, one or thirteen reads respectively.
+`--access insights` grants three reads for local forecasts, content supply
+and activity. `--access controls` grants only `workspace_controls`. See the
 [examples and outcome limits](../guides/owner-planning.md#check-settings-and-recent-outcomes).
 
 ### Approve reviewed changes separately
 
-On an eligible seat the owner chooses each client's settings and Story
-move permissions independently. Read the [confirmation choices and
+On an eligible seat the owner chooses each client's permissions independently. Read the [confirmation choices and
 recovery steps](../guides/owner-planning.md#review-a-change). Verify CLI
 and MCP discovery against the exact permissions. Settings, Story moves and chat decisions give fifteen tools.
 Publication adds `preview_publish` and optionally `review_image`.
 Only a client separately approved for posted previews also gets
-`story_preview`. Full discovery contains eighteen tools. With fictional fixtures verify that a revoked or narrowed
+`story_preview`. With every permission enabled, discovery contains 31 tools.
+For Team alone plus chat confirmation, check fourteen tools including
+`team_status` and `preview_team`. Use only fictional addresses with the
+in-process fake mail sender. Check invitation creation, dispatch, acceptance
+and removal separately. No test may send a real invitation.
+Check that a mix-only grant without publishing controls offers inspection
+only and that publication without photo access requires browser confirmation.
+With fictional fixtures verify that a revoked or narrowed
 grant cannot return a picture. Never request a real picture for this test. Confirmations in the browser remain available
 without granting chat confirmation. Verify actual changes and withdrawal
 with the fictional fixture only. A deployment or approval alone grants no
